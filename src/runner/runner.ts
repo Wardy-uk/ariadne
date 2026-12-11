@@ -18,7 +18,7 @@ import { type RepoCommands, loadRepoConfig, resolveTrunk } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfStill } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
-import { createWorktree, moveBase, prepareReviewWorktree } from './worktree.js';
+import { type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree } from './worktree.js';
 
 export interface RunnerOptions {
   store: Store;
@@ -29,6 +29,8 @@ export interface RunnerOptions {
   hookScript: string;
   /** The method plugin's folder. Default: method/ in this repo. */
   methodDir?: string;
+  /** Absolute path to safe-remove.js: the only way the app removes a worktree. */
+  safeRemove: string;
   /** How long an approval may wait before the step is paused as a question. */
   approvalTimeoutMs: number;
   slots?: number;
@@ -56,6 +58,8 @@ export class Runner {
   private readonly now: () => string;
   private readonly methodDir: string;
   private readonly live = new Map<string, Live>();
+  /** Dev only: a step to hold each job before, for a check to change the job's branch first. One-shot. */
+  private readonly holds = new Map<string, { step: ClaudeStep; release: () => void; released: Promise<void> }>();
   /** A MoveBase in progress per job: a step waits for it before it starts. */
   private readonly moving = new Map<string, Promise<void>>();
   private port = 0;
@@ -150,6 +154,27 @@ export class Runner {
     return null;
   }
 
+  /**
+   * Dev only, for checks: the job's next run of `step` waits until release(), before it touches anything. The
+   * planted-bug check holds the review, commits a bug to the job's branch, then releases. Holds live in memory.
+   */
+  hold(jobId: string, step: ClaudeStep): string | null {
+    if (!this.store.getJob(jobId)) return `no job ${jobId}`;
+    let release = (): void => {};
+    const released = new Promise<void>((r) => (release = r));
+    this.holds.get(jobId)?.release();
+    this.holds.set(jobId, { step, release, released });
+    return null;
+  }
+
+  release(jobId: string): string | null {
+    const hold = this.holds.get(jobId);
+    if (!hold) return `no hold on ${jobId}`;
+    this.holds.delete(jobId);
+    hold.release();
+    return null;
+  }
+
   /** Nick's answer to an approval card, found by its id across jobs. */
   answerApproval(approvalId: string, allow: boolean): string | null {
     const job = this.store.allJobs().find((j) => j.approvals.some((a) => a.id === approvalId));
@@ -214,6 +239,13 @@ export class Runner {
     let runId: number | null = null;
     let result: RunResult | null = null;
     try {
+      const hold = this.holds.get(jobId);
+      if (hold?.step === e.step) {
+        const at = this.store.getWorkspace(jobId)?.worktree ?? 'its worktree';
+        this.opts.notify?.(jobId, `held before ${e.step}: change the job's branch in ${at}, then: release ${jobId}`);
+        await hold.released;
+        if (this.halted) return;
+      }
       const refusal = await checkSubscription(this.exec, this.opts.claude, this.env);
       if (refusal !== null) throw new Error(refusal);
       await this.moving.get(jobId);
@@ -231,7 +263,7 @@ export class Runner {
       const isReview = e.step === 'review' || e.step === 'recheck';
       const dir = isReview ? join(this.opts.dataDir, 'worktrees', `${jobId}-review`) : w.worktree;
       if (isReview) {
-        await prepareReviewWorktree(this.exec, w, dir, !resume);
+        await prepareReviewWorktree(this.tools(job), w, dir, !resume);
         copyHandover(w.worktree, dir, 'done-when.md');
         if (e.step === 'recheck' && !resume) copyHandover(w.worktree, dir, 'findings.md');
       }
@@ -354,7 +386,7 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
-    const w = await createWorktree(this.exec, job.repoPath, join(this.opts.dataDir, 'worktrees', job.id), job.id, job.baseBranch);
+    const w = await createWorktree(this.tools(job), job.repoPath, join(this.opts.dataDir, 'worktrees', job.id), job.id, job.baseBranch);
     this.store.saveWorkspace(w);
     return w;
   }
@@ -371,6 +403,11 @@ export class Runner {
     const file = join(dir, `${jobId}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
+  }
+
+  private tools(job: Job): WorktreeTools {
+    const setup = loadRepoConfig(this.opts.dataDir, job.repoPath).setup;
+    return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, env: this.env };
   }
 
   private mustGetJob(id: string): Job {

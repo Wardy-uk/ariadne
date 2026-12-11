@@ -67,18 +67,27 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
   - The old file is kept as `repos.json.bak-2026-12-11`.
 - 108 tests, run three times.
 
+## Done in slice 3, part 3 (Nick's instructions of 11 Dec, after the first live card)
+
+- **No more loop noise:** every skill says to read with the Read, Grep and Glob tools, never shell loops or `cat`
+  chains. (The live understand step raised a card for `for f in $(git ls-files); do cat …`.)
+- **`repos.json` `setup`** runs in every new worktree, the reviewer's included, through `cmd /d /s /c` (verbatim, so
+  quotes survive). neuro's is `npm ci`; the scratch repo needs none. A failed setup stops the card with the reason.
+- **Worktrees are removed only through `~/.claude/hooks/safe-remove.js <path> --worktree --force`.** A fresh review
+  used to `git clean -fdx` its old worktree, which could delete through a `node_modules` link; it now removes the
+  worktree through safe-remove and adds a new one. `test/runner/removal.test.ts` scans the app's code for any other
+  removal.
+- **Dev only: `hold <job> <step>` and `release <job>`.** The job's next run of that step waits, before it touches
+  anything, until released. For the planted-bug check: hold review, commit a bug to the job's branch, release.
+- 114 tests, run three times.
+
 ## Still to do in slice 3
 
-- **The live planted-bug run is part way.** Job `job-18bfd6` is on the scratch clone (path is in `repos.json`). Its
-  request: "capitalise each word of the name". It waits on an approval card in understand: a read-only
-  `for f in $(git ls-files); do cat …` loop, which the allow rules don't match. Nick answers it with
-  `npm run ctl -- approve 4fd6f48d`. After 30 minutes it becomes a question; answer that with `answer`. The host
-  was started from this session; if it's gone, start `npm run host` again and it resumes.
-  - This first try is the honest one: `done-when.md` is as understand wrote it. If the reviewer finds nothing, no
-    host command pauses a job after the build, so planting needs another idea.
-- **Not solved: a reviewer's copy has no `node_modules`.** The scratch repo needs none. neuro's `npm test` will fail
-  in a fresh worktree, for the builder until it installs and always for the reviewer. One fix: a `setup` command in
-  `repos.json` that the app runs in each new worktree. Ask Nick before building it.
+- **The live planted-bug run.** Job `job-18bfd6` is on the scratch clone (path is in `repos.json`). Its request:
+  "capitalise each word of the name". Its `done-when.md` has 13 checks, with the edge cases (hyphens, `é`, tabs,
+  extra spaces). It waits at the plan gate, for Nick: `npm run ctl -- plan-ok job-18bfd6`. Before that, the host is
+  restarted on the new code and the review is held (`hold job-18bfd6 review`). After the build, a bug against one
+  check is committed to the job's branch, then `release job-18bfd6`.
 - **The planted-bug check:** a bug the reviewer catches and the builder fixes. Fix and recheck have still only run
   against the fake. A bug planted in trunk may simply be found by understand and fixed in the build. A cleaner plant is
   a scratch request whose obvious implementation is wrong against `done-when.md` (an edge case).

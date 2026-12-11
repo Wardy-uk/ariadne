@@ -10,7 +10,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { type Job, waitsOnYou } from './core/job.js';
-import { type JobEvent, describeWait } from './core/machine.js';
+import { type ClaudeStep, type JobEvent, describeWait } from './core/machine.js';
 import { Runner } from './runner/runner.js';
 import { Store } from './store/store.js';
 
@@ -33,6 +33,7 @@ const runner = new Runner({
   dataDir,
   claude: { file: 'claude', args: [] },
   hookScript: fileURLToPath(new URL('../hook/permission-request.mjs', import.meta.url)),
+  safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
   approvalTimeoutMs: approvalMinutes * 60_000,
   notify: (_jobId, text) => say(text),
   extraRoute: (req, res, body) => {
@@ -94,13 +95,18 @@ async function command(line: string): Promise<string> {
         return send({ type: 'Resume' });
       case 'base':
         return send({ type: 'BaseChanged', branch: arg(1) });
+      // Dev only, for checks: hold a job before a step, change its branch, then release it.
+      case 'hold':
+        return runner.hold(arg(0), arg(1) as ClaudeStep) ?? `holding ${arg(0)} before its next ${arg(1)}`;
+      case 'release':
+        return runner.release(arg(0)) ?? 'ok';
       case 'merged':
         return send({ type: 'PrMerged' });
       case 'quit':
         setTimeout(shutdown, 100); // after this reply has gone
         return 'bye';
       default:
-        return 'commands: new, ticket, base, jobs, runs, approve, deny, answer, plan-ok, plan-back, pr-ok, findings, pr-found, resume, merged, quit';
+        return 'commands: new, ticket, base, jobs, runs, approve, deny, answer, plan-ok, plan-back, pr-ok, findings, pr-found, resume, merged, hold, release, quit';
     }
   } catch (err) {
     return `error: ${err instanceof Error ? err.message : String(err)}`;

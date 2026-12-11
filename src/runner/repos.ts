@@ -9,6 +9,11 @@ import { type Exec, run } from './exec.js';
 export interface RepoConfig {
   /** The branch jobs start from and PRs target. Default: the remote's HEAD branch. */
   trunk?: string;
+  /**
+   * A command line run in every new worktree before its first step, e.g. `npm ci`. The worktree is then removed
+   * only through safe-remove.js, as setup may leave links in it.
+   */
+  setup?: string;
   /** The repo's own commands, run from the repo's root. Reviewers may run these and nothing else beyond reading. */
   commands?: RepoCommands;
 }

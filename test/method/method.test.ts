@@ -16,10 +16,11 @@ describe('the method plugin', () => {
     for (const step of STEPS) expect(skill(step)).toMatch(new RegExp(`^---\r?\nname: ${step}\r?\ndescription: .+`));
   });
 
-  it('tells every step how to ask, and never to push', () => {
+  it('tells every step how to ask, to read with the file tools, and never to push', () => {
     for (const step of STEPS) {
       expect(skill(step)).toContain('`.work-loop/question.md`');
       expect(skill(step)).toContain("Don't push");
+      expect(skill(step)).toContain('Read files with the Read, Grep and Glob tools. Never read through the shell');
     }
   });
 

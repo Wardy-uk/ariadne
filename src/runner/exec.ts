@@ -6,12 +6,24 @@ export interface ExecResult {
   stderr: string;
 }
 
-export type Exec = (file: string, args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<ExecResult>;
+export interface ExecOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Windows: pass the arguments as written, unquoted, for `cmd /s /c "<line>"`. */
+  verbatim?: boolean;
+}
+
+export type Exec = (file: string, args: string[], opts?: ExecOptions) => Promise<ExecResult>;
 
 /** Runs a program with an argument array and no shell, so no argument is ever parsed by one. */
 export const exec: Exec = (file, args, opts = {}) =>
   new Promise((resolve, reject) => {
-    const child = spawn(file, args, { cwd: opts.cwd, env: opts.env ?? process.env, windowsHide: true });
+    const child = spawn(file, args, {
+      cwd: opts.cwd,
+      env: opts.env ?? process.env,
+      windowsHide: true,
+      windowsVerbatimArguments: opts.verbatim === true,
+    });
     let stdout = '';
     let stderr = '';
     child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));

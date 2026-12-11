@@ -1,5 +1,9 @@
 // A git worktree per job, on its own branch. The handover files live in it, in a folder git ignores through
 // the repo's .git/info/exclude, so ticket content never reaches a commit and the repo's .gitignore is untouched.
+//
+// A worktree is only ever removed through safe-remove.js --worktree, never rm -rf, git clean or git worktree
+// remove: a repo's setup (npm ci in an npm workspace) leaves links in node_modules, and deleting through one has
+// deleted the main checkout before. test/runner/removal.test.ts holds the app to this.
 
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
@@ -9,15 +13,43 @@ import { fetchTrunk } from './repos.js';
 
 export const HANDOVER_DIR = '.work-loop';
 
-/** A new worktree on branch work-loop/<job>, from a fresh fetch of the trunk. */
-export async function createWorktree(exec: Exec, repo: string, worktree: string, jobId: string, trunk: string): Promise<Workspace> {
-  const baseCommit = await fetchTrunk(exec, repo, trunk);
+/** How the app sets up and removes worktrees: the repo's setup command, and the path to safe-remove.js. */
+export interface WorktreeTools {
+  exec: Exec;
+  /** The repo's setup command line from repos.json (e.g. `npm ci`), run in every new worktree. */
+  setup: string | undefined;
+  /** Absolute path to safe-remove.js. */
+  safeRemove: string;
+  env: NodeJS.ProcessEnv;
+}
+
+/** A new worktree on branch work-loop/<job>, from a fresh fetch of the trunk, set up. */
+export async function createWorktree(t: WorktreeTools, repo: string, worktree: string, jobId: string, trunk: string): Promise<Workspace> {
+  const baseCommit = await fetchTrunk(t.exec, repo, trunk);
   const branch = `work-loop/${jobId}`;
   mkdirSync(dirname(worktree), { recursive: true });
-  await run(exec, 'git', ['worktree', 'add', '-b', branch, worktree, baseCommit], repo);
-  await excludeHandover(exec, worktree);
+  await run(t.exec, 'git', ['worktree', 'add', '-b', branch, worktree, baseCommit], repo);
+  await excludeHandover(t.exec, worktree);
   mkdirSync(join(worktree, HANDOVER_DIR), { recursive: true });
+  await runSetup(t, worktree);
   return { jobId, worktree, branch, baseBranch: trunk, baseCommit };
+}
+
+/**
+ * Runs the repo's setup command line in a new worktree. It is Nick's own line from repos.json, never job text, so
+ * it goes through the shell like a line he types; npm is a .cmd on Windows, which only runs through cmd.
+ */
+export async function runSetup(t: WorktreeTools, worktree: string): Promise<void> {
+  if (!t.setup?.trim()) return;
+  const [file, args] = process.platform === 'win32' ? ['cmd.exe', ['/d', '/s', '/c', `"${t.setup}"`]] : ['sh', ['-c', t.setup]];
+  const r = await t.exec(file, args, { cwd: worktree, env: t.env, verbatim: true });
+  if (r.code !== 0) throw new Error(`the repo's setup (${t.setup}) failed in ${worktree}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+}
+
+/** Removes a worktree through safe-remove.js, which unlinks any links in it before it deletes anything. */
+export async function removeWorktree(t: WorktreeTools, path: string): Promise<void> {
+  const r = await t.exec(process.execPath, [t.safeRemove, path, '--worktree', '--force'], { env: t.env });
+  if (r.code !== 0) throw new Error(`safe-remove couldn't remove ${path}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
 }
 
 /**
@@ -32,20 +64,20 @@ export async function moveBase(exec: Exec, repo: string, w: Workspace, trunk: st
 
 /**
  * The reviewer's own worktree: a clean, detached checkout of the job's branch, with none of the job's handover
- * files. The app commits what the builder left first, so the reviewer sees all of it. `fresh` (a new review session)
- * wipes the folder; a resumed reviewer keeps its findings so far.
+ * files, set up like any new worktree. The app commits what the builder left first, so the reviewer sees all of it.
+ * `fresh` (a new review session) replaces the folder with a new worktree; a resumed reviewer keeps its findings so
+ * far.
  */
-export async function prepareReviewWorktree(exec: Exec, w: Workspace, path: string, fresh: boolean): Promise<void> {
-  await run(exec, 'git', ['add', '-A'], w.worktree);
-  if ((await run(exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
-    await run(exec, 'git', ['commit', '-m', 'Work in progress, committed by the work-loop app for review'], w.worktree);
+export async function prepareReviewWorktree(t: WorktreeTools, w: Workspace, path: string, fresh: boolean): Promise<void> {
+  await run(t.exec, 'git', ['add', '-A'], w.worktree);
+  if ((await run(t.exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
+    await run(t.exec, 'git', ['commit', '-m', 'Work in progress, committed by the work-loop app for review'], w.worktree);
   }
-  const head = await run(exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
+  const head = await run(t.exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
+  if (existsSync(path) && fresh) await removeWorktree(t, path);
   if (!existsSync(path)) {
-    await run(exec, 'git', ['worktree', 'add', '--detach', path, head], w.worktree);
-  } else if (fresh) {
-    await run(exec, 'git', ['checkout', '--detach', '--force', head], path);
-    await run(exec, 'git', ['clean', '-fdx'], path);
+    await run(t.exec, 'git', ['worktree', 'add', '--detach', path, head], w.worktree);
+    await runSetup(t, path);
   }
   mkdirSync(join(path, HANDOVER_DIR), { recursive: true });
 }

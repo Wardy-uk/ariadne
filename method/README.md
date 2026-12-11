@@ -16,5 +16,8 @@ What the app reads back is fixed, and every skill must keep it:
 | `findings.md` | review, recheck | a last line `Open findings: N` |
 | `question.md` | any step | the question for the engineer; the step ends at once |
 
+Every skill tells its step to read files with the Read, Grep and Glob tools, never shell loops or `cat` chains: a
+loop isn't matched by any allow rule, so it raises a card for the engineer.
+
 Each skill holds the shared rules itself: a reviewer can't read files outside its own folder, so a shared file
 would be out of its reach.

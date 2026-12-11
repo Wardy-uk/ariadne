@@ -16,6 +16,7 @@ vi.setConfig({ testTimeout: 30_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 const HOOK = resolve('hook/permission-request.mjs');
+const SAFE_REMOVE = resolve('test/runner/fake-safe-remove.mjs');
 
 let root: string;
 let repo: string;
@@ -66,6 +67,7 @@ async function startRunner(script: Script, extra: Partial<RunnerOptions> & { env
     dataDir: join(root, 'data'),
     claude: { file: process.execPath, args: [FAKE] },
     hookScript: HOOK,
+    safeRemove: SAFE_REMOVE,
     approvalTimeoutMs: 60_000,
     ...extra,
     env: { ...process.env, FAKE_STATE: state, FAKE_SCRIPT: JSON.stringify(script), ...extra.env },
@@ -317,6 +319,72 @@ describe('the method plugin', () => {
     expect(rules.allow).toEqual(expect.arrayContaining(['Bash(npm test)', 'Bash(npm test *)', 'Bash(npm run lint)', 'Bash(npm run lint *)']));
     expect(rules.allow).not.toContain('Bash');
     expect(runsOf('build')[0]?.prompt).toContain("test: `npm test`; lint: `npm run lint`");
+  });
+});
+
+describe('worktrees', () => {
+  const lines = (file: string): string[] =>
+    existsSync(join(state, file)) ? readFileSync(join(state, file), 'utf8').trim().split(/\r?\n/) : [];
+
+  it("runs the repo's setup in every new worktree, and replaces the reviewer's only through safe-remove", async () => {
+    // The setup line holds quotes, as a real one might, to show cmd gets it as written.
+    writeFileSync(
+      join(root, 'setup.mjs'),
+      "import { appendFileSync } from 'node:fs';\nappendFileSync(process.env.FAKE_STATE + '/setup.log', process.cwd() + '\\n');\n",
+    );
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { setup: `node "${join(root, 'setup.mjs')}"` } }));
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ write: { 'greet.txt': 'hello' } }],
+      review: [{ write: { ...findings(1), 'reviewer.test.js': 'a test only the reviewer wrote' } }],
+      fix: [{ write: { 'greet.txt': 'hello, world' } }],
+      recheck: [{ write: findings(0) }],
+    });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+
+    const jobDir = resolve(workspaceOf()?.worktree ?? '');
+    const reviewDir = `${jobDir}-review`;
+    expect(lines('setup.log').map((l) => resolve(l))).toEqual([jobDir, reviewDir, reviewDir]);
+    // The recheck got a new worktree: the old one went through safe-remove, never rm or git clean.
+    expect(lines('removes.log').map((l) => JSON.parse(l) as string[])).toEqual([[reviewDir, '--worktree', '--force']]);
+    expect(existsSync(join(reviewDir, 'reviewer.test.js'))).toBe(false);
+    expect(runsOf('recheck')[0]?.handover).toEqual(['done-when.md', 'findings.md']);
+  });
+
+  it('stops the card with the reason when the setup fails', async () => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { setup: 'node -e "process.exit(3)"' } }));
+    const runner = await startRunner({});
+    await addJob(runner);
+    await until('the card to stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain(`the repo's setup (node -e "process.exit(3)") failed`);
+    expect(logged()).toEqual([]);
+  });
+});
+
+describe('holding a job before a step (dev only)', () => {
+  it('holds the review until released, so a check can commit to the branch the reviewer then sees', async () => {
+    const notes: string[] = [];
+    const runner = await startRunner(
+      { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] },
+      { notify: (_id, text) => notes.push(text) },
+    );
+    await addJob(runner);
+    expect(runner.hold('job-1', 'review')).toBeNull();
+    await until('the hold', () => notes.some((n) => n.startsWith('held before review')));
+    expect(runsOf('review')).toEqual([]);
+
+    const jobDir = workspaceOf()?.worktree ?? '';
+    writeFileSync(join(jobDir, 'bug.js'), 'planted\n');
+    execFileSync('git', ['add', 'bug.js'], { cwd: jobDir });
+    execFileSync('git', ['commit', '-q', '-m', 'plant'], { cwd: jobDir });
+    expect(runner.release('job-1')).toBeNull();
+
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(readFileSync(join(`${jobDir}-review`, 'bug.js'), 'utf8')).toMatch(/^planted\r?\n$/);
+    expect(runner.release('job-1')).toBe('no hold on job-1');
   });
 });
 

@@ -32,14 +32,14 @@ npm run ctl -- <command>   # sends a command to a running host
 | `src/runner/runner.ts` | The session runner: feeds events to the machine, saves the job, carries out the effects. All I/O lives under `src/runner/` |
 | `src/runner/claude.ts` | One `claude -p` run: the sign-in check, a clean environment, the arguments, the stream-json events |
 | `src/runner/approvals.ts`, `hook/permission-request.mjs` | Permission prompts become approval cards: the hook posts to the app on localhost and waits for the answer |
-| `src/runner/worktree.ts`, `handover.ts` | A worktree per job, and a clean `<job>-review` worktree for the reviewer; the handover files in `.work-loop/` (excluded through `info/exclude`) |
+| `src/runner/worktree.ts`, `handover.ts` | A worktree per job, and a `<job>-review` worktree for the reviewer, each set up with the repo's `setup` command; removed only through `safe-remove.js --worktree` (`test/runner/removal.test.ts`); the handover files in `.work-loop/` (excluded through `info/exclude`) |
 | `method/` | The method plugin (`work-loop`), loaded into every step with `--plugin-dir`: one skill per step in `skills/<step>/SKILL.md`. Its contract with the app is in `method/README.md` and `test/method/` |
 | `src/runner/prompts.ts` | A step's prompt: `/work-loop:<step>`, then the job's context (request, ticket, base commit, the repo's commands, any answer). Checks init shows the method loaded |
 | `src/runner/permissions.ts` | Each step's rules, written into that run's `--settings`: read-only everywhere; builders may run any command; the never-trust list always asks; reviewers can't reach the job's worktree and may run only the repo's commands |
-| `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json`: `trunk`, and `commands` (`test`, `lint`, `typecheck`, `build`); a job starts from a fresh fetch of the trunk |
+| `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json`: `trunk`, `setup` (run in every new worktree, e.g. `npm ci`), and `commands` (`test`, `lint`, `typecheck`, `build`); a job starts from a fresh fetch of the trunk |
 | `src/runner/pr.ts` | open-pr and check-pr on GitHub (`gh`) or Azure DevOps (`az`), chosen from the origin URL |
 | `src/runner/processes.ts` | Killing a step's process tree; finding one a crash left behind |
-| `src/host.ts`, `src/ctl.ts` | The dev host and its command sender |
+| `src/host.ts`, `src/ctl.ts` | The dev host and its command sender. Dev only: `hold <job> <step>` and `release <job>`, so a check can change a job's branch before a step |
 | `test/core/`, `test/store/`, `test/runner/`, `test/method/` | Unit tests; the runner end to end against a scratch repo with `fake-claude.mjs`; the method plugin's contract |
 
 ## Rules that are easy to break
@@ -49,6 +49,8 @@ npm run ctl -- <command>   # sends a command to a running host
 - **Check every Claude Code flag against the current docs** (code.claude.com: headless, cli-reference, hooks, mcp). Not from memory.
 - **The machine is pure.** No I/O, no clock in `src/core/machine.ts`; callers pass `at`. Every new move gets a test.
 - **One rule for waiting.** Anything that shows "waits on you" calls `waitsOnYou(job)`. Never derive it elsewhere.
+- **A worktree is removed only through `~/.claude/hooks/safe-remove.js --worktree`.** Never `rm -rf`, `git clean` or
+  `git worktree remove`: setup leaves links in `node_modules`, and deleting through one has deleted NEURO's main checkout.
 - **No secrets or ticket content in the repo or logs.** Ticket content lives in the job's worktree, which is git-ignored.
 - **Jira is never written without an approval card in that job.** Approval never carries over.
 - Commit on a working branch. Push only when Nick says. No Co-Authored-By lines.
