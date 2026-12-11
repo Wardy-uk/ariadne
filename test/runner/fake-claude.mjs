@@ -5,6 +5,7 @@
 //   FAKE_STATE      a folder for sessions, the run log and the per-step run counts
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
 //                   An action: { permission?: {tool, input}, sleepMs?, write?: {path: text}, ask?: text, fail?: text }
+//                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
 //   FAKE_NO_PLUGIN  if set, init reports the --plugin-dir plugin as failing to load
@@ -12,6 +13,7 @@
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 
 const argv = process.argv.slice(2);
 const out = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -25,7 +27,27 @@ const arg = (name) => {
   const i = argv.indexOf(name);
   return i === -1 ? null : argv[i + 1];
 };
-const prompt = arg('-p');
+
+// --input-format stream-json: the prompt is the first stdin message; later ones are messages from the card. Each is
+// replayed when taken in. One sent while the run is busy joins it; one sent after the result starts a new turn.
+const inbox = [];
+let stdinEnded = false;
+let wake = () => {};
+createInterface({ input: process.stdin })
+  .on('line', (line) => {
+    inbox.push(JSON.parse(line).message.content);
+    wake();
+  })
+  .on('close', () => {
+    stdinEnded = true;
+    wake();
+  });
+const nextMessage = async () => {
+  while (inbox.length === 0 && !stdinEnded) await new Promise((r) => (wake = r));
+  return inbox.shift() ?? null;
+};
+const replay = (text) => out({ type: 'user', isReplay: true, message: { role: 'user', content: text } });
+const prompt = await nextMessage();
 const resumeId = arg('--resume');
 const sessionId = resumeId ?? arg('--session-id');
 const state = process.env.FAKE_STATE;
@@ -54,6 +76,7 @@ out({
 });
 mkdirSync(dirname(sessionFile), { recursive: true });
 writeFileSync(sessionFile, 'session');
+replay(prompt);
 
 const countFile = join(state, `count-${step}`);
 const n = existsSync(countFile) ? Number(readFileSync(countFile, 'utf8')) : 0;
@@ -85,4 +108,14 @@ if (action.fail) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: action.fail, num_turns: 1 });
   process.exit(1);
 }
-out({ type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1, duration_ms: 5, total_cost_usd: 0.01 });
+const takeIn = (text) => {
+  replay(text);
+  log({ step, message: text });
+};
+while (inbox.length > 0) takeIn(inbox.shift());
+const success = { type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1, duration_ms: 5, total_cost_usd: 0.01 };
+out(success);
+for (let m = await nextMessage(); m !== null; m = await nextMessage()) {
+  takeIn(m);
+  out(success);
+}

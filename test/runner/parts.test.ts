@@ -23,10 +23,13 @@ describe('handover files', () => {
 
 describe('claude runs', () => {
   it('starts a new session with its id chosen up front, or resumes one', () => {
-    const base = { prompt: 'p', sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M' };
+    const base = { sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M' };
     const fresh = stepArgs({ ...base, resume: false });
-    expect(fresh).toEqual(expect.arrayContaining(['-p', 'p', '--session-id', 'S', '--settings', 'f.json', '--strict-mcp-config']));
+    expect(fresh).toEqual(expect.arrayContaining(['-p', '--session-id', 'S', '--settings', 'f.json', '--strict-mcp-config']));
     expect(fresh).not.toContain('--resume');
+    // The prompt and the card's messages go in on stdin, and each comes back once a turn takes it in.
+    expect(fresh.slice(fresh.indexOf('--input-format'), fresh.indexOf('--input-format') + 2)).toEqual(['--input-format', 'stream-json']);
+    expect(fresh).toContain('--replay-user-messages');
     // Commands only through Bash, where the step rules and the never-trust list apply.
     expect(fresh.slice(fresh.indexOf('--disallowedTools'), fresh.indexOf('--disallowedTools') + 2)).toEqual([
       '--disallowedTools',
@@ -65,6 +68,8 @@ describe('claude runs', () => {
       type: 'result',
       result: { subtype: 'success', isError: false, text: 'ok', numTurns: 3, durationMs: 10, costUsd: 0.2 },
     });
+    expect(parseEvent('{"type":"user","isReplay":true,"message":{"role":"user","content":"x"}}')).toEqual({ type: 'replay' });
+    expect(parseEvent('{"type":"user","message":{"role":"user","content":[]}}')).toBeNull();
     expect(parseEvent('{"type":"assistant"}')).toBeNull();
     expect(parseEvent('not json')).toBeNull();
   });
@@ -233,7 +238,7 @@ describe('permissions and repo settings', () => {
 
 describe('the method plugin', () => {
   it('is loaded into every run with --plugin-dir', () => {
-    const args = stepArgs({ prompt: 'p', sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M', resume: false });
+    const args = stepArgs({ sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M', resume: false });
     expect(args.slice(args.indexOf('--plugin-dir'), args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', 'M']);
   });
 

@@ -40,7 +40,6 @@ export async function checkSubscription(exec: Exec, cmd: ClaudeCommand, env: Nod
 }
 
 export interface StepArgs {
-  prompt: string;
   sessionId: string;
   /** Resume `sessionId`, or start a new session with that id. */
   resume: boolean;
@@ -51,13 +50,19 @@ export interface StepArgs {
   pluginDir: string;
 }
 
+/**
+ * The prompt is not among these: with `--input-format stream-json` it goes in on stdin as the first message, and
+ * the card's message box sends more on the same stdin (docs/claude-cli.md, "Talking to a running step").
+ */
 export function stepArgs(a: StepArgs): string[] {
   return [
     '-p',
-    a.prompt,
+    '--input-format',
+    'stream-json',
     '--output-format',
     'stream-json',
     '--verbose',
+    '--replay-user-messages',
     ...(a.resume ? ['--resume', a.sessionId] : ['--session-id', a.sessionId]),
     '--permission-mode',
     'acceptEdits',
@@ -100,46 +105,89 @@ export interface RunningClaude {
   pid: number | undefined;
   done: Promise<RunResult>;
   kill(): void;
+  /** Sends a message into the running session. False if the run has already stopped taking input. */
+  send(text: string): boolean;
 }
 
-export function startClaude(
-  cmd: ClaudeCommand,
-  args: string[],
-  cwd: string,
-  env: NodeJS.ProcessEnv,
-  onInit: (init: RunInit) => void,
-): RunningClaude {
-  const child = spawn(cmd.file, [...cmd.args, ...args], { cwd, env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+export interface StartOptions {
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+  /** The first message on stdin. */
+  prompt: string;
+  onInit: (init: RunInit) => void;
+  /** A message sent with send() was taken into a turn. */
+  onMessageTaken?: () => void;
+}
+
+/** How long a run waits for a new turn after a result, when a sent message hasn't been replayed yet. */
+export const UNTAKEN_MESSAGE_WAIT_MS = 15_000;
+
+export function startClaude(cmd: ClaudeCommand, args: string[], o: StartOptions): RunningClaude {
+  const child = spawn(cmd.file, [...cmd.args, ...args], { cwd: o.cwd, env: o.env, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let init: RunInit | null = null;
   let result: RunResult['result'] = null;
   let stderr = '';
+  // Every message sent is replayed once when a turn takes it in. stdin stays open until each one has been, so a
+  // message sent late still reaches the session; closing it then lets the run end.
+  let sent = 0;
+  let replayed = 0;
+  let open = true;
+  let untaken: NodeJS.Timeout | null = null;
+  const close = (): void => {
+    if (untaken !== null) clearTimeout(untaken);
+    if (open) child.stdin.end();
+    open = false;
+  };
+  const write = (text: string): boolean => {
+    if (!open || child.stdin.destroyed) return false;
+    sent++;
+    child.stdin.write(`${JSON.stringify({ type: 'user', message: { role: 'user', content: text } })}\n`);
+    return true;
+  };
+  child.stdin.on('error', () => (open = false));
   child.stderr.on('data', (d: Buffer) => (stderr = (stderr + d.toString()).slice(-2000)));
   createInterface({ input: child.stdout }).on('line', (line) => {
+    if (untaken !== null) clearTimeout(untaken);
+    untaken = null;
     const event = parseEvent(line);
     if (event?.type === 'init') {
-      init = event.init;
-      onInit(init);
+      if (init === null) {
+        init = event.init;
+        o.onInit(init);
+      }
+    } else if (event?.type === 'replay') {
+      replayed++;
+      if (replayed > 1) o.onMessageTaken?.();
     } else if (event?.type === 'result') {
       result = event.result;
+      if (replayed >= sent) close();
+      else untaken = setTimeout(close, UNTAKEN_MESSAGE_WAIT_MS);
     }
   });
   const done = new Promise<RunResult>((resolve) => {
     child.on('error', (err) => {
       stderr += String(err);
     });
-    child.on('close', (code) => resolve({ exitCode: code, init, result, stderrTail: stderr.trim() }));
+    child.on('close', (code) => {
+      close();
+      resolve({ exitCode: code, init, result, stderrTail: stderr.trim() });
+    });
   });
+  write(o.prompt);
   return {
     pid: child.pid,
     done,
     kill: () => {
       if (child.pid !== undefined && child.exitCode === null) killTree(child.pid);
     },
+    send: write,
   };
 }
 
 type ParsedEvent =
   | { type: 'init'; init: RunInit }
+  /** A stdin message taken into a turn (`--replay-user-messages`). */
+  | { type: 'replay' }
   | { type: 'result'; result: NonNullable<RunResult['result']> };
 
 /** Reads one line of `--output-format stream-json`. Only the events the runner acts on; the rest are null. */
@@ -162,6 +210,7 @@ export function parseEvent(line: string): ParsedEvent | null {
       },
     };
   }
+  if (e.type === 'user' && e.isReplay === true) return { type: 'replay' };
   if (e.type === 'result') {
     const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
     return {

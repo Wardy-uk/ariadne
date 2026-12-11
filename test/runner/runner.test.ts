@@ -103,11 +103,15 @@ interface LoggedRun {
   decision?: { behavior: string };
 }
 
-function logged(): LoggedRun[] {
+function logLines(): (LoggedRun & { message?: string })[] {
   const file = join(state, 'runs.log');
   if (!existsSync(file)) return [];
   return readFileSync(file, 'utf8').trim().split('\n').map((l) => JSON.parse(l) as LoggedRun);
 }
+/** The runs and their approval decisions. */
+const logged = (): LoggedRun[] => logLines().filter((l) => l.message === undefined);
+/** The card's messages each run took in. */
+const messagesTaken = (step: string): string[] => logLines().flatMap((l) => (l.step === step && l.message !== undefined ? [l.message] : []));
 const runsOf = (step: string) => logged().filter((r) => r.step === step && r.decision === undefined);
 
 const DONE_WHEN = { '.work-loop/done-when.md': 'greet.txt says hello.\n' };
@@ -390,6 +394,44 @@ describe('holding a job before a step (dev only)', () => {
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
     expect(readFileSync(join(`${jobDir}-review`, 'bug.js'), 'utf8')).toMatch(/^planted\r?\n$/);
     expect(runner.release('job-1')).toBe('no hold on job-1');
+  });
+});
+
+describe("the card's message box", () => {
+  it('sends a message into the running step, which takes it in before it ends', async () => {
+    const said: string[] = [];
+    const runner = await startRunner(
+      { understand: [{ write: BRIEF_NO }], build: [{ sleepMs: 1500 }] },
+      { notify: (_id, text) => said.push(text) },
+    );
+    expect(runner.sendMessage('job-1', 'hello')).toContain('no job');
+    await addJob(runner);
+    await until('the build running', () => jobOf().step === 'build' && runsOf('build').length === 1);
+    expect(runner.sendMessage('job-1', 'Look at the import service instead')).toBeNull();
+    await until('the build ending', () => !jobOf().running);
+    expect(messagesTaken('build')).toEqual(['Look at the import service instead']);
+    expect(said).toContain('the running step took your message in');
+    // The step's run ended once it had taken the message in: stdin was closed, so claude exited.
+    expect((stores[0] as Store).runsFor('job-1').find((r) => r.step === 'build')?.endedAt).not.toBeNull();
+  });
+
+  it('refuses a message when no step is running', async () => {
+    const runner = await startRunner({ understand: [{ ask: 'Which file?' }] });
+    await addJob(runner);
+    await until('the question', () => jobOf().waiting?.kind === 'question');
+    expect(runner.sendMessage('job-1', 'hi')).toContain('no step of this job is running');
+    expect(runner.sendMessage('job-1', '  ')).toBe('the message is empty');
+  });
+});
+
+describe('carrying a session on in VS Code', () => {
+  it("gives the step's folder and session once no step runs, and the reviewer's own folder for a review", async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ ask: 'Is greet.txt meant to be empty?' }] });
+    expect(runner.sessionPlace('job-1')).toContain('no job');
+    await addJob(runner);
+    await until('the review question', () => jobOf().waiting?.kind === 'question');
+    const place = runner.sessionPlace('job-1');
+    expect(place).toEqual({ folder: `${workspaceOf()?.worktree}-review`, sessionId: runsOf('review')[0]?.sessionId });
   });
 });
 

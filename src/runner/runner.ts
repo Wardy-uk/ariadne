@@ -38,7 +38,17 @@ export interface RunnerOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => string;
   notify?: (jobId: string, text: string) => void;
+  /** Called with a job each time it is saved, so a board can redraw it. */
+  onChange?: (job: Job) => void;
   extraRoute?: ExtraRoute;
+  /** The node that runs the approvals hook. Default: this process's, which in Electron is not node. */
+  nodePath?: string;
+}
+
+/** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
+export interface SessionPlace {
+  folder: string;
+  sessionId: string;
 }
 
 /** A step's run in progress. */
@@ -132,6 +142,7 @@ export class Runner {
       input.baseBranch ?? (await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
+    this.opts.onChange?.(job);
     this.schedule();
     return this.store.getJob(job.id) ?? job;
   }
@@ -144,6 +155,7 @@ export class Runner {
     const t = transition(before, event, this.now());
     if (t.rejected !== null) return t.rejected;
     this.store.saveJob(t.job);
+    this.opts.onChange?.(t.job);
     this.depth++;
     try {
       for (const effect of t.effects) this.carryOut(before, t.job, effect);
@@ -173,6 +185,40 @@ export class Runner {
     this.holds.delete(jobId);
     hold.release();
     return null;
+  }
+
+  /**
+   * Nick's message to a job's running step, from the card's message box. It joins the session's current turn after
+   * the tool that is running, or starts a new turn if the last one has ended (docs/claude-cli.md).
+   */
+  sendMessage(jobId: string, text: string): string | null {
+    if (!this.store.getJob(jobId)) return `no job ${jobId}`;
+    if (!text.trim()) return 'the message is empty';
+    const claude = this.live.get(jobId)?.claude;
+    if (!claude) return 'no step of this job is running, so there is no session to tell';
+    if (!claude.send(text)) return 'the step had just ended, so the message did not reach it';
+    this.opts.notify?.(jobId, 'message sent to the running step');
+    return null;
+  }
+
+  /**
+   * The folder and session of the job's current step, or its last one, to carry on in VS Code. Otherwise why not:
+   * while a step runs (two processes on one session would both write to it), or before any session has started.
+   */
+  sessionPlace(jobId: string): SessionPlace | string {
+    const job = this.store.getJob(jobId);
+    if (!job) return `no job ${jobId}`;
+    if (job.running) return 'a step is running: open its session once it has ended';
+    const w = this.store.getWorkspace(jobId);
+    const sessionId = job.stepSessionId ?? job.sessions.builder ?? job.sessions.author;
+    if (!w || sessionId === null) return 'no session has started yet';
+    const isReview = sessionId === job.stepSessionId && (job.step === 'review' || job.step === 'recheck');
+    return { folder: isReview ? this.reviewDir(jobId) : w.worktree, sessionId };
+  }
+
+  /** The job's worktree, where its handover files are. Null before it is made. */
+  worktreeOf(jobId: string): string | null {
+    return this.store.getWorkspace(jobId)?.worktree ?? null;
   }
 
   /** Nick's answer to an approval card, found by its id across jobs. */
@@ -261,7 +307,7 @@ export class Runner {
 
       // Reviewers work in their own clean worktree of the job's branch, which holds no brief or plan.
       const isReview = e.step === 'review' || e.step === 'recheck';
-      const dir = isReview ? join(this.opts.dataDir, 'worktrees', `${jobId}-review`) : w.worktree;
+      const dir = isReview ? this.reviewDir(jobId) : w.worktree;
       if (isReview) {
         await prepareReviewWorktree(this.tools(job), w, dir, !resume);
         copyHandover(w.worktree, dir, 'done-when.md');
@@ -286,12 +332,12 @@ export class Runner {
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
-        const claude = startClaude(
-          this.opts.claude,
-          stepArgs({ prompt, sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }),
-          dir,
-          this.env,
-          (init) => {
+        const claude = startClaude(this.opts.claude, stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }), {
+          cwd: dir,
+          env: this.env,
+          prompt,
+          onMessageTaken: () => this.opts.notify?.(jobId, 'the running step took your message in'),
+          onInit: (init) => {
             if (this.halted) return;
             this.store.setRunApiKeySource(id, init.apiKeySource);
             if (init.apiKeySource !== 'none') {
@@ -305,7 +351,7 @@ export class Runner {
               claude.kill();
             }
           },
-        );
+        });
         live.claude = claude;
         if (claude.pid !== undefined) this.store.setRunPid(id, claude.pid);
         return { id, done: claude.done };
@@ -397,13 +443,17 @@ export class Runner {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
-    const command = `"${slash(process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${jobId}`;
+    const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${jobId}`;
     const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
     const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands });
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
     const file = join(dir, `${jobId}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
+  }
+
+  private reviewDir(jobId: string): string {
+    return join(this.opts.dataDir, 'worktrees', `${jobId}-review`);
   }
 
   private tools(job: Job): WorktreeTools {

@@ -117,9 +117,13 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
 - After stdin closes, the run exits 0 about 2 s later, **unless background work it started is still going**: then it
   waits, and when that work ends it runs one more turn with its own `result`. So a run can emit several `result`
   events; the last one is the step's.
-- `--replay-user-messages` echoes every stdin message back once it is taken into a turn. The runner counts sent
-  messages against replayed ones, and closes stdin only on a `result` when every message it sent has been replayed.
-  A message written after that close is refused, and the card says the step had just ended.
+- `--replay-user-messages` echoes every stdin message back once it is taken into a turn, one replay per message.
+  **Tested:** a `/<plugin>:<skill>` prompt is replayed once too, but rewritten
+  (`<command-message>…</command-message><command-name>…</command-name><command-args>…</command-args>`), so replays
+  can't be matched by text. The runner counts sent messages against replays, and closes stdin on a `result` only
+  when every message it sent has been replayed. If one hasn't, and no new turn starts within 15 s, it closes stdin
+  anyway, so a step never hangs on a count. A message written after the close is refused, and the card says the
+  step had just ended.
 - Init's `capabilities` lists `interrupt_*` and `msg_lifecycle_v1` protocol features, but the docs only describe them
   through the Agent SDK, which the app doesn't use. Not relied on.
 
