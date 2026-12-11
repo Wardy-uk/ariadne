@@ -1,0 +1,431 @@
+import { describe, expect, it } from 'vitest';
+import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import { type Effect, type JobEvent, FIX_MESSAGE, transition } from '../../src/core/machine.js';
+import { jobsToStart } from '../../src/core/scheduler.js';
+
+const T0 = '2026-12-11T09:00:00.000Z';
+const T1 = '2026-12-11T09:05:00.000Z';
+
+function newJob(overrides: Partial<Parameters<typeof createJob>[0]> = {}, at = T0): Job {
+  return createJob({ id: 'job-1', request: 'Read ND-123 and fix it', kind: 'ticket', ticketKey: 'ND-123', repoPath: 'C:/repo', ...overrides }, at);
+}
+
+/** Applies events in order; fails the test if any is rejected. Returns the job and the last effects. */
+function drive(job: Job, ...events: JobEvent[]): { job: Job; effects: Effect[] } {
+  let effects: Effect[] = [];
+  for (const event of events) {
+    const t = transition(job, event, T1);
+    expect(t.rejected, `${event.type} was rejected`).toBeNull();
+    job = t.job;
+    effects = t.effects;
+  }
+  return { job, effects };
+}
+
+const finished = (step: string, check: object = {}): JobEvent =>
+  ({ type: 'StepEnded', step, outcome: { kind: 'finished', check } }) as JobEvent;
+const started = (step: string, sessionId: string): JobEvent => ({ type: 'SessionStarted', step, sessionId }) as JobEvent;
+
+// Common runs up to a point.
+const understoodInvisible = [
+  { type: 'SlotGranted' },
+  started('understand', 'A'),
+  finished('understand', { briefExists: true, visibleChange: false }),
+] as JobEvent[];
+const built = [...understoodInvisible, started('build', 'B'), finished('build', { hasChanges: true })];
+const reviewedWithFindings = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 2 })];
+const fixed = [...reviewedWithFindings, started('fix', 'B'), finished('fix')];
+
+describe('starting', () => {
+  it('a new job is queued and waits on nobody', () => {
+    const job = newJob();
+    expect(job.stage).toBe('queued');
+    expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it('a slot starts the understand step in a new session', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' });
+    expect(job.stage).toBe('understanding');
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'understand', session: { mode: 'new' }, message: null }]);
+  });
+
+  it('records the session id and the author session when it starts', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'));
+    expect(job.stepSessionId).toBe('A');
+    expect(job.sessions.author).toBe('A');
+  });
+
+  it('records the stage change time', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' });
+    expect(job.stageSince).toBe(T1);
+  });
+});
+
+describe('understand', () => {
+  it('goes straight to build in a new session when nobody will see the change', () => {
+    const { job, effects } = drive(newJob(), ...understoodInvisible);
+    expect(job.stage).toBe('building');
+    expect(job.visibleChange).toBe(false);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'build', session: { mode: 'new' }, message: null }]);
+  });
+
+  it('goes to plan in the author session when someone will see the change', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      finished('understand', { briefExists: true, visibleChange: true }));
+    expect(job.stage).toBe('plan');
+    expect(effects).toEqual([{ type: 'RunStep', step: 'plan', session: { mode: 'resume', sessionId: 'A' }, message: null }]);
+  });
+
+  it('stops with a reason when brief.md is missing', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { briefExists: false }));
+    expect(job.stopped?.reason).toBe('understand ended without writing brief.md');
+    expect(job.running).toBe(false);
+  });
+
+  it('stops with a reason when brief.md does not say whether the change is visible', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      finished('understand', { briefExists: true, visibleChange: null }));
+    expect(job.stopped?.reason).toBe('brief.md does not say whether someone will see the change');
+  });
+});
+
+describe('plan gate', () => {
+  const planned = [
+    { type: 'SlotGranted' },
+    started('understand', 'A'),
+    finished('understand', { briefExists: true, visibleChange: true }),
+    started('plan', 'A'),
+    finished('plan', { planExists: true }),
+  ] as JobEvent[];
+
+  it('waits on Nick to approve the plan', () => {
+    const { job, effects } = drive(newJob(), ...planned);
+    expect(job.waiting).toEqual({ kind: 'approve-plan' });
+    expect(job.running).toBe(false);
+    expect(waitsOnYou(job)).toBe(true);
+    expect(effects[0]?.type).toBe('Notify');
+  });
+
+  it('builds in a new session once approved', () => {
+    const { job, effects } = drive(newJob(), ...planned, { type: 'PlanApproved' });
+    expect(job.stage).toBe('building');
+    expect(job.waiting).toBeNull();
+    expect(effects).toEqual([{ type: 'RunStep', step: 'build', session: { mode: 'new' }, message: null }]);
+  });
+
+  it('sends feedback back to the author session when rejected', () => {
+    const { job, effects } = drive(newJob(), ...planned, { type: 'PlanRejected', feedback: 'smaller, please' });
+    expect(job.stage).toBe('plan');
+    expect(effects).toEqual([{ type: 'RunStep', step: 'plan', session: { mode: 'resume', sessionId: 'A' }, message: 'smaller, please' }]);
+  });
+
+  it('stops with a reason when plan.md is missing', () => {
+    const events = planned.slice(0, -1);
+    const { job } = drive(newJob(), ...events, finished('plan', { planExists: false }));
+    expect(job.stopped?.reason).toBe('plan ended without writing plan.md');
+  });
+
+  it('refuses a plan approval when no plan is waiting', () => {
+    expect(transition(newJob(), { type: 'PlanApproved' }, T1).rejected).toBe('no plan is waiting for approval');
+  });
+});
+
+describe('build', () => {
+  it('records the builder session and starts a fresh reviewer', () => {
+    const { job, effects } = drive(newJob(), ...built);
+    expect(job.sessions.builder).toBe('B');
+    expect(job.stage).toBe('review');
+    expect(job.reviewPasses).toBe(1);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'review', session: { mode: 'new' }, message: null }]);
+  });
+
+  it('stops with a reason when nothing changed', () => {
+    const { job } = drive(newJob(), ...understoodInvisible, started('build', 'B'), finished('build', { hasChanges: false }));
+    expect(job.stopped?.reason).toBe('build ended with no change to the code');
+  });
+});
+
+describe('review', () => {
+  it('a clean review waits on Nick to open the PR', () => {
+    const { job } = drive(newJob(), ...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 }));
+    expect(job.stage).toBe('pr');
+    expect(job.waiting).toEqual({ kind: 'open-pr' });
+    expect(job.running).toBe(false);
+  });
+
+  it('findings send the builder session back to fix, and the card stays in Review', () => {
+    const { job, effects } = drive(newJob(), ...reviewedWithFindings);
+    expect(job.stage).toBe('review');
+    expect(effects).toEqual([{ type: 'RunStep', step: 'fix', session: { mode: 'resume', sessionId: 'B' }, message: FIX_MESSAGE }]);
+  });
+
+  it('the reviewer session never becomes the builder or the author', () => {
+    const { job } = drive(newJob(), ...built, started('review', 'C'));
+    expect(job.sessions).toEqual({ author: 'A', builder: 'B' });
+  });
+
+  it('stops with a reason when findings.md is missing', () => {
+    const { job } = drive(newJob(), ...built, started('review', 'C'), finished('review', { findingsExists: false }));
+    expect(job.stopped?.reason).toBe('review ended without writing findings.md');
+  });
+
+  it('stops with a reason when findings.md has no count', () => {
+    const { job } = drive(newJob(), ...built, started('review', 'C'), finished('review', { findingsExists: true }));
+    expect(job.stopped?.reason).toBe('findings.md does not give a count of open findings');
+  });
+});
+
+describe('fix and re-check', () => {
+  it('a fix is followed by a fresh re-check', () => {
+    const { job, effects } = drive(newJob(), ...fixed);
+    expect(job.reviewPasses).toBe(2);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'recheck', session: { mode: 'new' }, message: null }]);
+  });
+
+  it('a clean re-check waits on Nick to open the PR', () => {
+    const { job } = drive(newJob(), ...fixed, started('recheck', 'D'), finished('recheck', { findingsExists: true, openFindings: 0 }));
+    expect(job.waiting).toEqual({ kind: 'open-pr' });
+  });
+
+  it('findings left after the re-check wait on Nick instead of looping', () => {
+    const { job, effects } = drive(newJob(), ...fixed, started('recheck', 'D'), finished('recheck', { findingsExists: true, openFindings: 1 }));
+    expect(job.waiting).toEqual({ kind: 'findings-remain', openFindings: 1 });
+    expect(effects.some((e) => e.type === 'RunStep')).toBe(false);
+  });
+
+  it('Nick can send it back to fix again', () => {
+    const { job, effects } = drive(newJob(), ...fixed, started('recheck', 'D'),
+      finished('recheck', { findingsExists: true, openFindings: 1 }), { type: 'FindingsDecision', choice: 'fix-again' });
+    expect(job.step).toBe('fix');
+    expect(effects).toEqual([{ type: 'RunStep', step: 'fix', session: { mode: 'resume', sessionId: 'B' }, message: FIX_MESSAGE }]);
+  });
+
+  it('Nick can open the PR anyway', () => {
+    const { job, effects } = drive(newJob(), ...fixed, started('recheck', 'D'),
+      finished('recheck', { findingsExists: true, openFindings: 1 }), { type: 'FindingsDecision', choice: 'open-pr-anyway' });
+    expect(job.stage).toBe('pr');
+    expect(effects).toEqual([{ type: 'OpenPr' }]);
+  });
+});
+
+describe('PR', () => {
+  const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+
+  it('opens the PR only after Nick approves', () => {
+    const { job, effects } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' });
+    expect(job.step).toBe('open-pr');
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{ type: 'OpenPr' }]);
+  });
+
+  it('records the PR link and waits on the PR approver, not Nick', () => {
+    const { job } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', { prUrl: 'https://example/pr/1' }));
+    expect(job.prUrl).toBe('https://example/pr/1');
+    expect(job.stage).toBe('pr');
+    expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it('stops with a reason when no PR link came back', () => {
+    const { job } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', {}));
+    expect(job.stopped?.reason).toBe('open-pr ended without a PR link');
+  });
+
+  it('a merge moves the card to Done', () => {
+    const { job } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' },
+      finished('open-pr', { prUrl: 'https://example/pr/1' }), { type: 'PrMerged' });
+    expect(job.stage).toBe('done');
+  });
+
+  it('refuses a merge before a PR is open', () => {
+    expect(transition(newJob(), { type: 'PrMerged' }, T1).rejected).toBe('no PR is open');
+  });
+});
+
+describe('questions', () => {
+  it('a step that asks a question waits on Nick and keeps its session', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'Which office?' } });
+    expect(job.waiting).toEqual({ kind: 'question', text: 'Which office?' });
+    expect(job.running).toBe(false);
+    expect(job.stepSessionId).toBe('A');
+    expect(waitsOnYou(job)).toBe(true);
+  });
+
+  it('the answer resumes the same step in the same session', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'Which office?' } },
+      { type: 'QuestionAnswered', answer: 'Leeds' });
+    expect(job.waiting).toBeNull();
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'understand', session: { mode: 'resume', sessionId: 'A' }, message: 'Leeds' }]);
+  });
+
+  it('refuses an answer when no question is waiting', () => {
+    expect(transition(newJob(), { type: 'QuestionAnswered', answer: 'x' }, T1).rejected).toBe('no question is waiting');
+  });
+});
+
+describe('approvals', () => {
+  const approval = { id: 'p1', tool: 'Bash', summary: 'run npm test' };
+
+  it('a permission prompt shows as an approval and the job waits on Nick while still running', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval });
+    expect(job.approvals).toEqual([approval]);
+    expect(job.running).toBe(true);
+    expect(waitsOnYou(job)).toBe(true);
+    expect(effects[0]?.type).toBe('Notify');
+  });
+
+  it('the same prompt twice is shown once', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval }, { type: 'ApprovalRequested', approval });
+    expect(job.approvals).toHaveLength(1);
+  });
+
+  it('the answer goes back to the session and clears the card', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval },
+      { type: 'ApprovalAnswered', id: 'p1', allow: true });
+    expect(job.approvals).toEqual([]);
+    expect(waitsOnYou(job)).toBe(false);
+    expect(effects).toEqual([{ type: 'AnswerApproval', id: 'p1', allow: true }]);
+  });
+
+  it('refuses a prompt when no step is running', () => {
+    expect(transition(newJob(), { type: 'ApprovalRequested', approval }, T1).rejected).toBe('no step is running');
+  });
+
+  it('refuses an answer to an unknown prompt', () => {
+    expect(transition(newJob(), { type: 'ApprovalAnswered', id: 'nope', allow: true }, T1).rejected).toBe('no approval nope is pending');
+  });
+
+  it('prompts left when the session ends are cleared', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval },
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'crashed' } });
+    expect(job.approvals).toEqual([]);
+  });
+});
+
+describe('stopped and resume', () => {
+  it('a failed step stops the card with the step and the reason, and notifies', () => {
+    const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'),
+      { type: 'StepEnded', step: 'build', outcome: { kind: 'failed', reason: 'usage limit reached' } });
+    expect(job.stopped).toEqual({ reason: 'build failed: usage limit reached' });
+    expect(job.running).toBe(false);
+    expect(effects).toEqual([{ type: 'Notify', text: 'ND-123: stopped: build failed: usage limit reached' }]);
+  });
+
+  it('a stopped card does not wait on Nick for a decision, but shows Stopped', () => {
+    const { job } = drive(newJob(), ...understoodInvisible, started('build', 'B'),
+      { type: 'StepEnded', step: 'build', outcome: { kind: 'failed', reason: 'x' } });
+    expect(job.waiting).toBeNull();
+    expect(job.stopped).not.toBeNull();
+  });
+
+  it('Resume restarts the stopped step in its own session, telling it why it stopped', () => {
+    const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'),
+      { type: 'StepEnded', step: 'build', outcome: { kind: 'failed', reason: 'usage limit reached' } }, { type: 'Resume' });
+    expect(job.stopped).toBeNull();
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{
+      type: 'RunStep', step: 'build', session: { mode: 'resume', sessionId: 'B' },
+      message: 'The app stopped this step: build failed: usage limit reached. Carry on and finish the step.',
+    }]);
+  });
+
+  it('Resume starts a new session when the step stopped before its session began', () => {
+    const { effects } = drive(newJob(), { type: 'SlotGranted' },
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'claude not found' } }, { type: 'Resume' });
+    expect(effects[0]).toMatchObject({ type: 'RunStep', step: 'understand', session: { mode: 'new' } });
+  });
+
+  it('Resume after a failed PR step opens the PR again', () => {
+    const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+    const { effects } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' },
+      { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'push rejected' } }, { type: 'Resume' });
+    expect(effects).toEqual([{ type: 'OpenPr' }]);
+  });
+
+  it('refuses Resume when the card is not stopped', () => {
+    expect(transition(newJob(), { type: 'Resume' }, T1).rejected).toBe('job is not stopped');
+  });
+});
+
+describe('app restart', () => {
+  it('a step that was running resumes its session', () => {
+    const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'), { type: 'AppRestarted' });
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{
+      type: 'RunStep', step: 'build', session: { mode: 'resume', sessionId: 'B' },
+      message: 'The app restarted while this step was running. Carry on and finish the step.',
+    }]);
+  });
+
+  it('survives a JSON round trip mid-step (the job as stored in SQLite)', () => {
+    const before = drive(newJob(), ...understoodInvisible, started('build', 'B')).job;
+    const stored = JSON.parse(JSON.stringify(before)) as Job;
+    expect(stored).toEqual(before);
+    const { effects } = drive(stored, { type: 'AppRestarted' });
+    expect(effects[0]).toMatchObject({ type: 'RunStep', step: 'build', session: { mode: 'resume', sessionId: 'B' } });
+  });
+
+  it('a step whose session had not started yet starts a new one', () => {
+    const { effects } = drive(newJob(), { type: 'SlotGranted' }, { type: 'AppRestarted' });
+    expect(effects[0]).toMatchObject({ type: 'RunStep', step: 'understand', session: { mode: 'new' } });
+  });
+
+  it('approvals from the dead process are dropped; the resumed session asks again', () => {
+    const approval = { id: 'p1', tool: 'Bash', summary: 'run npm test' };
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval }, { type: 'AppRestarted' });
+    expect(job.approvals).toEqual([]);
+  });
+
+  it('a restart while opening the PR stops the card rather than pushing twice', () => {
+    const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+    const { job, effects } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }, { type: 'AppRestarted' });
+    expect(job.stopped?.reason).toBe('the app restarted while opening the PR. Check the branch and the PR, then Resume');
+    expect(effects.some((e) => e.type === 'OpenPr')).toBe(false);
+  });
+
+  it('waiting, queued and stopped jobs are left as they are', () => {
+    const queued = newJob();
+    const waiting = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'q' } }).job;
+    const stopped = drive(newJob(), { type: 'SlotGranted' },
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'x' } }).job;
+    for (const job of [queued, waiting, stopped]) {
+      const t = transition(job, { type: 'AppRestarted' }, T1);
+      expect(t.job).toBe(job);
+      expect(t.effects).toEqual([]);
+    }
+  });
+});
+
+describe('stale events', () => {
+  it('refuses a step ending that is not the running step', () => {
+    const job = drive(newJob(), { type: 'SlotGranted' }).job;
+    const t = transition(job, finished('build', { hasChanges: true }), T1);
+    expect(t.rejected).toBe('no build step is running');
+    expect(t.job).toBe(job);
+  });
+
+  it('refuses a second slot for a job already started', () => {
+    const job = drive(newJob(), { type: 'SlotGranted' }).job;
+    expect(transition(job, { type: 'SlotGranted' }, T1).rejected).toBe('job is not waiting for a slot');
+  });
+});
+
+describe('scheduler', () => {
+  it('starts queued jobs oldest first, up to the free slots', () => {
+    const running = drive(newJob({ id: 'r1' }), { type: 'SlotGranted' }).job;
+    const q1 = newJob({ id: 'q1' }, '2026-12-11T08:00:00.000Z');
+    const q2 = newJob({ id: 'q2' }, '2026-12-11T08:30:00.000Z');
+    const q3 = newJob({ id: 'q3' }, '2026-12-11T08:10:00.000Z');
+    expect(jobsToStart([running, q1, q2, q3], 3).map((j) => j.id)).toEqual(['q1', 'q3']);
+  });
+
+  it('a job waiting on Nick does not hold a slot', () => {
+    const waiting = drive(newJob({ id: 'w' }), { type: 'SlotGranted' }, started('understand', 'A'),
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'q' } }).job;
+    expect(jobsToStart([waiting, newJob({ id: 'q' })], 1).map((j) => j.id)).toEqual(['q']);
+  });
+});

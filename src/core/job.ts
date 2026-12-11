@@ -1,0 +1,116 @@
+// The job model. A job is one card: one request, one worktree, several short sessions.
+// Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
+
+/** The board's columns. */
+export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
+
+/**
+ * The steps a job runs. Each Claude step is its own short session; `open-pr` is done by the app itself.
+ * - author session (A): understand, plan
+ * - builder session (B): build, fix
+ * - a fresh reviewer session each time: review, recheck
+ */
+export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr';
+
+export type JobKind = 'ticket' | 'build';
+
+/** Something only Nick can settle. While a job has one, it waits on him. */
+export type Wait =
+  | { kind: 'question'; text: string }
+  | { kind: 'approve-plan' }
+  | { kind: 'open-pr' }
+  | { kind: 'findings-remain'; openFindings: number };
+
+/** A tool permission prompt from a running session, shown as an approval card. */
+export interface PendingApproval {
+  id: string;
+  tool: string;
+  summary: string;
+}
+
+export interface Job {
+  id: string;
+  request: string;
+  kind: JobKind;
+  ticketKey: string | null;
+  repoPath: string;
+  createdAt: string;
+
+  stage: Stage;
+  stageSince: string;
+  /** The step in progress, or waiting on Nick. Null when queued, at an open PR, or done. */
+  step: StepName | null;
+  /** True while a session (or the app's PR step) is actually running. */
+  running: boolean;
+  /** Session id of the current step, once its session has started. Used to resume it. */
+  stepSessionId: string | null;
+  /** Long-lived sessions: the author (understand, plan) and the builder (build, fix). */
+  sessions: { author: string | null; builder: string | null };
+
+  /** From brief.md: will someone see this change? Decides the plan gate. */
+  visibleChange: boolean | null;
+  /** How many review passes have run (1 = review, 2+ = rechecks). */
+  reviewPasses: number;
+
+  waiting: Wait | null;
+  approvals: PendingApproval[];
+  stopped: { reason: string } | null;
+
+  prUrl: string | null;
+}
+
+export interface NewJob {
+  id: string;
+  request: string;
+  kind: JobKind;
+  ticketKey?: string | null;
+  repoPath: string;
+}
+
+export function createJob(input: NewJob, at: string): Job {
+  return {
+    id: input.id,
+    request: input.request,
+    kind: input.kind,
+    ticketKey: input.ticketKey ?? null,
+    repoPath: input.repoPath,
+    createdAt: at,
+    stage: 'queued',
+    stageSince: at,
+    step: null,
+    running: false,
+    stepSessionId: null,
+    sessions: { author: null, builder: null },
+    visibleChange: null,
+    reviewPasses: 0,
+    waiting: null,
+    approvals: [],
+    stopped: null,
+    prUrl: null,
+  };
+}
+
+/**
+ * The one rule for "waits on you". The board, the Waiting on you strip and notifications all use this,
+ * so no two parts of the app can disagree about it.
+ */
+export function waitsOnYou(job: Job): boolean {
+  return job.waiting !== null || job.approvals.length > 0;
+}
+
+export function stageOf(step: StepName): Stage {
+  switch (step) {
+    case 'understand':
+      return 'understanding';
+    case 'plan':
+      return 'plan';
+    case 'build':
+      return 'building';
+    case 'review':
+    case 'fix':
+    case 'recheck':
+      return 'review';
+    case 'open-pr':
+      return 'pr';
+  }
+}

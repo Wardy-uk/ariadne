@@ -1,0 +1,260 @@
+// The state machine that moves a card on. Pure: it takes a job and an event and returns the new job
+// and the effects the runner must carry out. No I/O, no clock (callers pass `at`), so every move is
+// unit-tested. This is the part Theseus spread across leads and duties.
+
+import { type Job, type PendingApproval, type Stage, type StepName, type Wait, stageOf } from './job.js';
+
+export type ClaudeStep = Exclude<StepName, 'open-pr'>;
+
+export type SessionPlan = { mode: 'new' } | { mode: 'resume'; sessionId: string };
+
+export type Effect =
+  /** Start or resume a headless Claude session for a step. `message` is extra input: an answer, feedback. */
+  | { type: 'RunStep'; step: ClaudeStep; session: SessionPlan; message: string | null }
+  /** The app pushes the branch and opens the PR. Ends with StepEnded for 'open-pr'. */
+  | { type: 'OpenPr' }
+  /** Pass Nick's answer back to the session's permission prompt. */
+  | { type: 'AnswerApproval'; id: string; allow: boolean }
+  | { type: 'Notify'; text: string };
+
+/** What the runner found when a step's session ended. The machine decides whether it is enough. */
+export interface StepCheck {
+  briefExists?: boolean;
+  /** Parsed from brief.md. */
+  visibleChange?: boolean | null;
+  planExists?: boolean;
+  /** Whether the worktree differs from the job's base. */
+  hasChanges?: boolean;
+  findingsExists?: boolean;
+  /** Parsed from findings.md. */
+  openFindings?: number | null;
+  prUrl?: string | null;
+}
+
+export type StepOutcome =
+  | { kind: 'finished'; check: StepCheck }
+  | { kind: 'question'; text: string }
+  | { kind: 'failed'; reason: string };
+
+export type JobEvent =
+  | { type: 'SlotGranted' }
+  | { type: 'SessionStarted'; step: StepName; sessionId: string }
+  | { type: 'StepEnded'; step: StepName; outcome: StepOutcome }
+  | { type: 'ApprovalRequested'; approval: PendingApproval }
+  | { type: 'ApprovalAnswered'; id: string; allow: boolean }
+  | { type: 'QuestionAnswered'; answer: string }
+  | { type: 'PlanApproved' }
+  | { type: 'PlanRejected'; feedback: string }
+  | { type: 'OpenPrApproved' }
+  | { type: 'FindingsDecision'; choice: 'fix-again' | 'open-pr-anyway' }
+  | { type: 'PrMerged' }
+  | { type: 'Resume' }
+  | { type: 'AppRestarted' };
+
+export interface Transition {
+  job: Job;
+  effects: Effect[];
+  /** Set when the event does not apply to the job as it stands; the job is then unchanged. */
+  rejected: string | null;
+}
+
+export function transition(job: Job, event: JobEvent, at: string): Transition {
+  switch (event.type) {
+    case 'SlotGranted':
+      if (job.stage !== 'queued' || job.running || job.stopped) return reject(job, 'job is not waiting for a slot');
+      return runStep(job, 'understand', { mode: 'new' }, null, at);
+
+    case 'SessionStarted': {
+      if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
+      const sessions = { ...job.sessions };
+      if (event.step === 'understand' || event.step === 'plan') sessions.author = event.sessionId;
+      if (event.step === 'build' || event.step === 'fix') sessions.builder = event.sessionId;
+      return ok({ ...job, stepSessionId: event.sessionId, sessions });
+    }
+
+    case 'StepEnded':
+      if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
+      return stepEnded({ ...job, running: false, approvals: [] }, event.step, event.outcome, at);
+
+    case 'ApprovalRequested': {
+      if (!job.running) return reject(job, 'no step is running');
+      if (job.approvals.some((a) => a.id === event.approval.id)) return ok(job);
+      return ok({ ...job, approvals: [...job.approvals, event.approval] }, [
+        notify(job, `wants approval: ${event.approval.summary}`),
+      ]);
+    }
+
+    case 'ApprovalAnswered': {
+      if (!job.approvals.some((a) => a.id === event.id)) return reject(job, `no approval ${event.id} is pending`);
+      return ok({ ...job, approvals: job.approvals.filter((a) => a.id !== event.id) }, [
+        { type: 'AnswerApproval', id: event.id, allow: event.allow },
+      ]);
+    }
+
+    case 'QuestionAnswered':
+      if (job.waiting?.kind !== 'question' || job.step === null || job.step === 'open-pr') {
+        return reject(job, 'no question is waiting');
+      }
+      return runStep(job, job.step, resumeOrNew(job.stepSessionId), event.answer, at);
+
+    case 'PlanApproved':
+      if (job.waiting?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
+      return runStep(job, 'build', { mode: 'new' }, null, at);
+
+    case 'PlanRejected':
+      if (job.waiting?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
+      return runStep(job, 'plan', resumeOrNew(job.sessions.author), event.feedback, at);
+
+    case 'OpenPrApproved':
+      if (job.waiting?.kind !== 'open-pr') return reject(job, 'no PR is waiting to be opened');
+      return startOpenPr(job, at);
+
+    case 'FindingsDecision':
+      if (job.waiting?.kind !== 'findings-remain') return reject(job, 'no findings are waiting on a decision');
+      if (event.choice === 'open-pr-anyway') return startOpenPr(job, at);
+      return runStep(job, 'fix', resumeOrNew(job.sessions.builder), FIX_MESSAGE, at);
+
+    case 'PrMerged':
+      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      return ok({ ...moveStage(job, 'done', at), step: null, waiting: null });
+
+    case 'Resume':
+      if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
+      if (job.step === 'open-pr') return startOpenPr(job, at);
+      return runStep(
+        job,
+        job.step,
+        resumeOrNew(job.stepSessionId),
+        `The app stopped this step: ${job.stopped.reason}. Carry on and finish the step.`,
+        at,
+      );
+
+    case 'AppRestarted':
+      if (!job.running || job.step === null) return ok(job);
+      if (job.step === 'open-pr') {
+        return stop(job, 'the app restarted while opening the PR. Check the branch and the PR, then Resume');
+      }
+      return runStep(
+        { ...job, approvals: [] },
+        job.step,
+        resumeOrNew(job.stepSessionId),
+        'The app restarted while this step was running. Carry on and finish the step.',
+        at,
+      );
+  }
+}
+
+export const FIX_MESSAGE =
+  'The reviewer wrote findings.md. Fix each open finding, or say in findings.md why you disagree. Only a reviewer clears a finding.';
+
+function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): Transition {
+  if (outcome.kind === 'failed') return stop(job, `${step} failed: ${outcome.reason}`);
+  if (outcome.kind === 'question') return wait(job, { kind: 'question', text: outcome.text });
+
+  const check = outcome.check;
+  switch (step) {
+    case 'understand':
+      if (check.briefExists !== true) return stop(job, 'understand ended without writing brief.md');
+      if (check.visibleChange === undefined || check.visibleChange === null) {
+        return stop(job, 'brief.md does not say whether someone will see the change');
+      }
+      job = { ...job, visibleChange: check.visibleChange };
+      return check.visibleChange
+        ? runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at)
+        : runStep(job, 'build', { mode: 'new' }, null, at);
+
+    case 'plan':
+      if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
+      return wait(job, { kind: 'approve-plan' });
+
+    case 'build':
+      if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
+      return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
+
+    case 'fix':
+      return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+
+    case 'review':
+    case 'recheck': {
+      if (check.findingsExists !== true) return stop(job, `${step} ended without writing findings.md`);
+      const open = check.openFindings;
+      if (open === undefined || open === null || open < 0) {
+        return stop(job, 'findings.md does not give a count of open findings');
+      }
+      if (open === 0) return wait(moveStage(job, 'pr', at), { kind: 'open-pr' });
+      if (step === 'review') return runStep(job, 'fix', resumeOrNew(job.sessions.builder), FIX_MESSAGE, at);
+      return wait(job, { kind: 'findings-remain', openFindings: open });
+    }
+
+    case 'open-pr':
+      if (!check.prUrl) return stop(job, 'open-pr ended without a PR link');
+      return ok({ ...job, step: null, prUrl: check.prUrl }, [notify(job, `PR opened: ${check.prUrl}`)]);
+  }
+}
+
+function runStep(job: Job, step: ClaudeStep, session: SessionPlan, message: string | null, at: string): Transition {
+  const next: Job = {
+    ...moveStage(job, stageOf(step), at),
+    step,
+    running: true,
+    stepSessionId: session.mode === 'resume' ? session.sessionId : null,
+    waiting: null,
+    stopped: null,
+  };
+  return ok(next, [{ type: 'RunStep', step, session, message }]);
+}
+
+function startOpenPr(job: Job, at: string): Transition {
+  const next: Job = {
+    ...moveStage(job, 'pr', at),
+    step: 'open-pr',
+    running: true,
+    stepSessionId: null,
+    waiting: null,
+    stopped: null,
+  };
+  return ok(next, [{ type: 'OpenPr' }]);
+}
+
+function wait(job: Job, waiting: Wait): Transition {
+  return ok({ ...job, running: false, waiting }, [notify(job, `waits on you: ${describeWait(waiting)}`)]);
+}
+
+function stop(job: Job, reason: string): Transition {
+  return ok({ ...job, running: false, approvals: [], waiting: null, stopped: { reason } }, [
+    notify(job, `stopped: ${reason}`),
+  ]);
+}
+
+function moveStage(job: Job, stage: Stage, at: string): Job {
+  return job.stage === stage ? job : { ...job, stage, stageSince: at };
+}
+
+function resumeOrNew(sessionId: string | null): SessionPlan {
+  return sessionId === null ? { mode: 'new' } : { mode: 'resume', sessionId };
+}
+
+export function describeWait(waiting: Wait): string {
+  switch (waiting.kind) {
+    case 'question':
+      return waiting.text;
+    case 'approve-plan':
+      return 'approve the plan';
+    case 'open-pr':
+      return 'review passed: open the PR?';
+    case 'findings-remain':
+      return `${waiting.openFindings} finding(s) still open after the re-check: fix again, or open the PR anyway?`;
+  }
+}
+
+function notify(job: Job, text: string): Effect {
+  return { type: 'Notify', text: `${job.ticketKey ?? job.request.slice(0, 40)}: ${text}` };
+}
+
+function ok(job: Job, effects: Effect[] = []): Transition {
+  return { job, effects, rejected: null };
+}
+
+function reject(job: Job, reason: string): Transition {
+  return { job, effects: [], rejected: reason };
+}
