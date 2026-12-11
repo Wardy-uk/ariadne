@@ -57,14 +57,24 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - **The planted-bug check:** a bug the reviewer catches and the builder fixes. Fix and recheck have still only run
   against the fake. A bug planted in trunk may simply be found by understand and fixed in the build. A cleaner plant is
   a scratch request whose obvious implementation is wrong against `done-when.md` (an edge case).
-- **The reviewer's commands.** Running the repo's own scripts (`node greet.js`) raises a card, because general shell
-  would let a reviewer read the brief from a script. Per-repo `reviewerAllow` is the fix (for example
-  `Bash(node greet.js *)`). Nick may prefer to let reviewers run anything and accept that gap. Ask him.
+- **Reviewers prove behaviour with tests. Nick decided this on 11 Dec, so build it in this session:**
+  - **Reviewers stay limited:** read-only commands, plus the repo's own commands. No general shell.
+  - **A reviewer proves behaviour by writing a test in its own copy** (the `<job>-review` worktree, where acceptEdits
+    lets it edit) and running it with the repo's allowed commands. It does not run ad hoc scripts. The method's
+    review and recheck instructions must say so. Today's stand-in prompt says "Don't change any code": change that
+    to "don't change the code under review; you may add tests".
+  - **A finding comes with a failing test wherever it can.** findings.md carries the test, so the builder's fix can
+    add it to the job's branch. The review copy is thrown away, so nothing written there reaches the PR.
+  - **repos.json gets each repo's commands:** `test`, `lint`, `typecheck` and `build`. They replace `reviewerAllow`.
+    Each becomes an allow rule for the reviewer (the exact command, and the command with arguments after it). The
+    builder's prompt and the checks can use them too. Fill them in for the scratch repo (`npm test`) and for neuro.
+    Read neuro's package.json files for neuro: don't guess.
+  - The planted-bug check then also shows a finding arriving with a failing test, and the fix making it pass.
 
-## Ask Nick (one at a time)
+## Later: don't build on it until it's proved
 
-1. Reviewers: keep them to read-only commands plus each repo's `reviewerAllow` (today's choice: one card per review
-   that runs the code), or let them run any command and accept that a script could read the brief?
+- **Probe whether Claude Code's shell sandbox works on Windows** and can block reads outside the reviewer's copy. If it
+  does, it closes the gap that keeps reviewers off general shell. Until a probe proves it, nothing relies on it.
 
 ## Still to test
 
@@ -74,3 +84,4 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - The Atlassian connector in a non-strict run (slice 5).
 - `az repos pr` (slice 5).
 - Hook waits longer than 90 s.
+- The shell sandbox on Windows, for the reviewer (see "Later").
