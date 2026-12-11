@@ -26,8 +26,10 @@ function instructions(step: ClaudeStep, c: PromptContext): string {
       return [
         request,
         `Read what you need to understand it. Don't change any code.`,
-        `Write ${H}/brief.md: what's wrong or wanted, where, and a section "How we'll know it's done".`,
+        `Write ${H}/brief.md: what's wrong or wanted, and where.`,
         `End brief.md with one line, exactly "Visible change: yes" if a person will see the change, or "Visible change: no".`,
+        `Write ${H}/done-when.md: how we'll know it's fixed, as checks a reviewer can make from the code and its tests.`,
+        `The reviewer sees only done-when.md, the request and the diff, so put everything it needs to judge the change there.`,
       ].join('\n');
     case 'plan':
       return [
@@ -46,7 +48,7 @@ function instructions(step: ClaudeStep, c: PromptContext): string {
       return [
         `You are an independent reviewer. You review for correctness only, not style.`,
         request,
-        `Read only the section "How we'll know it's done" in ${H}/brief.md. Don't read ${H}/plan.md or any other handover file.`,
+        `Read ${H}/done-when.md: how we'll know it's fixed.`,
         `The change is everything since commit ${c.baseCommit}: \`git diff ${c.baseCommit}\`, plus untracked files.`,
         `Don't change any code. Write ${H}/findings.md: numbered findings, each marked open, with file and line.`,
         `End findings.md with one line, exactly "Open findings: N", where N is how many are open (0 if none).`,
@@ -55,7 +57,7 @@ function instructions(step: ClaudeStep, c: PromptContext): string {
       return [
         `You are an independent reviewer, re-checking fixes. You review for correctness only, not style.`,
         request,
-        `Read the section "How we'll know it's done" in ${H}/brief.md, and ${H}/findings.md.`,
+        `Read ${H}/done-when.md (how we'll know it's fixed) and ${H}/findings.md (the findings so far, and any reply from the builder).`,
         `The change is everything since commit ${c.baseCommit}: \`git diff ${c.baseCommit}\`, plus untracked files.`,
         `For each finding, mark it cleared or still open. Only you clear a finding. Don't change any code.`,
         `Update the last line of findings.md to "Open findings: N", the count still open.`,

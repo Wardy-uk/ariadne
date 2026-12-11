@@ -38,6 +38,8 @@ export interface Job {
   kind: JobKind;
   ticketKey: string | null;
   repoPath: string;
+  /** The repo's trunk the job starts from (a fresh fetch of it) and its PR targets. Shown on the card from the start. */
+  baseBranch: string;
   createdAt: string;
 
   stage: Stage;
@@ -71,6 +73,7 @@ export interface NewJob {
   kind: JobKind;
   ticketKey?: string | null;
   repoPath: string;
+  baseBranch: string;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -80,6 +83,7 @@ export function createJob(input: NewJob, at: string): Job {
     kind: input.kind,
     ticketKey: input.ticketKey ?? null,
     repoPath: input.repoPath,
+    baseBranch: input.baseBranch,
     createdAt: at,
     stage: 'queued',
     stageSince: at,

@@ -18,6 +18,8 @@ const HOOK = resolve('hook/permission-request.mjs');
 
 let root: string;
 let repo: string;
+/** The trunk's commit on origin. The local checkout is on a feature branch ahead of it, which no job may start from. */
+let trunkCommit: string;
 let state: string;
 let stores: Store[];
 let runners: Runner[];
@@ -35,6 +37,14 @@ beforeEach(() => {
   writeFileSync(join(repo, 'README.md'), 'scratch\n');
   git('add', '.');
   git('commit', '-q', '-m', 'start');
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(root, 'origin.git')]);
+  git('remote', 'add', 'origin', join(root, 'origin.git'));
+  git('push', '-q', 'origin', 'main');
+  trunkCommit = git('rev-parse', 'HEAD').toString().trim();
+  git('checkout', '-q', '-b', 'local-feature');
+  writeFileSync(join(repo, 'local.txt'), 'not on trunk\n');
+  git('add', '.');
+  git('commit', '-q', '-m', 'local work');
   stores = [];
   runners = [];
 });
@@ -83,6 +93,9 @@ interface LoggedRun {
   resume: boolean;
   prompt: string;
   apiKeyInEnv: boolean;
+  cwd: string;
+  handover: string[];
+  settings: string;
   decision?: { behavior: string };
 }
 
@@ -93,11 +106,17 @@ function logged(): LoggedRun[] {
 }
 const runsOf = (step: string) => logged().filter((r) => r.step === step && r.decision === undefined);
 
-const BRIEF = { '.work-loop/brief.md': "# Brief\n\n## How we'll know it's done\nIt works.\n\n**Visible change:** yes\n" };
+const DONE_WHEN = { '.work-loop/done-when.md': 'greet.txt says hello.\n' };
+const BRIEF = { '.work-loop/brief.md': '# Brief\n\n**Visible change:** yes\n', ...DONE_WHEN };
+const BRIEF_NO = { '.work-loop/brief.md': 'Visible change: no', ...DONE_WHEN };
 const PLAN = { '.work-loop/plan.md': '# Plan\n' };
 const findings = (open: number) => ({ '.work-loop/findings.md': `1. Something (open)\n\nOpen findings: ${open}\n` });
 
-const addJob = (r: Runner) => r.add({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo });
+const addJob = (r: Runner, baseBranch?: string) =>
+  r.add({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo, ...(baseBranch ? { baseBranch } : {}) });
+const settingsOf = (run: LoggedRun | undefined) =>
+  JSON.parse(readFileSync(run?.settings ?? '', 'utf8')) as { permissions: { allow: string[]; ask: string[]; deny: string[] } };
+const workspaceOf = () => (stores[stores.length - 1] as Store).getWorkspace('job-1');
 
 describe('a job through every step', () => {
   it('asks, waits for the plan, takes an approval, fixes a finding, and reaches the PR gate', async () => {
@@ -112,7 +131,7 @@ describe('a job through every step', () => {
       },
       { env: { ANTHROPIC_API_KEY: 'must-not-pass' } },
     );
-    addJob(runner);
+    await addJob(runner);
 
     await until('the question', () => jobOf().waiting?.kind === 'question');
     expect(jobOf().waiting).toEqual({ kind: 'question', text: 'Which file should greet?' });
@@ -148,18 +167,78 @@ describe('a job through every step', () => {
     const runs = (stores[0] as Store).runsFor('job-1');
     expect(runs.map((r) => r.step)).toEqual(['understand', 'understand', 'plan', 'build', 'review', 'fix', 'recheck']);
     expect(runs.every((r) => r.apiKeySource === 'none' && r.endedAt !== null)).toBe(true);
+
+    // The job started from origin's trunk, not from the feature branch checked out locally.
+    expect(jobOf().baseBranch).toBe('main');
+    expect(workspaceOf()?.baseCommit).toBe(trunkCommit);
+    expect(existsSync(join(workspaceOf()?.worktree ?? '', 'local.txt'))).toBe(false);
+
+    // Reviewers run in their own clean worktree of the branch: no brief or plan there, only what counts as fixed.
+    const jobDir = resolve(workspaceOf()?.worktree ?? '');
+    for (const r of reviewers) expect(resolve(r?.cwd ?? '')).toBe(`${jobDir}-review`);
+    expect(runsOf('review')[0]?.handover).toEqual(['done-when.md']);
+    expect(runsOf('recheck')[0]?.handover).toEqual(['done-when.md', 'findings.md']);
+    expect(resolve(build?.cwd ?? '')).toBe(jobDir);
+    // The reviewer's findings come back to the job, for the builder's fix.
+    expect(readFileSync(join(jobDir, '.work-loop', 'findings.md'), 'utf8')).toContain('Open findings: 0');
+
+    // Each step's own rules: builders may run commands, reviewers may not reach the job's folder.
+    expect(settingsOf(build).permissions.allow).toContain('Bash');
+    expect(settingsOf(build).permissions.ask).toContain('Bash(git push *)');
+    expect(settingsOf(ask).permissions.allow).not.toContain('Bash');
+    const reviewRules = settingsOf(runsOf('review')[0]).permissions;
+    expect(reviewRules.allow).not.toContain('Bash');
+    expect(reviewRules.deny.some((d) => d.startsWith('Read(//') && d.endsWith('/job-1/**)'))).toBe(true);
+  });
+});
+
+describe('the base branch', () => {
+  it('starts from the trunk set in repos.json', async () => {
+    execFileSync('git', ['push', '-q', 'origin', 'local-feature:live'], { cwd: repo });
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { trunk: 'live' } }));
+    const runner = await startRunner({ understand: [{ sleepMs: 60_000 }] });
+    await addJob(runner);
+    expect(jobOf().baseBranch).toBe('live');
+    await until('the worktree', () => workspaceOf() !== null);
+    expect(existsSync(join(workspaceOf()?.worktree ?? '', 'local.txt'))).toBe(true);
+  });
+
+  it('moves the worktree to a fresh fetch of the new base when changed at the plan gate', async () => {
+    execFileSync('git', ['push', '-q', 'origin', 'local-feature:live'], { cwd: repo });
+    const liveCommit = execFileSync('git', ['rev-parse', 'local-feature'], { cwd: repo }).toString().trim();
+    const runner = await startRunner({ understand: [{ write: BRIEF }], plan: [{ write: PLAN }] });
+    await addJob(runner);
+    await until('the plan gate', () => jobOf().waiting?.kind === 'approve-plan');
+    expect(workspaceOf()?.baseCommit).toBe(trunkCommit);
+
+    expect(runner.dispatch('job-1', { type: 'BaseChanged', branch: 'live' })).toBeNull();
+    await until('the move', () => workspaceOf()?.baseBranch === 'live');
+    const w = workspaceOf();
+    expect(w?.baseCommit).toBe(liveCommit);
+    expect(execFileSync('git', ['rev-parse', 'HEAD'], { cwd: w?.worktree }).toString().trim()).toBe(liveCommit);
+    expect(existsSync(join(w?.worktree ?? '', '.work-loop', 'plan.md'))).toBe(true);
+  });
+
+  it('goes back to the old base when the new one cannot be fetched', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF }], plan: [{ write: PLAN }] });
+    await addJob(runner);
+    await until('the plan gate', () => jobOf().waiting?.kind === 'approve-plan');
+    expect(runner.dispatch('job-1', { type: 'BaseChanged', branch: 'no-such-branch' })).toBeNull();
+    await until('the base back on main', () => jobOf().baseBranch === 'main');
+    expect(workspaceOf()?.baseBranch).toBe('main');
   });
 });
 
 describe('restarting the app', () => {
   it('ends the step it left running, and resumes its session with the restart message', async () => {
     const script = {
-      understand: [{ write: { '.work-loop/brief.md': 'Visible change: no' } }],
+      understand: [{ write: BRIEF_NO }],
       build: [{ sleepMs: 60_000 }, { write: { 'greet.txt': 'hello' } }],
       review: [{ write: findings(0) }],
     };
     const first = await startRunner(script);
-    addJob(first);
+    await addJob(first);
     await until('the build step running', () => (stores[0] as Store).runsFor('job-1').some((r) => r.step === 'build' && r.pid !== null));
     const orphan = (stores[0] as Store).runsFor('job-1').find((r) => r.step === 'build')?.pid as number;
     first.halt(); // as a crash: the build's process is left running
@@ -179,9 +258,9 @@ describe('restarting the app', () => {
   });
 
   it('starts the session under the same id when it was never written', async () => {
-    const script = { understand: [{ sleepMs: 60_000 }, { write: { '.work-loop/brief.md': 'Visible change: no' } }] };
+    const script = { understand: [{ sleepMs: 60_000 }, { write: BRIEF_NO }] };
     const first = await startRunner(script);
-    addJob(first);
+    await addJob(first);
     await until('the understand session written', () => existsSync(join(state, 'sessions')));
     first.halt();
     rmSync(join(state, 'sessions'), { recursive: true }); // as if it crashed before the session's first write
@@ -197,14 +276,14 @@ describe('restarting the app', () => {
 describe('only on the claude.ai login', () => {
   it('stops the card when a run reports an API key', async () => {
     const runner = await startRunner({}, { env: { FAKE_KEY_SOURCE: 'ANTHROPIC_API_KEY' } });
-    addJob(runner);
+    await addJob(runner);
     await until('the card to stop', () => jobOf().stopped !== null);
     expect(jobOf().stopped?.reason).toContain('apiKeySource "ANTHROPIC_API_KEY"');
   });
 
   it('runs no step when claude is not signed in with claude.ai', async () => {
     const runner = await startRunner({}, { env: { FAKE_AUTH: 'console' } });
-    addJob(runner);
+    await addJob(runner);
     await until('the card to stop', () => jobOf().stopped !== null);
     expect(jobOf().stopped?.reason).toContain('not a claude.ai subscription');
     expect(logged()).toEqual([]);
@@ -215,12 +294,12 @@ describe('approvals', () => {
   it('pauses the step as a question when an approval waits too long, then asks again on resume', async () => {
     const runner = await startRunner(
       {
-        understand: [{ write: { '.work-loop/brief.md': 'Visible change: no' } }],
+        understand: [{ write: BRIEF_NO }],
         build: [{ permission: { tool: 'Bash', input: { command: 'rm -rf build' } } }, { sleepMs: 60_000 }],
       },
       { approvalTimeoutMs: 300 },
     );
-    addJob(runner);
+    await addJob(runner);
     await until('the question', () => jobOf().waiting?.kind === 'question');
     const waiting = jobOf().waiting;
     expect(waiting?.kind === 'question' && waiting.text).toContain('Bash: rm -rf build');

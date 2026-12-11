@@ -26,6 +26,11 @@ export type Effect =
    * Ends with StepEnded for 'check-pr', with `branchPushed` and `prUrl`.
    */
   | { type: 'CheckPr' }
+  /**
+   * Move the job's worktree onto a fresh fetch of another base branch. Only before anything is built, so no code is
+   * lost. The runner does nothing if the worktree doesn't exist yet: it is then made from `job.baseBranch`.
+   */
+  | { type: 'MoveBase'; branch: string }
   /** Pass Nick's answer back to the session's permission prompt. */
   | { type: 'AnswerApproval'; id: string; allow: boolean }
   | { type: 'Notify'; text: string };
@@ -33,6 +38,8 @@ export type Effect =
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
 export interface StepCheck {
   briefExists?: boolean;
+  /** done-when.md: how we'll know it's fixed. The reviewer's only view of the brief. */
+  doneWhenExists?: boolean;
   /** Parsed from brief.md. */
   visibleChange?: boolean | null;
   planExists?: boolean;
@@ -65,6 +72,7 @@ export type JobEvent =
   | { type: 'FindingsDecision'; choice: 'fix-again' | 'open-pr-anyway' }
   | { type: 'PrFoundDecision'; choice: 'carry-on' | 'start-again' }
   | { type: 'PrMerged' }
+  | { type: 'BaseChanged'; branch: string }
   | { type: 'Resume' }
   | { type: 'AppRestarted' };
 
@@ -143,6 +151,16 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return startOpenPr(job, false, at);
     }
 
+    case 'BaseChanged': {
+      const before = job.stage === 'queued' || ((job.stage === 'understanding' || job.stage === 'plan') && !job.running);
+      if (!before) return reject(job, 'the base can only change before the build starts, while no step is running');
+      if (event.branch === job.baseBranch) return ok(job);
+      const next = { ...job, baseBranch: event.branch };
+      const effects: Effect[] = [notify(job, `base branch is now ${event.branch}`)];
+      if (job.stage !== 'queued') effects.unshift({ type: 'MoveBase', branch: event.branch });
+      return ok(next, effects);
+    }
+
     case 'PrMerged':
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
       return ok({ ...moveStage(job, 'done', at), step: null, waiting: null });
@@ -185,6 +203,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
   switch (step) {
     case 'understand':
       if (check.briefExists !== true) return stop(job, 'understand ended without writing brief.md');
+      if (check.doneWhenExists !== true) return stop(job, 'understand ended without writing done-when.md');
       if (check.visibleChange === undefined || check.visibleChange === null) {
         return stop(job, 'brief.md does not say whether someone will see the change');
       }

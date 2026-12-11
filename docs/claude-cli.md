@@ -61,6 +61,20 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
 - With no hook and no prompt tool, `-p` denies anything that needs approval (docs: headless).
 - `--permission-prompt-tool`'s input and output aren't documented in a page that could be read, so it is not used.
 
+## Permission rules per step
+
+From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
+- Precedence is deny, then ask, then allow; the first match wins. An `ask` rule prompts even if a broader `allow`
+  matches. Ask and deny rules apply to every part of a compound command (`&&`, `;`, pipes, `for` bodies).
+- `Bash(git diff *)` and `Bash(git diff:*)` are the same trailing wildcard. A bare `Bash` allows every command.
+- Absolute paths in rules are `//path`. On Windows, paths are normalised to POSIX first: `C:` is `//c/a`.
+- Read deny rules also cover `cat`, `head`, `tail`, `sed` and `tee` in Bash (docs). `permissions.blockReadsOutsideWorkingDirectories`
+  makes the file tools refuse paths outside the working directory (2.1.314+).
+- **Tested:** with `allow: ["Bash"]` and `ask: ["Bash(git push *)", "Bash(rm *)"]`, `node -e` ran without a prompt;
+  `echo hi && git push …`, `rm -f x` and `for f in a b; do rm -f $f.tmp; done` each raised the PermissionRequest hook.
+- **Tested:** a reviewer with read-only rules, a deny on the job's worktree and `blockReadsOutsideWorkingDirectories`
+  was refused Read, `cat`, `grep -r` and `ls` on that worktree, without a prompt.
+
 ## Questions
 
 - `--disallowedTools AskUserQuestion`. A step that needs Nick writes `question.md` and ends; the app resumes the

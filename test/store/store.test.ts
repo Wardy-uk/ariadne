@@ -6,7 +6,7 @@ import { Store } from '../../src/store/store.js';
 describe('the store', () => {
   it('keeps a job exactly as the machine left it', () => {
     const store = new Store(':memory:');
-    const job = transition(createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.' }, 'T0'), { type: 'SlotGranted' }, 'T1').job;
+    const job = transition(createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0'), { type: 'SlotGranted' }, 'T1').job;
     store.saveJob(job);
     expect(store.getJob('j')).toEqual(job);
     expect(store.allJobs()).toEqual([job]);

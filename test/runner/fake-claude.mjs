@@ -9,7 +9,7 @@
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
 
 import { spawnSync } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 
 const argv = process.argv.slice(2);
@@ -31,7 +31,8 @@ const state = process.env.FAKE_STATE;
 const sessionFile = join(state, 'sessions', sessionId);
 const step = /^Step: (\S+)/m.exec(prompt)?.[1];
 const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
-log({ step, sessionId, resume: resumeId !== null, prompt, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env });
+const handover = existsSync('.work-loop') ? readdirSync('.work-loop').sort() : [];
+log({ step, sessionId, resume: resumeId !== null, prompt, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings') });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });

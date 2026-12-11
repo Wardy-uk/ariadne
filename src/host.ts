@@ -41,14 +41,18 @@ const runner = new Runner({
       res.writeHead(403).end();
       return true;
     }
-    res.writeHead(200, { 'content-type': 'text/plain' }).end(command(body.trim()));
+    void command(body.trim()).then((out) => res.writeHead(200, { 'content-type': 'text/plain' }).end(out));
     return true;
   },
 });
 
 /** One command line, as typed. Returns what to print. */
-function command(line: string): string {
-  const [verb = '', ...rest] = line.split(/\s+/);
+async function command(line: string): Promise<string> {
+  const words = line.split(/\s+/);
+  // `new --base <branch> ...` / `ticket --base <branch> ...`: start from that branch instead of the repo's trunk.
+  let base: string | undefined;
+  if (words[1] === '--base') base = words.splice(1, 2)[1];
+  const [verb = '', ...rest] = words;
   const arg = (i: number): string => rest[i] ?? '';
   const tail = (from: number): string => rest.slice(from).join(' ');
   const send = (event: JobEvent): string => runner.dispatch(arg(0), event) ?? 'ok';
@@ -58,10 +62,11 @@ function command(line: string): string {
       case 'ticket': {
         const ticketKey = verb === 'ticket' ? arg(0) : null;
         const [repo, request] = verb === 'ticket' ? [arg(1), tail(2)] : [arg(0), tail(1)];
-        if (!repo || !request) return 'usage: new <repo> <request> | ticket <KEY> <repo> <request>';
+        if (!repo || !request) return 'usage: new [--base <branch>] <repo> <request> | ticket [--base <branch>] <KEY> <repo> <request>';
         const id = `${(ticketKey ?? 'job').toLowerCase()}-${randomBytes(3).toString('hex')}`;
-        runner.add({ id, request, kind: ticketKey ? 'ticket' : 'build', ticketKey, repoPath: repo });
-        return `added ${id}`;
+        const input = { id, request, kind: ticketKey ? ('ticket' as const) : ('build' as const), ticketKey, repoPath: repo };
+        const job = await runner.add(base === undefined ? input : { ...input, baseBranch: base });
+        return `added ${id}, base ${job.baseBranch} (change it with: base ${id} <branch>)`;
       }
       case 'jobs':
         return store.allJobs().map(describe).join('\n') || 'no jobs';
@@ -87,13 +92,15 @@ function command(line: string): string {
         return send({ type: 'PrFoundDecision', choice: arg(1) as 'carry-on' | 'start-again' });
       case 'resume':
         return send({ type: 'Resume' });
+      case 'base':
+        return send({ type: 'BaseChanged', branch: arg(1) });
       case 'merged':
         return send({ type: 'PrMerged' });
       case 'quit':
         setTimeout(shutdown, 100); // after this reply has gone
         return 'bye';
       default:
-        return 'commands: new, ticket, jobs, runs, approve, deny, answer, plan-ok, plan-back, pr-ok, findings, pr-found, resume, merged, quit';
+        return 'commands: new, ticket, base, jobs, runs, approve, deny, answer, plan-ok, plan-back, pr-ok, findings, pr-found, resume, merged, quit';
     }
   } catch (err) {
     return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -102,7 +109,9 @@ function command(line: string): string {
 
 function describe(job: Job): string {
   const state = job.running ? `running ${job.step}` : (job.step ?? '');
-  const lines = [`${job.id}  ${job.stage}  ${state}${waitsOnYou(job) ? '  WAITS ON YOU' : ''}  ${job.request.slice(0, 60)}`];
+  const lines = [
+    `${job.id}  ${job.stage}  ${state}${waitsOnYou(job) ? '  WAITS ON YOU' : ''}  base ${job.baseBranch}  ${job.request.slice(0, 60)}`,
+  ];
   if (job.waiting) lines.push(`    waiting: ${describeWait(job.waiting)}`);
   for (const a of job.approvals) lines.push(`    approval ${a.id}: ${a.summary}`);
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
@@ -120,6 +129,6 @@ await runner.start();
 writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
 say(`work-loop host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);
 createInterface({ input: process.stdin }).on('line', (line) => {
-  if (line.trim()) console.log(command(line.trim()));
+  if (line.trim()) void command(line.trim()).then((out) => console.log(out));
 });
 process.on('SIGINT', shutdown);

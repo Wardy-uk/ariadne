@@ -7,7 +7,7 @@ const T0 = '2026-12-11T09:00:00.000Z';
 const T1 = '2026-12-11T09:05:00.000Z';
 
 function newJob(overrides: Partial<Parameters<typeof createJob>[0]> = {}, at = T0): Job {
-  return createJob({ id: 'job-1', request: 'Read ND-123 and fix it', kind: 'ticket', ticketKey: 'ND-123', repoPath: 'C:/repo', ...overrides }, at);
+  return createJob({ id: 'job-1', request: 'Read ND-123 and fix it', kind: 'ticket', ticketKey: 'ND-123', repoPath: 'C:/repo', baseBranch: 'main', ...overrides }, at);
 }
 
 /** Applies events in order; fails the test if any is rejected. Returns the job and the last effects. */
@@ -30,7 +30,7 @@ const started = (step: string, sessionId: string): JobEvent => ({ type: 'Session
 const understoodInvisible = [
   { type: 'SlotGranted' },
   started('understand', 'A'),
-  finished('understand', { briefExists: true, visibleChange: false }),
+  finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }),
 ] as JobEvent[];
 const built = [...understoodInvisible, started('build', 'B'), finished('build', { hasChanges: true })];
 const reviewedWithFindings = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 2 })];
@@ -72,7 +72,7 @@ describe('understand', () => {
 
   it('goes to plan in the author session when someone will see the change', () => {
     const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
-      finished('understand', { briefExists: true, visibleChange: true }));
+      finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: true }));
     expect(job.stage).toBe('plan');
     expect(effects).toEqual([{ type: 'RunStep', step: 'plan', session: { mode: 'resume', sessionId: 'A' }, message: null }]);
   });
@@ -85,7 +85,7 @@ describe('understand', () => {
 
   it('stops with a reason when brief.md does not say whether the change is visible', () => {
     const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
-      finished('understand', { briefExists: true, visibleChange: null }));
+      finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: null }));
     expect(job.stopped?.reason).toBe('brief.md does not say whether someone will see the change');
   });
 });
@@ -94,7 +94,7 @@ describe('plan gate', () => {
   const planned = [
     { type: 'SlotGranted' },
     started('understand', 'A'),
-    finished('understand', { briefExists: true, visibleChange: true }),
+    finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: true }),
     started('plan', 'A'),
     finished('plan', { planExists: true }),
   ] as JobEvent[];
@@ -497,5 +497,53 @@ describe('scheduler', () => {
     const waiting = drive(newJob({ id: 'w' }), { type: 'SlotGranted' }, started('understand', 'A'),
       { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'q' } }).job;
     expect(jobsToStart([waiting, newJob({ id: 'q' })], 1).map((j) => j.id)).toEqual(['q']);
+  });
+});
+
+describe('the base branch', () => {
+  const planned = [
+    { type: 'SlotGranted' },
+    started('understand', 'A'),
+    finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: true }),
+    started('plan', 'A'),
+    finished('plan', { planExists: true }),
+  ] as JobEvent[];
+
+  it('is on the card from the start', () => {
+    expect(newJob({ baseBranch: 'live' }).baseBranch).toBe('live');
+  });
+
+  it('changes while queued with nothing to move, since there is no worktree yet', () => {
+    const t = transition(newJob(), { type: 'BaseChanged', branch: 'live' }, T1);
+    expect(t.job.baseBranch).toBe('live');
+    expect(t.effects.map((e) => e.type)).toEqual(['Notify']);
+  });
+
+  it('moves the worktree when changed at the plan gate', () => {
+    const { job, effects } = drive(newJob(), ...planned, { type: 'BaseChanged', branch: 'live' });
+    expect(job.baseBranch).toBe('live');
+    expect(job.waiting).toEqual({ kind: 'approve-plan' });
+    expect(effects[0]).toEqual({ type: 'MoveBase', branch: 'live' });
+  });
+
+  it('cannot change while a step runs, or once the build has started', () => {
+    const running = drive(newJob(), { type: 'SlotGranted' }).job;
+    expect(transition(running, { type: 'BaseChanged', branch: 'live' }, T1).rejected).toContain('before the build starts');
+    const building = drive(newJob(), ...planned, { type: 'PlanApproved' }).job;
+    expect(transition(building, { type: 'BaseChanged', branch: 'live' }, T1).rejected).toContain('before the build starts');
+  });
+
+  it('changing to the same branch does nothing', () => {
+    const t = transition(newJob(), { type: 'BaseChanged', branch: 'main' }, T1);
+    expect(t.rejected).toBeNull();
+    expect(t.effects).toEqual([]);
+  });
+});
+
+describe('what counts as fixed', () => {
+  it('stops the card when understand writes no done-when.md', () => {
+    const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      finished('understand', { briefExists: true, doneWhenExists: false, visibleChange: false }));
+    expect(job.stopped?.reason).toBe('understand ended without writing done-when.md');
   });
 });

@@ -6,17 +6,19 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type Job, type NewJob, type StepName, createJob } from '../core/job.js';
-import { type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
+import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type ExtraRoute } from './approvals.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
+import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
+import { stepPermissions } from './permissions.js';
+import { loadRepoConfig, resolveTrunk } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfStill } from './processes.js';
 import { stepPrompt } from './prompts.js';
-import { createWorktree } from './worktree.js';
+import { createWorktree, moveBase, prepareReviewWorktree } from './worktree.js';
 
 export interface RunnerOptions {
   store: Store;
@@ -51,6 +53,8 @@ export class Runner {
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => string;
   private readonly live = new Map<string, Live>();
+  /** A MoveBase in progress per job: a step waits for it before it starts. */
+  private readonly moving = new Map<string, Promise<void>>();
   private port = 0;
   private depth = 0;
   private scheduling = false;
@@ -109,10 +113,16 @@ export class Runner {
     this.server.close();
   }
 
-  add(input: NewJob): Job {
+  /**
+   * Adds a job. Its base is the repo's trunk (repos.json, or origin's HEAD branch) unless one is given, never the
+   * branch checked out locally. The card shows it from the start; BaseChanged moves it until the build starts.
+   */
+  async add(input: Omit<NewJob, 'baseBranch'> & { baseBranch?: string }): Promise<Job> {
     // The id goes into a branch name, a URL and a hook command: letters, digits, - and _ only.
     if (!/^[\w-]+$/.test(input.id)) throw new Error(`job id "${input.id}" may only use letters, digits, - and _`);
-    const job = createJob(input, this.now());
+    const baseBranch =
+      input.baseBranch ?? (await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
+    const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
     this.schedule();
     return this.store.getJob(job.id) ?? job;
@@ -174,6 +184,22 @@ export class Runner {
       case 'CheckPr':
         void this.appStep(after.id, 'check-pr', (w) => checkPr(this.exec, w));
         return;
+      case 'MoveBase':
+        this.moving.set(after.id, this.moveBase(after, effect.branch));
+        return;
+    }
+  }
+
+  /** Moves the job's worktree to a fresh fetch of `branch`. If that fails, the card goes back to the old base. */
+  private async moveBase(job: Job, branch: string): Promise<void> {
+    await this.moving.get(job.id);
+    const w = this.store.getWorkspace(job.id);
+    if (!w || w.baseBranch === branch) return;
+    try {
+      this.store.saveWorkspace(await moveBase(this.exec, job.repoPath, w, branch));
+    } catch (err) {
+      this.opts.notify?.(job.id, `couldn't move the base to ${branch}: ${err instanceof Error ? err.message : String(err)}`);
+      this.dispatch(job.id, { type: 'BaseChanged', branch: w.baseBranch });
     }
   }
 
@@ -186,6 +212,7 @@ export class Runner {
     try {
       const refusal = await checkSubscription(this.exec, this.opts.claude, this.env);
       if (refusal !== null) throw new Error(refusal);
+      await this.moving.get(jobId);
       const job = this.mustGetJob(jobId);
       const w = await this.workspace(job);
       let resume = e.session.mode === 'resume';
@@ -196,22 +223,32 @@ export class Runner {
         if (rejected !== null) throw new Error(rejected);
       }
 
-      const question = readHandover(w.worktree, 'question.md');
-      removeHandover(w.worktree, 'question.md');
+      // Reviewers work in their own clean worktree of the job's branch, which holds no brief or plan.
+      const isReview = e.step === 'review' || e.step === 'recheck';
+      const dir = isReview ? join(this.opts.dataDir, 'worktrees', `${jobId}-review`) : w.worktree;
+      if (isReview) {
+        await prepareReviewWorktree(this.exec, w, dir, !resume);
+        copyHandover(w.worktree, dir, 'done-when.md');
+        if (e.step === 'recheck' && !resume) copyHandover(w.worktree, dir, 'findings.md');
+      }
+      const stepDir: Workspace = { ...w, worktree: dir };
+
+      const question = readHandover(dir, 'question.md');
+      removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
         { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit },
         e.message,
         answering ? question : null,
       );
-      const settingsFile = this.writeSettings(jobId);
+      const settingsFile = this.writeSettings(job, e.step, w);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
         const claude = startClaude(
           this.opts.claude,
           stepArgs({ prompt, sessionId, resume, settingsFile, strictMcp: true }),
-          w.worktree,
+          dir,
           this.env,
           (init) => {
             if (this.halted) return;
@@ -240,7 +277,8 @@ export class Runner {
         result = await attempt.done;
         if (this.halted) return;
       }
-      outcome = await this.outcomeOf(e.step, result, live, w);
+      outcome = await this.outcomeOf(e.step, result, live, stepDir);
+      if (isReview && outcome.kind === 'finished') copyHandover(dir, w.worktree, 'findings.md');
     } catch (err) {
       if (this.halted) return;
       outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) };
@@ -302,20 +340,25 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
-    const w = await createWorktree(this.exec, job.repoPath, join(this.opts.dataDir, 'worktrees', job.id), job.id);
+    const w = await createWorktree(this.exec, job.repoPath, join(this.opts.dataDir, 'worktrees', job.id), job.id, job.baseBranch);
     this.store.saveWorkspace(w);
     return w;
   }
 
   /** The step's settings: the PermissionRequest hook, pointed at this run of the app. */
-  private writeSettings(jobId: string): string {
+  private writeSettings(job: Job, step: ClaudeStep, w: Workspace): string {
+    const jobId = job.id;
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
     const command = `"${slash(process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${jobId}`;
     const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
-    const settings = { hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
-    const file = join(dir, `${jobId}.json`);
+    const permissions = stepPermissions(step, {
+      jobWorktree: w.worktree,
+      reviewerAllow: loadRepoConfig(this.opts.dataDir, job.repoPath).reviewerAllow ?? [],
+    });
+    const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
+    const file = join(dir, `${jobId}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
   }

@@ -1,7 +1,7 @@
 // The handover files in a job's worktree, and what the runner reads from them when a step ends.
 // The machine decides whether what it found is enough; this only reports.
 
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StepCheck } from '../core/machine.js';
 import type { StepName } from '../core/job.js';
@@ -9,7 +9,7 @@ import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
 import { HANDOVER_DIR, hasChanges } from './worktree.js';
 
-export type HandoverFile = 'brief.md' | 'plan.md' | 'findings.md' | 'question.md';
+export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'findings.md' | 'question.md';
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);
@@ -22,6 +22,12 @@ export function readHandover(worktree: string, file: HandoverFile): string | nul
 
 export function removeHandover(worktree: string, file: HandoverFile): void {
   rmSync(handoverPath(worktree, file), { force: true });
+}
+
+/** Copies a handover file from one step's folder to another's, if it exists. */
+export function copyHandover(fromWorktree: string, toWorktree: string, file: HandoverFile): void {
+  const from = handoverPath(fromWorktree, file);
+  if (existsSync(from)) copyFileSync(from, handoverPath(toWorktree, file));
 }
 
 /** `Visible change: yes|no`, allowing markdown around it. The last such line wins. Null if none. */
@@ -47,7 +53,11 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
   switch (step) {
     case 'understand': {
       const brief = readHandover(w.worktree, 'brief.md');
-      return { briefExists: brief !== null, visibleChange: brief === null ? null : parseVisibleChange(brief) };
+      return {
+        briefExists: brief !== null,
+        doneWhenExists: readHandover(w.worktree, 'done-when.md') !== null,
+        visibleChange: brief === null ? null : parseVisibleChange(brief),
+      };
     }
     case 'plan':
       return { planExists: readHandover(w.worktree, 'plan.md') !== null };

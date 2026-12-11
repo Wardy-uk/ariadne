@@ -66,7 +66,7 @@ describe('claude runs', () => {
 });
 
 describe('PRs', () => {
-  const job = createJob({ id: 'j', request: 'Fix the import\nMore detail', kind: 'ticket', ticketKey: 'ND-1', repoPath: '.' }, 'T');
+  const job = createJob({ id: 'j', request: 'Fix the import\nMore detail', kind: 'ticket', ticketKey: 'ND-1', repoPath: '.', baseBranch: 'main' }, 'T');
   const w = { jobId: 'j', worktree: 'W', branch: 'work-loop/j', baseBranch: 'main', baseCommit: 'abc' };
 
   it('tells GitHub from Azure DevOps by the origin URL', () => {
@@ -119,5 +119,39 @@ describe('PRs', () => {
   it('refuses a repo whose origin is neither GitHub nor Azure DevOps', async () => {
     const fake: Exec = async () => ({ code: 0, stdout: 'C:/scratch/remote.git', stderr: '' });
     await expect(openPr(fake, w, job, true, 0)).rejects.toThrow("can't tell GitHub from Azure DevOps");
+  });
+});
+
+describe('permissions and repo settings', () => {
+  it('writes an absolute Windows path in the POSIX form rules match against', async () => {
+    const { absoluteRulePath } = await import('../../src/runner/permissions.js');
+    expect(absoluteRulePath(String.raw`C:\Users\N\work-loop\worktrees\job-1`)).toBe('//c/Users/N/work-loop/worktrees/job-1');
+    expect(absoluteRulePath('/home/n/job-1/')).toBe('//home/n/job-1');
+  });
+
+  it('asks before anything on the never-trust list in every step, and lets only builders run any command', async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    const input = { jobWorktree: 'C:/w/job-1', reviewerAllow: ['Bash(npm test *)'] };
+    for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
+      const p = stepPermissions(step, input);
+      expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(az *)']));
+      expect(p.allow.includes('Bash')).toBe(step === 'build' || step === 'fix');
+    }
+    const review = stepPermissions('review', input);
+    expect(review.allow).toContain('Bash(npm test *)');
+    expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)']);
+    expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
+  });
+
+  it('finds a repo in repos.json whatever the slashes or case of its path', async () => {
+    const { mkdtempSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { loadRepoConfig } = await import('../../src/runner/repos.js');
+    const dir = mkdtempSync(join(tmpdir(), 'work-loop-repos-'));
+    writeFileSync(join(dir, 'repos.json'), JSON.stringify({ 'C:/Users/NickW/Claude/nuero': { trunk: 'live' } }));
+    const path = process.platform === 'win32' ? 'c:/users/nickw/claude/nuero/' : 'C:/Users/NickW/Claude/nuero';
+    expect(loadRepoConfig(dir, path)).toEqual({ trunk: 'live' });
+    expect(loadRepoConfig(dir, 'C:/elsewhere')).toEqual({});
   });
 });

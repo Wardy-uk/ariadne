@@ -1,0 +1,95 @@
+// Each step's permissions, put in that run's --settings file. Rule syntax and precedence (deny, then ask, then
+// allow; ask and deny apply to every part of a compound command) are from code.claude.com/docs/en/permissions.
+// Tested on 2.1.332: with Bash allowed, `echo hi && git push`, `rm -f x` and an `rm` inside a for loop still raise a
+// card; the reviewer's deny rule plus blockReadsOutsideWorkingDirectories refused Read, cat, grep -r and ls on the
+// job's worktree.
+//
+// Steps run in acceptEdits mode, so edits inside the step's own folder go through. Anything a step's rules
+// don't allow raises a card. Code steps run with --strict-mcp-config, so no MCP tool (Jira, email) is loaded.
+
+import type { ClaudeStep } from '../core/machine.js';
+
+/** Reading and searching: no card in any step. */
+export const READ_ONLY = [
+  'Read',
+  'Grep',
+  'Glob',
+  ...['status', 'diff', 'log', 'show', 'ls-files', 'rev-parse', 'blame', 'grep', 'describe', 'cat-file'].map(
+    (c) => `Bash(git ${c} *)`,
+  ),
+  'Bash(git branch --show-current)',
+  ...['ls', 'cat', 'head', 'tail', 'wc', 'grep', 'rg', 'pwd', 'echo', 'sort', 'uniq', 'diff', 'tree', 'which', 'file', 'stat', 'cut', 'basename', 'dirname', 'realpath', 'date'].map(
+    (c) => `Bash(${c} *)`,
+  ),
+];
+
+/**
+ * The design's never-trust list: always a card, whatever else a step may do. Pushes, PRs, merges, deploys and
+ * deletes; and anything that reaches out over the network, which is how a step could do something a customer sees.
+ * Jira writes are MCP tools, which code steps don't load at all.
+ */
+export const NEVER_TRUST = [
+  'Bash(git push *)',
+  'Bash(git merge *)',
+  'Bash(git rm *)',
+  'Bash(git clean *)',
+  'Bash(git reset --hard *)',
+  'Bash(git branch -d *)',
+  'Bash(git branch -D *)',
+  'Bash(gh *)',
+  'Bash(az *)',
+  'Bash(rm *)',
+  'Bash(rmdir *)',
+  'Bash(del *)',
+  'Bash(npm publish *)',
+  'Bash(npm run deploy *)',
+  'Bash(docker push *)',
+  'Bash(kubectl *)',
+  'Bash(terraform *)',
+  'Bash(ssh *)',
+  'Bash(scp *)',
+  'Bash(rsync *)',
+  'Bash(curl *)',
+  'Bash(wget *)',
+];
+
+/** POSIX form of an absolute path for a rule: C:\a\b becomes //c/a/b (docs: Windows paths are normalised). */
+export function absoluteRulePath(path: string): string {
+  const p = path.replace(/\\/g, '/').replace(/\/$/, '');
+  const drive = /^([A-Za-z]):(\/.*)?$/.exec(p);
+  return drive ? `//${drive[1]?.toLowerCase()}${drive[2] ?? ''}` : `/${p}`;
+}
+
+export interface StepPermissionInput {
+  /** The job's own worktree, with the brief and plan. The reviewer may not reach it. */
+  jobWorktree: string;
+  reviewerAllow: string[];
+}
+
+export interface Permissions {
+  allow: string[];
+  ask: string[];
+  deny: string[];
+  blockReadsOutsideWorkingDirectories?: boolean;
+}
+
+export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): Permissions {
+  switch (step) {
+    case 'understand':
+    case 'plan':
+      return { allow: READ_ONLY, ask: NEVER_TRUST, deny: [] };
+    case 'build':
+    case 'fix':
+      return { allow: [...READ_ONLY, 'Bash'], ask: NEVER_TRUST, deny: [] };
+    case 'review':
+    case 'recheck': {
+      const job = `${absoluteRulePath(input.jobWorktree)}/**`;
+      return {
+        allow: [...READ_ONLY, ...input.reviewerAllow],
+        ask: NEVER_TRUST,
+        deny: [`Read(${job})`, `Edit(${job})`],
+        blockReadsOutsideWorkingDirectories: true,
+      };
+    }
+  }
+}

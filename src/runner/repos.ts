@@ -1,0 +1,47 @@
+// Per-repo settings, kept locally in <data>/repos.json, keyed by the repo's path:
+//   { "C:/Users/NickW/Claude/nuero": { "trunk": "live", "reviewerAllow": ["Bash(npm test *)"] } }
+// A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
+
+import { existsSync, readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+import { type Exec, run } from './exec.js';
+
+export interface RepoConfig {
+  /** The branch jobs start from and PRs target. Default: the remote's HEAD branch. */
+  trunk?: string;
+  /** Extra permission rules for the review steps, e.g. the repo's test command. Builders may run any command. */
+  reviewerAllow?: string[];
+}
+
+export function repoKey(path: string): string {
+  const p = resolve(path).replace(/\\/g, '/').replace(/\/$/, '');
+  return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+export function loadRepoConfig(dataDir: string, repoPath: string): RepoConfig {
+  const file = join(dataDir, 'repos.json');
+  if (!existsSync(file)) return {};
+  const all = JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoConfig>;
+  const key = repoKey(repoPath);
+  for (const [path, config] of Object.entries(all)) {
+    if (repoKey(path) === key) return config;
+  }
+  return {};
+}
+
+/** The trunk for a new job: the repo's configured trunk, or the branch origin's HEAD points at. */
+export async function resolveTrunk(exec: Exec, repoPath: string, config: RepoConfig): Promise<string> {
+  if (config.trunk) return config.trunk;
+  const r = await exec('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: repoPath });
+  const m = /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(r.stdout);
+  if (r.code !== 0 || !m?.[1]) {
+    throw new Error(`can't find the trunk of ${repoPath}: set "trunk" for it in repos.json (${(r.stderr || r.stdout).trim().slice(0, 200)})`);
+  }
+  return m[1];
+}
+
+/** Fetches the trunk from origin and returns the commit it is at. */
+export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string): Promise<string> {
+  await run(exec, 'git', ['fetch', 'origin', `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`], repoPath);
+  return run(exec, 'git', ['rev-parse', `refs/remotes/origin/${trunk}`], repoPath);
+}
