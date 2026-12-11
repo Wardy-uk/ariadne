@@ -46,4 +46,6 @@ here reaches the PR.
 2. Run the repo's test command once over everything, to see that the fixes broke no other check in `done-when.md`.
    A new problem is a new numbered finding, in the same form as the others, with its failing test.
 3. Mark each finding `(cleared)` or `(open)` in its heading, with a line saying why.
-4. End `findings.md` with one line, exactly `Open findings: N`, the count still open.
+4. Just before the last line, replace any earlier `Tests:` line with this run's: `Tests: <the command> <its result>`,
+   for example ``Tests: `npm test` 12 passed, 0 failed``.
+5. End `findings.md` with one line, exactly `Open findings: N`, the count still open.

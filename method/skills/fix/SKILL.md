@@ -30,4 +30,5 @@ You are the builder, back after the independent review. The job's context follow
 5. If you disagree with a finding, or with its test, write your reason under it in `findings.md`, starting
    `Builder:`. Never mark a finding cleared, and leave the `Open findings` line as it is: only a reviewer clears a
    finding.
-6. Commit your work, or leave it uncommitted: the app commits what's left before the recheck.
+6. If the fixes change what the PR does, update `.work-loop/summary.md` to match.
+7. Commit your work, or leave it uncommitted: the app commits what's left before the recheck.

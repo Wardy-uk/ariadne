@@ -51,4 +51,13 @@ describe('the method plugin', () => {
     expect(skill('fix')).toContain('add the test to this branch');
     expect(skill('fix')).toContain('Never mark a finding cleared');
   });
+
+  it('writes what the PR is built from: the title and summary, the finding headings and the test line', () => {
+    expect(skill('build')).toContain("Its first line is `# <the PR's title>`, under 70 characters");
+    expect(skill('fix')).toContain('update `.work-loop/summary.md`');
+    // The app reads `## N. <what> (open|cleared)` and the last `Tests:` line (src/runner/pr.ts).
+    expect(skill('review')).toContain('## 1. <what is wrong, in one line> (open)');
+    expect(skill('recheck')).toContain('`(cleared)` or `(open)` in its heading');
+    for (const step of ['review', 'recheck'] as const) expect(skill(step)).toContain('`Tests: <the command> <its result>`');
+  });
 });

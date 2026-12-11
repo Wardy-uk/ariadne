@@ -3,7 +3,7 @@ import { createJob } from '../../src/core/job.js';
 import { childEnv, parseEvent, stepArgs } from '../../src/runner/claude.js';
 import type { Exec } from '../../src/runner/exec.js';
 import { parseOpenFindings, parseVisibleChange } from '../../src/runner/handover.js';
-import { hostOf, openPr, prBody, prTitle } from '../../src/runner/pr.js';
+import { hostOf, openPr, parseFindings, parseTests, prBody, prTitle, shorten } from '../../src/runner/pr.js';
 import { summarise } from '../../src/runner/approvals.js';
 
 describe('handover files', () => {
@@ -87,15 +87,58 @@ describe('PRs', () => {
     expect(hostOf('C:/scratch/remote.git')).toBeNull();
   });
 
-  it('titles the PR with the ticket and the first line of the request', () => {
-    expect(prTitle(job)).toBe('ND-1: Fix the import');
+  const SUMMARY = '# Capitalise each word of the name\n\nThe greeting now upper-cases the first letter of each word.\n';
+  const DONE_WHEN = '# Done when\n\n1. `greet(\'ada lovelace\')` returns `Hello, Ada Lovelace!`.\n2. `npm test` passes.\n';
+  const FIXED =
+    '# Findings\n\n## 1. A hyphen starts a new word (cleared)\nCleared: the test passes.\nTest: greet.test.js\n\n' +
+    '## Recheck\n\nTests: `npm test` 12 passed, 0 failed\nOpen findings: 0\n';
+
+  it("titles the PR with the ticket and the builder's title from summary.md, under 70 characters", () => {
+    expect(prTitle(job, SUMMARY)).toBe('ND-1: Capitalise each word of the name');
+    // No summary: the request's first line, never the whole job text.
+    expect(prTitle(job, null)).toBe('ND-1: Fix the import');
+    const long = createJob({ ...job, ticketKey: null, request: `Make greet ${'capitalise each word of the name '.repeat(4)}` }, 'T');
+    const title = prTitle(long, null);
+    expect(title.length).toBeLessThan(70);
+    expect(title).toMatch(/^Make greet capitalise each word .*[a-z]…$/);
+    expect(shorten('a'.repeat(100))).toHaveLength(69);
   });
 
-  it('lists the open findings in the description only when Nick chose to open the PR with them', () => {
-    expect(prBody(job, 0, 'Open findings: 0')).not.toContain('Open findings');
-    const body = prBody(job, 2, '1. Null check missing (open)\n\nOpen findings: 2');
-    expect(body).toContain('left 2 finding(s) open');
-    expect(body).toContain('1. Null check missing (open)');
+  it('builds the body from the summary, the done-when checks, the review and the test result', () => {
+    const body = prBody(job, 0, { summary: SUMMARY, doneWhen: DONE_WHEN, findings: FIXED });
+    expect(body.startsWith('The greeting now upper-cases the first letter of each word.')).toBe(true);
+    expect(body).toContain('**Request:** Fix the import\n**Ticket:** ND-1');
+    expect(body).toContain("## Done when\n\n1. `greet('ada lovelace')` returns `Hello, Ada Lovelace!`.\n2. `npm test` passes.");
+    expect(body).toContain('## Review\n\nPassed the independent review. 1 finding(s) raised and fixed');
+    expect(body).toContain('1. A hyphen starts a new word');
+    expect(body).toContain('## Tests\n\n`npm test` 12 passed, 0 failed');
+    expect(body).not.toMatch(/^# Done when/m);
+  });
+
+  it('says so when there were no findings, and still opens when handover files are missing', () => {
+    const clean = prBody(job, 0, { summary: SUMMARY, doneWhen: DONE_WHEN, findings: 'Tests: `npm test` 3 passed\nOpen findings: 0' });
+    expect(clean).toContain('Passed the independent review with no findings.');
+    const bare = prBody(job, 0, { summary: null, doneWhen: null, findings: null });
+    expect(bare.startsWith('Fix the import\nMore detail\n\n**Ticket:** ND-1\n\n## Done when')).toBe(true);
+    expect(bare).not.toContain('**Request:**');
+    expect(bare).toContain('No review record');
+    expect(bare).toContain('The review recorded no test run.');
+  });
+
+  it('lists the open findings in full only when Nick chose to open the PR with them', () => {
+    const findings = '## 1. Null check missing (open)\nWhere: a.ts:3\n\nOpen findings: 1';
+    const body = prBody(job, 1, { summary: SUMMARY, doneWhen: DONE_WHEN, findings });
+    expect(body).toContain('**1 finding(s) left open.**');
+    expect(body).toContain('Where: a.ts:3');
+  });
+
+  it("reads the findings' headings and the last test line", () => {
+    const text = '## 1. First (cleared)\n### 2. Second (OPEN)\nTests: `npm test` 1 failed\n## Recheck\nTests: `npm test` 2 passed\n';
+    expect(parseFindings(text)).toEqual([
+      { number: 1, title: 'First', status: 'cleared' },
+      { number: 2, title: 'Second', status: 'open' },
+    ]);
+    expect(parseTests(text)).toBe('`npm test` 2 passed');
   });
 
   it('on GitHub, commits what is left, pushes the branch and opens the PR', async () => {

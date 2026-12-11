@@ -9,7 +9,7 @@ import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
 import { HANDOVER_DIR, hasChanges } from './worktree.js';
 
-export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'findings.md' | 'question.md';
+export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'summary.md' | 'findings.md' | 'question.md';
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);

@@ -13,7 +13,8 @@ What the app reads back is fixed, and every skill must keep it:
 | `brief.md` | understand | a last line `Visible change: yes` or `Visible change: no` |
 | `done-when.md` | understand | that it exists; it is all the reviewer gets beside the request and the diff |
 | `plan.md` | plan | that it exists |
-| `findings.md` | review, recheck | a last line `Open findings: N` |
+| `summary.md` | build, fix | for the PR: a first line `# <title under 70 characters>`, then what changed |
+| `findings.md` | review, recheck | a last line `Open findings: N`; for the PR, the headings `## N. <what> (open\|cleared)` and a `Tests: <command> <result>` line |
 | `question.md` | any step | the question for the engineer; the step ends at once |
 
 Every skill tells its step to read files with the Read, Grep and Glob tools, never shell loops or `cat` chains: a

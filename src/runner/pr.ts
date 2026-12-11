@@ -26,21 +26,94 @@ async function remoteHost(exec: Exec, w: Workspace): Promise<PrHost> {
   return host;
 }
 
-export function prTitle(job: Job): string {
-  const first = job.request.split(/\r?\n/)[0]?.trim() ?? '';
-  const title = job.ticketKey && !first.includes(job.ticketKey) ? `${job.ticketKey}: ${first}` : first;
-  return title.slice(0, 200);
+/** The PR is built from the job's handover files. Any of them may be missing: the PR still opens. */
+export interface PrHandover {
+  /** The builder's summary.md: `# <title>`, then a few lines on what changed. */
+  summary: string | null;
+  doneWhen: string | null;
+  findings: string | null;
 }
 
-export function prBody(job: Job, openFindings: number, findings: string | null): string {
-  const parts = [job.request.trim()];
-  if (job.ticketKey) parts.push(`Ticket: ${job.ticketKey}`);
-  if (openFindings > 0) {
-    parts.push(
-      `## Open findings\n\nThe review left ${openFindings} finding(s) open, and Nick chose to open the PR anyway. ` +
-        `The reviewer's findings:\n\n${findings?.trim() ?? '(findings.md was missing)'}`,
-    );
+/** GitHub cuts titles at 72; Nick's limit is under 70. */
+export const TITLE_MAX = 69;
+
+const firstLine = (text: string): string => text.split(/\r?\n/)[0]?.trim() ?? '';
+
+/** `# <title>` from the top of summary.md, or null. */
+function summaryTitle(summary: string | null): string | null {
+  const m = /^\s*#\s+(.+?)\s*$/m.exec(summary ?? '');
+  return m?.[1] ?? null;
+}
+
+/** Cuts at the last word that fits, with an ellipsis, so the title stays under 70 characters. */
+export function shorten(text: string, max = TITLE_MAX): string {
+  if (text.length <= max) return text;
+  const cut = text.slice(0, max - 1);
+  const space = cut.lastIndexOf(' ');
+  return `${(space > max / 2 ? cut.slice(0, space) : cut).replace(/[\s,.;:-]+$/, '')}…`;
+}
+
+/** The ticket key, then the builder's title from summary.md, or else the request's first line. Under 70 characters. */
+export function prTitle(job: Job, summary: string | null): string {
+  const text = summaryTitle(summary) ?? firstLine(job.request);
+  const title = job.ticketKey && !text.includes(job.ticketKey) ? `${job.ticketKey}: ${text}` : text;
+  return shorten(title);
+}
+
+export interface Finding {
+  number: number;
+  title: string;
+  status: 'open' | 'cleared';
+}
+
+/** The findings' headings, `## 1. <what is wrong> (open|cleared)`, as the method's review and recheck write them. */
+export function parseFindings(findings: string): Finding[] {
+  const out: Finding[] = [];
+  for (const m of findings.matchAll(/^#{2,3}\s+(\d+)\.\s+(.+?)\s*\((open|cleared)\)\s*$/gim)) {
+    out.push({ number: Number(m[1]), title: m[2] ?? '', status: (m[3] ?? '').toLowerCase() as Finding['status'] });
   }
+  return out;
+}
+
+/** The reviewer's last `Tests: <command> <result>` line, or null. */
+export function parseTests(findings: string): string | null {
+  let last: string | null = null;
+  for (const m of findings.matchAll(/^[\s*_>-]*tests[\s*_]*:[\s*_]*(.+?)\s*$/gim)) last = m[1] ?? null;
+  return last;
+}
+
+/** Drops a leading `# Heading` line: the PR puts its own heading over each part. */
+function withoutHeading(text: string): string {
+  return text.trim().replace(/^#\s+.*(\r?\n)+/, '').trim();
+}
+
+function reviewSection(openFindings: number, findings: string | null): string {
+  if (findings === null) return 'No review record (findings.md was missing).';
+  const all = parseFindings(findings);
+  const cleared = all.filter((f) => f.status === 'cleared');
+  const lines: string[] = [];
+  if (openFindings > 0) {
+    lines.push(`**${openFindings} finding(s) left open.** Nick chose to open the PR anyway. The reviewer's findings:`);
+    lines.push(findings.trim());
+    return lines.join('\n\n');
+  }
+  if (all.length === 0) return 'Passed the independent review with no findings.';
+  lines.push(`Passed the independent review. ${cleared.length} finding(s) raised and fixed, each cleared by a fresh reviewer:`);
+  lines.push(cleared.map((f) => `${f.number}. ${f.title}`).join('\n'));
+  return lines.join('\n\n');
+}
+
+export function prBody(job: Job, openFindings: number, h: PrHandover): string {
+  const parts: string[] = [];
+  // The builder's summary, with the request under it; with no summary, the request is the summary.
+  parts.push(h.summary ? withoutHeading(h.summary) : job.request.trim());
+  const meta = [...(h.summary ? [`**Request:** ${firstLine(job.request)}`] : [])];
+  if (job.ticketKey) meta.push(`**Ticket:** ${job.ticketKey}`);
+  if (meta.length > 0) parts.push(meta.join('\n'));
+  parts.push(`## Done when\n\n${h.doneWhen ? withoutHeading(h.doneWhen) : 'done-when.md was missing.'}`);
+  parts.push(`## Review\n\n${reviewSection(openFindings, h.findings)}`);
+  const tests = h.findings === null ? null : parseTests(h.findings);
+  parts.push(`## Tests\n\n${tests ?? 'The review recorded no test run.'}`);
   parts.push('Opened by the work-loop app.');
   return parts.join('\n\n');
 }
@@ -48,13 +121,18 @@ export function prBody(job: Job, openFindings: number, findings: string | null):
 /** Opens the PR and returns its URL. */
 export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boolean, openFindings: number): Promise<string> {
   const host = await remoteHost(exec, w);
-  const title = prTitle(job);
+  const h: PrHandover = {
+    summary: readHandover(w.worktree, 'summary.md'),
+    doneWhen: readHandover(w.worktree, 'done-when.md'),
+    findings: readHandover(w.worktree, 'findings.md'),
+  };
+  const title = prTitle(job, h.summary);
   await run(exec, 'git', ['add', '-A'], w.worktree);
   if ((await run(exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
     await run(exec, 'git', ['commit', '-m', title], w.worktree);
   }
   if (pushBranch) await run(exec, 'git', ['push', '-u', 'origin', w.branch], w.worktree);
-  const body = prBody(job, openFindings, readHandover(w.worktree, 'findings.md'));
+  const body = prBody(job, openFindings, h);
 
   if (host === 'github') {
     const out = await run(

@@ -125,6 +125,37 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
     Read neuro's package.json files for neuro: don't guess.
   - The planted-bug check then also shows a finding arriving with a failing test, and the fix making it pass.
 
+## The PR step, after PR #3 (Nick's instructions of 11 Dec)
+
+- **The title** is the builder's: `summary.md` starts `# <title under 70 characters>`, with the ticket key in front.
+  Without it, the title falls back to the request's first line. Either way it's cut at a word, under 70 characters.
+- **The body** is built from `.work-loop/`:
+  - the summary, with the request's first line and the ticket;
+  - the checks from `done-when.md`;
+  - the review: no findings, or each finding raised and cleared (from the `## N. … (open|cleared)` headings), or,
+    if Nick opened it with findings open, those findings in full;
+  - the reviewer's last `Tests: <command> <result>` line.
+- The skills write these lines, and `test/method/` pins them. A missing file never stops the PR: the body says
+  what's missing.
+
+## Decision for Nick: squash-merge job PRs
+
+**Recommended: squash-merge every job PR.** A job's branch holds:
+- the builder's commits;
+- the app's "Work in progress, committed by the work-loop app for review";
+- a commit per fix round, and on the scratch run the planted bug and its revert.
+
+None of that helps on the trunk. Squashed, a job is one commit, titled with the PR's short title (why that title
+must be under 70: it becomes the commit subject). It reverts in one go, and the PR keeps the full history and the
+review record.
+
+- **GitHub:** squash is chosen when merging. To make it the only option, turn on `allow_squash_merge` and turn off
+  merge commits and rebase in the repo's settings. That's a setting on Nick's repos, so the app doesn't change it.
+- **Azure DevOps:** pick "Squash commit" when completing, or limit merge types in the branch policy.
+- **The app never merges**; it only sees `merged`. So this is how Nick (or a peer) merges, not code. Decide before
+  the 5 real jobs.
+- neuro ships by pushing commits to `live`, not by merging PRs. Check how a job PR fits that before its first real job.
+
 ## Later: don't build on it until it's proved
 
 - **Probe whether Claude Code's shell sandbox works on Windows** and can block reads outside the reviewer's copy. If it

@@ -58,5 +58,8 @@ reaches the PR.
      as written.
    - If a finding can't be shown with a test, write `Test: none` and say why.
    - Only findings that make the change wrong. Not style, not "could also".
-3. End `findings.md` with one line, exactly `Open findings: N`, where N is how many are open (`Open findings: 0` if
+3. Run the repo's test command over everything, once. Just before the last line, write one line for the PR:
+   `Tests: <the command> <its result>`, for example ``Tests: `npm test` 12 passed, 0 failed``. If the repo has no
+   test command, write `Tests: not run` and why.
+4. End `findings.md` with one line, exactly `Open findings: N`, where N is how many are open (`Open findings: 0` if
    none).
