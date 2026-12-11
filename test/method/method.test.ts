@@ -21,7 +21,14 @@ describe('the method plugin', () => {
       expect(skill(step)).toContain('`.work-loop/question.md`');
       expect(skill(step)).toContain("Don't push");
       expect(skill(step)).toContain('Read files with the Read, Grep and Glob tools. Never read through the shell');
+      expect(skill(step)).toContain('Run every command from there, without `cd`');
     }
+  });
+
+  it('sizes the brief, done-when.md and the plan to the change', () => {
+    expect(skill('understand')).toContain('Size what you write to the change.');
+    expect(skill('understand')).toContain('only the edge cases this change could plausibly get wrong');
+    expect(skill('plan')).toContain('sized to the change: a one-file fix is a few lines');
   });
 
   it('has understand write the brief with its Visible change line, and done-when.md', () => {

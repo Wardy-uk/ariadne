@@ -93,16 +93,19 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
   - The resumed builder noticed `ef1bcd4` wasn't its own and asked whether it was deliberate. Nick answered no. It
     reverted the rule and added the reviewer's test as written.
   - Its `npm test` then raised PowerShell cards. The last waited 30 min and became a question.
-  - **It waits on that question now.** Nick answers with
-    `npm run ctl -- answer job-18bfd6 "Go ahead: run npm test."`.
-  - The host was restarted on `7b7f163`, so the resumed fix has no PowerShell tool.
-  - Still to see: the fix finishing; the recheck in a new worktree, the old one removed through `safe-remove.js`; the
-    finding cleared; the PR gate.
-  - Costs so far: understand $0.27 (5.2 min), plan $0.38 (22 s), build $0.30 (5.0 min), review $0.29 (25 s), fix's
-    first run $0.43. These are list-price estimates, all `apiKeySource=none`.
-- **Then, from Nick (11 Dec): size the plan to the change.** A one-file fix gets a few lines, not a 13-check spec.
-  This goes in the understand and plan skills (brief, `done-when.md`, `plan.md`), after this job ends: the skills are
-  read on every run, so changing them mid-job changes the check.
+  - On the host restarted on `7b7f163` (no PowerShell tool), the fix ran `npm test` through Bash with no card and
+    committed `5653c52`.
+  - The recheck ran in a new review worktree at `5653c52`, the old one removed through `safe-remove.js`. It ran the
+    finding's test and cleared it: 12 of 12 pass, `Open findings: 0`.
+  - **The planted-bug check passed.** The job waits at the PR gate. Opening the PR is Nick's call: it would push to
+    the scratch repo.
+  - Costs: understand $0.27, plan $0.38, build $0.30, review $0.29, fix $0.43 + $0.77, recheck $0.25: about $2.69,
+    all `apiKeySource=none`.
+  - The recheck raised one card: `cd "<its own folder>" && npm test`, because `cd` isn't a reviewer's command.
+- **Done after the job: sized plans, and no `cd`.** understand writes a brief and `done-when.md` sized to the change,
+  with only the edge cases it could plausibly get wrong; plan is a few lines for a one-file fix. Every skill says to
+  run commands from the repo's root without `cd`.
+  - The trade-off: check 8 of the 13 caught the plant. Fewer checks give the reviewer less to hold a change to.
 - **PowerShell cards (fixed in `7b7f163`):** on Windows the model ran commands through the PowerShell tool, which no
   `Bash(...)` rule matches. That gave 4 cards in one job. Steps now get `--disallowedTools AskUserQuestion,PowerShell`.
 - **The planted-bug check:** a bug the reviewer catches and the builder fixes. Fix and recheck have still only run

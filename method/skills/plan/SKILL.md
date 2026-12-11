@@ -12,6 +12,7 @@ You wrote the brief in this session. The job's context follows this skill.
 - Handover files are in `.work-loop/` at the repo's root. Git ignores that folder: never commit it, never force-add it.
 - Read files with the Read, Grep and Glob tools. Never read through the shell: no loops (`for`, `while`, `xargs`)
   and no `cat` chains. They raise a card for the engineer.
+- You start in the repo's root. Run every command from there, without `cd`: a `cd` raises a card too.
 - If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
   turn at once. Don't guess at anything that changes the outcome.
 - Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
@@ -19,7 +20,7 @@ You wrote the brief in this session. The job's context follows this skill.
 ## This step
 
 1. Read `.work-loop/brief.md` and `.work-loop/done-when.md`. Don't change any code.
-2. Write `.work-loop/plan.md`, short:
+2. Write `.work-loop/plan.md`, sized to the change: a one-file fix is a few lines. It says:
    - the files to change, and how;
    - what a person will see, before and after;
    - the tests to add, one per check in `done-when.md` where the repo has tests.

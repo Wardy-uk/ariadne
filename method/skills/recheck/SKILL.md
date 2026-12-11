@@ -13,6 +13,7 @@ job's context follows this skill: the request, the base commit, and the repo's c
 - Handover files are in `.work-loop/` at the repo's root. Git ignores that folder: never commit it, never force-add it.
 - Read files with the Read, Grep and Glob tools. Never read through the shell: no loops (`for`, `while`, `xargs`)
   and no `cat` chains. They raise a card for the engineer.
+- You start in the repo's root. Run every command from there, without `cd`: a `cd` raises a card too.
 - If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
   turn at once. Don't guess at anything that changes the outcome.
 - Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
