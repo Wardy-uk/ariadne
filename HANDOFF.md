@@ -49,15 +49,40 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - The review passed. Its worktree held only `done-when.md` and `findings.md`. The PR opened into `live`.
 - All runs had `apiKeySource=none`, at about $1.09 estimated in all.
 
+## Done in slice 3, part 2 (commit edb0bce)
+
+- **The method plugin** is `method/` (plugin `work-loop`), one skill per step. Every run gets `--plugin-dir`, and the
+  prompt is `/work-loop:<step>` followed by the job's context. Probed on 2.1.332 (see `docs/claude-cli.md`):
+  - an unknown skill or a missing plugin folder doesn't fail the run;
+  - so the runner checks init's `plugins` and ends the step if the method didn't load from its own folder.
+  - `test/method/` pins the contract lines and files.
+- **Reviewers prove findings with tests.** review and recheck say "don't change the code under review; you may add
+  tests", and forbid ad hoc scripts. Each finding carries its failing test, its command and its output. The fix
+  adds the test to the branch, and the recheck runs it.
+- **`repos.json` `commands`** (`test`, `lint`, `typecheck`, `build`) replace `reviewerAllow`. Each becomes
+  `Bash(<cmd>)` plus `Bash(<cmd> *)` for reviewers, and every prompt lists them.
+  - Nick's real file: the scratch clone has `npm test`.
+  - neuro has `npm test --workspace=backend` and `npm run build --workspace=frontend`, from its package.json files.
+    There are no lint or typecheck scripts.
+  - The old file is kept as `repos.json.bak-2026-12-11`.
+- 108 tests, run three times.
+
 ## Still to do in slice 3
 
-- **The method plugin**: the original slice 3 scope. Move `src/runner/prompts.ts` into a Claude Code plugin loaded with
-  `--plugin-dir` (probe init's `plugins` and `plugin_errors` first). It must keep writing `Visible change:`,
-  `done-when.md`, `Open findings: N` and `question.md`.
+- **The live planted-bug run is part way.** Job `job-18bfd6` is on the scratch clone (path is in `repos.json`). Its
+  request: "capitalise each word of the name". It waits on an approval card in understand: a read-only
+  `for f in $(git ls-files); do cat …` loop, which the allow rules don't match. Nick answers it with
+  `npm run ctl -- approve 4fd6f48d`. After 30 minutes it becomes a question; answer that with `answer`. The host
+  was started from this session; if it's gone, start `npm run host` again and it resumes.
+  - This first try is the honest one: `done-when.md` is as understand wrote it. If the reviewer finds nothing, no
+    host command pauses a job after the build, so planting needs another idea.
+- **Not solved: a reviewer's copy has no `node_modules`.** The scratch repo needs none. neuro's `npm test` will fail
+  in a fresh worktree, for the builder until it installs and always for the reviewer. One fix: a `setup` command in
+  `repos.json` that the app runs in each new worktree. Ask Nick before building it.
 - **The planted-bug check:** a bug the reviewer catches and the builder fixes. Fix and recheck have still only run
   against the fake. A bug planted in trunk may simply be found by understand and fixed in the build. A cleaner plant is
   a scratch request whose obvious implementation is wrong against `done-when.md` (an edge case).
-- **Reviewers prove behaviour with tests. Nick decided this on 11 Dec, so build it in this session:**
+- ~~Reviewers prove behaviour with tests~~ (done, above). What Nick decided on 11 Dec:
   - **Reviewers stay limited:** read-only commands, plus the repo's own commands. No general shell.
   - **A reviewer proves behaviour by writing a test in its own copy** (the `<job>-review` worktree, where acceptEdits
     lets it edit) and running it with the repo's allowed commands. It does not run ad hoc scripts. The method's
