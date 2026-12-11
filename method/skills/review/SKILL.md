@@ -38,14 +38,15 @@ reaches the PR.
 
 ## This step
 
-1. Read `done-when.md` and the diff. For each check in `done-when.md`, and each risk you see in the diff, prove
-   whether the change meets it.
-2. Write `.work-loop/findings.md`. Number the findings. For each finding:
+1. Read `done-when.md` and the diff. For each check in `done-when.md`, prove whether the change meets it.
+2. **`done-when.md` is sized to the change, and it isn't the whole of the review.** Probe any edge case in the diff
+   that could make the change wrong, whether or not `done-when.md` lists it. Prove each one the same way, with a test.
+3. Write `.work-loop/findings.md`. Number the findings. For each finding:
 
    ````
    ## 1. <what is wrong, in one line> (open)
    Where: <file>:<line>
-   Why: <the check in done-when.md it fails, or the risk>
+   Why: <the check in done-when.md it fails, or the edge case and why it matters>
    Test: <path where the test belongs, relative to the repo's root>
    ```<language>
    <the whole test file, or the whole test to add to that file, exactly as it ran>
@@ -58,8 +59,8 @@ reaches the PR.
      as written.
    - If a finding can't be shown with a test, write `Test: none` and say why.
    - Only findings that make the change wrong. Not style, not "could also".
-3. Run the repo's test command over everything, once. Just before the last line, write one line for the PR:
+4. Run the repo's test command over everything, once. Just before the last line, write one line for the PR:
    `Tests: <the command> <its result>`, for example ``Tests: `npm test` 12 passed, 0 failed``. If the repo has no
    test command, write `Tests: not run` and why.
-4. End `findings.md` with one line, exactly `Open findings: N`, where N is how many are open (`Open findings: 0` if
+5. End `findings.md` with one line, exactly `Open findings: N`, where N is how many are open (`Open findings: 0` if
    none).

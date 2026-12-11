@@ -45,6 +45,7 @@ describe('the method plugin', () => {
       expect(skill(step)).toContain("Don't run ad hoc");
     }
     expect(skill('review')).toContain('A finding comes with a failing test wherever it can.');
+    expect(skill('review')).toContain("`done-when.md` is sized to the change, and it isn't the whole of the review.");
   });
 
   it('has the fix add each finding\'s test to the branch, and leave clearing to a reviewer', () => {
