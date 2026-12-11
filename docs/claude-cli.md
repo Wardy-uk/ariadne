@@ -101,7 +101,42 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
   get the PowerShell tool. A comma-separated `--disallowedTools "AskUserQuestion,PowerShell"` removed both from
   init's `tools` and kept `Bash`.
 
+## Talking to a running step (the message box)
+
+**Tested** on 2.1.332, 11 Dec 2026, with `-p --input-format stream-json --output-format stream-json --verbose
+--replay-user-messages`:
+- Each input is one line on stdin: `{"type":"user","message":{"role":"user","content":"<text>"}}`. The docs give no
+  example; this shape worked.
+- **With `--input-format stream-json` the prompt on the command line is ignored.** The run waits on stdin and emits
+  nothing until the first message. So the step's prompt goes in as the first stdin message.
+- **A message sent while a tool is running joins the same turn.** It is replayed (`type: "user"`, `isReplay: true`)
+  right after the running tool's result, the model reads it before its next move, and the turn ends with one
+  `result` that took it into account.
+- A message sent after a `result` starts a new turn in the same process and session: a new `system`/`init`, then
+  its own `result`. The process stays alive between turns while stdin is open.
+- After stdin closes, the run exits 0 about 2 s later, **unless background work it started is still going**: then it
+  waits, and when that work ends it runs one more turn with its own `result`. So a run can emit several `result`
+  events; the last one is the step's.
+- `--replay-user-messages` echoes every stdin message back once it is taken into a turn. The runner counts sent
+  messages against replayed ones, and closes stdin only on a `result` when every message it sent has been replayed.
+  A message written after that close is refused, and the card says the step had just ended.
+- Init's `capabilities` lists `interrupt_*` and `msg_lifecycle_v1` protocol features, but the docs only describe them
+  through the Agent SDK, which the app doesn't use. Not relied on.
+
+## Open in VS Code
+
+- The Claude Code extension handles `vscode://anthropic.claude-code/open?session=<id>`: it opens a Claude Code tab
+  resuming that session "from the folder open in VS Code" (docs: vs-code-settings, URI handler). **Read in the
+  extension (2.1.337):** the handler calls the panel's `createPanel(session)`, which starts `claude --resume <id>`.
+- Sessions from `claude -p` aren't listed in the pickers, but `--resume <id>` finds them from any folder (docs:
+  sessions). **Tested:** `claude -p --resume <id>` on a `-p` session, from its own folder and from another, carried on
+  with its history.
+- A `vscode://` link goes to the VS Code window that last had focus. So the app first opens the step's folder with
+  `code -n <folder>` (the new window takes focus), then opens the link.
+- **Not yet seen with eyes:** the panel tab opening on the step's session. Nick checks it in the slice 4 check. The
+  job screen also shows `claude --resume <id>` to paste into that window's terminal if the tab doesn't come up.
+- The app offers this only while no step of the job is running: two processes on one session would both write to it.
+
 ## Still to test
 
-- The `--input-format stream-json` wire format, for the card's message box mid-run.
-- Whether `claude --resume <id>` in a VS Code terminal or panel picks up a step's session ("Open in VS Code").
+- The panel tab from `vscode://anthropic.claude-code/open?session=<id>`, seen on screen (slice 4 check).
