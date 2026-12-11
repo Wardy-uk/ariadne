@@ -83,11 +83,28 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Still to do in slice 3
 
-- **The live planted-bug run.** Job `job-18bfd6` is on the scratch clone (path is in `repos.json`). Its request:
-  "capitalise each word of the name". Its `done-when.md` has 13 checks, with the edge cases (hyphens, `é`, tabs,
-  extra spaces). It waits at the plan gate, for Nick: `npm run ctl -- plan-ok job-18bfd6`. Before that, the host is
-  restarted on the new code and the review is held (`hold job-18bfd6 review`). After the build, a bug against one
-  check is committed to the job's branch, then `release job-18bfd6`.
+- **The live planted-bug run, part way.** Job `job-18bfd6` is on the scratch clone (path is in `repos.json`), asking
+  to "capitalise each word of the name". So far:
+  - understand, plan and build ran. The build was correct: 12 tests, every one of the 13 checks covered.
+  - Held before review, I committed `ef1bcd4`: a hyphen starts a word (`Mary-Jane`), with the test changed to agree,
+    so the builder's tests still passed but check 8 failed.
+  - **The reviewer caught it** in 25 s, with no card. The finding named check 8 and `greet.js:9`, and carried the
+    failing test, `npm test` and its output.
+  - The resumed builder noticed `ef1bcd4` wasn't its own and asked whether it was deliberate. Nick answered no. It
+    reverted the rule and added the reviewer's test as written.
+  - Its `npm test` then raised PowerShell cards. The last waited 30 min and became a question.
+  - **It waits on that question now.** Nick answers with
+    `npm run ctl -- answer job-18bfd6 "Go ahead: run npm test."`.
+  - The host was restarted on `7b7f163`, so the resumed fix has no PowerShell tool.
+  - Still to see: the fix finishing; the recheck in a new worktree, the old one removed through `safe-remove.js`; the
+    finding cleared; the PR gate.
+  - Costs so far: understand $0.27 (5.2 min), plan $0.38 (22 s), build $0.30 (5.0 min), review $0.29 (25 s), fix's
+    first run $0.43. These are list-price estimates, all `apiKeySource=none`.
+- **Then, from Nick (11 Dec): size the plan to the change.** A one-file fix gets a few lines, not a 13-check spec.
+  This goes in the understand and plan skills (brief, `done-when.md`, `plan.md`), after this job ends: the skills are
+  read on every run, so changing them mid-job changes the check.
+- **PowerShell cards (fixed in `7b7f163`):** on Windows the model ran commands through the PowerShell tool, which no
+  `Bash(...)` rule matches. That gave 4 cards in one job. Steps now get `--disallowedTools AskUserQuestion,PowerShell`.
 - **The planted-bug check:** a bug the reviewer catches and the builder fixes. Fix and recheck have still only run
   against the fake. A bug planted in trunk may simply be found by understand and fixed in the build. A cleaner plant is
   a scratch request whose obvious implementation is wrong against `done-when.md` (an edge case).
