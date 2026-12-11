@@ -1,0 +1,44 @@
+import { describe, expect, it } from 'vitest';
+import { jobFromBox } from '../../src/app/request.js';
+
+const repos = [
+  { name: 'neuro', path: 'C:/r/nuero' },
+  { name: 'work-loop-scratch', path: 'C:/r/scratch' },
+];
+const id = (key: string | null): string => `${key ?? 'job'}-1`;
+
+describe('the one box', () => {
+  it('makes a ticket job from a ticket key, in the repo picked', () => {
+    expect(jobFromBox('Read ND-1244, find the problem and fix it', repos, 'C:/r/nuero', id)).toEqual({
+      id: 'ND-1244-1',
+      request: 'Read ND-1244, find the problem and fix it',
+      kind: 'ticket',
+      ticketKey: 'ND-1244',
+      repoPath: 'C:/r/nuero',
+    });
+  });
+
+  it('makes a build job from plain words, in the repo the text names', () => {
+    expect(jobFromBox('Build a feature in NEURO that snoozes reminders', repos, null, id)).toMatchObject({
+      kind: 'build',
+      ticketKey: null,
+      repoPath: 'C:/r/nuero',
+    });
+    expect(jobFromBox('In work-loop-scratch, add a farewell', repos, null, id)).toMatchObject({ repoPath: 'C:/r/scratch' });
+  });
+
+  it('asks for the repo when the text names none, or more than one', () => {
+    expect(jobFromBox('Add a greeting', repos, null, id)).toBe('The request names no repo: pick the repo.');
+    expect(jobFromBox('Port neuro code to work-loop-scratch', repos, null, id)).toBe('The request names neuro and work-loop-scratch: pick the repo.');
+    expect(jobFromBox('neuroscience notes', repos, null, id)).toBe('The request names no repo: pick the repo.');
+  });
+
+  it('refuses an empty box', () => {
+    expect(jobFromBox('   ', repos, null, id)).toContain('Type what you want done');
+  });
+
+  it('makes ids that fit a branch name', () => {
+    const made = jobFromBox('Fix ND-12 in neuro', repos, null);
+    expect(typeof made !== 'string' && made.id).toMatch(/^nd-12-[0-9a-f]{6}$/);
+  });
+});

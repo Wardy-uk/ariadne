@@ -8,6 +8,8 @@ import { join, resolve } from 'node:path';
 import { type Exec, run } from './exec.js';
 
 export interface RepoConfig {
+  /** What Nick calls the repo in the app's box, e.g. "neuro". Default: the folder's name. */
+  name?: string;
   /** The branch jobs start from and PRs target. Default: the remote's HEAD branch. */
   trunk?: string;
   /**
@@ -51,10 +53,21 @@ export function repoKey(path: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
-export function loadRepoConfig(dataDir: string, repoPath: string): RepoConfig {
+function loadAll(dataDir: string): Record<string, RepoConfig> {
   const file = join(dataDir, 'repos.json');
-  if (!existsSync(file)) return {};
-  const all = JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoConfig>;
+  return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoConfig>) : {};
+}
+
+/** The repos in repos.json, by the name Nick uses for each. */
+export function knownRepos(dataDir: string): { name: string; path: string }[] {
+  return Object.entries(loadAll(dataDir)).map(([path, config]) => ({
+    name: config.name ?? (path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path),
+    path,
+  }));
+}
+
+export function loadRepoConfig(dataDir: string, repoPath: string): RepoConfig {
+  const all = loadAll(dataDir);
   const key = repoKey(repoPath);
   for (const [path, config] of Object.entries(all)) {
     if (repoKey(path) === key) return config;
