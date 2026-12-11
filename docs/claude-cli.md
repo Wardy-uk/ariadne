@@ -94,8 +94,12 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
 
 ## Questions
 
-- `--disallowedTools AskUserQuestion`. A step that needs Nick writes `question.md` and ends; the app resumes the
+- `--disallowedTools AskUserQuestion,PowerShell`. A step that needs Nick writes `question.md` and ends; the app resumes the
   session with the answer (the design's pattern; `AskUserQuestion` headless isn't documented).
+- **Tested:** on Windows, a builder ran `npm test` through the **PowerShell** tool, which no `Bash(...)` rule matches,
+  so it raised a card. The step rules and the never-trust list are written and tested for Bash only, so steps don't
+  get the PowerShell tool. A comma-separated `--disallowedTools "AskUserQuestion,PowerShell"` removed both from
+  init's `tools` and kept `Bash`.
 
 ## Still to test
 

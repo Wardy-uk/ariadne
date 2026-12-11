@@ -61,8 +61,10 @@ export function stepArgs(a: StepArgs): string[] {
     ...(a.resume ? ['--resume', a.sessionId] : ['--session-id', a.sessionId]),
     '--permission-mode',
     'acceptEdits',
+    // No AskUserQuestion: a step asks through question.md. No PowerShell tool: every rule, the never-trust list
+    // included, is written and tested for Bash, so commands go through Bash only.
     '--disallowedTools',
-    'AskUserQuestion',
+    'AskUserQuestion,PowerShell',
     '--settings',
     a.settingsFile,
     '--plugin-dir',
