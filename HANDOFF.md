@@ -94,6 +94,10 @@ Notes for it:
 - `--input-format stream-json` for the message box (slice 4).
 - `claude --resume <id>` in VS Code (slice 4).
 - neuro's `npm ci` setup and test command through the app (its first real job).
+  - **Risk:** on 11 Dec, `npm test --workspace=backend -- --test-name-pattern=__nothing__` in neuro's main checkout
+    ran for hours on the laptop without finishing, and was stopped. neuro's CLAUDE.md says the full suite is about
+    9 min on pi-dev, and that the laptop's quick path is `scripts/pidev/quick-test.sh <sha>`. Ask Nick which `test`
+    command `repos.json` should give neuro before its first job, as a step would wait on it.
 - The Atlassian connector in a non-strict run (slice 5).
 - `az repos pr` (slice 5).
 - Hook waits longer than 90 s.
