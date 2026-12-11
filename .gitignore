@@ -1,0 +1,15 @@
+node_modules/
+dist/
+out/
+*.log
+
+# Local job state (SQLite) and job worktrees hold ticket content: never commit them.
+data/
+*.sqlite
+*.sqlite-journal
+.worktrees/
+.work-loop/
+
+# Secrets, should any ever appear
+.env
+.env.*
