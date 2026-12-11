@@ -36,7 +36,7 @@ npm run ctl -- <command>   # sends a command to a running host
 | `method/` | The method plugin (`work-loop`), loaded into every step with `--plugin-dir`: one skill per step in `skills/<step>/SKILL.md`. Its contract with the app is in `method/README.md` and `test/method/` |
 | `src/runner/prompts.ts` | A step's prompt: `/work-loop:<step>`, then the job's context (request, ticket, base commit, the repo's commands, any answer). Checks init shows the method loaded |
 | `src/runner/permissions.ts` | Each step's rules, written into that run's `--settings`: read-only everywhere; builders may run any command; the never-trust list always asks; reviewers can't reach the job's worktree and may run only the repo's commands |
-| `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json`: `trunk`, `setup` (run in every new worktree, e.g. `npm ci`), and `commands` (`test`, `lint`, `typecheck`, `build`); a job starts from a fresh fetch of the trunk |
+| `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json`: `trunk`, `setup` (run in every new worktree, e.g. `npm ci`), and `commands` (`test`, `testFile`, `lint`, `typecheck`, `build`; `<base>` is the job's base commit); a job starts from a fresh fetch of the trunk |
 | `src/runner/pr.ts` | open-pr and check-pr on GitHub (`gh`) or Azure DevOps (`az`), chosen from the origin URL. The title (under 70) and body come from `.work-loop/`: `summary.md`, `done-when.md`, and `findings.md`'s headings and `Tests:` line |
 | `src/runner/processes.ts` | Killing a step's process tree; finding one a crash left behind |
 | `src/host.ts`, `src/ctl.ts` | The dev host and its command sender. Dev only: `hold <job> <step>` and `release <job>`, so a check can change a job's branch before a step |

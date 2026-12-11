@@ -1,5 +1,6 @@
 // Per-repo settings, kept locally in <data>/repos.json, keyed by the repo's path:
-//   { "C:/Users/NickW/Claude/nuero": { "trunk": "live", "commands": { "test": "npm test --workspace=backend" } } }
+//   { "C:/Users/NickW/Claude/nuero": { "trunk": "live", "setup": "npm ci",
+//     "commands": { "test": "bash scripts/pidev/quick-test.sh <base>..HEAD", "testFile": "node backend/scripts/run-tests.js" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -18,8 +19,24 @@ export interface RepoConfig {
   commands?: RepoCommands;
 }
 
-export const COMMAND_KINDS = ['test', 'lint', 'typecheck', 'build'] as const;
+/**
+ * `test` tests the change; `testFile` runs the test files named after it, for a test a step has just written (needed
+ * when `test` takes a range, which can't take a file). `<base>` in any command is the job's base commit.
+ */
+export const COMMAND_KINDS = ['test', 'testFile', 'lint', 'typecheck', 'build'] as const;
 export type RepoCommands = Partial<Record<(typeof COMMAND_KINDS)[number], string>>;
+
+export const BASE_TOKEN = '<base>';
+
+/** The job's commands: `<base>` filled in with its base commit. */
+export function withBase(commands: RepoCommands, baseCommit: string): RepoCommands {
+  const out: RepoCommands = {};
+  for (const kind of COMMAND_KINDS) {
+    const c = commands[kind];
+    if (c !== undefined) out[kind] = c.split(BASE_TOKEN).join(baseCommit);
+  }
+  return out;
+}
 
 /** Allow rules for a repo's commands: each exactly, and with arguments after it (e.g. one test file). */
 export function commandRules(commands: RepoCommands): string[] {

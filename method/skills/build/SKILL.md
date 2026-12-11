@@ -24,6 +24,8 @@ You are the builder. The job's context follows this skill: the request, and the 
    and place.
 3. Run the repo's commands from the context (test, and lint, typecheck and build where it has them). Fix what your
    change broke. If the repo has no commands set, say so in your last message.
+   - If the test command takes a range of commits (it names the base commit), it tests committed work only: commit
+     first. To run one test file, use the repo's `testFile` command, if it has one.
 4. Write `.work-loop/summary.md` for the PR. Its first line is `# <the PR's title>`, under 70 characters, saying
    what the change does (not the whole request). Then a few lines: what changed, and why.
 5. Commit your work on this branch, or leave it uncommitted: the app commits what's left before the review.

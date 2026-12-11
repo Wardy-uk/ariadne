@@ -34,8 +34,8 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - **`repos.json`** (in `%LOCALAPPDATA%\work-loop`) per repo:
   - `trunk`;
   - `setup`, run in every new worktree. neuro's is `npm ci`.
-  - `commands`: `test`, `lint`, `typecheck`, `build`. neuro has `npm test --workspace=backend` and
-    `npm run build --workspace=frontend`.
+  - `commands`: `test`, `testFile` (runs the files named after it), `lint`, `typecheck` and `build`. `<base>` in a
+    command is the job's base commit. neuro's are under "Still to test".
 - **Worktrees are removed only through `~/.claude/hooks/safe-remove.js --worktree`**, and
   `test/runner/removal.test.ts` holds the app to it.
 - **The PR** gets a title under 70 characters from the builder's `summary.md`. Its body is built from `.work-loop/`:
@@ -93,11 +93,19 @@ Notes for it:
 
 - `--input-format stream-json` for the message box (slice 4).
 - `claude --resume <id>` in VS Code (slice 4).
-- neuro's `npm ci` setup and test command through the app (its first real job).
-  - **Risk:** on 11 Dec, `npm test --workspace=backend -- --test-name-pattern=__nothing__` in neuro's main checkout
-    ran for hours on the laptop without finishing, and was stopped. neuro's CLAUDE.md says the full suite is about
-    9 min on pi-dev, and that the laptop's quick path is `scripts/pidev/quick-test.sh <sha>`. Ask Nick which `test`
-    command `repos.json` should give neuro before its first job, as a step would wait on it.
+- neuro's `npm ci` setup and its commands through the app (its first real job). Set on 11 Dec:
+  - `test`: `bash scripts/pidev/quick-test.sh <base>..HEAD`. It tests what the job's whole branch changed: neuro
+    `0809c451` added the range form. The app fills in `<base>` with the job's base commit, in the prompt and in the
+    reviewer's allow rule. Tried on the laptop: 31 test files for a 5-file commit, 310 passing, in 3.3 s.
+  - `testFile`: `node backend/scripts/run-tests.js <backend/…/x.test.js>`. This runs one file from the repo's root,
+    with no `cd`. Tried with a plain test and with the one backend test that uses `process.cwd()`: the same results
+    as from `backend/`. A reviewer's new test is uncommitted, so the range never picks it up; `testFile` runs it.
+  - **Never `npm test --workspace=backend` from a job.** That's the full suite, which runs on pi-dev after a deploy.
+    On the laptop it ran for hours without finishing.
+  - Known old failures on the laptop: `saim-palette`, and `leaflet` can't be found from a worktree outside the main
+    checkout. Review and recheck list a test that already fails on the base in the `Tests:` line, not as a finding.
+    A reviewer can't check out the base commit, so it judges from the diff: neither the test nor anything it loads
+    changed.
 - The Atlassian connector in a non-strict run (slice 5).
 - `az repos pr` (slice 5).
 - Hook waits longer than 90 s.

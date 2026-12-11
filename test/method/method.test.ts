@@ -59,6 +59,10 @@ describe('the method plugin', () => {
     // The app reads `## N. <what> (open|cleared)` and the last `Tests:` line (src/runner/pr.ts).
     expect(skill('review')).toContain('## 1. <what is wrong, in one line> (open)');
     expect(skill('recheck')).toContain('`(cleared)` or `(open)` in its heading');
-    for (const step of ['review', 'recheck'] as const) expect(skill(step)).toContain('`Tests: <the command> <its result>`');
+    for (const step of ['review', 'recheck'] as const) {
+      expect(skill(step)).toContain('`Tests: <the command> <its result>`');
+      expect(skill(step)).toContain('A test that also fails on the base commit was already failing');
+      expect(skill(step)).toContain('`testFile` command');
+    }
   });
 });

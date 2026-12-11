@@ -30,8 +30,8 @@ reaches the PR.
 ## Prove behaviour with tests
 
 - **Don't change the code under review. You may add tests.**
-- To show what the code does, write a test in the repo's own style and place, and run it with the repo's test
-  command from the context. You may add arguments to it, such as one test file.
+- To show what the code does, write a test in the repo's own style and place, and run that file with the repo's
+  `testFile` command from the context, if it has one, or else its `test` command with the file after it.
 - You may run only the repo's commands from the context, and read-only commands such as `git diff`. Don't run ad hoc
   scripts (`node -e`, a script file, a REPL): they aren't allowed, and they raise a card for the engineer.
 - If the context says the repo has no commands, prove what you can by reading, and say so in `findings.md`.
@@ -62,5 +62,9 @@ reaches the PR.
 4. Run the repo's test command over everything, once. Just before the last line, write one line for the PR:
    `Tests: <the command> <its result>`, for example ``Tests: `npm test` 12 passed, 0 failed``. If the repo has no
    test command, write `Tests: not run` and why.
+   - **A test that also fails on the base commit was already failing: list it in the `Tests:` line, not as a
+     finding.** You can't check out the base commit, so judge from the diff: if neither the failing test nor anything
+     it loads is in `git diff <base commit> --stat`, it was already failing. For example
+     ``Tests: `npm test` 309 passed, 1 failed (already failing on the base: saim-palette.test.js)``.
 5. End `findings.md` with one line, exactly `Open findings: N`, where N is how many are open (`Open findings: 0` if
    none).

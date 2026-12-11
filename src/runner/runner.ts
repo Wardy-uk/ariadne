@@ -14,7 +14,7 @@ import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscripti
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { stepPermissions } from './permissions.js';
-import { type RepoCommands, loadRepoConfig, resolveTrunk } from './repos.js';
+import { type RepoCommands, loadRepoConfig, resolveTrunk, withBase } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfStill } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
@@ -273,15 +273,16 @@ export class Runner {
         throw new Error(`the method plugin has no skill for ${e.step}: ${skillFile(this.methodDir, e.step)}`);
       }
       const repo = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const commands = withBase(repo.commands ?? {}, w.baseCommit);
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
-        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands: repo.commands ?? {} },
+        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands },
         e.message,
         answering ? question : null,
       );
-      const settingsFile = this.writeSettings(job.id, e.step, w, repo.commands ?? {});
+      const settingsFile = this.writeSettings(job.id, e.step, w, commands);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());

@@ -311,14 +311,19 @@ describe('the method plugin', () => {
 
   it("gives reviewers the repo's commands from repos.json, and tells every step what they are", async () => {
     mkdirSync(join(root, 'data'), { recursive: true });
-    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { commands: { test: 'npm test', lint: 'npm run lint' } } }));
+    const commands = { test: 'bash quick-test.sh <base>..HEAD', testFile: 'node run-tests.js', lint: 'npm run lint' };
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { commands } }));
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ sleepMs: 60_000 }] });
     await addJob(runner);
     await until('the review', () => runsOf('review').length === 1);
+    // <base> is the job's base commit, in the rules and in every prompt.
+    const test = `bash quick-test.sh ${trunkCommit}..HEAD`;
     const rules = settingsOf(runsOf('review')[0]).permissions;
-    expect(rules.allow).toEqual(expect.arrayContaining(['Bash(npm test)', 'Bash(npm test *)', 'Bash(npm run lint)', 'Bash(npm run lint *)']));
+    expect(rules.allow).toEqual(
+      expect.arrayContaining([`Bash(${test})`, `Bash(${test} *)`, 'Bash(node run-tests.js *)', 'Bash(npm run lint)', 'Bash(npm run lint *)']),
+    );
     expect(rules.allow).not.toContain('Bash');
-    expect(runsOf('build')[0]?.prompt).toContain("test: `npm test`; lint: `npm run lint`");
+    expect(runsOf('build')[0]?.prompt).toContain(`test: \`${test}\`; testFile: \`node run-tests.js\`; lint: \`npm run lint\``);
   });
 });
 

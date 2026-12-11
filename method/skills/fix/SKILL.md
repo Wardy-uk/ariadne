@@ -22,11 +22,12 @@ You are the builder, back after the independent review. The job's context follow
 1. Read `.work-loop/findings.md`. Work only on the findings marked open.
 2. For each open finding that comes with a test:
    - add the test to this branch, at the path the finding gives, as written;
-   - run it and see it fail;
+   - run it and see it fail (one file: the repo's `testFile` command, if it has one);
    - fix the code, and run it again until it passes.
    The reviewer wrote it in a copy that is thrown away, so it reaches the PR only if you add it.
 3. For a finding without a test, fix it, and add a test for it where the repo has tests.
-4. Run the repo's commands from the context (test, and lint, typecheck and build where it has them).
+4. Run the repo's commands from the context (test, and lint, typecheck and build where it has them). If the test
+   command takes a range of commits (it names the base commit), it tests committed work only: commit first.
 5. If you disagree with a finding, or with its test, write your reason under it in `findings.md`, starting
    `Builder:`. Never mark a finding cleared, and leave the `Open findings` line as it is: only a reviewer clears a
    finding.

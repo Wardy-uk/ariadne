@@ -2,7 +2,9 @@
 
 A Claude Code plugin with one skill per step of a job. The work-loop app loads it with `--plugin-dir` and starts each
 step's session with `/work-loop:<step>`, followed by the job's context: the request, the ticket, the base commit, the
-repo's commands from `repos.json`, and any answer or message.
+repo's commands from `repos.json`, and any answer or message. The commands are `test`, `testFile` (runs the test
+files named after it, for a test a step has just written) and `lint`, `typecheck` and `build`; reviewers may run
+only these.
 
 It works in plain Claude Code too: `claude --plugin-dir <this folder>`, then `/work-loop:understand <request>`.
 

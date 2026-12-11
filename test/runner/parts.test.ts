@@ -200,6 +200,24 @@ describe('permissions and repo settings', () => {
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
+  it("fills in the job's base commit, and lets reviewers run one test file with testFile", async () => {
+    const { withBase, commandRules } = await import('../../src/runner/repos.js');
+    const commands = withBase(
+      { test: 'bash scripts/pidev/quick-test.sh <base>..HEAD', testFile: 'node backend/scripts/run-tests.js', build: 'npm run build' },
+      'abc123',
+    );
+    expect(commands.test).toBe('bash scripts/pidev/quick-test.sh abc123..HEAD');
+    expect(commands.build).toBe('npm run build');
+    expect(commandRules(commands)).toEqual([
+      'Bash(bash scripts/pidev/quick-test.sh abc123..HEAD)',
+      'Bash(bash scripts/pidev/quick-test.sh abc123..HEAD *)',
+      'Bash(node backend/scripts/run-tests.js)',
+      'Bash(node backend/scripts/run-tests.js *)',
+      'Bash(npm run build)',
+      'Bash(npm run build *)',
+    ]);
+  });
+
   it('finds a repo in repos.json whatever the slashes or case of its path', async () => {
     const { mkdtempSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
