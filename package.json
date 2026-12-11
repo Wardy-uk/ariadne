@@ -9,7 +9,9 @@
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
     "host": "tsx src/host.ts",
-    "ctl": "tsx src/ctl.ts"
+    "ctl": "tsx src/ctl.ts",
+    "app:build": "node scripts/build-app.mjs",
+    "app": "npm run app:build && electron ."
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
@@ -22,5 +24,6 @@
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
-  }
+  },
+  "main": "dist/app/main.mjs"
 }

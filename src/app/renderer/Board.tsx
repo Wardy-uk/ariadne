@@ -1,0 +1,108 @@
+// My agents: the one box, the Waiting on you strip, and the board by stage.
+
+import { useState } from 'react';
+import type { AppState } from '../api.js';
+import { boardOf, formatDuration, jobTitle } from '../board.js';
+import { WaitPanel } from './WaitPanel.js';
+
+export function Board({ state, now, open }: { state: AppState; now: number; open: (jobId: string) => void }) {
+  const board = boardOf(state.jobs, now);
+  return (
+    <main className="page">
+      <StartBox state={state} />
+
+      {board.waiting.length > 0 && (
+        <section aria-labelledby="waiting-h" className="waiting">
+          <h2 id="waiting-h">Waiting on you</h2>
+          <div className="waiting-grid">
+            {board.waiting.flatMap(({ job, items }) =>
+              items.map((item) => (
+                <div key={`${job.id}-${item.kind === 'approval' ? item.approval.id : item.kind}`} className="waiting-item">
+                  <button type="button" className="link" onClick={() => open(job.id)}>
+                    {jobTitle(job)}
+                  </button>
+                  <WaitPanel job={job} item={item} onOpen={() => open(job.id)} />
+                </div>
+              )),
+            )}
+          </div>
+        </section>
+      )}
+
+      <section aria-label="Board" className="board">
+        {board.columns.map((c) => (
+          <div key={c.stage} className="column">
+            <h2>
+              {c.label} <span className="count">{c.cards.length}</span>
+            </h2>
+            {c.cards.map((k) => (
+              <button type="button" key={k.id} className="card" onClick={() => open(k.id)}>
+                <span className="card-top">
+                  <strong>{k.key}</strong>
+                  <span>{formatDuration(k.inStageMs)}</span>
+                </span>
+                <span className="card-title">{k.title}</span>
+                <span className="card-now">{k.now}</span>
+                {k.badges.map((b) => (
+                  <span key={b} className={b === 'Stopped' ? 'badge stopped' : 'badge'}>
+                    {b}
+                  </span>
+                ))}
+              </button>
+            ))}
+          </div>
+        ))}
+      </section>
+    </main>
+  );
+}
+
+function StartBox({ state }: { state: AppState }) {
+  const [text, setText] = useState('');
+  const [repo, setRepo] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const start = async (): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    const why = await window.workLoop.start(text, repo || null);
+    setBusy(false);
+    if (why) setError(why);
+    else setText('');
+  };
+
+  return (
+    <form
+      className="start"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void start();
+      }}
+    >
+      <label className="field grow">
+        <span>New job: a ticket, or plain words</span>
+        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Read ND-1244, find the problem and fix it" />
+      </label>
+      <label className="field">
+        <span>Repo</span>
+        <select value={repo} onChange={(e) => setRepo(e.target.value)}>
+          <option value="">Named in the request</option>
+          {state.repos.map((r) => (
+            <option key={r.path} value={r.path}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <div className="field">
+        <span>Run</span>
+        <span className="fixed">On this laptop, now</span>
+      </div>
+      <button type="submit" className="primary" disabled={busy || !text.trim()}>
+        Start job
+      </button>
+      {error && <p className="error wide">{error}</p>}
+    </form>
+  );
+}

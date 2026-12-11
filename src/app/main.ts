@@ -1,0 +1,257 @@
+// The desktop app's main process. It owns the one Runner (as the dev host did), sits in the tray, and keeps running
+// with its window closed, so jobs carry on. The window only draws the jobs and sends Nick's answers back.
+// Run this or the dev host, never both: each owns the jobs.
+
+import { execFileSync, spawn } from 'node:child_process';
+import { randomBytes } from 'node:crypto';
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { join } from 'node:path';
+import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, shell } from 'electron';
+import { type Job, waitsOnYou } from '../core/job.js';
+import { control, controlRoute } from '../control.js';
+import { type HandoverFile, readHandover } from '../runner/handover.js';
+import { knownRepos } from '../runner/repos.js';
+import { Runner } from '../runner/runner.js';
+import { Store } from '../store/store.js';
+import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
+import { type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
+import { jobFromBox } from './request.js';
+
+if (!app.requestSingleInstanceLock()) {
+  app.quit();
+  process.exit(0);
+}
+
+const root = app.getAppPath();
+// Outside any folder with a CLAUDE.md: a step's session would load one from a parent folder of its worktree.
+const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
+mkdirSync(dataDir, { recursive: true });
+const store = new Store(join(dataDir, 'jobs.sqlite'));
+const token = randomBytes(16).toString('hex');
+const HANDOVER: HandoverFile[] = ['question.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md'];
+
+let window: BrowserWindow | null = null;
+let tray: Tray | null = null;
+let quitting = false;
+const activity = new Map<string, { at: string; text: string }[]>();
+/** What each job waited on when last seen, so a notification goes out only when something new needs Nick. */
+const lastWaits = new Map<string, string[]>();
+
+const runner: Runner = new Runner({
+  store,
+  dataDir,
+  claude: { file: 'claude', args: [] },
+  hookScript: join(root, 'hook', 'permission-request.mjs'),
+  methodDir: join(root, 'method'),
+  safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
+  approvalTimeoutMs: 30 * 60_000,
+  // In Electron, process.execPath is the app itself, not node: the approvals hook needs a real node.
+  nodePath: findNode(),
+  notify: (jobId, text) => {
+    const log = activity.get(jobId) ?? [];
+    log.push({ at: new Date().toISOString(), text });
+    activity.set(jobId, log.slice(-100));
+  },
+  onChange: (job) => {
+    noticeWaits(job);
+    changed();
+  },
+  extraRoute: controlRoute(token, (line) => command(line)),
+});
+const command = control(runner, store, quit);
+
+function findNode(): string {
+  try {
+    return execFileSync('where.exe', ['node'], { encoding: 'utf8' }).split(/\r?\n/)[0]?.trim() || 'node';
+  } catch {
+    return 'node';
+  }
+}
+
+/** A desktop notification when a job starts waiting on something new. Uses waitsOnYou, through waitItems. */
+function noticeWaits(job: Job): void {
+  const items = waitItems(job);
+  const before = lastWaits.get(job.id) ?? [];
+  lastWaits.set(job.id, items.map(waitKey));
+  if (!waitsOnYou(job)) return;
+  const fresh = items.find((i) => !before.includes(waitKey(i)));
+  if (!fresh || !Notification.isSupported()) return;
+  const n = new Notification({ title: waitLabel(fresh), body: jobTitle(job).slice(0, 200) });
+  n.on('click', () => showJob(job.id));
+  n.show();
+}
+
+function waitKey(item: WaitItem): string {
+  return item.kind === 'approval' ? `approval:${item.approval.id}` : item.kind;
+}
+
+let pending: NodeJS.Timeout | null = null;
+/** Tells the window to redraw, and updates the tray: at most every 100 ms. */
+function changed(): void {
+  if (pending) return;
+  pending = setTimeout(() => {
+    pending = null;
+    window?.webContents.send(CHANNELS.changed);
+    updateTray();
+  }, 100);
+}
+
+function trayIcon(waiting: boolean): Electron.NativeImage {
+  // A filled dot, drawn here so the app ships no image: blue, or amber when something waits on Nick.
+  const size = 32;
+  const [r, g, b] = waiting ? [0xf0, 0xa0, 0x30] : [0x5a, 0xa2, 0xff];
+  const pixels = Buffer.alloc(size * size * 4);
+  for (let y = 0; y < size; y++) {
+    for (let x = 0; x < size; x++) {
+      const d = Math.hypot(x - size / 2 + 0.5, y - size / 2 + 0.5);
+      const alpha = Math.max(0, Math.min(1, size / 2 - 2 - d + 0.5));
+      pixels.set([b, g, r, Math.round(alpha * 255)], (y * size + x) * 4);
+    }
+  }
+  return nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: 2 });
+}
+
+function updateTray(): void {
+  if (!tray) return;
+  const jobs = store.allJobs();
+  const running = jobs.filter((j) => j.running).length;
+  const waiting = jobs.filter(waitsOnYou).length;
+  tray.setImage(trayIcon(waiting > 0));
+  tray.setToolTip(`Work Loop: ${running} running, ${waiting} waiting on you`);
+}
+
+function showWindow(): BrowserWindow {
+  if (window) {
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    return window;
+  }
+  const w = new BrowserWindow({
+    width: 1440,
+    height: 940,
+    title: 'Work Loop',
+    backgroundColor: '#0e1217',
+    autoHideMenuBar: true,
+    webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
+  });
+  w.on('close', (e) => {
+    if (quitting) return;
+    e.preventDefault();
+    w.hide();
+  });
+  w.on('closed', () => (window = null));
+  w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  w.webContents.on('will-navigate', (e) => e.preventDefault());
+  void w.loadFile(join(root, 'dist', 'app', 'index.html'));
+  window = w;
+  return w;
+}
+
+function showJob(jobId: string): void {
+  const w = showWindow();
+  const send = (): void => w.webContents.send(CHANNELS.showJob, jobId);
+  if (w.webContents.isLoading()) w.webContents.once('did-finish-load', send);
+  else send();
+}
+
+function quit(): void {
+  quitting = true;
+  runner.stop();
+  store.close();
+  tray?.destroy();
+  app.quit();
+}
+
+/** Opens a folder in a new VS Code window. `code` is a .cmd, so it needs a shell; the folder is the app's own. */
+function openFolderInCode(folder: string): void {
+  spawn(`code -n "${folder}"`, { shell: true, detached: true, stdio: 'ignore', windowsHide: true }).unref();
+}
+
+const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+function handle(): void {
+  ipcMain.handle(CHANNELS.state, (): AppState => ({ jobs: store.allJobs(), repos: knownRepos(dataDir) }));
+
+  ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
+    const input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
+    if (typeof input === 'string') return input;
+    try {
+      await runner.add(input);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): string | null => {
+    const a = answer as Answer | null;
+    if (!a || !(ANSWERS as readonly string[]).includes(a.type)) return 'not an answer the window may send';
+    return runner.dispatch(text(jobId), a);
+  });
+
+  ipcMain.handle(CHANNELS.approve, (_e, id: unknown, allow: unknown) => runner.answerApproval(text(id), allow === true));
+
+  ipcMain.handle(CHANNELS.tell, (_e, jobId: unknown, message: unknown) => runner.sendMessage(text(jobId), text(message)));
+
+  ipcMain.handle(CHANNELS.details, (_e, jobId: unknown): JobDetails | null => {
+    const id = text(jobId);
+    if (!store.getJob(id)) return null;
+    const worktree = runner.worktreeOf(id);
+    const handover = worktree
+      ? HANDOVER.flatMap((file) => {
+          const t = readHandover(worktree, file);
+          return t === null ? [] : [{ file, text: t }];
+        })
+      : [];
+    return { runs: store.runsFor(id), handover, worktree, session: runner.sessionPlace(id), activity: activity.get(id) ?? [] };
+  });
+
+  ipcMain.handle(CHANNELS.openInVsCode, (_e, jobId: unknown): string => {
+    const id = text(jobId);
+    const place = runner.sessionPlace(id);
+    if (typeof place === 'string') {
+      const worktree = runner.worktreeOf(id);
+      if (!worktree) return `Nothing to open: ${place}.`;
+      openFolderInCode(worktree);
+      return `Opened the job's worktree in VS Code. Its session isn't opened: ${place}.`;
+    }
+    openFolderInCode(place.folder);
+    // The link goes to the VS Code window that last had focus: give the new one time to open first.
+    setTimeout(() => void shell.openExternal(`vscode://anthropic.claude-code/open?session=${place.sessionId}`), 5000);
+    return (
+      `Opening ${place.folder} in a new VS Code window, then the step's session in a Claude Code tab. ` +
+      `If no tab comes up, run this in that window's terminal: claude --resume ${place.sessionId}`
+    );
+  });
+
+  ipcMain.handle(CHANNELS.openPr, (_e, url: unknown) => {
+    if (/^https:\/\//.test(text(url))) void shell.openExternal(text(url));
+  });
+}
+
+app.on('second-instance', () => showWindow());
+// A tray app: closing the window leaves the app running.
+app.on('window-all-closed', () => {});
+
+// Not a top-level await: Electron emits `ready` only once the main module has finished, so awaiting it there hangs.
+void app.whenReady().then(async () => {
+  Menu.setApplicationMenu(null);
+  handle();
+  // What already waited before this start was seen then: no notifications for it again.
+  for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
+  await runner.start();
+  writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
+  tray = new Tray(trayIcon(false));
+  tray.setContextMenu(
+    Menu.buildFromTemplate([
+      { label: 'Open Work Loop', click: () => showWindow() },
+      { type: 'separator' },
+      { label: 'Quit Work Loop', click: () => quit() },
+    ]),
+  );
+  tray.on('click', () => showWindow());
+  updateTray();
+  showWindow();
+});

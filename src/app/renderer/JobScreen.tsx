@@ -1,0 +1,162 @@
+// One job: its steps, what it waits on, the handover files and findings, the message box, and Open in VS Code.
+
+import { useEffect, useState } from 'react';
+import type { Job } from '../../core/job.js';
+import type { JobDetails } from '../api.js';
+import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
+import { WaitPanel } from './WaitPanel.js';
+
+const STATE_LABEL: Record<StepState, string> = { done: 'Done', running: 'Running', waiting: 'Waiting on you', stopped: 'Stopped', later: 'Not yet' };
+
+export function JobScreen({ job, version, back }: { job: Job; version: number; back: () => void }) {
+  const [details, setDetails] = useState<JobDetails | null>(null);
+  const [opened, setOpened] = useState<string | null>(null);
+  const [showFile, setShowFile] = useState<string | null>(null);
+
+  useEffect(() => {
+    let live = true;
+    void window.workLoop.details(job.id).then((d) => live && setDetails(d));
+    return () => {
+      live = false;
+    };
+  }, [job.id, version]);
+
+  const runs = details?.runs ?? [];
+  const steps = stepsOf(job, runs);
+  const totalMs = steps.reduce((s, x) => s + x.ms, 0);
+  const totalCost = steps.reduce((s, x) => s + x.costUsd, 0);
+  const findings = details?.handover.find((h) => h.file === 'findings.md');
+
+  return (
+    <main className="page">
+      <header className="job-head">
+        <button type="button" className="link" onClick={back}>
+          ← My agents
+        </button>
+        <div className="grow">
+          <h1>{jobTitle(job)}</h1>
+          <p className="meta">
+            {job.kind === 'ticket' ? 'Ticket job' : 'Build job'} · repo {repoName(job.repoPath)} · base {job.baseBranch} · started{' '}
+            {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
+          </p>
+        </div>
+        <button type="button" onClick={() => void window.workLoop.openInVsCode(job.id).then(setOpened)}>
+          Open in VS Code
+        </button>
+      </header>
+      {opened && <p className="notice">{opened}</p>}
+
+      <div className="job-body">
+        <section aria-labelledby="steps-h" className="steps">
+          <h2 id="steps-h">Steps: one card, several short sessions</h2>
+          <ol>
+            {steps.map((s) => (
+              <li key={s.step} className={`step ${s.state}`}>
+                <span className="step-mark" aria-label={STATE_LABEL[s.state]} />
+                <span className="step-name">{s.name}</span>
+                <span className="pill">{s.session}</span>
+                <span className="grow" />
+                <span className="step-state">{STATE_LABEL[s.state]}</span>
+                <span className="step-time">
+                  {s.runs > 0 ? `${formatDuration(s.ms)} · ${s.runs} run${s.runs > 1 ? 's' : ''}` : ''}
+                </span>
+              </li>
+            ))}
+          </ol>
+          {job.prUrl && (
+            <p>
+              PR:{' '}
+              <button type="button" className="link" onClick={() => void window.workLoop.openPr(job.prUrl ?? '')}>
+                {job.prUrl}
+              </button>
+              {job.stage === 'pr' && (
+                <button type="button" onClick={() => void window.workLoop.answer(job.id, { type: 'PrMerged' })}>
+                  It is merged
+                </button>
+              )}
+            </p>
+          )}
+
+          <h2>Activity</h2>
+          <ul className="activity">
+            {(details?.activity ?? []).slice(-15).map((a, i) => (
+              <li key={i}>
+                <time>{new Date(a.at).toLocaleTimeString()}</time> {a.text}
+              </li>
+            ))}
+            {details?.activity.length === 0 && <li className="muted">Nothing yet since the app started.</li>}
+          </ul>
+        </section>
+
+        <aside className="side">
+          {waitItems(job).map((item) => (
+            <WaitPanel
+              key={item.kind === 'approval' ? item.approval.id : item.kind}
+              job={job}
+              item={item}
+              onOpen={() => setShowFile('plan.md')}
+            />
+          ))}
+
+          <MessageBox job={job} />
+
+          {findings && (
+            <section className="panel findings">
+              <h2>Independent review: findings</h2>
+              <pre>{findings.text}</pre>
+            </section>
+          )}
+
+          <section className="panel">
+            <h2>Handover files</h2>
+            {details?.worktree ? <p className="meta">In {details.worktree}\.work-loop</p> : <p className="meta">No worktree yet.</p>}
+            {(details?.handover ?? []).map((h) => (
+              <details key={h.file} open={showFile === h.file} onToggle={(e) => e.currentTarget.open && setShowFile(h.file)}>
+                <summary>{h.file}</summary>
+                <pre>{h.text}</pre>
+              </details>
+            ))}
+          </section>
+        </aside>
+      </div>
+    </main>
+  );
+}
+
+function MessageBox({ job }: { job: Job }) {
+  const [text, setText] = useState('');
+  const [result, setResult] = useState<string | null>(null);
+  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr';
+
+  const send = async (): Promise<void> => {
+    const why = await window.workLoop.tell(job.id, text);
+    setResult(why ?? 'Sent. It joins the step after the tool that is running now.');
+    if (!why) setText('');
+  };
+
+  return (
+    <form
+      className="panel"
+      onSubmit={(e) => {
+        e.preventDefault();
+        void send();
+      }}
+    >
+      <label className="field">
+        <span>Tell this job something</span>
+        <span className="row">
+          <input
+            value={text}
+            onChange={(e) => setText(e.target.value)}
+            disabled={!canSend}
+            placeholder={canSend ? 'e.g. look at the import service instead' : 'No step is running. Answer above, or wait for the next step.'}
+          />
+          <button type="submit" className="primary" disabled={!canSend || !text.trim()}>
+            Send
+          </button>
+        </span>
+      </label>
+      {result && <p className="meta">{result}</p>}
+    </form>
+  );
+}

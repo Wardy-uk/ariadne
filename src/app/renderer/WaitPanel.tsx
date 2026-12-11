@@ -1,0 +1,118 @@
+// One thing a job waits on Nick for, with what he can answer. The same panel sits in the Waiting on you strip and
+// on the job screen, and answers through the same runner calls the dev host used.
+
+import { useState } from 'react';
+import type { Job } from '../../core/job.js';
+import type { Answer } from '../api.js';
+import { type WaitItem, waitLabel } from '../board.js';
+
+export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onOpen?: () => void }) {
+  const [text, setText] = useState('');
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+
+  const act = async (call: () => Promise<string | null>): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    const why = await call();
+    setBusy(false);
+    if (why) setError(why);
+    else setText('');
+  };
+  const answer = (a: Answer) => act(() => window.workLoop.answer(job.id, a));
+  const button = (label: string, onClick: () => void, primary = false, disabled = false) => (
+    <button type="button" className={primary ? 'primary' : ''} disabled={busy || disabled} onClick={onClick}>
+      {label}
+    </button>
+  );
+
+  let body: React.ReactNode;
+  switch (item.kind) {
+    case 'approval':
+      body = (
+        <>
+          <p>The running step asks to use a tool:</p>
+          <pre className="quote">{item.approval.summary}</pre>
+          <div className="actions">
+            {button('Allow', () => act(() => window.workLoop.approve(item.approval.id, true)), true)}
+            {button('Deny', () => act(() => window.workLoop.approve(item.approval.id, false)))}
+          </div>
+        </>
+      );
+      break;
+    case 'question':
+      body = (
+        <>
+          <pre className="quote">{item.text}</pre>
+          <label className="field">
+            <span>Your answer</span>
+            <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <div className="actions">{button('Answer', () => answer({ type: 'QuestionAnswered', answer: text }), true, !text.trim())}</div>
+        </>
+      );
+      break;
+    case 'approve-plan':
+      body = (
+        <>
+          <p>The plan is written. Nothing is built until you approve it.</p>
+          {onOpen && button('Read the plan', onOpen)}
+          <label className="field">
+            <span>Or send it back with what to change</span>
+            <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <div className="actions">
+            {button('Approve the plan', () => answer({ type: 'PlanApproved' }), true)}
+            {button('Send it back', () => answer({ type: 'PlanRejected', feedback: text }), false, !text.trim())}
+          </div>
+        </>
+      );
+      break;
+    case 'open-pr':
+      body = (
+        <>
+          <p>The independent review passed. The app pushes the branch and opens the PR.</p>
+          <div className="actions">{button('Open the PR', () => answer({ type: 'OpenPrApproved' }), true)}</div>
+        </>
+      );
+      break;
+    case 'findings-remain':
+      body = (
+        <>
+          <p>{item.openFindings} finding(s) are still open after the re-check.</p>
+          <div className="actions">
+            {button('Fix again', () => answer({ type: 'FindingsDecision', choice: 'fix-again' }), true)}
+            {button('Open the PR anyway', () => answer({ type: 'FindingsDecision', choice: 'open-pr-anyway' }))}
+          </div>
+        </>
+      );
+      break;
+    case 'pr-found':
+      body = (
+        <>
+          <p>{item.prUrl ? `A PR is already open: ${item.prUrl}` : 'The branch is already pushed, with no PR yet.'}</p>
+          <div className="actions">
+            {button('Carry on with it', () => answer({ type: 'PrFoundDecision', choice: 'carry-on' }), true)}
+            {button('Start the PR step again', () => answer({ type: 'PrFoundDecision', choice: 'start-again' }))}
+          </div>
+        </>
+      );
+      break;
+    case 'stopped':
+      body = (
+        <>
+          <pre className="quote">{item.reason}</pre>
+          <div className="actions">{button('Resume', () => answer({ type: 'Resume' }), true)}</div>
+        </>
+      );
+      break;
+  }
+
+  return (
+    <section className={`wait ${item.kind === 'stopped' ? 'stopped' : ''}`}>
+      <h3>{waitLabel(item)}</h3>
+      {body}
+      {error && <p className="error">{error}</p>}
+    </section>
+  );
+}
