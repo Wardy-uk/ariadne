@@ -4,15 +4,28 @@
 
 import { type Job, type PendingApproval, type Stage, type StepName, type Wait, stageOf } from './job.js';
 
-export type ClaudeStep = Exclude<StepName, 'open-pr'>;
+export type ClaudeStep = Exclude<StepName, 'open-pr' | 'check-pr'>;
+
+function isClaudeStep(step: StepName | null): step is ClaudeStep {
+  return step !== null && step !== 'open-pr' && step !== 'check-pr';
+}
 
 export type SessionPlan = { mode: 'new' } | { mode: 'resume'; sessionId: string };
 
 export type Effect =
   /** Start or resume a headless Claude session for a step. `message` is extra input: an answer, feedback. */
   | { type: 'RunStep'; step: ClaudeStep; session: SessionPlan; message: string | null }
-  /** The app pushes the branch and opens the PR. Ends with StepEnded for 'open-pr'. */
-  | { type: 'OpenPr' }
+  /**
+   * The app opens the PR, pushing the branch first unless told not to. When `openFindings` > 0 (Nick chose
+   * "open the PR anyway"), the PR description lists the reviewer's open findings from findings.md.
+   * Ends with StepEnded for 'open-pr'.
+   */
+  | { type: 'OpenPr'; pushBranch: boolean; openFindings: number }
+  /**
+   * Read-only: is the job's branch on the remote, and is a PR already open from it?
+   * Ends with StepEnded for 'check-pr', with `branchPushed` and `prUrl`.
+   */
+  | { type: 'CheckPr' }
   /** Pass Nick's answer back to the session's permission prompt. */
   | { type: 'AnswerApproval'; id: string; allow: boolean }
   | { type: 'Notify'; text: string };
@@ -28,7 +41,10 @@ export interface StepCheck {
   findingsExists?: boolean;
   /** Parsed from findings.md. */
   openFindings?: number | null;
+  /** From open-pr (the new PR) or check-pr (a PR already open from the branch, if any). */
   prUrl?: string | null;
+  /** From check-pr. */
+  branchPushed?: boolean;
 }
 
 export type StepOutcome =
@@ -47,6 +63,7 @@ export type JobEvent =
   | { type: 'PlanRejected'; feedback: string }
   | { type: 'OpenPrApproved' }
   | { type: 'FindingsDecision'; choice: 'fix-again' | 'open-pr-anyway' }
+  | { type: 'PrFoundDecision'; choice: 'carry-on' | 'start-again' }
   | { type: 'PrMerged' }
   | { type: 'Resume' }
   | { type: 'AppRestarted' };
@@ -92,9 +109,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'QuestionAnswered':
-      if (job.waiting?.kind !== 'question' || job.step === null || job.step === 'open-pr') {
-        return reject(job, 'no question is waiting');
-      }
+      if (job.waiting?.kind !== 'question' || !isClaudeStep(job.step)) return reject(job, 'no question is waiting');
       return runStep(job, job.step, resumeOrNew(job.stepSessionId), event.answer, at);
 
     case 'PlanApproved':
@@ -107,12 +122,26 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'OpenPrApproved':
       if (job.waiting?.kind !== 'open-pr') return reject(job, 'no PR is waiting to be opened');
-      return startOpenPr(job, at);
+      return startOpenPr(job, true, at);
 
     case 'FindingsDecision':
       if (job.waiting?.kind !== 'findings-remain') return reject(job, 'no findings are waiting on a decision');
-      if (event.choice === 'open-pr-anyway') return startOpenPr(job, at);
+      if (event.choice === 'open-pr-anyway') {
+        return startOpenPr({ ...job, acceptedOpenFindings: job.waiting.openFindings }, true, at);
+      }
       return runStep(job, 'fix', resumeOrNew(job.sessions.builder), FIX_MESSAGE, at);
+
+    case 'PrFoundDecision': {
+      if (job.waiting?.kind !== 'pr-found') return reject(job, 'no earlier PR attempt is waiting on a decision');
+      const found = job.waiting;
+      if (event.choice === 'start-again') return startOpenPr(job, true, at);
+      if (found.prUrl !== null) {
+        return ok({ ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl }, [
+          notify(job, `carrying on with the PR already open: ${found.prUrl}`),
+        ]);
+      }
+      return startOpenPr(job, false, at);
+    }
 
     case 'PrMerged':
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
@@ -120,7 +149,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
-      if (job.step === 'open-pr') return startOpenPr(job, at);
+      if (!isClaudeStep(job.step)) return startCheckPr(job, at);
       return runStep(
         job,
         job.step,
@@ -131,6 +160,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'AppRestarted':
       if (!job.running || job.step === null) return ok(job);
+      if (job.step === 'check-pr') return startCheckPr(job, at);
       if (job.step === 'open-pr') {
         return stop(job, 'the app restarted while opening the PR. Check the branch and the PR, then Resume');
       }
@@ -189,6 +219,13 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
     case 'open-pr':
       if (!check.prUrl) return stop(job, 'open-pr ended without a PR link');
       return ok({ ...job, step: null, prUrl: check.prUrl }, [notify(job, `PR opened: ${check.prUrl}`)]);
+
+    case 'check-pr': {
+      if (check.branchPushed === undefined) return stop(job, 'check-pr ended without saying whether the branch is pushed');
+      const prUrl = check.prUrl ?? null;
+      if (prUrl === null && !check.branchPushed) return startOpenPr(job, true, at);
+      return wait(job, { kind: 'pr-found', prUrl, branchPushed: check.branchPushed });
+    }
   }
 }
 
@@ -204,16 +241,24 @@ function runStep(job: Job, step: ClaudeStep, session: SessionPlan, message: stri
   return ok(next, [{ type: 'RunStep', step, session, message }]);
 }
 
-function startOpenPr(job: Job, at: string): Transition {
+function startOpenPr(job: Job, pushBranch: boolean, at: string): Transition {
+  return startAppStep(job, 'open-pr', { type: 'OpenPr', pushBranch, openFindings: job.acceptedOpenFindings }, at);
+}
+
+function startCheckPr(job: Job, at: string): Transition {
+  return startAppStep(job, 'check-pr', { type: 'CheckPr' }, at);
+}
+
+function startAppStep(job: Job, step: 'open-pr' | 'check-pr', effect: Effect, at: string): Transition {
   const next: Job = {
     ...moveStage(job, 'pr', at),
-    step: 'open-pr',
+    step,
     running: true,
     stepSessionId: null,
     waiting: null,
     stopped: null,
   };
-  return ok(next, [{ type: 'OpenPr' }]);
+  return ok(next, [effect]);
 }
 
 function wait(job: Job, waiting: Wait): Transition {
@@ -244,6 +289,10 @@ export function describeWait(waiting: Wait): string {
       return 'review passed: open the PR?';
     case 'findings-remain':
       return `${waiting.openFindings} finding(s) still open after the re-check: fix again, or open the PR anyway?`;
+    case 'pr-found':
+      return waiting.prUrl !== null
+        ? `a PR is already open (${waiting.prUrl}): carry on with it, or start again?`
+        : 'the branch is already pushed: carry on and open the PR from it, or start again?';
   }
 }
 

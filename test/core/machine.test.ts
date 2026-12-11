@@ -205,7 +205,8 @@ describe('fix and re-check', () => {
     const { job, effects } = drive(newJob(), ...fixed, started('recheck', 'D'),
       finished('recheck', { findingsExists: true, openFindings: 1 }), { type: 'FindingsDecision', choice: 'open-pr-anyway' });
     expect(job.stage).toBe('pr');
-    expect(effects).toEqual([{ type: 'OpenPr' }]);
+    expect(job.acceptedOpenFindings).toBe(1);
+    expect(effects).toEqual([{ type: 'OpenPr', pushBranch: true, openFindings: 1 }]);
   });
 });
 
@@ -216,7 +217,7 @@ describe('PR', () => {
     const { job, effects } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' });
     expect(job.step).toBe('open-pr');
     expect(job.running).toBe(true);
-    expect(effects).toEqual([{ type: 'OpenPr' }]);
+    expect(effects).toEqual([{ type: 'OpenPr', pushBranch: true, openFindings: 0 }]);
   });
 
   it('records the PR link and waits on the PR approver, not Nick', () => {
@@ -314,11 +315,12 @@ describe('stopped and resume', () => {
     expect(effects).toEqual([{ type: 'Notify', text: 'ND-123: stopped: build failed: usage limit reached' }]);
   });
 
-  it('a stopped card does not wait on Nick for a decision, but shows Stopped', () => {
+  it('a stopped card waits on Nick, so it shows in the Waiting on you strip: no silent stops', () => {
     const { job } = drive(newJob(), ...understoodInvisible, started('build', 'B'),
       { type: 'StepEnded', step: 'build', outcome: { kind: 'failed', reason: 'x' } });
     expect(job.waiting).toBeNull();
     expect(job.stopped).not.toBeNull();
+    expect(waitsOnYou(job)).toBe(true);
   });
 
   it('Resume restarts the stopped step in its own session, telling it why it stopped', () => {
@@ -336,13 +338,6 @@ describe('stopped and resume', () => {
     const { effects } = drive(newJob(), { type: 'SlotGranted' },
       { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'claude not found' } }, { type: 'Resume' });
     expect(effects[0]).toMatchObject({ type: 'RunStep', step: 'understand', session: { mode: 'new' } });
-  });
-
-  it('Resume after a failed PR step opens the PR again', () => {
-    const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
-    const { effects } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' },
-      { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'push rejected' } }, { type: 'Resume' });
-    expect(effects).toEqual([{ type: 'OpenPr' }]);
   });
 
   it('refuses Resume when the card is not stopped', () => {
@@ -397,6 +392,81 @@ describe('app restart', () => {
       expect(t.job).toBe(job);
       expect(t.effects).toEqual([]);
     }
+  });
+});
+
+describe('resuming a PR step that stopped', () => {
+  const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+  const prFailed = [...awaitingPr, { type: 'OpenPrApproved' },
+    { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'push rejected' } }] as JobEvent[];
+  const checking = [...prFailed, { type: 'Resume' }] as JobEvent[];
+
+  it('Resume first checks, read-only, whether the branch or PR already exists', () => {
+    const { job, effects } = drive(newJob(), ...checking);
+    expect(job.step).toBe('check-pr');
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{ type: 'CheckPr' }]);
+  });
+
+  it('Resume after the app restarted mid-PR also checks first', () => {
+    const { effects } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }, { type: 'AppRestarted' }, { type: 'Resume' });
+    expect(effects).toEqual([{ type: 'CheckPr' }]);
+  });
+
+  it('nothing found: opens the PR as normal', () => {
+    const { effects } = drive(newJob(), ...checking, finished('check-pr', { branchPushed: false, prUrl: null }));
+    expect(effects).toEqual([{ type: 'OpenPr', pushBranch: true, openFindings: 0 }]);
+  });
+
+  it('a PR found: waits on Nick to carry on or start again', () => {
+    const { job } = drive(newJob(), ...checking, finished('check-pr', { branchPushed: true, prUrl: 'https://example/pr/7' }));
+    expect(job.waiting).toEqual({ kind: 'pr-found', prUrl: 'https://example/pr/7', branchPushed: true });
+    expect(job.running).toBe(false);
+    expect(waitsOnYou(job)).toBe(true);
+  });
+
+  it('carrying on with a PR found adopts it, with nothing pushed or opened', () => {
+    const { job, effects } = drive(newJob(), ...checking,
+      finished('check-pr', { branchPushed: true, prUrl: 'https://example/pr/7' }), { type: 'PrFoundDecision', choice: 'carry-on' });
+    expect(job.prUrl).toBe('https://example/pr/7');
+    expect(job.step).toBeNull();
+    expect(waitsOnYou(job)).toBe(false);
+    expect(effects.some((e) => e.type === 'OpenPr')).toBe(false);
+  });
+
+  it('carrying on with only the branch pushed opens the PR without pushing again', () => {
+    const { effects } = drive(newJob(), ...checking,
+      finished('check-pr', { branchPushed: true, prUrl: null }), { type: 'PrFoundDecision', choice: 'carry-on' });
+    expect(effects).toEqual([{ type: 'OpenPr', pushBranch: false, openFindings: 0 }]);
+  });
+
+  it('starting again pushes and opens as normal', () => {
+    const { effects } = drive(newJob(), ...checking,
+      finished('check-pr', { branchPushed: true, prUrl: null }), { type: 'PrFoundDecision', choice: 'start-again' });
+    expect(effects).toEqual([{ type: 'OpenPr', pushBranch: true, openFindings: 0 }]);
+  });
+
+  it('accepted open findings still go into the PR after a stop and resume', () => {
+    const { effects } = drive(newJob(), ...fixed, started('recheck', 'D'),
+      finished('recheck', { findingsExists: true, openFindings: 2 }), { type: 'FindingsDecision', choice: 'open-pr-anyway' },
+      { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'network' } }, { type: 'Resume' },
+      finished('check-pr', { branchPushed: false, prUrl: null }));
+    expect(effects).toEqual([{ type: 'OpenPr', pushBranch: true, openFindings: 2 }]);
+  });
+
+  it('stops with a reason when the check does not say whether the branch is pushed', () => {
+    const { job } = drive(newJob(), ...checking, finished('check-pr', {}));
+    expect(job.stopped?.reason).toBe('check-pr ended without saying whether the branch is pushed');
+  });
+
+  it('a restart during the check runs the check again, since it is read-only', () => {
+    const { effects } = drive(newJob(), ...checking, { type: 'AppRestarted' });
+    expect(effects).toEqual([{ type: 'CheckPr' }]);
+  });
+
+  it('refuses a decision when no earlier PR attempt is waiting', () => {
+    expect(transition(newJob(), { type: 'PrFoundDecision', choice: 'carry-on' }, T1).rejected)
+      .toBe('no earlier PR attempt is waiting on a decision');
   });
 });
 

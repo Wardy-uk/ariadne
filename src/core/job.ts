@@ -10,7 +10,9 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
  * - builder session (B): build, fix
  * - a fresh reviewer session each time: review, recheck
  */
-export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr';
+// open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
+// that stopped, so nothing is pushed or opened twice.
+export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr' | 'check-pr';
 
 export type JobKind = 'ticket' | 'build';
 
@@ -19,7 +21,9 @@ export type Wait =
   | { kind: 'question'; text: string }
   | { kind: 'approve-plan' }
   | { kind: 'open-pr' }
-  | { kind: 'findings-remain'; openFindings: number };
+  | { kind: 'findings-remain'; openFindings: number }
+  /** A PR step stopped, and the check found its work already (partly) done: carry on, or start again? */
+  | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean };
 
 /** A tool permission prompt from a running session, shown as an approval card. */
 export interface PendingApproval {
@@ -51,6 +55,8 @@ export interface Job {
   visibleChange: boolean | null;
   /** How many review passes have run (1 = review, 2+ = rechecks). */
   reviewPasses: number;
+  /** Open findings Nick chose to ship with ("open the PR anyway"). They go into the PR description. */
+  acceptedOpenFindings: number;
 
   waiting: Wait | null;
   approvals: PendingApproval[];
@@ -83,6 +89,7 @@ export function createJob(input: NewJob, at: string): Job {
     sessions: { author: null, builder: null },
     visibleChange: null,
     reviewPasses: 0,
+    acceptedOpenFindings: 0,
     waiting: null,
     approvals: [],
     stopped: null,
@@ -92,10 +99,12 @@ export function createJob(input: NewJob, at: string): Job {
 
 /**
  * The one rule for "waits on you". The board, the Waiting on you strip and notifications all use this,
- * so no two parts of the app can disagree about it.
+ * so no two parts of the app can disagree about it. A stopped card needs Nick too, so it counts: no silent stops.
+ *
+ * Phase 2: when "waiting on a colleague" arrives, it must not be a `Wait` counted here. Split it out then.
  */
 export function waitsOnYou(job: Job): boolean {
-  return job.waiting !== null || job.approvals.length > 0;
+  return job.waiting !== null || job.approvals.length > 0 || job.stopped !== null;
 }
 
 export function stageOf(step: StepName): Stage {
@@ -111,6 +120,7 @@ export function stageOf(step: StepName): Stage {
     case 'recheck':
       return 'review';
     case 'open-pr':
+    case 'check-pr':
       return 'pr';
   }
 }
