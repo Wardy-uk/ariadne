@@ -23,7 +23,7 @@ describe('handover files', () => {
 
 describe('claude runs', () => {
   it('starts a new session with its id chosen up front, or resumes one', () => {
-    const base = { prompt: 'p', sessionId: 'S', settingsFile: 'f.json', strictMcp: true };
+    const base = { prompt: 'p', sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M' };
     const fresh = stepArgs({ ...base, resume: false });
     expect(fresh).toEqual(expect.arrayContaining(['-p', 'p', '--session-id', 'S', '--settings', 'f.json', '--strict-mcp-config']));
     expect(fresh).not.toContain('--resume');
@@ -46,8 +46,13 @@ describe('claude runs', () => {
   it('reads the init and result events and ignores the rest', () => {
     expect(parseEvent('{"type":"system","subtype":"init","session_id":"S","apiKeySource":"none"}')).toEqual({
       type: 'init',
-      sessionId: 'S',
-      apiKeySource: 'none',
+      init: { sessionId: 'S', apiKeySource: 'none', plugins: [], pluginErrors: [] },
+    });
+    const withPlugins =
+      '{"type":"system","subtype":"init","session_id":"S","apiKeySource":"none","plugins":[{"name":"work-loop","path":"C:/m","source":"work-loop@inline"}],' +
+      '"plugin_errors":[{"plugin":"inline[1]","type":"path-not-found","message":"Path not found: X"}]}';
+    expect(parseEvent(withPlugins)).toMatchObject({
+      init: { plugins: [{ name: 'work-loop', path: 'C:/m' }], pluginErrors: ['inline[1]: Path not found: X'] },
     });
     expect(
       parseEvent('{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":3,"duration_ms":10,"total_cost_usd":0.2}'),
@@ -131,14 +136,18 @@ describe('permissions and repo settings', () => {
 
   it('asks before anything on the never-trust list in every step, and lets only builders run any command', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
-    const input = { jobWorktree: 'C:/w/job-1', reviewerAllow: ['Bash(npm test *)'] };
+    const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' } };
     for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
       const p = stepPermissions(step, input);
       expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(az *)']));
       expect(p.allow.includes('Bash')).toBe(step === 'build' || step === 'fix');
     }
     const review = stepPermissions('review', input);
-    expect(review.allow).toContain('Bash(npm test *)');
+    // The repo's own commands, exactly and with arguments; nothing else beyond reading.
+    expect(review.allow).toEqual(
+      expect.arrayContaining(['Bash(npm test)', 'Bash(npm test *)', 'Bash(npx tsc --noEmit)', 'Bash(npx tsc --noEmit *)']),
+    );
+    expect(review.allow.filter((r) => r.startsWith('Bash(') && !r.includes('git ')).every((r) => !r.includes('node'))).toBe(true);
     expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)']);
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
   });
@@ -153,5 +162,33 @@ describe('permissions and repo settings', () => {
     const path = process.platform === 'win32' ? 'c:/users/nickw/claude/nuero/' : 'C:/Users/NickW/Claude/nuero';
     expect(loadRepoConfig(dir, path)).toEqual({ trunk: 'live' });
     expect(loadRepoConfig(dir, 'C:/elsewhere')).toEqual({});
+  });
+});
+
+describe('the method plugin', () => {
+  it('is loaded into every run with --plugin-dir', () => {
+    const args = stepArgs({ prompt: 'p', sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M', resume: false });
+    expect(args.slice(args.indexOf('--plugin-dir'), args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', 'M']);
+  });
+
+  it("starts each prompt with the step's skill, then the job's context with the repo's commands", async () => {
+    const { stepPrompt } = await import('../../src/runner/prompts.js');
+    const c = { request: 'Add a greeting', ticketKey: 'ND-1', baseCommit: 'abc', commands: { test: 'npm test', lint: 'npm run lint' } };
+    const prompt = stepPrompt('review', c, null, null);
+    expect(prompt.split('\n')[0]).toBe('/work-loop:review');
+    expect(prompt).toContain('The request: Add a greeting\nThe ticket: ND-1\nThe base commit: abc');
+    expect(prompt).toContain("The repo's commands, run from the repo's root: test: `npm test`; lint: `npm run lint`.");
+    expect(stepPrompt('build', { ...c, commands: {} }, null, null)).toContain('none are set for this repo');
+    expect(stepPrompt('fix', c, 'Look at the import too', null)).toMatch(/\n\nMessage:\nLook at the import too$/);
+  });
+
+  it('counts as loaded only from its own folder', async () => {
+    const { methodNotLoaded } = await import('../../src/runner/prompts.js');
+    const init = { sessionId: 'S', apiKeySource: 'none', pluginErrors: [] };
+    const dir = process.platform === 'win32' ? 'C:/app/method' : '/app/method';
+    expect(methodNotLoaded({ ...init, plugins: [{ name: 'work-loop', path: dir }] }, dir)).toBeNull();
+    expect(methodNotLoaded({ ...init, plugins: [{ name: 'work-loop', path: '/elsewhere' }] }, dir)).toContain('did not load');
+    const failed = { ...init, plugins: [], pluginErrors: ['inline[0]: Path not found: X'] };
+    expect(methodNotLoaded(failed, dir)).toBe(`the method plugin did not load from ${dir}: inline[0]: Path not found: X`);
   });
 });

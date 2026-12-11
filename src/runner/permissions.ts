@@ -8,6 +8,7 @@
 // don't allow raises a card. Code steps run with --strict-mcp-config, so no MCP tool (Jira, email) is loaded.
 
 import type { ClaudeStep } from '../core/machine.js';
+import { type RepoCommands, commandRules } from './repos.js';
 
 /** Reading and searching: no card in any step. */
 export const READ_ONLY = [
@@ -63,7 +64,8 @@ export function absoluteRulePath(path: string): string {
 export interface StepPermissionInput {
   /** The job's own worktree, with the brief and plan. The reviewer may not reach it. */
   jobWorktree: string;
-  reviewerAllow: string[];
+  /** The repo's commands from repos.json: the only commands a reviewer may run beyond reading. */
+  commands: RepoCommands;
 }
 
 export interface Permissions {
@@ -85,7 +87,7 @@ export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): P
     case 'recheck': {
       const job = `${absoluteRulePath(input.jobWorktree)}/**`;
       return {
-        allow: [...READ_ONLY, ...input.reviewerAllow],
+        allow: [...READ_ONLY, ...commandRules(input.commands)],
         ask: NEVER_TRUST,
         deny: [`Read(${job})`, `Edit(${job})`],
         blockReadsOutsideWorkingDirectories: true,

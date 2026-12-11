@@ -1,5 +1,5 @@
 // Per-repo settings, kept locally in <data>/repos.json, keyed by the repo's path:
-//   { "C:/Users/NickW/Claude/nuero": { "trunk": "live", "reviewerAllow": ["Bash(npm test *)"] } }
+//   { "C:/Users/NickW/Claude/nuero": { "trunk": "live", "commands": { "test": "npm test --workspace=backend" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
 import { existsSync, readFileSync } from 'node:fs';
@@ -9,8 +9,19 @@ import { type Exec, run } from './exec.js';
 export interface RepoConfig {
   /** The branch jobs start from and PRs target. Default: the remote's HEAD branch. */
   trunk?: string;
-  /** Extra permission rules for the review steps, e.g. the repo's test command. Builders may run any command. */
-  reviewerAllow?: string[];
+  /** The repo's own commands, run from the repo's root. Reviewers may run these and nothing else beyond reading. */
+  commands?: RepoCommands;
+}
+
+export const COMMAND_KINDS = ['test', 'lint', 'typecheck', 'build'] as const;
+export type RepoCommands = Partial<Record<(typeof COMMAND_KINDS)[number], string>>;
+
+/** Allow rules for a repo's commands: each exactly, and with arguments after it (e.g. one test file). */
+export function commandRules(commands: RepoCommands): string[] {
+  return COMMAND_KINDS.flatMap((kind) => {
+    const c = commands[kind]?.trim();
+    return c ? [`Bash(${c})`, `Bash(${c} *)`] : [];
+  });
 }
 
 export function repoKey(path: string): string {

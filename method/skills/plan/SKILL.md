@@ -1,0 +1,24 @@
+---
+name: plan
+description: The work-loop method's plan step, for changes a person will see. Write plan.md for the engineer to approve before the build. Started by the work-loop app as /work-loop:plan.
+---
+
+# Plan
+
+You wrote the brief in this session. The job's context follows this skill.
+
+## Rules for every step
+
+- Handover files are in `.work-loop/` at the repo's root. Git ignores that folder: never commit it, never force-add it.
+- If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
+  turn at once. Don't guess at anything that changes the outcome.
+- Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
+
+## This step
+
+1. Read `.work-loop/brief.md` and `.work-loop/done-when.md`. Don't change any code.
+2. Write `.work-loop/plan.md`, short:
+   - the files to change, and how;
+   - what a person will see, before and after;
+   - the tests to add, one per check in `done-when.md` where the repo has tests.
+3. The engineer reads it before the build starts, so say plainly anything they should decide.

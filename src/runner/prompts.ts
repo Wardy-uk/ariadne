@@ -1,68 +1,44 @@
-// What each step's session is told. Minimal stand-ins: slice 3's method plugin holds the real instructions.
-// What the runner relies on is fixed here: the handover folder, the two parsed lines, and question.md.
+// What each step's session is told. The instructions are the method plugin's (method/, loaded with --plugin-dir):
+// the prompt starts with the step's skill, /work-loop:<step>, and adds only the job's context.
 
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { ClaudeStep } from '../core/machine.js';
-import { HANDOVER_DIR } from './worktree.js';
+import type { RunInit } from './claude.js';
+import { COMMAND_KINDS, type RepoCommands, repoKey } from './repos.js';
+
+/** The method plugin's name, from method/.claude-plugin/plugin.json. Its skills are /work-loop:<step>. */
+export const METHOD_PLUGIN = 'work-loop';
+
+/** The method plugin's folder in this repo. */
+export const METHOD_DIR = fileURLToPath(new URL('../../method', import.meta.url));
+
+export function skillFile(methodDir: string, step: ClaudeStep): string {
+  return join(methodDir, 'skills', step, 'SKILL.md');
+}
+
+/**
+ * Null if the run loaded the method plugin from `methodDir`; otherwise why the step can't go on. Without it, a
+ * /work-loop:<step> prompt still runs, as an ordinary session with no method (tested on 2.1.332).
+ */
+export function methodNotLoaded(init: RunInit, methodDir: string): string | null {
+  if (init.plugins.some((p) => p.name === METHOD_PLUGIN && repoKey(p.path) === repoKey(methodDir))) return null;
+  const errors = init.pluginErrors.length > 0 ? `: ${init.pluginErrors.join('; ')}` : '';
+  return `the method plugin did not load from ${methodDir}${errors}`;
+}
 
 export interface PromptContext {
   request: string;
   ticketKey: string | null;
   baseCommit: string;
+  commands: RepoCommands;
 }
 
-const H = HANDOVER_DIR;
-
-const COMMON = [
-  `You are one step of a job that the work-loop app runs as short headless sessions.`,
-  `Handover files are in ${H}/ in this folder. Git ignores that folder: never commit it.`,
-  `If you need something only Nick can answer, write the question to ${H}/question.md and end your turn at once.`,
-  `Don't push, and don't open a PR: the app does that.`,
-].join('\n');
-
-function instructions(step: ClaudeStep, c: PromptContext): string {
-  const request = `The request: ${c.request}${c.ticketKey ? ` (ticket ${c.ticketKey})` : ''}`;
-  switch (step) {
-    case 'understand':
-      return [
-        request,
-        `Read what you need to understand it. Don't change any code.`,
-        `Write ${H}/brief.md: what's wrong or wanted, and where.`,
-        `End brief.md with one line, exactly "Visible change: yes" if a person will see the change, or "Visible change: no".`,
-        `Write ${H}/done-when.md: how we'll know it's fixed, as checks a reviewer can make from the code and its tests.`,
-        `The reviewer sees only done-when.md, the request and the diff, so put everything it needs to judge the change there.`,
-      ].join('\n');
-    case 'plan':
-      return [
-        request,
-        `Read ${H}/brief.md. Write ${H}/plan.md: a short plan of the change. Don't change any code.`,
-      ].join('\n');
-    case 'build':
-      return [
-        request,
-        `Read ${H}/brief.md, and ${H}/plan.md if it exists. Make the change, with tests where the repo has them.`,
-        `Commit your work on this branch, or leave it uncommitted: the app commits what's left before the PR.`,
-      ].join('\n');
-    case 'fix':
-      return [request, `Read ${H}/findings.md and work through its open findings.`].join('\n');
-    case 'review':
-      return [
-        `You are an independent reviewer. You review for correctness only, not style.`,
-        request,
-        `Read ${H}/done-when.md: how we'll know it's fixed.`,
-        `The change is everything since commit ${c.baseCommit}: \`git diff ${c.baseCommit}\`, plus untracked files.`,
-        `Don't change any code. Write ${H}/findings.md: numbered findings, each marked open, with file and line.`,
-        `End findings.md with one line, exactly "Open findings: N", where N is how many are open (0 if none).`,
-      ].join('\n');
-    case 'recheck':
-      return [
-        `You are an independent reviewer, re-checking fixes. You review for correctness only, not style.`,
-        request,
-        `Read ${H}/done-when.md (how we'll know it's fixed) and ${H}/findings.md (the findings so far, and any reply from the builder).`,
-        `The change is everything since commit ${c.baseCommit}: \`git diff ${c.baseCommit}\`, plus untracked files.`,
-        `For each finding, mark it cleared or still open. Only you clear a finding. Don't change any code.`,
-        `Update the last line of findings.md to "Open findings: N", the count still open.`,
-      ].join('\n');
-  }
+function commandsLine(commands: RepoCommands): string {
+  const set = COMMAND_KINDS.flatMap((kind) => (commands[kind] ? [`${kind}: \`${commands[kind]}\``] : []));
+  return set.length === 0
+    ? `The repo's commands: none are set for this repo in the work-loop app's repos.json.`
+    : `The repo's commands, run from the repo's root: ${set.join('; ')}.`;
 }
 
 /**
@@ -70,7 +46,13 @@ function instructions(step: ClaudeStep, c: PromptContext): string {
  * `message` is Nick's answer. Otherwise `message` is the app's or Nick's extra input, if any.
  */
 export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string | null, question: string | null): string {
-  const parts = [`Step: ${step}`, COMMON, instructions(step, c)];
+  const context = [
+    `The request: ${c.request}`,
+    ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []),
+    `The base commit: ${c.baseCommit}`,
+    commandsLine(c.commands),
+  ];
+  const parts = [`/${METHOD_PLUGIN}:${step}`, `The job's context, from the work-loop app:\n${context.join('\n')}`];
   if (question !== null && message !== null) {
     parts.push(`You asked Nick:\n${question.trim()}\n\nNick's answer:\n${message}`);
   } else if (message !== null) {

@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from '../../src/core/job.js';
 import { processImage } from '../../src/runner/processes.js';
+import { METHOD_DIR } from '../../src/runner/prompts.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 
@@ -92,6 +93,7 @@ interface LoggedRun {
   sessionId: string;
   resume: boolean;
   prompt: string;
+  pluginDir: string | null;
   apiKeyInEnv: boolean;
   cwd: string;
   handover: string[];
@@ -160,6 +162,13 @@ describe('a job through every step', () => {
     const reviewers = [runsOf('review')[0], runsOf('recheck')[0]];
     for (const r of reviewers) expect(r?.resume).toBe(false);
     expect(new Set([ask?.sessionId, build?.sessionId, ...reviewers.map((r) => r?.sessionId)]).size).toBe(4);
+
+    // Every run loads the method plugin and starts with its step's skill.
+    for (const r of logged().filter((l) => l.decision === undefined)) {
+      expect(r.pluginDir).toBe(METHOD_DIR);
+      expect(r.prompt.startsWith(`/work-loop:${r.step}
+`)).toBe(true);
+    }
 
     expect(logged().find((r) => r.decision)?.decision).toEqual({ behavior: 'allow' });
     expect(logged().every((r) => r.decision !== undefined || r.apiKeyInEnv === false)).toBe(true);
@@ -287,6 +296,27 @@ describe('only on the claude.ai login', () => {
     await until('the card to stop', () => jobOf().stopped !== null);
     expect(jobOf().stopped?.reason).toContain('not a claude.ai subscription');
     expect(logged()).toEqual([]);
+  });
+});
+
+describe('the method plugin', () => {
+  it('stops the card when the run did not load it', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }] }, { env: { FAKE_NO_PLUGIN: '1' } });
+    await addJob(runner);
+    await until('the card to stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain(`the method plugin did not load from ${METHOD_DIR}: inline[0]: Path not found`);
+  });
+
+  it("gives reviewers the repo's commands from repos.json, and tells every step what they are", async () => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { commands: { test: 'npm test', lint: 'npm run lint' } } }));
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ sleepMs: 60_000 }] });
+    await addJob(runner);
+    await until('the review', () => runsOf('review').length === 1);
+    const rules = settingsOf(runsOf('review')[0]).permissions;
+    expect(rules.allow).toEqual(expect.arrayContaining(['Bash(npm test)', 'Bash(npm test *)', 'Bash(npm run lint)', 'Bash(npm run lint *)']));
+    expect(rules.allow).not.toContain('Bash');
+    expect(runsOf('build')[0]?.prompt).toContain("test: `npm test`; lint: `npm run lint`");
   });
 });
 

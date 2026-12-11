@@ -8,4 +8,5 @@
 - Imports use the `.js` extension (NodeNext ESM), even from `.ts` files.
 - The runner owns all I/O (`src/runner/`). It dispatches an event, saves the job, then carries out the effects; anything async dispatches its own event when it ends. After `halt()`/`stop()` nothing touches the store.
 - Every step run is a row in `step_runs` with its pid and `apiKeySource`. Restart = mark unfinished runs interrupted (killing a pid only if it is still `claude`), then `AppRestarted` to every running job.
-- The runner reads two lines from the handover files: `Visible change: yes|no` (brief.md) and `Open findings: N` (findings.md). The method plugin must keep writing them.
+- The runner reads two lines from the handover files: `Visible change: yes|no` (brief.md) and `Open findings: N` (findings.md). The method plugin's skills write them; `test/method/method.test.ts` pins every line and file the app relies on, so change a skill and that test together.
+- Step instructions live in `method/skills/<step>/SKILL.md`, not in code. `prompts.ts` adds only the job's context.

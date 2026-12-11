@@ -75,6 +75,23 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
 - **Tested:** a reviewer with read-only rules, a deny on the job's worktree and `blockReadsOutsideWorkingDirectories`
   was refused Read, `cat`, `grep -r` and `ls` on that worktree, without a prompt.
 
+## The method plugin
+
+- `--plugin-dir <path>` loads a plugin for one session; repeatable (docs: cli-reference; `claude --help` on 2.1.332).
+- **Tested:** it loads under `-p` with `--strict-mcp-config`. Init's `plugins` lists it as
+  `{ name, path, source: "<name>@inline", version }`, next to every plugin Nick has installed. Skills are namespaced
+  `<plugin>:<skill>` (init's `skills` and `slash_commands`).
+- **Tested:** a prompt that starts `/<plugin>:<skill>` runs the skill: its text and the rest of the prompt both reach
+  the model, with no Skill tool call (docs: headless, "start the prompt with `/skill-name`"). The model also calls a
+  skill by itself through the Skill tool, with no permission card.
+- **Tested:** an unknown `/<plugin>:<skill>` does **not** fail: the session runs as an ordinary one and says the
+  skill isn't installed. A `--plugin-dir` that doesn't exist only adds `plugin_errors`
+  (`{ plugin: "inline[0]", type: "path-not-found", message, path }`), and the run carries on. So the runner checks
+  init's `plugins` for the method, loaded from its own folder, and ends the step if it isn't; and it checks the
+  step's `SKILL.md` exists before it starts.
+- A reviewer runs with `blockReadsOutsideWorkingDirectories`, so each skill holds the shared rules itself rather
+  than pointing at a file in the plugin.
+
 ## Questions
 
 - `--disallowedTools AskUserQuestion`. A step that needs Nick writes `question.md` and ends; the app resumes the
@@ -83,5 +100,4 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
 ## Still to test
 
 - The `--input-format stream-json` wire format, for the card's message box mid-run.
-- `--plugin-dir <path>` for the method plugin (docs: cli-reference; load errors show in init `plugin_errors`).
 - Whether `claude --resume <id>` in a VS Code terminal or panel picks up a step's session ("Open in VS Code").

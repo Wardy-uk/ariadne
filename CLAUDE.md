@@ -32,13 +32,15 @@ npm run ctl -- <command>   # sends a command to a running host
 | `src/runner/runner.ts` | The session runner: feeds events to the machine, saves the job, carries out the effects. All I/O lives under `src/runner/` |
 | `src/runner/claude.ts` | One `claude -p` run: the sign-in check, a clean environment, the arguments, the stream-json events |
 | `src/runner/approvals.ts`, `hook/permission-request.mjs` | Permission prompts become approval cards: the hook posts to the app on localhost and waits for the answer |
-| `src/runner/worktree.ts`, `handover.ts`, `prompts.ts` | A worktree per job, and a clean `<job>-review` worktree for the reviewer; the handover files in `.work-loop/` (excluded through `info/exclude`); the stand-in step prompts (the method plugin replaces them) |
-| `src/runner/permissions.ts` | Each step's rules, written into that run's `--settings`: read-only everywhere; builders may run any command; the never-trust list always asks; reviewers can't reach the job's worktree |
-| `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json` (trunk, the reviewer's extra commands); a job starts from a fresh fetch of the trunk |
+| `src/runner/worktree.ts`, `handover.ts` | A worktree per job, and a clean `<job>-review` worktree for the reviewer; the handover files in `.work-loop/` (excluded through `info/exclude`) |
+| `method/` | The method plugin (`work-loop`), loaded into every step with `--plugin-dir`: one skill per step in `skills/<step>/SKILL.md`. Its contract with the app is in `method/README.md` and `test/method/` |
+| `src/runner/prompts.ts` | A step's prompt: `/work-loop:<step>`, then the job's context (request, ticket, base commit, the repo's commands, any answer). Checks init shows the method loaded |
+| `src/runner/permissions.ts` | Each step's rules, written into that run's `--settings`: read-only everywhere; builders may run any command; the never-trust list always asks; reviewers can't reach the job's worktree and may run only the repo's commands |
+| `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json`: `trunk`, and `commands` (`test`, `lint`, `typecheck`, `build`); a job starts from a fresh fetch of the trunk |
 | `src/runner/pr.ts` | open-pr and check-pr on GitHub (`gh`) or Azure DevOps (`az`), chosen from the origin URL |
 | `src/runner/processes.ts` | Killing a step's process tree; finding one a crash left behind |
 | `src/host.ts`, `src/ctl.ts` | The dev host and its command sender |
-| `test/core/`, `test/store/`, `test/runner/` | Unit tests; the runner end to end against a scratch repo with `fake-claude.mjs` |
+| `test/core/`, `test/store/`, `test/runner/`, `test/method/` | Unit tests; the runner end to end against a scratch repo with `fake-claude.mjs`; the method plugin's contract |
 
 ## Rules that are easy to break
 

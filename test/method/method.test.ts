@@ -1,0 +1,46 @@
+// The method plugin's contract with the app: a skill for every step the app runs, and the lines and files the app
+// reads back. A change to a skill that drops one of these breaks the job, not just the wording.
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { METHOD_DIR, METHOD_PLUGIN, skillFile } from '../../src/runner/prompts.js';
+
+const STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const;
+const skill = (step: (typeof STEPS)[number]): string => readFileSync(skillFile(METHOD_DIR, step), 'utf8');
+
+describe('the method plugin', () => {
+  it('is named as the app calls it, with a skill named for each step', () => {
+    const manifest = JSON.parse(readFileSync(join(METHOD_DIR, '.claude-plugin', 'plugin.json'), 'utf8')) as { name: string };
+    expect(manifest.name).toBe(METHOD_PLUGIN);
+    for (const step of STEPS) expect(skill(step)).toMatch(new RegExp(`^---\r?\nname: ${step}\r?\ndescription: .+`));
+  });
+
+  it('tells every step how to ask, and never to push', () => {
+    for (const step of STEPS) {
+      expect(skill(step)).toContain('`.work-loop/question.md`');
+      expect(skill(step)).toContain("Don't push");
+    }
+  });
+
+  it('has understand write the brief with its Visible change line, and done-when.md', () => {
+    expect(skill('understand')).toContain('`Visible change: yes`');
+    expect(skill('understand')).toContain('`Visible change: no`');
+    expect(skill('understand')).toContain('`.work-loop/done-when.md`');
+    expect(skill('plan')).toContain('`.work-loop/plan.md`');
+  });
+
+  it('has reviewers end findings.md with the open count, and prove findings with tests in their own copy', () => {
+    for (const step of ['review', 'recheck'] as const) {
+      expect(skill(step)).toContain('`Open findings: N`');
+      expect(skill(step)).toContain("Don't change the code under review. You may add tests.");
+      expect(skill(step)).toContain("Don't run ad hoc");
+    }
+    expect(skill('review')).toContain('A finding comes with a failing test wherever it can.');
+  });
+
+  it('has the fix add each finding\'s test to the branch, and leave clearing to a reviewer', () => {
+    expect(skill('fix')).toContain('add the test to this branch');
+    expect(skill('fix')).toContain('Never mark a finding cleared');
+  });
+});

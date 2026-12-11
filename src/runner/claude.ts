@@ -47,6 +47,8 @@ export interface StepArgs {
   settingsFile: string;
   /** Drop every MCP server (and claude.ai connector) to keep the context small. Off only for Jira steps. */
   strictMcp: boolean;
+  /** The method plugin's folder. */
+  pluginDir: string;
 }
 
 export function stepArgs(a: StepArgs): string[] {
@@ -63,6 +65,8 @@ export function stepArgs(a: StepArgs): string[] {
     'AskUserQuestion',
     '--settings',
     a.settingsFile,
+    '--plugin-dir',
+    a.pluginDir,
     ...(a.strictMcp ? ['--strict-mcp-config'] : []),
   ];
 }
@@ -70,6 +74,10 @@ export function stepArgs(a: StepArgs): string[] {
 export interface RunInit {
   sessionId: string;
   apiKeySource: string;
+  /** The plugins that loaded: name and folder. */
+  plugins: { name: string; path: string }[];
+  /** Plugins that failed to load, as "<plugin>: <message>". */
+  pluginErrors: string[];
 }
 
 export interface RunResult {
@@ -107,7 +115,7 @@ export function startClaude(
   createInterface({ input: child.stdout }).on('line', (line) => {
     const event = parseEvent(line);
     if (event?.type === 'init') {
-      init = { sessionId: event.sessionId, apiKeySource: event.apiKeySource };
+      init = event.init;
       onInit(init);
     } else if (event?.type === 'result') {
       result = event.result;
@@ -129,7 +137,7 @@ export function startClaude(
 }
 
 type ParsedEvent =
-  | { type: 'init'; sessionId: string; apiKeySource: string }
+  | { type: 'init'; init: RunInit }
   | { type: 'result'; result: NonNullable<RunResult['result']> };
 
 /** Reads one line of `--output-format stream-json`. Only the events the runner acts on; the rest are null. */
@@ -141,7 +149,16 @@ export function parseEvent(line: string): ParsedEvent | null {
     return null;
   }
   if (e.type === 'system' && e.subtype === 'init') {
-    return { type: 'init', sessionId: String(e.session_id), apiKeySource: String(e.apiKeySource) };
+    const list = (v: unknown): Record<string, unknown>[] => (Array.isArray(v) ? (v as Record<string, unknown>[]) : []);
+    return {
+      type: 'init',
+      init: {
+        sessionId: String(e.session_id),
+        apiKeySource: String(e.apiKeySource),
+        plugins: list(e.plugins).map((p) => ({ name: String(p.name), path: String(p.path) })),
+        pluginErrors: list(e.plugin_errors).map((p) => `${String(p.plugin)}: ${String(p.message)}`),
+      },
+    };
   }
   if (e.type === 'result') {
     const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);

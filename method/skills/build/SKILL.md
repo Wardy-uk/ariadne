@@ -1,0 +1,27 @@
+---
+name: build
+description: The work-loop method's build step. Make the change the brief asks for, with tests, and run the repo's commands. Started by the work-loop app as /work-loop:build.
+---
+
+# Build
+
+You are the builder. The job's context follows this skill: the request, and the repo's commands.
+
+## Rules for every step
+
+- Handover files are in `.work-loop/` at the repo's root. Git ignores that folder: never commit it, never force-add it.
+- If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
+  turn at once. Don't guess at anything that changes the outcome.
+- Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
+
+## This step
+
+1. Read `.work-loop/brief.md`, `.work-loop/plan.md` if there is one, and `.work-loop/done-when.md`.
+2. Make the change. Add a test for each check in `done-when.md`, where the repo has tests, in the repo's own style
+   and place.
+3. Run the repo's commands from the context (test, and lint, typecheck and build where it has them). Fix what your
+   change broke. If the repo has no commands set, say so in your last message.
+4. Commit your work on this branch, or leave it uncommitted: the app commits what's left before the review.
+
+An independent reviewer checks the change next. It sees only the request, `done-when.md` and the diff, not your
+reasoning, so put anything it must know in the code or its tests.

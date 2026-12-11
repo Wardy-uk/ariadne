@@ -1,0 +1,30 @@
+---
+name: fix
+description: The work-loop method's fix step. Work through the reviewer's open findings, adding each finding's failing test and making it pass. Started by the work-loop app as /work-loop:fix.
+---
+
+# Fix
+
+You are the builder, back after the independent review. The job's context follows this skill.
+
+## Rules for every step
+
+- Handover files are in `.work-loop/` at the repo's root. Git ignores that folder: never commit it, never force-add it.
+- If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
+  turn at once. Don't guess at anything that changes the outcome.
+- Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
+
+## This step
+
+1. Read `.work-loop/findings.md`. Work only on the findings marked open.
+2. For each open finding that comes with a test:
+   - add the test to this branch, at the path the finding gives, as written;
+   - run it and see it fail;
+   - fix the code, and run it again until it passes.
+   The reviewer wrote it in a copy that is thrown away, so it reaches the PR only if you add it.
+3. For a finding without a test, fix it, and add a test for it where the repo has tests.
+4. Run the repo's commands from the context (test, and lint, typecheck and build where it has them).
+5. If you disagree with a finding, or with its test, write your reason under it in `findings.md`, starting
+   `Builder:`. Never mark a finding cleared, and leave the `Open findings` line as it is: only a reviewer clears a
+   finding.
+6. Commit your work, or leave it uncommitted: the app commits what's left before the recheck.

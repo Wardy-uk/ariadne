@@ -14,10 +14,10 @@ import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscripti
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { stepPermissions } from './permissions.js';
-import { loadRepoConfig, resolveTrunk } from './repos.js';
+import { type RepoCommands, loadRepoConfig, resolveTrunk } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfStill } from './processes.js';
-import { stepPrompt } from './prompts.js';
+import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { createWorktree, moveBase, prepareReviewWorktree } from './worktree.js';
 
 export interface RunnerOptions {
@@ -27,6 +27,8 @@ export interface RunnerOptions {
   claude: ClaudeCommand;
   /** Absolute path to hook/permission-request.mjs. */
   hookScript: string;
+  /** The method plugin's folder. Default: method/ in this repo. */
+  methodDir?: string;
   /** How long an approval may wait before the step is paused as a question. */
   approvalTimeoutMs: number;
   slots?: number;
@@ -52,6 +54,7 @@ export class Runner {
   private readonly exec: Exec;
   private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => string;
+  private readonly methodDir: string;
   private readonly live = new Map<string, Live>();
   /** A MoveBase in progress per job: a step waits for it before it starts. */
   private readonly moving = new Map<string, Promise<void>>();
@@ -65,6 +68,7 @@ export class Runner {
     this.exec = opts.exec ?? realExec;
     this.env = childEnv(opts.env ?? process.env);
     this.now = opts.now ?? (() => new Date().toISOString());
+    this.methodDir = opts.methodDir ?? METHOD_DIR;
     this.server = new ApprovalServer(
       {
         requested: (jobId, approval) => {
@@ -233,21 +237,25 @@ export class Runner {
       }
       const stepDir: Workspace = { ...w, worktree: dir };
 
+      if (!existsSync(skillFile(this.methodDir, e.step))) {
+        throw new Error(`the method plugin has no skill for ${e.step}: ${skillFile(this.methodDir, e.step)}`);
+      }
+      const repo = loadRepoConfig(this.opts.dataDir, job.repoPath);
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
-        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit },
+        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands: repo.commands ?? {} },
         e.message,
         answering ? question : null,
       );
-      const settingsFile = this.writeSettings(job, e.step, w);
+      const settingsFile = this.writeSettings(job.id, e.step, w, repo.commands ?? {});
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
         const claude = startClaude(
           this.opts.claude,
-          stepArgs({ prompt, sessionId, resume, settingsFile, strictMcp: true }),
+          stepArgs({ prompt, sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }),
           dir,
           this.env,
           (init) => {
@@ -255,6 +263,12 @@ export class Runner {
             this.store.setRunApiKeySource(id, init.apiKeySource);
             if (init.apiKeySource !== 'none') {
               live.refused = `the step ran with apiKeySource "${init.apiKeySource}", not the claude.ai login, so the app ended it`;
+              claude.kill();
+              return;
+            }
+            const notLoaded = methodNotLoaded(init, this.methodDir);
+            if (notLoaded !== null) {
+              live.refused = `${notLoaded}, so the app ended the step`;
               claude.kill();
             }
           },
@@ -346,17 +360,13 @@ export class Runner {
   }
 
   /** The step's settings: the PermissionRequest hook, pointed at this run of the app. */
-  private writeSettings(job: Job, step: ClaudeStep, w: Workspace): string {
-    const jobId = job.id;
+  private writeSettings(jobId: string, step: ClaudeStep, w: Workspace, commands: RepoCommands): string {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
     const command = `"${slash(process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${jobId}`;
     const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
-    const permissions = stepPermissions(step, {
-      jobWorktree: w.worktree,
-      reviewerAllow: loadRepoConfig(this.opts.dataDir, job.repoPath).reviewerAllow ?? [],
-    });
+    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands });
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
     const file = join(dir, `${jobId}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));

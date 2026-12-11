@@ -7,10 +7,11 @@
 //                   An action: { permission?: {tool, input}, sleepMs?, write?: {path: text}, ask?: text, fail?: text }
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
+//   FAKE_NO_PLUGIN  if set, init reports the --plugin-dir plugin as failing to load
 
 import { spawnSync } from 'node:child_process';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 
 const argv = process.argv.slice(2);
 const out = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
@@ -29,10 +30,11 @@ const resumeId = arg('--resume');
 const sessionId = resumeId ?? arg('--session-id');
 const state = process.env.FAKE_STATE;
 const sessionFile = join(state, 'sessions', sessionId);
-const step = /^Step: (\S+)/m.exec(prompt)?.[1];
+const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1];
+const pluginDir = arg('--plugin-dir');
 const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
 const handover = existsSync('.work-loop') ? readdirSync('.work-loop').sort() : [];
-log({ step, sessionId, resume: resumeId !== null, prompt, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings') });
+log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings') });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });
@@ -40,7 +42,16 @@ if (resumeId !== null && !existsSync(sessionFile)) {
   process.exit(1);
 }
 
-out({ type: 'system', subtype: 'init', session_id: sessionId, apiKeySource: process.env.FAKE_KEY_SOURCE ?? 'none' });
+const manifest = pluginDir === null ? null : join(pluginDir, '.claude-plugin', 'plugin.json');
+const loads = manifest !== null && existsSync(manifest) && !process.env.FAKE_NO_PLUGIN;
+out({
+  type: 'system',
+  subtype: 'init',
+  session_id: sessionId,
+  apiKeySource: process.env.FAKE_KEY_SOURCE ?? 'none',
+  plugins: loads ? [{ name: JSON.parse(readFileSync(manifest, 'utf8')).name, path: resolve(pluginDir), source: 'x@inline' }] : [],
+  ...(loads || pluginDir === null ? {} : { plugin_errors: [{ plugin: 'inline[0]', type: 'path-not-found', message: `Path not found: ${pluginDir}` }] }),
+});
 mkdirSync(dirname(sessionFile), { recursive: true });
 writeFileSync(sessionFile, 'session');
 
