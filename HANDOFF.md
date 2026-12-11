@@ -1,4 +1,4 @@
-# Handoff: DevOps Work Loop, phase 1: slice 3 done, slice 4 (desktop app) next
+# Handoff: DevOps Work Loop, phase 1: slice 4 (desktop app) built, its check is Nick's; slice 5 next
 
 Written 11 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is the
 vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —
@@ -6,11 +6,12 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 119 tests (`npm test`, about 40 s), type check clean.
-- Slices 1 (machine), 2 (session runner) and 3 (method plugin) are done. `docs/claude-cli.md` holds every probed CLI
-  fact; `method/README.md` holds the method's contract with the app.
-- **The dev host** (`npm run host`) may still be running from the last session. `npm run ctl -- jobs` shows it, and
-  `npm run ctl -- quit` stops it. Jobs carry on when it starts again.
+- Branch `nick/phase-1`, local only; nothing pushed. 136 tests (`npm test`, about 60 s), type check clean.
+- Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
+  every probed CLI fact; `method/README.md` holds the method's contract with the app.
+- **Slice 4's check is not done yet:** Nick starts a job from the box and answers a question on the card (below).
+- **The app** (`npm run app`) replaces the dev host; run one or the other, never both. `npm run ctl -- jobs` talks to
+  whichever is running, and `npm run ctl -- quit` stops it. Jobs carry on when it starts again.
 - **Scratch GitHub repo:** `Wardy-uk/work-loop-scratch` (private). Its clone's path is in `repos.json`; it was under
   a session scratchpad, so clone it again if it's gone, and update the path in `repos.json`. PRs #1, #2 and #3 are
   open and need nothing.
@@ -67,32 +68,47 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - **Later, not before a probe proves it:** whether Claude Code's shell sandbox works on Windows and can block reads
   outside the reviewer's copy. If it does, reviewers could get a general shell.
 
-## Next: slice 4, the desktop app
+## Slice 4, in short (11 Dec)
 
-From the vault's phase 1 handoff:
-- **Build:** Electron + TypeScript + React. Use the mock-up (its URL is in the vault handoff) for layout, not styling.
-- **It covers:**
-  - the tray icon;
-  - the My agents board;
-  - one-box start;
-  - Waiting on you;
-  - the job screen with its steps, handover files and findings;
-  - Open in VS Code;
-  - the message box.
-- **Check:** Nick starts a job from the box and answers a question on the card.
+- **The app** is Electron 45 + React 19, bundled with esbuild into `dist/app` (`npm run app` builds and starts it).
+  Its main process owns the one `Runner`, as the host did, and serves the same `ctl` commands. Layout follows the
+  mock-up; styling is plain.
+- **It covers:** the tray icon (amber when something waits on Nick; closing the window keeps the app running); the My
+  agents board by stage; the one box; the Waiting on you strip; the job screen (steps with time, runs and cost, the
+  waits, findings, handover files, activity, PR link and "It is merged"); the message box; Open in VS Code.
+- **Waits** come only from `waitsOnYou(job)`; `waitItems(job)` says what each asks, and a test holds the two to the
+  same jobs. Answers go through `dispatch` and `answerApproval`, as `ctl` does. A desktop notification goes out when a
+  card starts waiting on something new.
+- **The one box:** a ticket key makes a ticket job; the repo is the one picked, or the one the text names (`name` in
+  `repos.json`, else the folder name; neuro's entry now has `"name": "neuro"`). The Run choice shows only "On this
+  laptop, now". Up next is slice 5.
+- **The message box:** steps now take the prompt on stdin (`--input-format stream-json --replay-user-messages`), so
+  the card can send more. A message joins the running turn after the current tool. Probed and written up in
+  `docs/claude-cli.md`.
+- **Open in VS Code:** `code -n <step folder>`, then 5 s later `vscode://anthropic.claude-code/open?session=<id>`.
+  Offered only while no step runs. The screen also gives `claude --resume <id>` as a fallback.
+- **Gotchas found:** a top-level `await app.whenReady()` hangs an ESM Electron main; and `process.execPath` is
+  electron.exe, so the approvals hook runs on the `node` from PATH (`nodePath`).
 
-Notes for it:
-- The app replaces the dev host: it owns one `Runner`, as `src/host.ts` does. Keep `hold`/`release` out of the UI.
-- "Waits on you" comes only from `waitsOnYou(job)`.
-- Approvals and questions answer through the same runner calls the host uses (`answerApproval`, `dispatch`).
-- The message box needs `--input-format stream-json`: probe it first. Open in VS Code needs `claude --resume <id>`
-  in VS Code: probe that too.
-- Any command line given to Nick wraps free text in double quotes and has no apostrophes (PowerShell).
+## The slice 4 check (Nick)
+
+1. `npm run app` in `C:/Users/NickW/Claude/work-loop`.
+2. In the box, type: `In work-loop-scratch, add a farewell function. Ask me what it should say before you build it.`
+   Start job.
+3. When the card shows **Waiting on you: question**, answer it on the card (the strip or the job screen).
+4. While a step runs, try the message box on the job screen.
+5. Once no step runs, press Open in VS Code: does a Claude Code tab open on that step's session in the new window?
+   Record the answer in `docs/claude-cli.md` ("Not yet seen with eyes").
+
+## Next: slice 5, Jira and Up next
+
+From the vault's phase 1 handoff: ND and NT reads under the t2 cost rules, Up next (one suggestion, Start / Skip /
+Not mine), approval cards for writes, read-back of internal notes. Check: one real ND ticket goes through, with Nick
+approving each write. The Up next column goes first on the board, as in the mock-up.
 
 ## Still to test
 
-- `--input-format stream-json` for the message box (slice 4).
-- `claude --resume <id>` in VS Code (slice 4).
+- The Claude Code tab from Open in VS Code, seen on screen (slice 4 check).
 - neuro's `npm ci` setup and its commands through the app (its first real job). Set on 11 Dec:
   - `test`: `bash scripts/pidev/quick-test.sh <base>..HEAD`. It tests what the job's whole branch changed: neuro
     `0809c451` added the range form. The app fills in `<base>` with the job's base commit, in the prompt and in the

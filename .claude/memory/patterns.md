@@ -10,3 +10,5 @@
 - Every step run is a row in `step_runs` with its pid and `apiKeySource`. Restart = mark unfinished runs interrupted (killing a pid only if it is still `claude`), then `AppRestarted` to every running job.
 - The runner reads two lines from the handover files: `Visible change: yes|no` (brief.md) and `Open findings: N` (findings.md). The method plugin's skills write them; `test/method/method.test.ts` pins every line and file the app relies on, so change a skill and that test together.
 - Step instructions live in `method/skills/<step>/SKILL.md`, not in code. `prompts.ts` adds only the job's context.
+- The window never decides anything: it draws `boardOf(jobs)` and sends Nick's answers (`ANSWERS` in `src/app/api.ts`) through the same runner calls as `ctl`. New screen logic goes in `src/app/board.ts`, with a test.
+- To see the app from a session: start it with `--remote-debugging-port`, evaluate in the page over CDP, and capture its window with PrintWindow; the screen itself is Nick's live desktop.

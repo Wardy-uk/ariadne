@@ -10,15 +10,17 @@ At session start, read `.claude/memory/mistakes.md`.
 
 ## Stack
 
-TypeScript (ESM, strict), Node 24, Vitest. SQLite via `node:sqlite` (job state). Coming: Electron + React (desktop app).
+TypeScript (ESM, strict), Node 24, Vitest. SQLite via `node:sqlite` (job state). Desktop app: Electron 45 (its Node
+24 has `node:sqlite`) + React 19, bundled with esbuild.
 
 ## Commands
 
 ```
 npm test           # vitest run
 npm run typecheck  # tsc --noEmit
-npm run host       # the dev host: runs jobs, takes commands on stdin (until the desktop app, slice 4)
-npm run ctl -- <command>   # sends a command to a running host
+npm run app        # builds and starts the desktop app (tray; closing the window keeps it running)
+npm run host       # the dev host, without a window: runs jobs, takes commands on stdin. Never with the app
+npm run ctl -- <command>   # sends a command to the running app or host (`ctl -- quit` stops either)
 ```
 
 ## Layout
@@ -30,7 +32,7 @@ npm run ctl -- <command>   # sends a command to a running host
 | `src/core/scheduler.ts` | Which queued jobs may start (3 slots by default) |
 | `src/store/store.ts` | Job state in SQLite (`node:sqlite`): jobs as JSON, each job's worktree, and every step run (pid, `apiKeySource`, time, cost estimate) |
 | `src/runner/runner.ts` | The session runner: feeds events to the machine, saves the job, carries out the effects. All I/O lives under `src/runner/` |
-| `src/runner/claude.ts` | One `claude -p` run: the sign-in check, a clean environment, the arguments, the stream-json events |
+| `src/runner/claude.ts` | One `claude -p` run: the sign-in check, a clean environment, the arguments, the stream-json events. The prompt and the card's messages go in on stdin (`--input-format stream-json`); stdin closes once every message is replayed |
 | `src/runner/approvals.ts`, `hook/permission-request.mjs` | Permission prompts become approval cards: the hook posts to the app on localhost and waits for the answer |
 | `src/runner/worktree.ts`, `handover.ts` | A worktree per job, and a `<job>-review` worktree for the reviewer, each set up with the repo's `setup` command; removed only through `safe-remove.js --worktree` (`test/runner/removal.test.ts`); the handover files in `.work-loop/` (excluded through `info/exclude`) |
 | `method/` | The method plugin (`work-loop`), loaded into every step with `--plugin-dir`: one skill per step in `skills/<step>/SKILL.md`. Its contract with the app is in `method/README.md` and `test/method/` |
@@ -39,8 +41,11 @@ npm run ctl -- <command>   # sends a command to a running host
 | `src/runner/repos.ts` | Per-repo settings in `<data>/repos.json`: `trunk`, `setup` (run in every new worktree, e.g. `npm ci`), and `commands` (`test`, `testFile`, `lint`, `typecheck`, `build`; `<base>` is the job's base commit); a job starts from a fresh fetch of the trunk |
 | `src/runner/pr.ts` | open-pr and check-pr on GitHub (`gh`) or Azure DevOps (`az`), chosen from the origin URL. The title (under 70) and body come from `.work-loop/`: `summary.md`, `done-when.md`, and `findings.md`'s headings and `Tests:` line |
 | `src/runner/processes.ts` | Killing a step's process tree; finding one a crash left behind |
-| `src/host.ts`, `src/ctl.ts` | The dev host and its command sender. Dev only: `hold <job> <step>` and `release <job>`, so a check can change a job's branch before a step |
-| `test/core/`, `test/store/`, `test/runner/`, `test/method/` | Unit tests; the runner end to end against a scratch repo with `fake-claude.mjs`; the method plugin's contract |
+| `src/app/main.ts` | The desktop app's main process: owns the one `Runner`, the tray, notifications when a card starts waiting, and the window's calls (`src/app/api.ts`, through `preload.ts`). Open in VS Code: `code -n <folder>`, then `vscode://anthropic.claude-code/open?session=<id>` |
+| `src/app/board.ts`, `src/app/request.ts` | Pure: the board, Waiting on you and a job's steps from the jobs (waits only through `waitsOnYou`); the one box (ticket key → ticket job; repo picked or named, by `repos.json` `name` or folder name) |
+| `src/app/renderer/` | The window (React): `Board.tsx` (box, Waiting on you, columns), `JobScreen.tsx` (steps, waits, message box, handover files, findings), `WaitPanel.tsx` (answers one wait). `scripts/build-app.mjs` bundles it all into `dist/app` |
+| `src/control.ts`, `src/host.ts`, `src/ctl.ts` | The text commands both the app and the dev host take, the host itself, and the command sender. Dev only: `hold <job> <step>` and `release <job>`, never in the window |
+| `test/core/`, `test/store/`, `test/runner/`, `test/method/`, `test/app/` | Unit tests; the runner end to end against a scratch repo with `fake-claude.mjs`; the method plugin's contract; the app's board and box |
 
 ## Rules that are easy to break
 
