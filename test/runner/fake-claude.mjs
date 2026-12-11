@@ -1,0 +1,76 @@
+// A stand-in for `claude` in the runner's tests. It speaks just enough stream-json, keeps sessions so --resume can
+// fail like the real one, and runs the PermissionRequest hook from --settings the way Claude Code does.
+//
+// Environment:
+//   FAKE_STATE      a folder for sessions, the run log and the per-step run counts
+//   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
+//                   An action: { permission?: {tool, input}, sleepMs?, write?: {path: text}, ask?: text, fail?: text }
+//   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
+//   FAKE_KEY_SOURCE apiKeySource in init (default none)
+
+import { spawnSync } from 'node:child_process';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+
+const argv = process.argv.slice(2);
+const out = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
+
+if (argv[0] === 'auth' && argv[1] === 'status') {
+  out({ loggedIn: true, authMethod: process.env.FAKE_AUTH ?? 'claude.ai', subscriptionType: 'team' });
+  process.exit(0);
+}
+
+const arg = (name) => {
+  const i = argv.indexOf(name);
+  return i === -1 ? null : argv[i + 1];
+};
+const prompt = arg('-p');
+const resumeId = arg('--resume');
+const sessionId = resumeId ?? arg('--session-id');
+const state = process.env.FAKE_STATE;
+const sessionFile = join(state, 'sessions', sessionId);
+const step = /^Step: (\S+)/m.exec(prompt)?.[1];
+const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
+log({ step, sessionId, resume: resumeId !== null, prompt, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env });
+
+if (resumeId !== null && !existsSync(sessionFile)) {
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });
+  process.stderr.write(`No conversation found with session ID: ${sessionId}\n`);
+  process.exit(1);
+}
+
+out({ type: 'system', subtype: 'init', session_id: sessionId, apiKeySource: process.env.FAKE_KEY_SOURCE ?? 'none' });
+mkdirSync(dirname(sessionFile), { recursive: true });
+writeFileSync(sessionFile, 'session');
+
+const countFile = join(state, `count-${step}`);
+const n = existsSync(countFile) ? Number(readFileSync(countFile, 'utf8')) : 0;
+writeFileSync(countFile, String(n + 1));
+const runs = JSON.parse(process.env.FAKE_SCRIPT ?? '{}')[step] ?? [{}];
+const action = runs[Math.min(n, runs.length - 1)];
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+if (action.permission) {
+  const settings = JSON.parse(readFileSync(arg('--settings'), 'utf8'));
+  const command = settings.hooks.PermissionRequest[0].hooks[0].command;
+  const input = { session_id: sessionId, hook_event_name: 'PermissionRequest', tool_name: action.permission.tool, tool_input: action.permission.input };
+  const r = spawnSync(command, { shell: true, input: JSON.stringify(input), encoding: 'utf8' });
+  const decision = JSON.parse(r.stdout).hookSpecificOutput.decision;
+  log({ step, decision });
+  if (decision.behavior !== 'allow') await sleep(5000); // as a real session would carry on thinking
+}
+if (action.sleepMs) await sleep(action.sleepMs);
+for (const [path, text] of Object.entries(action.write ?? {})) {
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
+}
+if (action.ask) {
+  mkdirSync('.work-loop', { recursive: true });
+  writeFileSync('.work-loop/question.md', action.ask);
+}
+if (action.fail) {
+  out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: action.fail, num_turns: 1 });
+  process.exit(1);
+}
+out({ type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1, duration_ms: 5, total_cost_usd: 0.01 });

@@ -7,10 +7,13 @@
   "scripts": {
     "test": "vitest run",
     "test:watch": "vitest",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "host": "tsx src/host.ts",
+    "ctl": "tsx src/ctl.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   }

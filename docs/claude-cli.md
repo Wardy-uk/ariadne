@@ -27,6 +27,14 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
   `num_turns`, `duration_ms`, `usage`, `total_cost_usd`, `permission_denials`, `terminal_reason`.
   `total_cost_usd` is a list-price estimate, not billing (docs: cost tracking). Keep it only as a rough measure of
   seat usage.
+- **Tested:** `--resume <id>` for a session that was never written exits 1 with no init event, a `result` of
+  `error_during_execution`, and stderr `No conversation found with session ID: <id>`. The runner then starts the
+  step as a new session under the same id (`--session-id`). This happens when the app stops between choosing the id
+  and the session's first write.
+- `--permission-mode` choices in 2.1.332 (`claude --help`): `acceptEdits`, `auto`, `bypassPermissions`, `manual`,
+  `dontAsk`, `plan`. Steps run `acceptEdits`: edits in the worktree go ahead, and anything else asks.
+- A `claude` child is not ended when the app dies. On start, the runner kills the process it recorded for any run
+  left unfinished, but only if that pid is still running `claude`, before it resumes the session.
 
 ## Context cost per step
 
@@ -43,8 +51,13 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
   `session_id`, `cwd`, `permission_mode`, `hook_event_name`, `tool_name`, `tool_input`, `permission_suggestions`.
   Printing `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}` let the
   tool run. Deny: `"behavior":"deny"` with `message` (docs: hooks).
-- The hook command gets a `timeout` in seconds. How long Nick may take before the step must be deferred is decided in
-  the runner.
+- **Tested:** a hook may block while Nick decides. A hook that slept 90 s with `timeout: 120` was waited for, and the
+  tool then ran. Longer waits weren't tested.
+- **Tested:** a hook that overruns its `timeout` gets the tool **denied**: a `system`/`permission_denied` event, the
+  tool result "This command requires approval", and the run carries on without it. So the app always answers first:
+  the hook's `timeout` is the app's approval wait plus 60 s. When the wait runs out, the app denies, ends the step,
+  and shows it as a question. Answering resumes the step, and it asks again.
+- The hook uses `node:http`, not `fetch`: `fetch` stops waiting for response headers after 5 minutes.
 - With no hook and no prompt tool, `-p` denies anything that needs approval (docs: headless).
 - `--permission-prompt-tool`'s input and output aren't documented in a page that could be read, so it is not used.
 
@@ -53,7 +66,7 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
 - `--disallowedTools AskUserQuestion`. A step that needs Nick writes `question.md` and ends; the app resumes the
   session with the answer (the design's pattern; `AskUserQuestion` headless isn't documented).
 
-## Still to test in slice 2
+## Still to test
 
 - The `--input-format stream-json` wire format, for the card's message box mid-run.
 - `--plugin-dir <path>` for the method plugin (docs: cli-reference; load errors show in init `plugin_errors`).

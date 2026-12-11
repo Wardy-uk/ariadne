@@ -1,0 +1,28 @@
+import { spawn } from 'node:child_process';
+
+export interface ExecResult {
+  code: number;
+  stdout: string;
+  stderr: string;
+}
+
+export type Exec = (file: string, args: string[], opts?: { cwd?: string; env?: NodeJS.ProcessEnv }) => Promise<ExecResult>;
+
+/** Runs a program with an argument array and no shell, so no argument is ever parsed by one. */
+export const exec: Exec = (file, args, opts = {}) =>
+  new Promise((resolve, reject) => {
+    const child = spawn(file, args, { cwd: opts.cwd, env: opts.env ?? process.env, windowsHide: true });
+    let stdout = '';
+    let stderr = '';
+    child.stdout.on('data', (d: Buffer) => (stdout += d.toString()));
+    child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
+    child.on('error', reject);
+    child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
+  });
+
+/** Like exec, but throws with the command's stderr when it fails. */
+export async function run(exec: Exec, file: string, args: string[], cwd?: string): Promise<string> {
+  const r = await exec(file, args, cwd === undefined ? {} : { cwd });
+  if (r.code !== 0) throw new Error(`${file} ${args[0] ?? ''} failed: ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+  return r.stdout.trim();
+}

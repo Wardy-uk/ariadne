@@ -1,90 +1,91 @@
-# Handoff: DevOps Work Loop, phase 1, after slice 1
+# Handoff: DevOps Work Loop, phase 1, after slice 2
 
-Written 11 Dec 2026 at the end of the session that built slice 1. Read this, then `CLAUDE.md`, then
-`.claude/memory/mistakes.md`. The spec is the vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and
-desktop app.md` and `DevOps Work Loop — Design.md`. Their "Already decided" lists stand: don't reopen them.
+Written 11 Dec 2026 at the end of the session that built slice 2. Read this, then `CLAUDE.md`, then
+`.claude/memory/mistakes.md` and `patterns.md`. The spec is the vault's `Projects/DevOps Work Loop/Phase 1 handoff —
+engine, method and desktop app.md` and `DevOps Work Loop — Design.md`. Their "Already decided" lists stand: don't
+reopen them.
 
 ## Where it stands
 
-- **Slice 1 is done at `bc34edd`** on branch `nick/phase-1`. The repo is local only: there's no GitHub remote yet, and
-  nothing has been pushed. The private repo under Wardy-uk is agreed; create it and push only when Nick says.
-- `src/core/job.ts`: the job model, and `waitsOnYou(job)`, the one rule for "waits on you". It's true for a waiting
-  decision, a pending approval or a Stopped card.
-- `src/core/machine.ts`: the pure state machine, `transition(job, event, at) → { job, effects, rejected }`.
-- `src/core/scheduler.ts`: which queued jobs start (3 slots; only running sessions hold one).
-- 65 tests (`npm test`); type check clean (`npm run typecheck`).
-- Nick's changes after review, all in `bc34edd`:
-  - Stopped counts as waiting on you.
-  - "Open the PR anyway" carries `openFindings` into the `OpenPr` effect, and the PR description lists them.
-  - Resume at a PR step runs a read-only `check-pr` first, then offers carry on or start again.
-- Nick confirmed these three choices:
-  - fix and re-check stay in the Review column;
-  - findings left after the re-check wait on Nick instead of looping;
-  - a restart while opening the PR stops the card.
-- His phase 2 note (split "waiting on a colleague" from `waitsOnYou`) is in the vault's Phase 2 handoff.
+- Slices 1 and 2 are done on branch `nick/phase-1`. The repo is local only: no GitHub remote, nothing pushed.
+- **Slice 2, the session runner:** `src/runner/` (see the CLAUDE.md Layout table), the SQLite store in `src/store/`, and a
+  dev host (`npm run host`, `npm run ctl -- <command>`) that stands in for the desktop app until slice 4.
+- 86 tests (`npm test`, about 15 s: the runner's end-to-end tests spawn a fake `claude`), type check clean.
+- New facts from probes are in `docs/claude-cli.md`, marked tested:
+  - a hook that overruns its timeout gets the tool denied;
+  - resuming a session that was never written gives "No conversation found".
 
-## What the probes proved
+## The slice 2 check: passed
 
-See **`docs/claude-cli.md`**: every fact there is marked as docs or tested, on Claude Code 2.1.332. In short:
+A live job on a scratch repo, with the real `claude` 2.1.332 on Nick's login: "Add a goodbye: `node greet.js <name> --bye`
+… ask Nick what the goodbye should say".
 
-- Runs are on Nick's subscription. `claude auth status` gives `authMethod: "claude.ai"`, Team. Every run's init event
-  has `apiKeySource: "none"`. That's how slice 2 proves it.
-- `--session-id <uuid>` sets a new session's id up front. `--resume <id>` keeps it.
-- The `stream-json` event and `result` field names are confirmed.
-- A `PermissionRequest` hook passed with `--settings` fires in `-p`, with `tool_name` and `tool_input`. Returning
-  allow lets the tool run. Approvals use this, not the undocumented `--permission-prompt-tool`.
-- Nick's full setup loads 658 tools and about 62k tokens per run. `--strict-mcp-config` cuts that to 33 tools and
-  about 18k, but it also drops the claude.ai connectors. So code steps run strict; Jira steps don't.
+- Understand asked its question on the card. The answer resumed the same session, and it wrote `brief.md` with
+  `Visible change: yes`. Plan resumed the author session and the card waited at the plan gate. Approved.
+- Build (new session) asked to run a Bash command, and an approval card appeared. **The host was then killed hard**
+  (`taskkill /F`, host process only).
+- On restart: the build run was marked `interrupted`, the same session resumed, and the approval came back as a new
+  card. The build finished and committed. A fresh reviewer session ran the tests (another card) and wrote `Open
+  findings: 0`. The card waited at "open the PR?".
+- open-pr then **stopped the card** with "the repo has no origin remote to open a PR on", as it should for a scratch repo.
+- **Subscription proved:** `claude auth status` gives `authMethod: claude.ai` before every step, and all 6 runs recorded
+  `apiKeySource=none`. The runner kills any run whose init says otherwise (tested with the fake).
+- Usage (the list-price estimate from `result`, not billing): about $1.22 for the five finished runs, about 2 min of
+  run time. The killed run reports nothing.
+
+Not exercised live (covered by the fake-claude tests only):
+- **fix and recheck:** the review found nothing. Slice 3's planted bug will exercise them.
+- **opening a real PR:** open-pr and check-pr are tested with a fake `exec` only. Proving them live needs a remote:
+  a private scratch repo on GitHub, which is Nick's call (see "Ask Nick").
+- **Azure DevOps:** `az repos pr create` with `@file` arguments is untested. Probe it on a real ND repo in slice 5.
+
+## Decisions taken in slice 2 (Nick can overrule)
+
+- **An approval waits 30 min** (`--approval-minutes`). Then the app denies it, ends the step and shows it as a question
+  ("A permission prompt waited 30 min…"). Answering resumes the step, and it asks again. The hook's own timeout is 60 s
+  longer, so the app always answers first.
+- **Steps run `--permission-mode acceptEdits`, with `--strict-mcp-config`.** Edits go ahead; every Bash command asks.
+  The tiny live job raised 4 cards, two of them only to read files (`ls`/`cat`). Real jobs will ask a lot. The design's
+  "approvals that grow into trust" is the fix. A cheap first step for slice 3 or 4: let read-only commands through with
+  `--allowedTools` (e.g. `Bash(git diff:*)`, `Bash(npm test:*)`). Check the rule syntax against the docs first.
+- **The job's base is the repo's HEAD when the job starts** (its branch is the PR's target), not origin's default branch.
+- **Worktrees live in the app's data folder** (`%LOCALAPPDATA%\work-loop\worktrees\<job>`), outside any folder with a
+  `CLAUDE.md`. Each is on branch `work-loop/<job id>`. `.work-loop/` is excluded through the repo's `info/exclude`.
+- **The builder may commit; open-pr commits whatever is left**, with the PR title as the message.
+- **A crash usually takes the `claude` child with it.** That's observed once, not guaranteed: its stdout pipe breaks.
+  The restart's kill (only a pid still running `claude`) is the safeguard.
+- **The dev host's control route** needs a per-run token kept in `<data>/control.json`. The hook route needs none: a
+  hook can only raise a card, never answer one.
+
+## Slice 3: the method plugin (from the Phase 1 handoff)
+
+**Scope:** the instructions for each step, with the reviewer's narrow inputs. **Check:** a planted bug in a scratch repo
+is caught by the reviewer and fixed.
+
+- `src/runner/prompts.ts` holds stand-in instructions. The plugin replaces them. Load it per run with `--plugin-dir`
+  (still to test: init's `plugins` and `plugin_errors`), and keep the runner's prompt to the step name and the request.
+- **The runner relies on** `Visible change: yes|no` in brief.md, `Open findings: N` in findings.md, and `question.md`
+  for questions. Keep them, or change `src/runner/handover.ts` with them.
+- **The reviewer's narrow inputs are asked for, not enforced.** Today the prompt tells the reviewer not to read
+  `plan.md`, and it can still read it. Choose how to enforce it, for example:
+  - give the reviewer a review folder holding only the ticket, the "How we'll know" section and the diff;
+  - or deny it `Read` on `.work-loop/plan.md` with a permission rule.
+- The live check above shows how to drive a job:
+  1. Make a scratch repo under the session's scratchpad, not under `C:\Users\NickW\Claude\`, whose `CLAUDE.md` would load.
+  2. Start the host with `--data <scratch>/data`.
+  3. Send commands with `npm run ctl -- --data <scratch>/data …`.
+  4. To crash it, kill the host's `node.exe` alone: run it as `node --import tsx src/host.ts` so it is one process.
+
+## Ask Nick (one at a time)
+
+1. Create a private scratch repo on GitHub under Wardy-uk, so open-pr and check-pr can be proved live? Until then,
+   they're tested against a fake only.
 
 ## Still to test
 
-- `--input-format stream-json`: the wire format for sending the card's message box into a running step.
-- `--plugin-dir <path>`: loading the method plugin for one run (check init's `plugins` and `plugin_errors`).
-- How long a `PermissionRequest` hook may block (its `timeout`) before a waiting approval should end the step and
-  resume it later. Probe it with a hook that sleeps.
-- Whether `claude --resume <id>` in a VS Code terminal, or the Claude Code panel, picks up a step's session (for
-  "Open in VS Code").
-- That `-p` without `--strict-mcp-config` still gets the Atlassian connector for Jira steps. Init showed
-  `claude.ai Atlassian MCP: connected` in probe 1. Confirm a real read works in slice 5.
-
-## Slice 2: the session runner (from the Phase 1 handoff)
-
-**Scope:**
-- a git worktree per job;
-- one `claude -p` run per step, reading its live JSON output;
-- permission prompts becoming approval cards;
-- a step's question ending the run, then resuming it with the answer;
-- resume across an app restart.
-
-**Check:**
-- one fake job runs through all the steps against a scratch repo, and survives the app restarting mid-step;
-- it is proved to run on Nick's subscription, not a key (`claude` shows how it is signed in).
-
-**How it fits slice 1:** the runner carries out the machine's effects (`RunStep`, `OpenPr`, `CheckPr`,
-`AnswerApproval`, `Notify`) and feeds back events (`SessionStarted`, `StepEnded` with a `StepCheck`,
-`ApprovalRequested`, `AppRestarted`). Keep the machine pure, and put all I/O in the runner.
-
-Suggestions, not decisions:
-- Use `--session-id` for every new step, and emit `SessionStarted` before spawning. Then a crash before init still
-  leaves a resumable id.
-- Keep the handover files (`brief.md`, `plan.md`, `findings.md`, `question.md`) in the job's worktree, under a folder
-  listed in `.git/info/exclude`. That keeps ticket content out of commits without touching the target repo's
-  `.gitignore`.
-- Have the hook script call back to the app over localhost HTTP, and block until Nick answers or its timeout ends.
-- Remove the four auth variables from the child's environment, and refuse to start a step unless `claude auth status`
-  says `claude.ai`.
-- `OpenPr` and `CheckPr` need to know GitHub from Azure DevOps. Decide that per repo (from the remote URL) in the
-  runner, not the machine.
-- Persist jobs in SQLite (slice 4 needs it, but restart survival needs it now). The job is plain JSON, and a test
-  already round-trips it.
-
-## What I'd do differently
-
-- **Probe the real CLI sooner.** Two rounds with the docs agent left the key contracts "unverified". Two tiny
-  `claude -p` runs settled them for about $0.35. For anything about the CLI's behaviour, probe first, then read
-  docs for what a probe can't show.
-- **Skip the `claude-api` skill.** It covers the API and Managed Agents, not the CLI or the Agent SDK. It was the
-  wrong tool here and is large.
-- **Nothing was read for slices 4 and 5 yet:** the mock-up (https://claude.ai/artifact/7Vw93j6nqnAzjLGoBGSXMv) and
-  the `t2-daily-workflow` skill. Read each when its slice starts, not before. That keeps the session small.
-- **Watch session length.** One slice per session is about right. Write the next handoff when a slice's check passes.
+- `--input-format stream-json`: the message box (slice 4).
+- `--plugin-dir` (slice 3).
+- `claude --resume <id>` in VS Code, terminal or panel (slice 4).
+- The Atlassian connector in a non-strict `-p` run (slice 5).
+- `az repos pr create` / `list` (slice 5).
+- Hook waits longer than 90 s (only 90 s was tried; the app uses 30 min).

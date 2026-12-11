@@ -6,3 +6,6 @@
 - Sessions: the author (understand, plan) and the builder (build, fix) are resumed; every review and recheck is a fresh session. A reviewer never resumes the builder's session.
 - Fix and recheck stay in the Review column; the card never moves backwards.
 - Imports use the `.js` extension (NodeNext ESM), even from `.ts` files.
+- The runner owns all I/O (`src/runner/`). It dispatches an event, saves the job, then carries out the effects; anything async dispatches its own event when it ends. After `halt()`/`stop()` nothing touches the store.
+- Every step run is a row in `step_runs` with its pid and `apiKeySource`. Restart = mark unfinished runs interrupted (killing a pid only if it is still `claude`), then `AppRestarted` to every running job.
+- The runner reads two lines from the handover files: `Visible change: yes|no` (brief.md) and `Open findings: N` (findings.md). The method plugin must keep writing them.

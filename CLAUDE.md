@@ -10,13 +10,15 @@ At session start, read `.claude/memory/mistakes.md`.
 
 ## Stack
 
-TypeScript (ESM, strict), Node 24, Vitest. Coming: Electron + React (desktop app), SQLite (job state).
+TypeScript (ESM, strict), Node 24, Vitest. SQLite via `node:sqlite` (job state). Coming: Electron + React (desktop app).
 
 ## Commands
 
 ```
 npm test           # vitest run
 npm run typecheck  # tsc --noEmit
+npm run host       # the dev host: runs jobs, takes commands on stdin (until the desktop app, slice 4)
+npm run ctl -- <command>   # sends a command to a running host
 ```
 
 ## Layout
@@ -26,7 +28,15 @@ npm run typecheck  # tsc --noEmit
 | `src/core/job.ts` | The job model (plain data) and `waitsOnYou`, the one rule for "waits on you" |
 | `src/core/machine.ts` | The state machine: `transition(job, event, at)` returns the new job and the effects. Pure |
 | `src/core/scheduler.ts` | Which queued jobs may start (3 slots by default) |
-| `test/core/` | Unit tests for the above |
+| `src/store/store.ts` | Job state in SQLite (`node:sqlite`): jobs as JSON, each job's worktree, and every step run (pid, `apiKeySource`, time, cost estimate) |
+| `src/runner/runner.ts` | The session runner: feeds events to the machine, saves the job, carries out the effects. All I/O lives under `src/runner/` |
+| `src/runner/claude.ts` | One `claude -p` run: the sign-in check, a clean environment, the arguments, the stream-json events |
+| `src/runner/approvals.ts`, `hook/permission-request.mjs` | Permission prompts become approval cards: the hook posts to the app on localhost and waits for the answer |
+| `src/runner/worktree.ts`, `handover.ts`, `prompts.ts` | A worktree per job; the handover files in `.work-loop/` (excluded through `info/exclude`); the stand-in step prompts (slice 3 replaces them) |
+| `src/runner/pr.ts` | open-pr and check-pr on GitHub (`gh`) or Azure DevOps (`az`), chosen from the origin URL |
+| `src/runner/processes.ts` | Killing a step's process tree; finding one a crash left behind |
+| `src/host.ts`, `src/ctl.ts` | The dev host and its command sender |
+| `test/core/`, `test/store/`, `test/runner/` | Unit tests; the runner end to end against a scratch repo with `fake-claude.mjs` |
 
 ## Rules that are easy to break
 
