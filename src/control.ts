@@ -33,15 +33,23 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
           return `added ${id}, base ${job.baseBranch} (change it with: base ${id} <branch>)`;
         }
         case 'upnext': {
-          // `upnext`, `upnext refresh`, `upnext skip <KEY>`, `upnext not-mine <KEY>`. Start one with `ticket`.
+          // `upnext`, `upnext refresh`, `upnext skip <KEY>`, `upnext not-mine <KEY>`, and `upnext others`, the yes
+          // to tickets not assigned to Nick once none of his is left. Start one with `ticket`.
           if (!upNext) return 'Up next runs in the app, not the dev host';
           if (arg(0) === 'refresh') await upNext.refresh();
           else if (arg(0) === 'skip') upNext.skip(arg(1));
           else if (arg(0) === 'not-mine') upNext.notMine(arg(1));
+          else if (arg(0) === 'others') upNext.allowOthers();
           const v = upNext.view();
           const s = v.suggestion;
           return [
-            s ? `${s.candidate.key} ${s.candidate.summary}\n  ${s.reason}` : v.reading ? 'reading Jira…' : 'nothing to suggest',
+            s
+              ? `${s.candidate.key} ${s.candidate.summary}\n  ${s.reason}`
+              : v.askOthers > 0
+                ? `none of yours left: ${v.askOthers} other${v.askOthers === 1 ? '' : 's'} waiting (upnext others to see them)`
+                : v.reading
+                  ? 'reading Jira…'
+                  : 'nothing to suggest',
             ...(v.error ? [`  note: ${v.error}`] : []),
             `  read ${v.readAt ?? 'never'}`,
           ].join('\n');

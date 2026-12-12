@@ -2,7 +2,9 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { control } from '../../src/control.js';
 import type { Exec } from '../../src/runner/exec.js';
+import type { Runner } from '../../src/runner/runner.js';
 import { DEFAULT_QUEUES, UpNext } from '../../src/runner/upnext.js';
 import { Store } from '../../src/store/store.js';
 
@@ -57,6 +59,7 @@ describe('Up next reading Jira', () => {
     ]);
     const u = upNext(exec);
     await u.refresh();
+    u.allowOthers();
     const view = u.view();
     expect(view.suggestion?.candidate.key).toBe('ND-2');
     expect(view.suggestion?.reason).toContain('NT-9 is overdue an update');
@@ -73,6 +76,7 @@ describe('Up next reading Jira', () => {
     const { exec, calls } = fakeTwg([{ when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1'), issue('ND-2')] }]);
     const u = upNext(exec);
     await u.refresh();
+    u.allowOthers();
     const reads = calls.length;
     u.skip('ND-1');
     expect(u.view().suggestion?.candidate.key).toBe('ND-2');
@@ -99,6 +103,7 @@ describe('Up next reading Jira', () => {
     const { exec } = fakeTwg([{ when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1'), issue('ND-2')] }]);
     const u = upNext(exec, ['ND-1']);
     await u.refresh();
+    u.allowOthers();
     expect(u.view().suggestion?.candidate.key).toBe('ND-2');
   });
 
@@ -117,6 +122,7 @@ describe('Up next reading Jira', () => {
     ]);
     const u = upNext(exec);
     await u.refresh();
+    u.allowOthers();
     expect(u.view().suggestion?.candidate.key).toBe('ND-1');
     expect(u.view().error).toContain('Ranked without the linked NT check');
   });
@@ -127,6 +133,92 @@ describe('Up next reading Jira', () => {
     const { exec, calls } = fakeTwg([]);
     await upNext(exec).refresh();
     expect(calls.map((c) => c[c.indexOf('--jql') + 1])).toContain('project = ND AND cf[15391] = "BAU"');
+  });
+});
+
+describe('Up next only BAU / Chapter C, Nick\'s own first', () => {
+  it('filters every tier on Squad BAU and Chapter C (DevOps)', () => {
+    for (const jql of Object.values(DEFAULT_QUEUES)) {
+      expect(jql).toContain('"Squad" = "BAU"');
+      expect(jql).toContain('cf[15392] = "Chapter C (DevOps)"');
+    }
+    expect(Object.keys(DEFAULT_QUEUES).sort()).toEqual(['chapter', 'mine', 'unassigned']);
+  });
+
+  it('with none of his own, asks instead of suggesting, without reading Jira again', async () => {
+    const { exec, calls } = fakeTwg([
+      { when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1')] },
+      { when: DEFAULT_QUEUES.chapter, issues: [issue('ND-2')] },
+    ]);
+    const u = upNext(exec);
+    await u.refresh();
+    const reads = calls.length;
+    expect(u.view()).toMatchObject({ suggestion: null, askOthers: 2 });
+    expect(await control(null as unknown as Runner, store, () => {}, u)('upnext')).toContain('none of yours left: 2 others waiting (upnext others to see them)');
+    expect(calls).toHaveLength(reads);
+  });
+
+  it('asks too when his own are all skipped, and a skip that leaves only others doesn\'t read Jira', async () => {
+    const { exec, calls } = fakeTwg([
+      { when: DEFAULT_QUEUES.mine, issues: [issue('ND-9')] },
+      { when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1')] },
+      { when: DEFAULT_QUEUES.chapter, issues: [issue('ND-2')] },
+    ]);
+    const u = upNext(exec);
+    await u.refresh();
+    expect(u.view()).toMatchObject({ suggestion: { candidate: { key: 'ND-9' } }, askOthers: 0 });
+    const reads = calls.length;
+    u.skip('ND-9');
+    expect(u.view()).toMatchObject({ suggestion: null, askOthers: 2 });
+    expect(calls).toHaveLength(reads);
+  });
+
+  it('after the yes, suggests the best other (unassigned before chapter) from what it holds', async () => {
+    const { exec, calls } = fakeTwg([
+      { when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1', { priority: { name: 'Minor' } })] },
+      { when: DEFAULT_QUEUES.chapter, issues: [issue('ND-2', { priority: { name: 'Blocker' } })] },
+    ]);
+    const u = upNext(exec);
+    await u.refresh();
+    const reads = calls.length;
+    const out = await control(null as unknown as Runner, store, () => {}, u)('upnext others');
+    expect(out).toContain('ND-1 Summary of ND-1');
+    expect(u.view()).toMatchObject({ suggestion: { candidate: { key: 'ND-1' } }, askOthers: 0 });
+    expect(calls).toHaveLength(reads);
+  });
+
+  it('forgets the yes once one of his own is open again, and asks again when those run out', async () => {
+    const mine: object[] = [];
+    const { exec, calls } = fakeTwg([
+      { when: DEFAULT_QUEUES.mine, issues: mine },
+      { when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1')] },
+    ]);
+    const u = upNext(exec);
+    await u.refresh();
+    u.allowOthers();
+    expect(u.view().suggestion?.candidate.key).toBe('ND-1');
+    mine.push(issue('ND-5'));
+    await u.refresh();
+    expect(u.view()).toMatchObject({ suggestion: { candidate: { key: 'ND-5' } }, askOthers: 0 });
+    const reads = calls.length;
+    u.notMine('ND-5');
+    expect(u.view()).toMatchObject({ suggestion: null, askOthers: 1 });
+    expect(calls).toHaveLength(reads);
+  });
+
+  it('forgets the yes when a read finds one of his, even if the window never showed it', async () => {
+    const mine: object[] = [];
+    const { exec } = fakeTwg([
+      { when: DEFAULT_QUEUES.mine, issues: mine },
+      { when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1')] },
+    ]);
+    const u = upNext(exec);
+    await u.refresh();
+    u.allowOthers();
+    mine.push(issue('ND-5'));
+    await u.refresh();
+    u.skip('ND-5');
+    expect(u.view()).toMatchObject({ suggestion: null, askOthers: 1 });
   });
 });
 
@@ -149,6 +241,7 @@ describe('Up next and the repo', () => {
       reposFor: (product) => (product === 'Members Hub' ? [{ path: 'C:/r/hub' }] : []),
     });
     await u.refresh();
+    u.allowOthers();
     expect(u.view().product).toBeNull();
     await new Promise((r) => setTimeout(r, 0));
     expect(changed).toBeGreaterThan(1);
@@ -173,6 +266,7 @@ describe('Up next and the repo', () => {
       reposFor: () => [{ path: 'C:/r/a' }, { path: 'C:/r/b' }],
     });
     await u.refresh();
+    u.allowOthers();
     const first = u.view().suggestion?.candidate.key ?? '';
     await new Promise((r) => setTimeout(r, 0));
     expect(u.view().repoPath).toBeNull();

@@ -132,7 +132,7 @@ export class Runner {
             reason: `the app couldn't decide it: ${err instanceof Error ? err.message : String(err)}`,
           })),
         requested: (jobId, approval) => {
-          if (!this.live.has(jobId)) return 'No step of this job is running in the work-loop app.';
+          if (!this.live.has(jobId)) return 'No step of this job is running in ARIADNE.';
           const step = this.store.getJob(jobId)?.step ?? 'unknown';
           const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval });
           if (refused === null) this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
