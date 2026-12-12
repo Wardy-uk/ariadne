@@ -1,15 +1,17 @@
 // The runner end to end, against a scratch git repo, with a fake `claude` (fake-claude.mjs) in place of the real one.
 
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { type Job, type Wait, createJob, waitsOnYou } from '../../src/core/job.js';
 import { describeWait } from '../../src/core/machine.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
+import { SHOWN_HANDOVER } from '../../src/runner/handover.js';
 import { processImage } from '../../src/runner/processes.js';
 import { absoluteRulePath } from '../../src/runner/permissions.js';
+import { Projects } from '../../src/runner/projects.js';
 import { METHOD_DIR } from '../../src/runner/prompts.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
@@ -103,7 +105,11 @@ interface LoggedRun {
   cwd: string;
   handover: string[];
   settings: string;
+  addDir?: boolean;
   decision?: { behavior: string };
+  /** update only: a merge was in progress when the session started, and the files git called unmerged. */
+  mergeHead?: boolean;
+  unmerged?: string[];
 }
 
 function logLines(): (LoggedRun & { message?: string })[] {
@@ -661,7 +667,7 @@ describe('clearing done jobs', () => {
     await addJob(runner);
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
     const store = stores[stores.length - 1] as Store;
-    store.saveJob({ ...jobOf(), waiting: null, prUrl: 'https://example/pr/1' });
+    store.saveJob({ ...jobOf(), step: null, waiting: null, prUrl: 'https://example/pr/1' });
     expect(runner.dispatch('job-1', { type: 'PrMerged' })).toBeNull();
     expect(jobOf().stage).toBe('done');
   }
@@ -869,6 +875,249 @@ describe('approvals', () => {
   });
 });
 
+describe('a PR that conflicts with its trunk', () => {
+  const PR = 'https://github.com/example/repo/pull/1';
+  const BRANCH = 'work-loop/job-1';
+  let worktree: string;
+  /** Every program the runner ran, as [file, ...args]. */
+  let calls: string[][];
+  beforeEach(() => {
+    calls = [];
+  });
+
+  const git = (cwd: string, ...args: string[]): string => execFileSync('git', args, { cwd }).toString().trim();
+  /** Origin's job branch holds origin's main: what makes the PR mergeable here. */
+  const branchHasMain = (): boolean => {
+    try {
+      git(join(root, 'origin.git'), 'merge-base', '--is-ancestor', 'main', BRANCH);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+
+  /**
+   * Real git against the local bare origin, which is called a GitHub remote. `gh pr view` answers from origin itself
+   * (CONFLICTING until the job's branch holds main), unless `mergeable` says otherwise; any other gh command fails the
+   * read, as it would be a write.
+   */
+  const ghExec =
+    (mergeable?: () => string | null): Exec =>
+    async (file, args, opts) => {
+      calls.push([file, ...args]);
+      if (file === 'git' && args.join(' ') === 'remote get-url origin') return { code: 0, stdout: 'https://github.com/example/repo.git\n', stderr: '' };
+      if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+        const state = mergeable?.() ?? (branchHasMain() ? 'MERGEABLE' : 'CONFLICTING');
+        return { code: 0, stdout: JSON.stringify({ mergeable: state, mergeStateStatus: state === 'CONFLICTING' ? 'DIRTY' : 'UNKNOWN' }), stderr: '' };
+      }
+      if (file === 'gh') return { code: 1, stdout: '', stderr: `not a read: gh ${args.join(' ')}` };
+      return realExec(file, args, opts);
+    };
+  const views = (): number => calls.filter((c) => c[0] === 'gh' && c[2] === 'view').length;
+  const pushes = (): string[][] => calls.filter((c) => c[0] === 'git' && c[1] === 'push');
+  const merges = (): string[][] => calls.filter((c) => c[0] === 'git' && c[1] === 'merge' && c[2] === '--no-ff');
+
+  /**
+   * job-1 at the PR: its branch adds greet.txt and mine.txt and is pushed. With `conflict`, main then gets its own
+   * greet.txt (the same lines, so they conflict) and theirs.txt (main's side only). Returns main's commit on origin.
+   */
+  function prJob(conflict = true): string {
+    worktree = join(root, 'data', 'work', 'jobs', 'job-1');
+    mkdirSync(join(root, 'data', 'work', 'jobs'), { recursive: true });
+    git(repo, 'worktree', 'add', '-q', '-b', BRANCH, worktree, trunkCommit);
+    appendFileSync(join(repo, '.git', 'info', 'exclude'), '\n/.work-loop/\n');
+    mkdirSync(join(worktree, '.work-loop'));
+    writeFileSync(join(worktree, 'greet.txt'), 'hello\n');
+    writeFileSync(join(worktree, 'mine.txt'), 'only on the job branch\n');
+    git(worktree, 'add', '-A');
+    git(worktree, 'commit', '-q', '-m', 'greet');
+    git(worktree, 'push', '-q', 'origin', BRANCH);
+    let main = trunkCommit;
+    if (conflict) {
+      const trunk = join(root, 'trunk');
+      git(repo, 'worktree', 'add', '-q', trunk, 'main');
+      writeFileSync(join(trunk, 'greet.txt'), 'hola\n');
+      writeFileSync(join(trunk, 'theirs.txt'), 'only on main\n');
+      git(trunk, 'add', '-A');
+      git(trunk, 'commit', '-q', '-m', 'greet in Spanish');
+      git(trunk, 'push', '-q', 'origin', 'main');
+      main = git(trunk, 'rev-parse', 'HEAD');
+    }
+    const seed = new Store(join(root, 'jobs.sqlite'));
+    seed.saveJob({ ...createJob({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo, baseBranch: 'main' }, '2026-12-12T09:00:00.000Z'), stage: 'pr', prUrl: PR });
+    seed.saveWorkspace({ jobId: 'job-1', worktree, branch: BRANCH, baseBranch: 'main', baseCommit: trunkCommit });
+    seed.close();
+    return main;
+  }
+
+  const RESOLVED = { 'greet.txt': 'hello\nhola\n', '.work-loop/update.md': '# Brought up to date\n\n- greet.txt: both added a greeting; kept both.\n' };
+  const COMMIT = [['add', '-A'], ['commit', '-q', '--no-edit']];
+
+  it('reads the conflict with its files, no more than once at a time, and refuses "It is merged" while it conflicts', async () => {
+    prJob();
+    const runner = await startRunner({}, { exec: ghExec() });
+    await runner.readPrMerge('job-1');
+    // Both sides changed greet.txt; theirs.txt and mine.txt changed on one side only.
+    expect(jobOf().prMerge).toMatchObject({ state: 'conflicts', files: ['greet.txt'] });
+    expect(jobOf().prMerge?.at).toBeTruthy();
+    await runner.readPrMerge('job-1');
+    await Promise.all([runner.readPrMerge('job-1'), runner.readPrMerge('job-1')]);
+    expect(views()).toBe(1);
+
+    // "It is merged" reads again first, past the throttle, and the machine refuses it.
+    expect(await runner.markMerged('job-1')).toBe('the PR conflicts with main: Bring up to date first');
+    expect(views()).toBe(2);
+    expect(jobOf().stage).toBe('pr');
+    // Reading wrote nothing: no push, and gh was only asked to view.
+    expect(pushes()).toEqual([]);
+    expect(calls.filter((c) => c[0] === 'gh').every((c) => c[1] === 'pr' && c[2] === 'view')).toBe(true);
+  });
+
+  it('reads again by itself after GitHub says UNKNOWN', async () => {
+    prJob();
+    const answers = ['UNKNOWN'];
+    const runner = await startRunner({}, { exec: ghExec(() => answers.shift() ?? null), prMergeRecheckMs: 50 });
+    await runner.readPrMerge('job-1');
+    expect(jobOf().prMerge).toMatchObject({ state: 'unknown', files: [] });
+    await until('the read again', () => jobOf().prMerge?.state === 'conflicts');
+    expect(views()).toBe(2);
+  });
+
+  it('"It is merged" reads fresh, and moves a mergeable PR to Done', async () => {
+    prJob(false);
+    const runner = await startRunner({}, { exec: ghExec() });
+    expect(await runner.markMerged('job-1')).toBeNull();
+    expect(views()).toBe(1);
+    expect(jobOf()).toMatchObject({ stage: 'done', prMerge: null });
+  });
+
+  it('Bring up to date merges main in before the session, and pushes only the job branch once the step commits', async () => {
+    const main = prJob();
+    const runner = await startRunner({ update: [{ write: RESOLVED, git: COMMIT }] }, { exec: ghExec() });
+    await runner.readPrMerge('job-1');
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('back at the PR, read again as mergeable', () => jobOf().step === null && jobOf().prMerge?.state === 'mergeable');
+
+    // The app had the merge going before the step started: a fresh session in the job's own worktree.
+    const [run] = runsOf('update');
+    expect(run).toMatchObject({ resume: false, mergeHead: true, unmerged: ['greet.txt'] });
+    expect(resolve(run?.cwd ?? '')).toBe(resolve(worktree));
+    expect(run?.prompt).toContain(`The base commit: ${main}`);
+    expect(run?.prompt).toContain('started merging origin/main into this branch');
+    // Fix's rules, with the trunk guarded (a repo with no settings counts as business).
+    const rules = settingsOf(run).permissions;
+    expect(rules.allow).toContain('Bash');
+    expect(rules.ask).toContain('Bash(git push *)');
+    expect(rules.deny).toContain('Bash(git push * main)');
+
+    // One merge, one push: the job's own branch by its full ref, no force, never main.
+    expect(merges()).toHaveLength(1);
+    expect(pushes()).toEqual([['git', 'push', 'origin', `refs/heads/${BRANCH}:refs/heads/${BRANCH}`]]);
+    expect(branchHasMain()).toBe(true);
+    expect(git(join(root, 'origin.git'), 'rev-parse', 'main')).toBe(main);
+    expect(git(join(root, 'origin.git'), 'show', `${BRANCH}:greet.txt`)).toBe('hello\nhola');
+    expect(jobOf()).toMatchObject({ stage: 'pr', running: false, stopped: null, waiting: null });
+    expect(workspaceOf()?.baseCommit).toBe(main);
+    // The mark of where the branch was before the update is local only, and gone once it is pushed.
+    expect(git(repo, 'for-each-ref', 'refs/work-loop/')).toBe('');
+    expect(git(join(root, 'origin.git'), 'for-each-ref', 'refs/work-loop/')).toBe('');
+    // The handover the job screen shows.
+    expect(SHOWN_HANDOVER).toContain('update.md');
+    expect(readFileSync(join(worktree, '.work-loop', 'update.md'), 'utf8')).toContain('greet.txt: both added a greeting');
+  });
+
+  it('pushes nothing when the step ends without committing the merge, and stops saying so', async () => {
+    prJob();
+    const runner = await startRunner({ update: [{ write: RESOLVED }] }, { exec: ghExec() });
+    await runner.readPrMerge('job-1');
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toBe('the update ended without finishing the merge with main: nothing was pushed');
+    expect(jobOf()).toMatchObject({ stage: 'pr', step: 'update' });
+    expect(pushes()).toEqual([]);
+    expect(branchHasMain()).toBe(false);
+  });
+
+  it("asks when it can't settle a conflict, pushes nothing, and carries on with the same merge once answered", async () => {
+    const main = prJob();
+    const runner = await startRunner(
+      {
+        update: [
+          { write: { 'greet.txt': 'hello\n' }, ask: 'Both sides changed the greeting: which wins?' },
+          { write: { '.work-loop/update.md': '# Brought up to date\n\n- greet.txt: kept the job\'s, as Nick said.\n' }, git: COMMIT },
+        ],
+      },
+      { exec: ghExec() },
+    );
+    await runner.readPrMerge('job-1');
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the question', () => jobOf().waiting?.kind === 'question');
+    expect(jobOf()).toMatchObject({ stage: 'pr', step: 'update', running: false });
+    expect(pushes()).toEqual([]);
+    expect(branchHasMain()).toBe(false);
+
+    expect(runner.dispatch('job-1', { type: 'QuestionAnswered', answer: "The job's greeting wins" })).toBeNull();
+    await until('back at the PR', () => jobOf().step === null && jobOf().prMerge?.state === 'mergeable');
+    const [asked, resumed] = runsOf('update');
+    expect(resumed).toMatchObject({ resume: true, sessionId: asked?.sessionId, mergeHead: true });
+    expect(resumed?.prompt).toContain("Nick's answer:\nThe job's greeting wins");
+    // The merge the app started is the one carried on: not merged again, and the first run's resolution kept.
+    expect(merges()).toHaveLength(1);
+    expect(git(join(root, 'origin.git'), 'show', `${BRANCH}:greet.txt`)).toBe('hello');
+    expect(git(join(root, 'origin.git'), 'merge-base', '--is-ancestor', main, BRANCH)).toBe('');
+    expect(pushes()).toHaveLength(1);
+  });
+
+  it('Leave it as it was undoes the merge in the worktree, pushes nothing, and reads the PR again', async () => {
+    prJob();
+    const runner = await startRunner({ update: [{ ask: 'Which greeting wins?' }] }, { exec: ghExec() });
+    await runner.readPrMerge('job-1');
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the question', () => jobOf().waiting?.kind === 'question');
+    const viewsBefore = views();
+
+    expect(runner.dispatch('job-1', { type: 'LeaveUpdate' })).toBeNull();
+    await until('the merge undone', () => {
+      try {
+        git(worktree, 'rev-parse', '-q', '--verify', 'MERGE_HEAD');
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    await until('read again', () => views() > viewsBefore);
+    expect(jobOf()).toMatchObject({ stage: 'pr', step: null, waiting: null, prMerge: { state: 'conflicts' } });
+    expect(git(worktree, 'status', '--porcelain')).toBe('');
+    expect(pushes()).toEqual([]);
+  });
+
+  it('Leave it as it was undoes a merge the step committed before it asked, so a later Bring up to date pushes nothing Nick left', async () => {
+    prJob();
+    // The skill commits first when the test command takes a range, then asks when the tests fail.
+    const runner = await startRunner({ update: [{ write: RESOLVED, git: COMMIT, ask: 'The tests fail after the merge: how?' }, {}] }, { exec: ghExec() });
+    await runner.readPrMerge('job-1');
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the question', () => jobOf().waiting?.kind === 'question');
+    expect(pushes()).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'LeaveUpdate' })).toBeNull();
+    await until('back at the PR', () => jobOf().step === null);
+    // "Undoes the merge in the worktree": the job's branch no longer holds main.
+    let localHasMain = true;
+    try {
+      git(worktree, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD');
+    } catch {
+      localHasMain = false;
+    }
+    expect.soft(localHasMain).toBe(false);
+
+    // Pressing Bring up to date again starts a fresh merge; a step that settles nothing pushes nothing.
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the second update ends', () => runsOf('update').length === 2 && jobOf().running === false);
+    expect(pushes()).toEqual([]);
+  });
+});
+
 describe('investigating first', () => {
   it('runs understand in a plain folder, searching the known repos read-only, and waits with the repo it found', async () => {
     mkdirSync(join(root, 'data'), { recursive: true });
@@ -899,6 +1148,113 @@ describe('investigating first', () => {
     await until('the job to close', () => jobOf().closed !== null);
     expect(jobOf().closed?.reason).toBe('not a code job: An automated report email, not code.');
     expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
+  });
+});
+
+describe('planning a phase', () => {
+  /** A plan.md as the planning step writes it: the list, then the one json block. */
+  const planMd = (jobs: object[], goal = 'Greet people'): string =>
+    `# Phase plan\n\nThe jobs, in order.\n\n\`\`\`json\n${JSON.stringify({ goal, phase: { name: 'Greeter', jobs } }, null, 2)}\n\`\`\`\n`;
+  const job = (id: string, dependsOn: string[] = [], repo = 'scratch') => ({ id, request: `Do ${id}`, repo, dependsOn, doneWhen: `${id} is done` });
+  /** A small plain brief, cut into three jobs: G2 needs G1; G3 stands alone. */
+  const THREE = { '.work-loop/plan.md': planMd([job('G1'), job('G2', ['G1']), job('G3')]) };
+  const TWO = { '.work-loop/plan.md': planMd([job('G1'), job('G2', ['G1'])]) };
+
+  let brief: string;
+  beforeEach(() => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { name: 'scratch' } }));
+    mkdirSync(join(root, 'vault', 'Projects'), { recursive: true });
+    brief = join(root, 'vault', 'Projects', 'Greeter brief.md');
+    writeFileSync(brief, 'Add a greeting: a greet command, its test, and a README line.\n');
+  });
+
+  const addPlanning = (r: Runner) =>
+    r.add({ id: 'job-1', request: `Plan a phase of Greeter from ${brief}`, kind: 'plan-phase', ticketKey: null, repoPath: '', baseBranch: '', planning: { project: 'Greeter', brief } });
+  const atGate = () => jobOf().waiting?.kind === 'approve-phase' && (jobOf().waiting as { state: string }).state === 'asking';
+  const projectView = () => {
+    const store = stores[stores.length - 1] as Store;
+    return new Projects({ dataDir: join(root, 'data'), store, add: () => Promise.reject(new Error('not in this test')) }).view('Greeter');
+  };
+
+  it('reads in a plain folder, writes plan.md and waits at the gate; Approve adds its jobs to the project, independent ones offered', async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: THREE }] });
+    await addPlanning(runner);
+    await until('the phase gate', atGate);
+    expect(jobOf().stage).toBe('plan');
+    expect(jobOf().jiraWrites).toEqual([]);
+
+    const run = runsOf('plan-phase')[0];
+    expect(run?.cwd.replace(/\\/g, '/')).toContain('/work/plan/job-1');
+    expect(existsSync(join(run?.cwd ?? '', '.git'))).toBe(false);
+    expect(run?.prompt).toContain('The project: Greeter. It is new');
+    expect(run?.prompt).toContain(`The brief: ${brief}`);
+    expect(run?.prompt).toContain(`scratch (${repo})`);
+    expect(run?.addDir).toBe(false);
+    const rules = settingsOf(run).permissions;
+    expect(rules.allow).toEqual(expect.arrayContaining([`Read(${absoluteRulePath(repo)}/**)`, `Read(${absoluteRulePath(join(root, 'vault', 'Projects'))}/**)`]));
+    expect(rules.deny).toEqual(expect.arrayContaining([`Edit(${absoluteRulePath(repo)}/**)`, `Edit(${absoluteRulePath(join(root, 'vault', 'Projects'))}/**)`]));
+    expect(rules.allow).not.toContain('Bash');
+    // Nothing is in the project until Nick approves.
+    expect(projectView()).toBeNull();
+
+    expect(runner.dispatch('job-1', { type: 'PlanApproved' })).toBeNull();
+    await until('the job to be done', () => jobOf().stage === 'done');
+    expect(jobOf().closed).toBeNull();
+    expect(existsSync(join(root, 'data', 'projects', 'greeter.json'))).toBe(true);
+    const view = projectView();
+    expect(view?.goal).toBe('Greet people');
+    expect(view?.phases[0]?.jobs.map((j) => [j.id, j.state])).toEqual([
+      ['G1', 'offered'],
+      ['G2', 'waiting'],
+      ['G3', 'offered'],
+    ]);
+    // Planning changed no repo: the scratch repo has no worktree and nothing new.
+    expect(execFileSync('git', ['worktree', 'list'], { cwd: repo, encoding: 'utf8' }).trim().split('\n')).toHaveLength(1);
+    expect(execFileSync('git', ['status', '--short'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('');
+  });
+
+  it('Send back reruns the step on its session with the note, back to the gate; then Approve adds what it wrote then', async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: TWO }, { write: THREE }] });
+    await addPlanning(runner);
+    await until('the phase gate', atGate);
+    expect(runner.dispatch('job-1', { type: 'PlanRejected', feedback: '' })).toMatch(/say what to change/);
+    expect(runner.dispatch('job-1', { type: 'PlanRejected', feedback: 'The README line is its own job' })).toBeNull();
+    await until('the second run', () => runsOf('plan-phase').length === 2);
+    await until('the phase gate again', atGate);
+    const [first, second] = runsOf('plan-phase');
+    expect(second?.resume).toBe(true);
+    expect(second?.sessionId).toBe(first?.sessionId);
+    expect(second?.prompt).toContain('Message:\nThe README line is its own job');
+    expect(projectView()).toBeNull();
+
+    runner.dispatch('job-1', { type: 'PlanApproved' });
+    await until('the job to be done', () => jobOf().stage === 'done');
+    expect(projectView()?.phases[0]?.jobs.map((j) => j.id)).toEqual(['G1', 'G2', 'G3']);
+  });
+
+  it("stops with the reason when plan.md can't be added, and never reaches the gate", async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: { '.work-loop/plan.md': planMd([job('G1', [], 'nowhere')]) } }] });
+    await addPlanning(runner);
+    await until('the stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toBe("plan.md can't be added to the project: G1: no repo called nowhere in repos.json");
+    expect(jobOf().waiting).toBeNull();
+    expect(existsSync(join(root, 'data', 'projects', 'greeter.json'))).toBe(false);
+  });
+
+  it('a write that fails keeps the gate with why, and writes nothing', async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: THREE }] });
+    await addPlanning(runner);
+    await until('the phase gate', atGate);
+    // Meanwhile a project file called greeter.json appears, for another project: the app won't write over it.
+    mkdirSync(join(root, 'data', 'projects'), { recursive: true });
+    writeFileSync(join(root, 'data', 'projects', 'greeter.json'), '{ "name": "Someone else", ');
+    runner.dispatch('job-1', { type: 'PlanApproved' });
+    await until('the failed write', () => (jobOf().waiting as { state?: string } | null)?.state === 'failed');
+    // It may be Greeter's own file mid-edit: the app says so, and makes no second file.
+    expect((jobOf().waiting as { error: string }).error).toMatch(/Greeter isn't among the projects, but a project file doesn't load \(greeter.json: doesn't parse/);
+    expect(waitsOnYou(jobOf())).toBe(true);
+    expect(readFileSync(join(root, 'data', 'projects', 'greeter.json'), 'utf8')).toBe('{ "name": "Someone else", ');
   });
 });
 

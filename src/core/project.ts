@@ -9,7 +9,11 @@
 import type { Job, Stage } from './job.js';
 import type { Dismissal } from './upnext.js';
 
-/** One planned job, as the project file gives it. */
+/**
+ * One planned job, as the project file gives it. The last four fields came with "Plan a phase" and are optional, so a
+ * file written before them loads exactly as it did: absent, a planned job is an ordinary job, with no questions, not
+ * done elsewhere.
+ */
 export interface PlannedJob {
   /** Unique within its project, e.g. "A". */
   id: string;
@@ -19,7 +23,20 @@ export interface PlannedJob {
   /** Ids of planned jobs in the same project (any phase) that must merge first. */
   dependsOn: string[];
   doneWhen: string;
+  /**
+   * `add-repo`: not a job but Nick's Add a repo, for a repo not in repos.json yet. It counts as merged once repos.json
+   * has the repo; until then the jobs on that repo wait on it. Offered to Nick, never started by the app.
+   */
+  kind?: 'add-repo';
+  /** An add-repo step's clone URL, when the brief gives one: Add a repo opens with it filled in. */
+  cloneUrl?: string;
+  /** Decisions the brief leaves to Nick, asked on one card when the job is started, before anything runs. */
+  questions?: string[];
+  /** Done outside the project (by hand, before it was planned), and why the planner says so: counts as merged. */
+  done?: string;
 }
+
+export const isAddRepo = (p: Pick<PlannedJob, 'kind'>): boolean => p.kind === 'add-repo';
 
 export interface Phase {
   name: string;
@@ -95,15 +112,41 @@ function jobState(job: Job): 'running' | 'merged' | 'ended' {
   return job.closed === null ? 'merged' : 'ended';
 }
 
+/** The project's add-repo step for a repo name (case ignored), or null. */
+export function addRepoStepFor(project: ResolvedProject, repo: string): ResolvedPlanned | null {
+  return allPlanned(project).find((p) => isAddRepo(p) && p.repo.toLowerCase() === repo.toLowerCase()) ?? null;
+}
+
+/**
+ * What a planned job waits on: its own dependencies, and for a job whose repo isn't in repos.json yet, the add-repo
+ * step for that repo, so it waits rather than being a problem.
+ */
+export function dependenciesOf(project: ResolvedProject, planned: ResolvedPlanned): string[] {
+  const deps = [...planned.dependsOn];
+  if (!isAddRepo(planned) && planned.repoPath === null) {
+    const step = addRepoStepFor(project, planned.repo);
+    if (step && step.id !== planned.id && !deps.includes(step.id)) deps.push(step.id);
+  }
+  return deps;
+}
+
+/** Merged, for the jobs that depend on it: its job merged, it was done outside the project, or its repo is added. */
+function isMerged(project: ResolvedProject, id: string, jobs: Job[]): boolean {
+  const planned = findPlanned(project, id);
+  if (planned?.done !== undefined) return true;
+  if (planned && isAddRepo(planned)) return planned.repoPath !== null;
+  const job = jobFor(project.name, id, jobs);
+  return job !== null && jobState(job) === 'merged';
+}
+
 /** The dependencies that haven't merged yet. */
 export function unmergedDeps(project: ResolvedProject, planned: ResolvedPlanned, jobs: Job[]): string[] {
-  return planned.dependsOn.filter((dep) => {
-    const job = jobFor(project.name, dep, jobs);
-    return job === null || jobState(job) !== 'merged';
-  });
+  return dependenciesOf(project, planned).filter((dep) => !isMerged(project, dep, jobs));
 }
 
 export function plannedState(project: ResolvedProject, planned: ResolvedPlanned, jobs: Job[], skipped: Set<string>): PlannedState {
+  // Done outside the project, or a repo already added: merged, never offered.
+  if (planned.done !== undefined || (isAddRepo(planned) && planned.repoPath !== null)) return 'merged';
   const job = jobFor(project.name, planned.id, jobs);
   if (job !== null) return jobState(job);
   if (planned.problem !== null) return 'planned';
@@ -133,6 +176,13 @@ export function offersOf(project: ResolvedProject, jobs: Job[], skipped: Set<str
 export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[], anyway: boolean): string | null {
   const planned = findPlanned(project, plannedId);
   if (!planned) return `${project.name} has no planned job ${plannedId}`;
+  if (planned.done !== undefined) return `${plannedId} was done outside the project: ${planned.done}`;
+  if (isAddRepo(planned)) {
+    return planned.repoPath !== null ? `${planned.repo} is already added` : `${plannedId} is Add a repo: add ${planned.repo} with Add a repo, then its jobs are offered`;
+  }
+  if (planned.problem === null && planned.repoPath === null && addRepoStepFor(project, planned.repo)) {
+    return `${plannedId} can't start until ${planned.repo} is added: use the Add a repo step`;
+  }
   if (planned.problem !== null || planned.repoPath === null) return `${plannedId} can't start: ${planned.problem ?? 'its repo is unknown'}`;
   const job = jobFor(project.name, plannedId, jobs);
   if (job !== null && jobState(job) === 'running') return `${plannedId} is already running as ${job.id}`;
@@ -147,6 +197,14 @@ export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[
 /** A job's request: the planned request, a blank line, then its done-when. The card shows up to the blank line. */
 export function plannedRequest(planned: Pick<PlannedJob, 'request' | 'doneWhen'>): string {
   return `${planned.request.trim()}\n\nDone when: ${planned.doneWhen.trim()}`;
+}
+
+/** The one card a planned job's questions make when it is started: all of them, numbered. Null with none. */
+export function plannedQuestion(planned: Pick<PlannedJob, 'id' | 'questions'>): string | null {
+  const questions = (planned.questions ?? []).map((q) => q.trim()).filter(Boolean);
+  if (questions.length === 0) return null;
+  const lines = questions.length === 1 ? questions : questions.map((q, i) => `${i + 1}. ${q}`);
+  return [`Before ${planned.id} starts, the plan leaves this to you:`, ...lines, 'Your answer goes into its request.'].join('\n');
 }
 
 /** A repo path for comparing: slashes one way, no trailing slash, case ignored. */
@@ -184,7 +242,8 @@ export function toAutoStart(
     if (!keepGoing(project.name)) continue;
     for (const planned of offersOf(project, jobs, skipped)) {
       const key = skipKey(project.name, planned.id);
-      if (planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+      // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
+      if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
       const repo = repoKeyOf(planned.repoPath);
       if (busy.has(repo)) continue;
       busy.add(repo);
@@ -201,6 +260,14 @@ export interface PlannedView {
   repo: string;
   doneWhen: string;
   dependsOn: string[];
+  /** A job, or an Add a repo step. */
+  kind: 'job' | 'add-repo';
+  /** An add-repo step's clone URL, or null. */
+  cloneUrl: string | null;
+  /** What it asks Nick when it is started. */
+  questions: string[];
+  /** Why it counts as done outside the project, or null. */
+  done: string | null;
   state: PlannedState;
   /** The dependencies not merged yet. */
   waitsOn: string[];
@@ -249,6 +316,10 @@ export function viewOf(
           repo: planned.repo,
           doneWhen: planned.doneWhen,
           dependsOn: planned.dependsOn,
+          kind: isAddRepo(planned) ? 'add-repo' : 'job',
+          cloneUrl: planned.cloneUrl ?? null,
+          questions: planned.questions ?? [],
+          done: planned.done ?? null,
           state: plannedState(project, planned, jobs, skipped),
           waitsOn: unmergedDeps(project, planned, jobs),
           skipped: skipped.has(key),
@@ -277,6 +348,9 @@ export function describeProject(view: ProjectView): string {
       const notes = [
         j.jobId ?? 'no job',
         j.repo,
+        ...(j.kind === 'add-repo' ? ['add-repo'] : []),
+        ...(j.done !== null ? [`done: ${j.done}`] : []),
+        ...(j.questions.length > 0 ? [`asks first: ${j.questions.length}`] : []),
         ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}`] : []),
         ...(j.skipped ? ['skipped'] : []),
         ...(j.problem ? [`problem: ${j.problem}`] : []),

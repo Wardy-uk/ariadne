@@ -3,7 +3,21 @@ import { createJob } from '../../src/core/job.js';
 import { childEnv, parseEvent, startClaude, stepArgs } from '../../src/runner/claude.js';
 import type { Exec } from '../../src/runner/exec.js';
 import { parseOpenFindings, parseTitle, parseVisibleChange } from '../../src/runner/handover.js';
-import { hostOf, openPr, parseFindings, parseTests, prBody, prTitle, shorten } from '../../src/runner/pr.js';
+import {
+  azureMergeState,
+  azurePrId,
+  conflictFiles,
+  githubMergeState,
+  hostOf,
+  openPr,
+  parseFindings,
+  parseMergeTree,
+  parseTests,
+  prBody,
+  prTitle,
+  readPrMerge,
+  shorten,
+} from '../../src/runner/pr.js';
 import { summarise } from '../../src/runner/approvals.js';
 
 describe('handover files', () => {
@@ -272,6 +286,127 @@ describe('PRs', () => {
   });
 });
 
+describe("reading whether a PR can merge", () => {
+  const w = { jobId: 'j', worktree: 'W', branch: 'work-loop/j', baseBranch: 'main', baseCommit: 'abc' };
+  const GITHUB = 'https://github.com/Wardy-uk/x.git';
+  const AZURE = 'https://org@dev.azure.com/org/proj/_git/repo';
+
+  /** A fake host: answers the read and the local git calls, and records every call. */
+  function host(origin: string, answer: object, mergeTree: { code: number; stdout: string } = { code: 1, stdout: 'f00d\na.txt\nsrc/b.ts\na.txt\n' }) {
+    const calls: string[][] = [];
+    const exec: Exec = async (file, args) => {
+      calls.push([file, ...args]);
+      if (args[0] === 'remote') return { code: 0, stdout: `${origin}\n`, stderr: '' };
+      if (args[0] === 'merge-tree') return { ...mergeTree, stderr: '' };
+      if (args[0] === 'rev-parse') return { code: 0, stdout: 'beef\n', stderr: '' };
+      if (file === 'gh' || args.includes('az')) return { code: 0, stdout: JSON.stringify(answer), stderr: '' };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    return { exec, calls };
+  }
+
+  it('maps GitHub: CONFLICTING conflicts, MERGEABLE merges, UNKNOWN is still being worked out', async () => {
+    expect(githubMergeState({ mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' })).toBe('conflicts');
+    expect(githubMergeState({ mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' })).toBe('mergeable');
+    expect(githubMergeState({ mergeable: 'MERGEABLE', mergeStateStatus: 'BLOCKED' })).toBe('mergeable');
+    expect(githubMergeState({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })).toBe('unknown');
+    expect(githubMergeState({})).toBe('unknown');
+    const { exec, calls } = host(GITHUB, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
+    expect(await readPrMerge(exec, w, 'https://github.com/Wardy-uk/x/pull/5')).toEqual({ state: 'conflicts', files: ['a.txt', 'src/b.ts'] });
+    expect(calls).toContainEqual(['gh', 'pr', 'view', 'https://github.com/Wardy-uk/x/pull/5', '--json', 'mergeable,mergeStateStatus']);
+    // The files come from an in-memory merge with a fresh fetch of the trunk.
+    expect(calls).toContainEqual(['git', 'fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+    expect(calls).toContainEqual(['git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'refs/remotes/origin/main']);
+    const unknown = host(GITHUB, { mergeable: 'UNKNOWN' });
+    expect(await readPrMerge(unknown.exec, w, 'https://github.com/Wardy-uk/x/pull/5')).toEqual({ state: 'unknown', files: [] });
+    expect(unknown.calls.some((c) => c[1] === 'merge-tree')).toBe(false);
+  });
+
+  it("maps Azure DevOps' mergeStatus, reading the PR by the id in its link", async () => {
+    expect(azureMergeState({ mergeStatus: 'conflicts' })).toBe('conflicts');
+    expect(azureMergeState({ mergeStatus: 'succeeded' })).toBe('mergeable');
+    expect(azureMergeState({ mergeStatus: 'queued' })).toBe('unknown');
+    expect(azureMergeState({ mergeStatus: 'notSet' })).toBe('unknown');
+    expect(azureMergeState({})).toBe('unknown');
+    expect(azurePrId('https://dev.azure.com/org/proj/_git/repo/pullrequest/4821')).toBe('4821');
+    expect(azurePrId('https://dev.azure.com/org/proj/_git/repo/pullrequest/4821?_a=files')).toBe('4821');
+    expect(azurePrId('https://dev.azure.com/org/proj/_git/repo')).toBeNull();
+    const { exec, calls } = host(AZURE, { pullRequestId: 4821, mergeStatus: 'conflicts' });
+    expect(await readPrMerge(exec, w, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/4821')).toEqual({ state: 'conflicts', files: ['a.txt', 'src/b.ts'] });
+    const az = calls.find((c) => c.includes('az'));
+    expect(az?.slice(az.indexOf('az'))).toEqual(['az', 'repos', 'pr', 'show', '--id', '4821', '--output', 'json']);
+    const merges = host(AZURE, { mergeStatus: 'succeeded' });
+    expect(await readPrMerge(merges.exec, w, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/7')).toEqual({ state: 'mergeable', files: [] });
+  });
+
+  it('only reads: no push, no gh pr write, and no az repos pr command but show', async () => {
+    for (const [origin, answer, url] of [
+      [GITHUB, { mergeable: 'CONFLICTING' }, 'https://github.com/Wardy-uk/x/pull/5'],
+      [AZURE, { mergeStatus: 'conflicts' }, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/9'],
+    ] as const) {
+      const { exec, calls } = host(origin, answer);
+      await readPrMerge(exec, w, url);
+      for (const c of calls) {
+        expect(c.slice(0, 2), c.join(' ')).not.toEqual(['git', 'push']);
+        if (c[0] === 'git') expect(['remote', 'fetch', 'rev-parse', 'merge-tree'], c.join(' ')).toContain(c[1]);
+        if (c[0] === 'gh') expect(c.slice(1, 3), c.join(' ')).toEqual(['pr', 'view']);
+        const az = c.indexOf('az');
+        if (az !== -1) expect(c.slice(az + 1, az + 4), c.join(' ')).toEqual(['repos', 'pr', 'show']);
+      }
+    }
+  });
+
+  it('reads the conflicted files from merge-tree, and still reports the conflict, with no files, when merge-tree fails', async () => {
+    expect(parseMergeTree('f00d\na.txt\nb/c.ts\n\nAuto-merging a.txt\n')).toEqual(['a.txt', 'b/c.ts']);
+    expect(parseMergeTree('f00d\r\na.txt\r\na.txt\r\n')).toEqual(['a.txt']);
+    expect(parseMergeTree('f00d\n')).toEqual([]);
+    // Exit 128: an old git with no --write-tree, or a bad ref. The host's answer stands.
+    const old = host(GITHUB, { mergeable: 'CONFLICTING' }, { code: 128, stdout: '' });
+    await expect(readPrMerge(old.exec, w, 'https://github.com/Wardy-uk/x/pull/5')).resolves.toEqual({ state: 'conflicts', files: [] });
+    // A fetch that fails gives no files too.
+    const offline: Exec = async (file, args, opts) => (args[0] === 'fetch' ? { code: 1, stdout: '', stderr: 'no network' } : old.exec(file, args, opts));
+    await expect(readPrMerge(offline, w, 'https://github.com/Wardy-uk/x/pull/5')).resolves.toEqual({ state: 'conflicts', files: [] });
+  });
+
+  it('lists only the files both sides changed, in a real repo', async () => {
+    const { execFileSync } = await import('node:child_process');
+    const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { exec: realExec } = await import('../../src/runner/exec.js');
+    const root = mkdtempSync(join(tmpdir(), 'work-loop-merge-'));
+    try {
+      const repo = join(root, 'repo');
+      const git = (...args: string[]) => execFileSync('git', args, { cwd: repo });
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(root, 'origin.git')]);
+      execFileSync('git', ['init', '-q', '-b', 'main', repo]);
+      git('config', 'user.email', 'test@example.invalid');
+      git('config', 'user.name', 'Test');
+      git('remote', 'add', 'origin', join(root, 'origin.git'));
+      writeFileSync(join(repo, 'a.txt'), 'one\ntwo\nthree\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'start');
+      git('push', '-q', 'origin', 'main');
+      git('checkout', '-q', '-b', 'work-loop/j');
+      writeFileSync(join(repo, 'a.txt'), 'one\nTWO on the branch\nthree\n');
+      writeFileSync(join(repo, 'branch-only.txt'), 'b\n');
+      git('commit', '-q', '-am', 'branch');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'branch file');
+      git('checkout', '-q', 'main');
+      writeFileSync(join(repo, 'a.txt'), 'one\nTWO on main\nthree\n');
+      writeFileSync(join(repo, 'main-only.txt'), 'm\n');
+      git('add', '-A');
+      git('commit', '-q', '-m', 'main');
+      git('push', '-q', 'origin', 'main');
+      git('checkout', '-q', 'work-loop/j');
+      expect(await conflictFiles(realExec, { ...w, worktree: repo })).toEqual(['a.txt']);
+    } finally {
+      rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    }
+  });
+});
+
 describe('permissions and repo settings', () => {
   it('writes an absolute Windows path in the POSIX form rules match against', async () => {
     const { absoluteRulePath } = await import('../../src/runner/permissions.js');
@@ -296,6 +431,23 @@ describe('permissions and repo settings', () => {
     expect(review.allow.filter((r) => r.startsWith('Bash(') && !r.includes('git ')).every((r) => !r.includes('node'))).toBe(true);
     expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)']);
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
+  });
+
+  it("lets a planning job read the brief's folder and the repos, edit none of them, and run no command without a card", async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    const p = stepPermissions('plan-phase', {
+      jobWorktree: 'C:/d/work/plan/job-1',
+      commands: {},
+      protectedTrunks: null,
+      request: 'Plan a phase of ARIADNE from C:/vault/Projects/brief.md',
+      searchRepos: ['C:/r/ariadne', 'C:/vault/Projects'],
+    });
+    expect(p.allow).toEqual(expect.arrayContaining(['Read', 'Grep', 'Glob', 'Read(//c/r/ariadne/**)', 'Read(//c/vault/Projects/**)']));
+    expect(p.deny).toEqual(['Edit(//c/r/ariadne/**)', 'Edit(//c/vault/Projects/**)']);
+    expect(p.allow).not.toContain('Bash');
+    expect(p.allow.filter((r) => r.startsWith('Bash(')).every((r) => /^Bash\((git (status|diff|log|show|ls-files|rev-parse|blame|grep|describe|cat-file|branch --show-current)|ls|cat|head|tail|wc|grep|rg|pwd|echo|sort|uniq|diff|tree|which|file|stat|cut|basename|dirname|realpath|date)\b/.test(r))).toBe(true);
+    expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(npm install *)']));
+    expect(p.blockReadsOutsideWorkingDirectories).toBeUndefined();
   });
 
   it('gives understand a card for anything but reading: ssh, python3, and any twg command but a ticket read', async () => {
@@ -520,6 +672,18 @@ describe('permissions and repo settings', () => {
     expect(NEVER_TRUST).toEqual(expect.arrayContaining(['Bash(gh *)', 'Bash(az *)', 'Bash(git push *)', 'Bash(git branch -D *)']));
   });
 
+  it("gives Bring up to date fix's rules exactly, and guards the trunk in a protected repo", async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    for (const protectedTrunks of [null, ['main']]) {
+      const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npm run typecheck' }, protectedTrunks, request: 'see https://example.com/x' };
+      expect(stepPermissions('update', input)).toEqual(stepPermissions('fix', input));
+    }
+    const guarded = stepPermissions('update', { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: ['main'], request: '' });
+    expect(guarded.deny).toEqual(expect.arrayContaining(['Bash(gh pr merge *)', 'Bash(git push * main)', 'Bash(git push *:main)', 'Bash(git push * +main *)']));
+    // The merge and the push are the app's: a step's own fetch, merge or push still raises a card.
+    expect(guarded.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(git merge *)', 'Bash(git fetch *)']));
+  });
+
   it("gives a business repo both guardrails and a personal one neither, and treats an entry without them as business", async () => {
     const { guardrailsFor, guardrailsOf } = await import('../../src/runner/repos.js');
     expect(guardrailsFor('business')).toEqual({ protectTrunk: true, askOnStartup: true });
@@ -589,6 +753,28 @@ describe('the method plugin', () => {
       expect(prompt).not.toContain('PropertyTechnology');
       expect(prompt).not.toContain('gh search');
     }
+  });
+
+  it("gives a planning job its project, brief and the known repos; for an existing project, its goal and planned ids", async () => {
+    const { stepPrompt } = await import('../../src/runner/prompts.js');
+    const c = { request: 'Plan a phase of ARIADNE from C:/vault/brief.md', ticketKey: null, baseCommit: '', commands: {} };
+    const repos = [
+      { name: 'ariadne', path: 'C:/r/ariadne' },
+      { name: 'neuro', path: 'C:/r/neuro' },
+    ];
+    const fresh = stepPrompt('plan-phase', { ...c, planning: { project: 'ARIADNE', brief: 'C:/vault/brief.md', existing: null, repos } }, null, null);
+    expect(fresh.split('\n')[0]).toBe('/work-loop:plan-phase');
+    expect(fresh).toContain('The project: ARIADNE. It is new: give it a goal');
+    expect(fresh).toContain('The brief: C:/vault/brief.md');
+    expect(fresh).toContain('ariadne (C:/r/ariadne); neuro (C:/r/neuro)');
+    expect(fresh).toContain('change no repo');
+    expect(fresh).not.toContain('The base commit');
+
+    const existing = { goal: 'Build the rest of itself', phases: [{ name: 'One', jobs: [{ id: 'B1', repo: 'ariadne', state: 'merged' }, { id: 'A1', repo: 'neuro', state: 'offered' }] }] };
+    const more = stepPrompt('plan-phase', { ...c, planning: { project: 'ARIADNE', brief: 'C:/vault/brief.md', existing, repos } }, null, null);
+    expect(more).toContain('The project: ARIADNE, which exists. Its goal: Build the rest of itself');
+    expect(more).toContain("new ids mustn't reuse these");
+    expect(more).toContain('- One: B1 (ariadne, merged); A1 (neuro, offered)');
   });
 
   it('counts as loaded only from its own folder', async () => {

@@ -14,6 +14,7 @@ const api: WorkLoopApi = {
   state: () => ipcRenderer.invoke(CHANNELS.state),
   start: (text, repoPath, ticket) => ipcRenderer.invoke(CHANNELS.start, text, repoPath, ticket),
   startNewRepo: (text, spec) => ipcRenderer.invoke(CHANNELS.startNewRepo, text, spec),
+  startPlanPhase: (project, brief, note) => ipcRenderer.invoke(CHANNELS.startPlanPhase, project, brief, note),
   answer: (jobId, answer) => ipcRenderer.invoke(CHANNELS.answer, jobId, answer),
   approve: (approvalId, allow) => ipcRenderer.invoke(CHANNELS.approve, approvalId, allow),
   tell: (jobId, text) => ipcRenderer.invoke(CHANNELS.tell, jobId, text),

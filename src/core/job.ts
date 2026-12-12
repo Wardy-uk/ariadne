@@ -11,15 +11,50 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
  * - a fresh reviewer session each time: review, recheck
  */
 // open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
-// that stopped, so nothing is pushed or opened twice.
-export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr' | 'check-pr';
+// that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session at the PR:
+// the app starts merging the trunk into the job's branch, the step settles the conflicts, tests and commits, and the
+// app pushes the job's branch. leave-update is the app's own: Leave it as it was, putting the branch back where it was
+// before the update, then back to the open PR.
+// plan-phase is a planning job's one step (author session): it reads a brief and writes a project phase's jobs.
+export type StepName =
+  | 'understand'
+  | 'plan'
+  | 'build'
+  | 'review'
+  | 'fix'
+  | 'recheck'
+  | 'open-pr'
+  | 'check-pr'
+  | 'update'
+  | 'leave-update'
+  | 'plan-phase';
+
+/**
+ * Whether the job's open PR can merge into its trunk, as last read from GitHub or Azure DevOps. `files` are the files
+ * that conflict, worked out locally (empty when they couldn't be). `unknown`: the host is still working it out, and
+ * nothing changes on screen.
+ */
+export interface PrMerge {
+  state: 'mergeable' | 'conflicts' | 'unknown';
+  files: string[];
+  at: string;
+}
 
 /**
  * - ticket: a ticket's fix, in the repo picked; build: plain words, in the repo picked;
  * - investigate: a ticket whose repo Nick doesn't know yet. Only understand runs, with no repo and no worktree (its
  *   `repoPath` and `baseBranch` are empty). It ends with the repo it's in, "not a code job", or a question.
+ * - plan-phase: "Plan a phase". Only the plan-phase step runs, with no repo and no worktree, reading a brief and
+ *   writing a project phase's planned jobs into plan.md. Nick approves it at the gate, and the app adds the phase to
+ *   the project's file. It changes no repo.
  */
-export type JobKind = 'ticket' | 'build' | 'investigate';
+export type JobKind = 'ticket' | 'build' | 'investigate' | 'plan-phase';
+
+/** A planning job's project (existing, or new) and its brief (a full path to a file). */
+export interface Planning {
+  project: string;
+  brief: string;
+}
 
 /** Something only Nick can settle. While a job has one, it waits on him. */
 export type Wait =
@@ -33,7 +68,14 @@ export type Wait =
   | { kind: 'claim-first' }
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
   | { kind: 'repo-found'; repo: string; why: string }
-  | CreateRemoteWait;
+  | CreateRemoteWait
+  | ApprovePhaseWait;
+
+/**
+ * A planning job's gate: Nick approves the phase plan (the app then adds it to the project's file: adding), or sends
+ * it back with a note. A write that failed keeps the gate, failed with why; Approve tries again.
+ */
+export type ApprovePhaseWait = { kind: 'approve-phase'; state: 'asking' | 'adding' | 'failed'; error: string | null };
 
 /** Business repos get the guardrails on, personal ones off (repos.ts `guardrailsFor`). */
 export type RepoKind = 'business' | 'personal';
@@ -157,6 +199,8 @@ export interface Job {
   closed: { reason: string } | null;
 
   prUrl: string | null;
+  /** Whether the open PR can merge, read while the job is at the PR with no step on it. Null once it leaves the PR. */
+  prMerge: PrMerge | null;
   /** When the job's PR link was set (opened, or an earlier one taken over): What's happening counts PRs opened today. */
   prOpenedAt: string | null;
 
@@ -165,6 +209,9 @@ export interface Job {
 
   /** The project's planned job this job carries out, or null. Jobs saved before projects lack it: read `?? null`. */
   project?: ProjectLink | null;
+
+  /** A planning job's project and brief; null for any other job. Jobs saved before planning lack it: read `?? null`. */
+  planning?: Planning | null;
 
   /**
    * Set when a done job is cleared from the board: by Nick (`auto` false), or after 7 days in Done (`auto` true). The
@@ -231,7 +278,11 @@ export interface NewJob {
   repoPath: string;
   baseBranch: string;
   project?: ProjectLink | null;
-  /** A wait the job starts with: a new repo's create-remote card. The scheduler starts no job that waits. */
+  planning?: Planning | null;
+  /**
+   * A wait the job starts with: a new repo's create-remote card, or a planned job's questions. The scheduler starts no
+   * job that waits.
+   */
   waiting?: Wait | null;
 }
 
@@ -260,9 +311,11 @@ export function createJob(input: NewJob, at: string): Job {
     stopped: null,
     closed: null,
     prUrl: null,
+    prMerge: null,
     prOpenedAt: null,
     jiraWrites: [],
     project: input.project ?? null,
+    planning: input.planning ?? null,
     cleared: null,
   };
 }
@@ -278,7 +331,10 @@ export function waitsOnYou(job: Job): boolean {
   if (job.cleared !== null) return false;
   const write = nextJiraWrite(job);
   // While the app makes a new repo's remote, the app is the one working, as with a Jira write being made.
-  const appWorking = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
+  // Likewise while it adds an approved phase to the project's file.
+  const appWorking =
+    (job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating') ||
+    (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding');
   return (
     (job.waiting !== null && !appWorking) ||
     job.approvals.length > 0 ||
@@ -292,6 +348,7 @@ export function stageOf(step: StepName): Stage {
     case 'understand':
       return 'understanding';
     case 'plan':
+    case 'plan-phase':
       return 'plan';
     case 'build':
       return 'building';
@@ -301,6 +358,14 @@ export function stageOf(step: StepName): Stage {
       return 'review';
     case 'open-pr':
     case 'check-pr':
+    case 'update':
+    case 'leave-update':
       return 'pr';
   }
+}
+
+/** The PR conflicts with its trunk, by the last read: the trunk and the files. Null otherwise, or away from the PR. */
+export function conflictOf(job: Job): { trunk: string; files: string[] } | null {
+  if (job.stage !== 'pr' || job.prUrl === null || job.prMerge?.state !== 'conflicts') return null;
+  return { trunk: job.baseBranch, files: job.prMerge.files };
 }

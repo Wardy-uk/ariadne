@@ -8,9 +8,21 @@ import type { StepName } from '../core/job.js';
 import { oneLine, shortTitle } from '../core/title.js';
 import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
-import { HANDOVER_DIR, hasChanges } from './worktree.js';
+import { HANDOVER_DIR, hasChanges, mergeDone } from './worktree.js';
 
-export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'summary.md' | 'findings.md' | 'question.md' | 'stop.md' | 'found.md';
+export type HandoverFile =
+  | 'brief.md'
+  | 'done-when.md'
+  | 'plan.md'
+  | 'summary.md'
+  | 'findings.md'
+  | 'question.md'
+  | 'stop.md'
+  | 'found.md'
+  | 'update.md';
+
+/** The handover files the job screen shows, in its order. */
+export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md'];
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);
@@ -91,6 +103,8 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
       };
     }
     case 'plan':
+    case 'plan-phase':
+      // plan-phase's plan.md is also checked against its project: the runner does that, as it needs the data folder.
       return { planExists: readHandover(w.worktree, 'plan.md') !== null };
     case 'build':
     case 'fix':
@@ -100,8 +114,12 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
       const findings = readHandover(w.worktree, 'findings.md');
       return { findingsExists: findings !== null, openFindings: findings === null ? null : parseOpenFindings(findings) };
     }
+    case 'update':
+      // The step's folder carries the trunk commit being merged as its base.
+      return { mergeDone: await mergeDone(exec, w, w.baseCommit) };
     case 'open-pr':
     case 'check-pr':
+    case 'leave-update':
       return {};
   }
 }

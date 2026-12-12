@@ -7,6 +7,7 @@ import type { AppState, WorkLoopApi } from '../api.js';
 import { boardOf } from '../board.js';
 import { singleFlight } from '../refresh.js';
 import { About } from './About.js';
+import { Banner } from './Banner.js';
 import { Board } from './Board.js';
 import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
@@ -88,6 +89,7 @@ function App() {
           About
         </button>
       </header>
+      <Banner jobs={state.jobs} now={now} open={setJobId} />
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
       ) : view === 'about' ? (

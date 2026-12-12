@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { METHOD_DIR, METHOD_PLUGIN, skillFile } from '../../src/runner/prompts.js';
 
-const STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const;
+const STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck', 'plan-phase', 'update'] as const;
 const skill = (step: (typeof STEPS)[number]): string => readFileSync(skillFile(METHOD_DIR, step), 'utf8');
 
 describe('the method plugin', () => {
@@ -86,6 +86,69 @@ describe('the method plugin', () => {
       expect(skill(step)).toContain('A test that also fails on the base commit was already failing');
       expect(skill(step)).toContain('`testFile` command');
     }
+  });
+});
+
+describe('planning a phase', () => {
+  const text = (): string => skill('plan-phase');
+
+  it('imports a brief that already lists its jobs as written, and only fills gaps', () => {
+    expect(text()).toMatch(/import them as\s+written and only fill gaps/);
+    expect(text()).toContain('word for word');
+  });
+
+  it('cuts a plain brief into jobs of one reviewable PR, roughly one slice each', () => {
+    expect(text()).toContain('cut it into job-sized pieces: one reviewable PR, roughly one slice each');
+  });
+
+  it("puts each decision left to the engineer on the job that needs it, an add-repo step before an unknown repo's jobs, and done jobs as done", () => {
+    expect(text()).toMatch(/become `questions` on the first job that needs the answer, never on\s+an earlier one and never all at the start/);
+    expect(text()).toContain('gets an add-repo step before its jobs');
+    expect(text()).toContain('`"done": "<why, in a few words>"`');
+  });
+
+  it('changes no repo, and writes plan.md with exactly one json block in the shape the app reads', async () => {
+    expect(text()).toContain('Planning reads; it changes no repo.');
+    expect(text()).toContain('Write `.work-loop/plan.md`');
+    expect(text()).toContain('exactly one ```json block');
+    // The skill's own example is a plan the app accepts.
+    const { parsePhasePlan } = await import('../../src/runner/projects.js');
+    const example = /```json\r?\n[\s\S]*?\r?\n\s*```/.exec(text())?.[0] ?? '';
+    const asPlan = example.replace(/^ {3}/gm, '');
+    expect(parsePhasePlan(asPlan, null, [{ name: 'neuro', path: 'C:/r/neuro' }])).toMatchObject({ phase: { name: "the phase's name" } });
+  });
+
+  it("is in the README's contract, with the json block it must hold", () => {
+    const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8');
+    expect(readme).toMatch(/\| `plan\.md` \| plan-phase \| exactly one .*json.* block/);
+  });
+});
+
+describe('Bring up to date', () => {
+  /** The skill's text with its line wraps taken out. */
+  const flat = (): string => skill('update').replace(/\s+/g, ' ');
+
+  it('finishes the merge the app started, keeping both sides, tests and commits it, and writes update.md', () => {
+    const text = flat();
+    expect(text).toContain('the app fetched the trunk and began merging it');
+    expect(text).toContain("Resolve the conflicts keeping both sides' intent");
+    expect(text).toContain("Run the repo's typecheck and test commands from the context");
+    expect(text).toContain('Commit the merge with `git commit --no-edit`');
+    expect(text).toContain('Write `.work-loop/update.md`');
+    expect(text).toContain('one entry per conflicted file, its path and how you resolved it');
+  });
+
+  it("asks, and doesn't push, when it can't settle a conflict or the checks fail", () => {
+    const text = flat();
+    expect(text).toContain("If you can't resolve a conflict with confidence");
+    expect(text).toContain('or the tests or typecheck fail after the merge');
+    expect(text).toContain("Don't commit a merge you aren't sure of. Nothing is pushed until the merge is committed.");
+    expect(text).toContain('Never push');
+    expect(text).toContain('Never merge again, rebase, or run `git merge --abort`');
+  });
+
+  it('is in the README table the app reads by', () => {
+    expect(readFileSync(join(METHOD_DIR, 'README.md'), 'utf8')).toContain('| `update.md` | update (Bring up to date) |');
   });
 });
 

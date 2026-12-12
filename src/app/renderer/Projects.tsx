@@ -7,6 +7,7 @@ import type { PlannedView, ProjectView } from '../../core/project.js';
 import { progressLine } from '../../core/project.js';
 import type { AppState } from '../api.js';
 import { COLUMNS } from '../board.js';
+import { AddRepo } from './AddRepo.js';
 
 export function Projects({ state, open }: { state: AppState; open: (jobId: string) => void }) {
   const { projects, errors } = state.projects;
@@ -65,7 +66,14 @@ function ProjectBlock({ project, open }: { project: ProjectView; open: (jobId: s
               <li key={j.id} className={`planned-job ${j.state}`}>
                 <span className="planned-id">{j.id}</span>
                 <span className="grow">
-                  {j.request} <span className="muted">· {j.repo}</span>
+                  {j.kind === 'add-repo' ? `Add ${j.repo}` : j.request} <span className="muted">· {j.repo}</span>
+                  {j.questions.length > 0 && j.state !== 'merged' && (
+                    <span className="muted small" title={j.questions.join('\n')}>
+                      {' '}
+                      · asks first: {j.questions.join(' / ')}
+                    </span>
+                  )}
+                  {j.done !== null && <span className="muted small"> · done: {j.done}</span>}
                 </span>
                 <PlannedActions project={project.name} job={j} busy={busy} act={act} open={open} />
               </li>
@@ -100,6 +108,19 @@ function PlannedActions({
     </button>
   );
   if (job.problem) return <span className="error small">{job.problem}</span>;
+  // Done outside the project: nothing to start.
+  if (job.done !== null) return <span className="badge">merged</span>;
+  // Adding a repo is Nick's, through Add a repo, never a job: merged once repos.json has it.
+  if (job.kind === 'add-repo') {
+    if (job.state === 'merged') return <span className="badge">added</span>;
+    if (job.state === 'waiting') return <span className="muted small">waits on {job.waitsOn.join(', ')}</span>;
+    return (
+      <span className="planned-actions">
+        <span className="badge">offered</span>
+        <AddRepo initialUrl={job.cloneUrl ?? ''} />
+      </span>
+    );
+  }
   return (
     <span className="planned-actions">
       {job.error && <span className="error small">Start failed: {job.error}</span>}

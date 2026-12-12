@@ -167,7 +167,18 @@ export function control(
               .join('\n') || 'no Jira writes'
           );
         case 'merged':
-          return send({ type: 'PrMerged' });
+          // Read fresh first, as the window's "It is merged" is: refused while the PR conflicts.
+          return (await runner.markMerged(arg(0))) ?? 'ok';
+        case 'pr-state': {
+          // Reads now whether the job's PR can merge, and says what the job holds.
+          await runner.readPrMerge(arg(0), { force: true });
+          const m = store.getJob(arg(0))?.prMerge;
+          return m ? `${m.state}${m.files.length > 0 ? `: ${m.files.join(', ')}` : ''} (read ${m.at})` : 'not read: no PR is open with no step on it';
+        }
+        case 'update':
+          return send({ type: 'BringUpToDate' });
+        case 'leave-update':
+          return send({ type: 'LeaveUpdate' });
         // A new repo's card: make the remote and push main, or keep the repo local and end the job.
         case 'remote-yes':
         case 'remote-no':
@@ -176,7 +187,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, pr-state, update, leave-update, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -196,6 +207,7 @@ function describe(job: Job): string {
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
+  if (job.prMerge?.state === 'conflicts') lines.push(`    conflicts with ${job.baseBranch}: ${job.prMerge.files.join(', ') || 'files not known'}`);
   for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
   return lines.join('\n');
 }
