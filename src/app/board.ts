@@ -23,6 +23,7 @@ export type WaitItem =
   | { kind: 'open-pr' }
   | { kind: 'findings-remain'; openFindings: number }
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
+  | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
@@ -54,6 +55,8 @@ export function waitLabel(item: WaitItem): string {
       return 'Waiting on you: findings';
     case 'pr-found':
       return 'Waiting on you: earlier PR';
+    case 'claim-first':
+      return 'Waiting on you: Jira claim, then the build';
     case 'repo-found':
       return 'Waiting on you: start in the repo found?';
     case 'stopped':

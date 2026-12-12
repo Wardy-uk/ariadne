@@ -27,9 +27,13 @@ const finished = (step: string, check: object = {}): JobEvent =>
   ({ type: 'StepEnded', step, outcome: { kind: 'finished', check } }) as JobEvent;
 const started = (step: string, sessionId: string): JobEvent => ({ type: 'SessionStarted', step, sessionId }) as JobEvent;
 
+// The claim's Jira read, drafting nothing: the build waits for the claim, so the runs up to it settle the claim first.
+const claimed: JobEvent = { type: 'JiraWritesProposed', moment: 'claim', writes: [] };
+
 // Common runs up to a point.
 const understoodInvisible = [
   { type: 'SlotGranted' },
+  claimed,
   started('understand', 'A'),
   finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }),
 ] as JobEvent[];
@@ -99,6 +103,7 @@ describe('understand', () => {
 describe('plan gate', () => {
   const planned = [
     { type: 'SlotGranted' },
+    claimed,
     started('understand', 'A'),
     finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: true }),
     started('plan', 'A'),
@@ -303,18 +308,6 @@ describe('approvals', () => {
 
   it('refuses an answer to an unknown prompt', () => {
     expect(transition(newJob(), { type: 'ApprovalAnswered', id: 'nope', allow: true }, T1).rejected).toBe('no approval nope is pending');
-  });
-
-  it("puts the safety check's advice on its card, with no effect, and ignores advice for a card already answered", () => {
-    const checking = { ...approval, verdict: { call: 'checking' as const, why: '' } };
-    const verdict = { call: 'deny' as const, why: 'It would throw away the uncommitted fix.' };
-    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval: checking },
-      { type: 'ApprovalAssessed', id: 'p1', verdict });
-    expect(job.approvals).toEqual([{ ...approval, verdict }]);
-    expect(effects).toEqual([]);
-    const answered = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval: checking },
-      { type: 'ApprovalAnswered', id: 'p1', allow: false }).job;
-    expect(transition(answered, { type: 'ApprovalAssessed', id: 'p1', verdict }, T1).rejected).toBe('no approval p1 is pending');
   });
 
   it('prompts left when the session ends are cleared', () => {
@@ -752,5 +745,59 @@ describe('investigating first', () => {
     expect(t.job.closed?.reason).toBe("investigated: it's in hub; carried on as nd-123-abc");
     expect(t.effects[0]).toEqual({ type: 'CloseJob', approvals: [] });
     expect(transition(investigation(), { type: 'InvestigationHandedOn', jobId: 'x', repoName: 'hub' }, T1).rejected).toBe('no investigation result is waiting');
+  });
+});
+
+describe('the claim before the build', () => {
+  const claimDrafts: DraftWrite[] = [
+    { id: 'claim-1', ticket: 'ND-123', kind: 'assign', value: 'acc-nick', comment: null, title: 'Assign ND-123 to Nick' },
+    { id: 'claim-2', ticket: 'ND-123', kind: 'transition', value: 'In Progress', comment: null, title: 'Move ND-123 to In Progress' },
+  ];
+  const understood = [
+    { type: 'SlotGranted' },
+    { type: 'JiraWritesProposed', moment: 'claim', writes: claimDrafts },
+    started('understand', 'A'),
+    finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }),
+  ] as JobEvent[];
+
+  it('holds the build, waiting on Nick, while a claim write is not yet made or skipped', () => {
+    const t = drive(newJob(), ...understood);
+    expect(t.job.waiting).toEqual({ kind: 'claim-first' });
+    expect(t.job.step).toBe('build');
+    expect(t.job.running).toBe(false);
+    expect(t.effects.some((e) => e.type === 'RunStep')).toBe(false);
+    expect(waitsOnYou(t.job)).toBe(true);
+  });
+
+  it('starts the build as soon as the last claim write is made, or skipped', () => {
+    const one = drive(newJob(), ...understood, { type: 'JiraWriteApproved', id: 'claim-1' }, { type: 'JiraWriteEnded', id: 'claim-1', ok: true, result: 'assigned' });
+    expect(one.job.waiting).toEqual({ kind: 'claim-first' });
+    const t = drive(one.job, { type: 'JiraWriteSkipped', id: 'claim-2' });
+    expect(t.job.running).toBe(true);
+    expect(t.job.waiting).toBeNull();
+    expect(t.effects).toContainEqual({ type: 'RunStep', step: 'build', session: { mode: 'new' }, message: null });
+  });
+
+  it('keeps holding when a claim write fails, until Nick retries or skips it', () => {
+    const failed = drive(newJob(), ...understood, { type: 'JiraWriteApproved', id: 'claim-1' }, { type: 'JiraWriteEnded', id: 'claim-1', ok: false, result: 'no' }).job;
+    expect(failed.waiting).toEqual({ kind: 'claim-first' });
+    expect(failed.running).toBe(false);
+  });
+
+  it('holds the build after the plan is approved too, and never holds a job with no ticket', () => {
+    const planned = drive(
+      newJob(),
+      { type: 'SlotGranted' },
+      { type: 'JiraWritesProposed', moment: 'claim', writes: claimDrafts },
+      started('understand', 'A'),
+      finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: true }),
+      started('plan', 'A'),
+      finished('plan', { planExists: true }),
+      { type: 'PlanApproved' },
+    );
+    expect(planned.job.waiting).toEqual({ kind: 'claim-first' });
+    const build = drive(newJob({ kind: 'build', ticketKey: null }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }));
+    expect(build.job.running).toBe(true);
+    expect(build.job.step).toBe('build');
   });
 });

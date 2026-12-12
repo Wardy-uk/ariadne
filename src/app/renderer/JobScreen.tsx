@@ -2,7 +2,7 @@
 // folder, and Cancel.
 
 import { useEffect, useState } from 'react';
-import type { Job } from '../../core/job.js';
+import { type Job, ranWithoutAsking } from '../../core/job.js';
 import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
@@ -110,11 +110,14 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
 
           {(details?.approvals.length ?? 0) > 0 && (
             <>
-              <h2>Approval cards</h2>
+              <h2>Approvals</h2>
               <ul className="activity">
                 {details?.approvals.map((a) => (
                   <li key={a.id}>
-                    <time>{new Date(a.askedAt).toLocaleTimeString()}</time> {a.step}: {a.summary} · {a.answer ?? 'no answer'}
+                    <time>{new Date(a.askedAt).toLocaleTimeString()}</time>{' '}
+                    {ranWithoutAsking(a.answer) !== null
+                      ? `${a.step}: Ran without asking: ${a.summary}, because ${ranWithoutAsking(a.answer)}`
+                      : `${a.step}: ${a.summary} · ${a.answer ?? 'no answer'}`}
                   </li>
                 ))}
               </ul>

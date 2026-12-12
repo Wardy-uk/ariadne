@@ -6,11 +6,21 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { draftWrites } from '../core/jira.js';
-import { type JiraMoment, type JiraWrite, type Job, type NewJob, type PendingApproval, type StepName, createJob } from '../core/job.js';
+import {
+  type JiraMoment,
+  type JiraWrite,
+  type Job,
+  type NewJob,
+  type PendingApproval,
+  RAN_WITHOUT_ASKING,
+  type StepName,
+  createJob,
+} from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
-import { ApprovalServer, type ExtraRoute } from './approvals.js';
+import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
+import { checkReason, whyAsk } from './asking.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
@@ -20,7 +30,7 @@ import { type RepoCommands, guardrailsOf, knownRepos, loadRepoConfig, resolveTru
 import { checkPr, openPr } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
-import { assess } from './verdict.js';
+import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
 
 /** How many of a step's last tool calls the safety check on a card sees. */
@@ -70,6 +80,8 @@ interface Live {
   cancelled: boolean;
   /** The step's last tool calls, oldest first, for the safety check on a card. */
   recent: string[];
+  /** The folder the step runs in, its worktree or the reviewer's copy, once known: a prompt that leaves it asks Nick. */
+  folder: string | null;
 }
 
 export class Runner {
@@ -103,18 +115,16 @@ export class Runner {
     this.methodDir = opts.methodDir ?? METHOD_DIR;
     this.server = new ApprovalServer(
       {
+        decide: (jobId, approval, input) =>
+          this.decide(jobId, approval, input).catch((err: unknown) => ({
+            ...approval,
+            reason: `the app couldn't decide it: ${err instanceof Error ? err.message : String(err)}`,
+          })),
         requested: (jobId, approval) => {
-          const live = this.live.get(jobId);
-          if (!live) return 'No step of this job is running in the work-loop app.';
-          const job = this.store.getJob(jobId);
-          const step = job?.step ?? 'unknown';
-          // The card shows at once; the safety check's advice follows when it comes back.
-          const card = this.opts.assessApprovals ? { ...approval, verdict: { call: 'checking' as const, why: '' } } : approval;
-          const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval: card });
-          if (refused === null) {
-            this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
-            if (this.opts.assessApprovals && job) void this.assessCard(job, step, card, [...live.recent]);
-          }
+          if (!this.live.has(jobId)) return 'No step of this job is running in the work-loop app.';
+          const step = this.store.getJob(jobId)?.step ?? 'unknown';
+          const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval });
+          if (refused === null) this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
           return refused;
         },
         timedOut: (jobId, approval) => {
@@ -429,7 +439,7 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [] };
+    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [], folder: null };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -458,6 +468,7 @@ export class Runner {
       // Reviewers work in their own clean worktree of the job's branch, which holds no brief or plan.
       const isReview = e.step === 'review' || e.step === 'recheck';
       const dir = isReview ? reviewDirOf(w) : w.worktree;
+      live.folder = dir;
       if (isReview) {
         await prepareReviewWorktree(this.tools(job), w, dir, !resume);
         copyHandover(w.worktree, dir, 'done-when.md');
@@ -624,7 +635,8 @@ export class Runner {
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
     const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${job.id}`;
-    const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
+    // The safety check runs before the card shows, so the hook may wait for both: it must outlast them.
+    const timeout = Math.ceil((this.opts.approvalTimeoutMs + VERDICT_TIMEOUT_MS) / 1000) + 60;
     const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request, searchRepos });
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
     const file = join(dir, `${job.id}-${step}.json`);
@@ -632,21 +644,36 @@ export class Runner {
     return file;
   }
 
-  /** Runs the safety check on a card and puts its advice on it, if the card is still waiting by then. */
-  private async assessCard(job: Job, step: string, card: PendingApproval, recent: string[]): Promise<void> {
-    const w = this.store.getWorkspace(job.id);
+  /**
+   * Nick's rule for cards (12 Dec 2026): a step's prompt reaches him only when asking.ts says it must (it leaves the
+   * job's copy, or is on the never-trust list), or the safety check doesn't judge it safe and local. Otherwise it is
+   * allowed with no card, and logged on the job with the check's reason. Static rules beat the check: only a command
+   * with no reason to ask can be let through. The step waits for the check, up to VERDICT_TIMEOUT_MS.
+   */
+  private async decide(jobId: string, approval: PendingApproval, input: Record<string, unknown>): Promise<Decision | PendingApproval> {
+    const live = this.live.get(jobId);
+    const job = this.store.getJob(jobId);
+    if (!live || !job || live.folder === null) return approval;
+    const must = whyAsk(approval.tool, input, live.folder);
+    if (!this.opts.assessApprovals) return { ...approval, reason: must ?? "this step's rules don't let it through on their own" };
     const git = async (args: string[]): Promise<string> =>
-      w ? ((await this.exec('git', ['-C', w.worktree, ...args]).catch(() => null))?.stdout ?? '') : '';
-    const changes = `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`;
+      (await this.exec('git', ['-C', live.folder ?? '', ...args]).catch(() => null))?.stdout ?? '';
     const verdict = await assess(this.exec, this.opts.claude, this.env, this.opts.dataDir, {
-      step,
+      step: job.step ?? 'unknown',
+      folder: live.folder,
       request: job.request,
-      summary: card.summary,
-      ...(card.description ? { description: card.description } : {}),
-      recent,
-      changes,
+      summary: approval.summary,
+      ...(approval.description ? { description: approval.description } : {}),
+      recent: [...live.recent],
+      changes: `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`,
     });
-    if (!this.halted) this.dispatch(job.id, { type: 'ApprovalAssessed', id: card.id, verdict });
+    if (must === null && verdict.call === 'allow' && verdict.local) {
+      const at = this.now();
+      this.store.approvalAsked({ ...approval, jobId, step: job.step ?? 'unknown', askedAt: at });
+      this.store.approvalAnswered(approval.id, at, `${RAN_WITHOUT_ASKING}, because ${verdict.why}`);
+      return { behavior: 'allow' };
+    }
+    return { ...approval, reason: must ?? checkReason(verdict), verdict };
   }
 
   private tools(job: Job): WorktreeTools {

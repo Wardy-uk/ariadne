@@ -61,9 +61,13 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
 - With no hook and no prompt tool, `-p` denies anything that needs approval (docs: headless).
 - `--permission-prompt-tool`'s input and output aren't documented in a page that could be read, so it is not used.
 
-## The safety check on a card
+## The safety check on a prompt
 
-**Tested** on 2.1.341 (12 Dec 2026), `src/runner/verdict.ts`:
+Since 12 Dec 2026 the check runs before any card: a command with no static reason to ask (`src/runner/asking.ts`)
+that the check calls SAFE_LOCAL is allowed with no card. The hook's `timeout` is the card's timeout plus the check's
+60 s plus a minute, since the hook waits for both.
+
+**Tested** on 2.1.341 (12 Dec 2026), `src/runner/verdict.ts`, with the earlier one-line format (ALLOW/DENY/ASK):
 - `claude -p <prompt> --output-format json --model sonnet --tools "" --setting-sources "" --strict-mcp-config
   --no-session-persistence --disable-slash-commands --system-prompt <text>` ran on the login in about 9 s, one turn.
   `--tools ""` leaves it no tools; `--setting-sources ""` loads none of Nick's settings or hooks and cut the context

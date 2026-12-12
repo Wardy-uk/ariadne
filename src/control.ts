@@ -4,7 +4,7 @@
 import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, describeWait } from './core/machine.js';
-import type { ExtraRoute } from './runner/approvals.js';
+import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import type { Runner } from './runner/runner.js';
 import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
@@ -79,13 +79,11 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
           const refused = runner.dispatch(arg(0), { type: 'Cancel' });
           return refused ?? `cancelled ${arg(0)}: its step is stopped and its worktrees are being removed; the record stays`;
         }
-        case 'approvals':
-          return (
-            store
-              .approvalsFor(arg(0))
-              .map((a) => `${a.askedAt} ${a.step} ${a.summary} -> ${a.answer ?? 'no answer'}`)
-              .join('\n') || 'no approval cards'
-          );
+        case 'approvals': {
+          const records = store.approvalsFor(arg(0));
+          if (records.length === 0) return 'no prompts';
+          return [tallyApprovals(records), '', ...records.map((a) => `${a.askedAt} ${a.step} ${a.summary} -> ${a.answer ?? 'no answer'}`)].join('\n');
+        }
         case 'base':
           return send({ type: 'BaseChanged', branch: arg(1) });
         // Dev only, for checks: hold a job before a step, change its branch, then release it.

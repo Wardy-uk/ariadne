@@ -2,16 +2,21 @@
 // that posts the prompt here and blocks until Nick answers. Tested: a hook may block for as long as its `timeout`;
 // if it overruns, Claude Code denies the tool and carries on. So the app always answers first: after `timeoutMs`
 // it denies, and the runner ends the step as a question instead (see Runner). A plain ticket read is allowed at once
-// (isTicketRead), with no card.
+// (isTicketRead), with no card. Every other prompt is first decided by the runner (the safety check, and asking.ts's
+// rules on what must reach Nick), and only becomes a card when it can't be.
 
 import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import type { PendingApproval } from '../core/job.js';
-import { NEVER_TRUST } from './permissions.js';
+import { type PendingApproval, ranWithoutAsking } from '../core/job.js';
 
 export interface ApprovalHandlers {
-  /** A step asks permission. Return null to show it on the card, or a reason to deny it at once. */
+  /**
+   * Before any card: answer the prompt at once, with no card, or return the card to show, with its reason and advice.
+   * Must not reject.
+   */
+  decide(jobId: string, approval: PendingApproval, input: Record<string, unknown>): Promise<Decision | PendingApproval>;
+  /** Show the card. Return null once it is shown, or a reason to deny the prompt at once instead. */
   requested(jobId: string, approval: PendingApproval): string | null;
   /** Nick has not answered in time. The prompt has been denied. */
   timedOut(jobId: string, approval: PendingApproval): void;
@@ -77,25 +82,35 @@ export class ApprovalServer {
       return reply(res, { behavior: 'deny', message: 'The hook sent something the app could not read.' });
     }
     const tool = input.tool_name ?? 'unknown tool';
-    if (isTicketRead(tool, input.tool_input ?? {})) return reply(res, { behavior: 'allow' });
-    const approval = cardFor(randomUUID().slice(0, 8), tool, input.tool_input ?? {});
-    const refusal = this.handlers.requested(jobId, approval);
-    if (refusal !== null) return reply(res, { behavior: 'deny', message: refusal });
-
-    const timer = setTimeout(() => {
-      if (this.settle(approval.id, { behavior: 'deny', message: 'Nick did not answer in time.' })) {
-        this.handlers.timedOut(jobId, approval);
-      }
-    }, this.timeoutMs);
-    this.pending.set(approval.id, { jobId, approval, res, timer });
+    const toolInput = input.tool_input ?? {};
+    if (isTicketRead(tool, toolInput)) return reply(res, { behavior: 'allow' });
+    const approval = cardFor(randomUUID().slice(0, 8), tool, toolInput);
+    let gone = false;
     res.on('close', () => {
-      // The hook went away (its session ended or was killed): nothing to answer any more.
+      // The hook went away (its session ended or was killed): nothing to answer any more, and no card to show.
+      gone = true;
       const p = this.pending.get(approval.id);
       if (p?.res === res) {
         clearTimeout(p.timer);
         this.pending.delete(approval.id);
       }
     });
+    void this.handlers.decide(jobId, approval, toolInput).then((outcome) => {
+      if (gone || res.writableEnded) return;
+      if ('behavior' in outcome) return reply(res, outcome);
+      this.show(jobId, outcome, res);
+    });
+  }
+
+  private show(jobId: string, approval: PendingApproval, res: ServerResponse): void {
+    const refusal = this.handlers.requested(jobId, approval);
+    if (refusal !== null) return reply(res, { behavior: 'deny', message: refusal });
+    const timer = setTimeout(() => {
+      if (this.settle(approval.id, { behavior: 'deny', message: 'Nick did not answer in time.' })) {
+        this.handlers.timedOut(jobId, approval);
+      }
+    }, this.timeoutMs);
+    this.pending.set(approval.id, { jobId, approval, res, timer });
   }
 
   private settle(id: string, decision: Decision): boolean {
@@ -128,29 +143,26 @@ export function isTicketRead(tool: string, input: Record<string, unknown>): bool
 const TICKET_READ =
   /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|jira workitem comment query|search-code (?:search|file|dir|scan|overview)|help)(?: [\w.,:=/@"'-]+)*$/;
 
-/** A card: what the tool wants, the step's own words for it when it gave some, and why it had to ask. */
-export function cardFor(id: string, tool: string, input: Record<string, unknown>): PendingApproval {
-  const description = typeof input.description === 'string' ? input.description.trim() : '';
-  return { id, tool, summary: summarise(tool, input), ...(description ? { description } : {}), reason: askedBecause(tool, input) };
+/**
+ * A job's prompts in numbers, for `ctl approvals`: the cards Nick saw and what he said, and what ran without asking and
+ * why. The measure of his brief: a typical job's cards should be only Jira writes and the plan and PR gates.
+ */
+export function tallyApprovals(records: { summary: string; answer: string | null }[]): string {
+  const auto = records.filter((r) => ranWithoutAsking(r.answer) !== null);
+  const cards = records.filter((r) => ranWithoutAsking(r.answer) === null);
+  const count = (test: (answer: string | null) => boolean): number => cards.filter((r) => test(r.answer)).length;
+  return [
+    `cards shown: ${cards.length} (yes ${count((a) => a === 'allowed')}, no ${count((a) => a?.startsWith('denied') === true)}, ` +
+      `timed out ${count((a) => a === 'timed out')}, waiting ${count((a) => a === null)})`,
+    `ran without asking: ${auto.length}`,
+    ...auto.map((r) => `  ${r.summary} -- because ${ranWithoutAsking(r.answer)}`),
+  ].join('\n');
 }
 
-/**
- * Why a step had to ask, in words for the card. Claude Code tells the hook the tool and its input, not the rule that
- * matched, so this names the always-ask commands the command runs, and otherwise says only what is always true: the
- * step's rules don't let it through. It explains the card; it decides nothing.
- */
-export function askedBecause(tool: string, input: Record<string, unknown>): string {
-  if (tool === 'WebFetch') return 'Only the sites linked in the request are fetched without asking.';
-  if (tool !== 'Bash') return `This step's rules don't let ${tool} through without asking.`;
-  const parts = String(input.command ?? '')
-    .split(/&&|\|\||[;|\n]/)
-    .map((p) => p.trim());
-  const hits = NEVER_TRUST.map((rule) => /^Bash\((.+) \*\)$/.exec(rule)?.[1]).filter(
-    (prefix): prefix is string => prefix !== undefined && parts.some((p) => p === prefix || p.startsWith(`${prefix} `)),
-  );
-  if (hits.length === 0) return "This step's rules don't let that command through without asking.";
-  const list = hits.length === 1 ? hits[0] : `${hits.slice(0, -1).join(', ')} and ${hits.at(-1)}`;
-  return `It runs ${list}, which always ${hits.length === 1 ? 'asks' : 'ask'}, in every step.`;
+/** A prompt as a card: what the tool wants, and the step's own words for it when it gave some. The runner adds why. */
+export function cardFor(id: string, tool: string, input: Record<string, unknown>): PendingApproval {
+  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  return { id, tool, summary: summarise(tool, input), ...(description ? { description } : {}) };
 }
 
 /**

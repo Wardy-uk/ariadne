@@ -29,6 +29,8 @@ export type Wait =
   | { kind: 'findings-remain'; openFindings: number }
   /** A PR step stopped, and the check found its work already (partly) done: carry on, or start again? */
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
+  /** The build is ready, but the claim's Jira writes come first, so colleagues see the ticket picked up before work starts. */
+  | { kind: 'claim-first' }
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
   | { kind: 'repo-found'; repo: string; why: string };
 
@@ -39,19 +41,33 @@ export interface PendingApproval {
   summary: string;
   /** The step's own words for what it is doing (the tool's `description`), when it gave some. Older cards lack it. */
   description?: string;
-  /** Why it needed Nick: the always-ask commands it runs, or that the step's rules don't cover it. Older cards lack it. */
+  /** Why it needs Nick, in his words: what it would do outside the job, or what the safety check made of it. */
   reason?: string;
-  /** The safety check's advice, when the app checks cards. Advice only: Nick still answers. */
+  /** The safety check's advice, when the app checks prompts. Advice only: Nick answers. */
   verdict?: Verdict;
 }
 
+/** How the approvals log records a prompt the app let through with no card: `ran without asking, because <why>`. */
+export const RAN_WITHOUT_ASKING = 'ran without asking';
+
+/** Why a logged prompt ran with no card, or null if it was a card. */
+export function ranWithoutAsking(answer: string | null): string | null {
+  const lead = `${RAN_WITHOUT_ASKING}, because `;
+  return answer?.startsWith(lead) ? answer.slice(lead.length) : null;
+}
+
 /**
- * A quick claude call's advice on a card: allow, deny, or ask (it depends on something only Nick knows). `checking`
- * while it runs; `none` when the check failed or gave no clear answer, with why.
+ * A quick claude call's advice on a prompt: allow, deny, or ask (it depends on something only Nick knows); `none` when
+ * the check failed or gave no clear answer, with why. `local` when it judged the command stays in the job's copy: with
+ * allow and no static reason to ask (asking.ts), the prompt is allowed without a card. `question` and `yes` are its
+ * plain words for the card.
  */
 export interface Verdict {
-  call: 'checking' | 'allow' | 'deny' | 'ask' | 'none';
+  call: 'allow' | 'deny' | 'ask' | 'none';
+  local: boolean;
   why: string;
+  question?: string;
+  yes?: string;
 }
 
 export interface Job {

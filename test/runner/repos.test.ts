@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Exec } from '../../src/runner/exec.js';
-import { addRepoEntry, cloneRepo, cloneTarget, registerRepo, rememberProduct, reposForProduct, workRoot } from '../../src/runner/repos.js';
+import { addRepoEntry, cloneRepo, cloneTarget, isRepoCommandWithEnv, registerRepo, rememberProduct, reposForProduct, workRoot } from '../../src/runner/repos.js';
 
 let dir: string;
 
@@ -100,5 +100,44 @@ describe('a folder Nick chooses', () => {
     await expect(registerRepo(notGit, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
     const inside: Exec = async () => ({ code: 0, stdout: dir.replace(/\\/g, '/'), stderr: '' });
     await expect(registerRepo(inside, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
+  });
+});
+
+describe('a repo command with variables set before it', () => {
+  const commands = { test: 'bash scripts/pidev/quick-test.sh abc123..HEAD', testFile: 'node backend/scripts/run-tests.js' };
+
+  it('is the repo command, with plain assignments before it and plain arguments after', () => {
+    for (const command of [
+      'WALL_REPORT=1 node backend/scripts/run-tests.js backend/x.test.js',
+      'WALL_REPORT=1 DEBUG=wall node backend/scripts/run-tests.js backend/a.test.js backend/b.test.js',
+      'CI=true bash scripts/pidev/quick-test.sh abc123..HEAD',
+      'TZ=Europe/London node backend/scripts/run-tests.js',
+    ]) {
+      expect(isRepoCommandWithEnv(command, commands), command).toBe(true);
+    }
+  });
+
+  it('is not anything else: no assignment, another program, an operator, a quote, a substitution, a redirect', () => {
+    for (const command of [
+      'node backend/scripts/run-tests.js backend/x.test.js',
+      'WALL_REPORT=1 node backend/scripts/other.js',
+      'WALL_REPORT=1 bash -c rm node backend/scripts/run-tests.js x',
+      'WALL_REPORT=1 node backend/scripts/run-tests.js x; rm -rf y',
+      'WALL_REPORT=1 node backend/scripts/run-tests.js x && rm -rf y',
+      'WALL_REPORT=1 node backend/scripts/run-tests.js x | sh',
+      'WALL_REPORT=1 node backend/scripts/run-tests.js "$(rm -rf y)"',
+      'WALL_REPORT=$(rm -rf y) node backend/scripts/run-tests.js x',
+      'WALL_REPORT=1 node backend/scripts/run-tests.js x > out.txt',
+      'WALL_REPORT=1 node backend/scripts/run-tests.jsx',
+      'DEBUG=wall:* node backend/scripts/run-tests.js x',
+    ]) {
+      expect(isRepoCommandWithEnv(command, commands), command).toBe(false);
+    }
+  });
+
+  it('is never let through with a variable that changes what a program loads', () => {
+    for (const name of ['NODE_OPTIONS', 'PATH', 'LD_PRELOAD', 'BASH_ENV', 'PYTHONPATH', 'GIT_DIR', 'npm_config_script_shell']) {
+      expect(isRepoCommandWithEnv(`${name}=x node backend/scripts/run-tests.js a.test.js`, commands), name).toBe(false);
+    }
   });
 });

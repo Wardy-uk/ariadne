@@ -4,9 +4,10 @@
 // Environment:
 //   FAKE_STATE      a folder for sessions, the run log and the per-step run counts
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
-//                   An action: { permission?: {tool, input}, sleepMs?, write?: {path: text}, ask?: text, fail?: text }
+//                   An action: { permission?: {tool, input} or a list of them, sleepMs?, write?: {path: text}, ask?: text,
+//                   fail?: text }
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
-//   FAKE_VERDICT    the answer to a safety check on a card (default "ALLOW: fake"); each check's prompt goes to verdicts.log
+//   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
 //   FAKE_NO_PLUGIN  if set, init reports the --plugin-dir plugin as failing to load
@@ -29,10 +30,10 @@ const arg = (name) => {
   return i === -1 ? null : argv[i + 1];
 };
 
-// A safety check on an approval card (src/runner/verdict.ts): one JSON result, its text from FAKE_VERDICT. Logged.
+// A safety check on a step's prompt (src/runner/verdict.ts): one JSON result, its text from FAKE_VERDICT. Logged.
 if (argv.includes('--no-session-persistence')) {
   appendFileSync(join(process.env.FAKE_STATE, 'verdicts.log'), `${arg('-p')}\n`);
-  out({ type: 'result', subtype: 'success', is_error: false, result: process.env.FAKE_VERDICT ?? 'ALLOW: fake' });
+  out({ type: 'result', subtype: 'success', is_error: false, result: process.env.FAKE_VERDICT ?? 'VERDICT: ASK\nWHY: fake' });
   process.exit(0);
 }
 
@@ -94,14 +95,17 @@ const action = runs[Math.min(n, runs.length - 1)];
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-if (action.permission) {
+// `permission` may be one prompt or a list, asked one after another.
+const permissions = [action.permission ?? []].flat();
+for (const [i, permission] of permissions.entries()) {
   const settings = JSON.parse(readFileSync(arg('--settings'), 'utf8'));
   const command = settings.hooks.PermissionRequest[0].hooks[0].command;
-  const input = { session_id: sessionId, hook_event_name: 'PermissionRequest', tool_name: action.permission.tool, tool_input: action.permission.input };
+  const input = { session_id: sessionId, hook_event_name: 'PermissionRequest', tool_name: permission.tool, tool_input: permission.input };
   const r = spawnSync(command, { shell: true, input: JSON.stringify(input), encoding: 'utf8' });
   const decision = JSON.parse(r.stdout).hookSpecificOutput.decision;
   log({ step, decision });
-  if (decision.behavior !== 'allow') await sleep(5000); // as a real session would carry on thinking
+  // As a real session would carry on thinking after a no; a list goes straight on to its next prompt.
+  if (decision.behavior !== 'allow' && i === permissions.length - 1) await sleep(5000);
 }
 if (action.sleepMs) await sleep(action.sleepMs);
 for (const [path, text] of Object.entries(action.write ?? {})) {

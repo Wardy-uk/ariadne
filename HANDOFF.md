@@ -1,14 +1,39 @@
-# Handoff: DevOps Work Loop, phase 1: slice 5 (Jira and Up next) built, waiting on Nick's check
+# Handoff: DevOps Work Loop, phase 1 closed (12 Dec); phase 2 starts in a new session
 
-Written 11 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is the
-vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —
+Written 11–12 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is
+the vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —
 Design.md`. Their "Already decided" lists stand: don't reopen them.
+
+## Phase 1 is closed (12 Dec)
+
+**Nick's decision: build every phase before judging whether the loop is worth it.** So phase 1 closes now, without a
+verdict, and phase 2 starts in a new session. Seat use, app installation and customer data are settled: see the design
+note's "To confirm" list.
+
+- **Built:** slices 1–5. The machine, the session runner, the method plugin, the desktop app, and Jira and Up next
+  (twg reads and writes as cards, each read back; the repo from the ticket; investigate first; Add a repo).
+- **The real jobs carry on alongside phase 2,** in the running app, on its board. Five are planned; the first two:
+  - `nd-615-23b18e`, "ND-615" in leadpro-admin: claimed in Jira (assigned to Nick, moved to In Progress, both read
+    back), and its PR is open (leadpro-admin #255). Its PR write failed: ND can't move from In Progress to To Peer
+    Review; it offers To Developer Test, Done, Blocked, To Do and Dev Rejected. **Which status the PR moment moves an
+    ND ticket to is Nick's call** (t2 rules); until then he skips or retries that card.
+  - `job-c2a323`, "we're building a new feature in Neuro…": in review. **Never merge or land its PR.** Nick decides
+    how neuro jobs land when it reaches its PR gate.
+- **Still untested for real:** Azure DevOps PRs (`az repos pr`), and the first NT internal note (`comment create
+  --internal` and its read-back, which also shows what `comment create` prints). Also not yet seen: a clone through
+  Add a repo, its trust tab, and an investigation.
+- **Last two fixes (12 Dec):** the build waits until the claim's Jira writes are made or skipped (the `claim-first`
+  wait), so colleagues see the ticket picked up before work starts. And `isRepoCommandWithEnv` (`repos.ts`)
+  recognises a repo command with variables set before it, e.g. `WALL_REPORT=1 node backend/scripts/run-tests.js
+  <file>`: Claude Code's allow rules see past only a few known-safe variables, and a `*` rule for it would match any
+  program. **It still has to be called where prompts are decided:** the other session's `decide` in `runner.ts`
+  (uncommitted when this was written) is that place, before the safety check. Until then that command raises a card.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 240 tests (`npm test`, about 2 min), type check clean.
-- Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
-  every probed CLI fact; `method/README.md` holds the method's contract with the app.
+- Branch `nick/phase-1`, local only; nothing pushed. 250-odd tests (`npm test`, about 2 min), type check clean.
+- Slices 1 (machine), 2 (session runner), 3 (method plugin), 4 (desktop app) and 5 (Jira and Up next) are built.
+  `docs/claude-cli.md` holds every probed CLI fact; `method/README.md` holds the method's contract with the app.
 - **Slice 4's check passed (11–12 Dec):** Nick started a job from the box, answered its question on the card,
   resumed a step's session with Open session in terminal, and cancelled a job from its screen.
 - **The app** (`npm run app`) replaces the dev host; run one or the other, never both. `npm run ctl -- jobs` talks to
@@ -178,7 +203,8 @@ now use twg's own commands (see `src/runner/jira.ts`); every read was run for re
 app: the write fails loudly for Nick to fix in Jira. Not seen yet: what `comment create` prints (the read-back finds
 the note by its id if twg gives one, else by the newest comment since the write).
 
-**Not yet tried for real:** any Jira write (each needs Nick's approval), a clone, the trust tab, an investigation.
+**Tried for real (12 Dec, ND-615):** the claim's assign and transition, each read back; Retry after twg 1.5.0.
+**Not yet tried for real:** an NT internal note, a clone, the trust tab, an investigation.
 
 **Investigate first (12 Dec):** Up next's repo list has "Not sure: investigate first". It starts an `investigate` job:
 understand only, in `<data>/work/investigate/<job>` (no repo, no worktree, kept as the record), reading the ticket and
@@ -222,7 +248,7 @@ dialog. Don't write `~/.claude.json`: every running session writes to that file.
     checkout. Review and recheck list a test that already fails on the base in the `Tests:` line, not as a finding.
     A reviewer can't check out the base commit, so it judges from the diff: neither the test nor anything it loads
     changed.
-- The Atlassian connector in a non-strict run (slice 5).
-- `az repos pr` (slice 5).
+- `az repos pr`: no Azure DevOps PR has gone through yet (ND-615's leadpro-admin is on GitHub).
+- The first NT internal note: `comment create --internal`, what it prints, and its read-back as internal.
 - Hook waits longer than 90 s.
 - The shell sandbox on Windows, for the reviewer (see "Later").

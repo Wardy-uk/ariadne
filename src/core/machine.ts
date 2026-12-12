@@ -10,7 +10,6 @@ import {
   type PendingApproval,
   type Stage,
   type StepName,
-  type Verdict,
   type Wait,
   hasGap,
   nextJiraWrite,
@@ -91,8 +90,6 @@ export type JobEvent =
   | { type: 'StepEnded'; step: StepName; outcome: StepOutcome }
   | { type: 'ApprovalRequested'; approval: PendingApproval }
   | { type: 'ApprovalAnswered'; id: string; allow: boolean }
-  /** The safety check's advice on a card that is still waiting. */
-  | { type: 'ApprovalAssessed'; id: string; verdict: Verdict }
   | { type: 'QuestionAnswered'; answer: string }
   | { type: 'PlanApproved' }
   | { type: 'PlanRejected'; feedback: string }
@@ -158,18 +155,13 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       ]);
     }
 
-    case 'ApprovalAssessed': {
-      if (!job.approvals.some((a) => a.id === event.id)) return reject(job, `no approval ${event.id} is pending`);
-      return ok({ ...job, approvals: job.approvals.map((a) => (a.id === event.id ? { ...a, verdict: event.verdict } : a)) });
-    }
-
     case 'QuestionAnswered':
       if (job.waiting?.kind !== 'question' || !isClaudeStep(job.step)) return reject(job, 'no question is waiting');
       return runStep(job, job.step, resumeOrNew(job.stepSessionId), event.answer, at);
 
     case 'PlanApproved':
       if (job.waiting?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
-      return runStep(job, 'build', { mode: 'new' }, null, at);
+      return startBuild(job, at);
 
     case 'PlanRejected':
       if (job.waiting?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
@@ -266,7 +258,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         ? job.jiraWrites.flatMap((w) => (w.id === read ? fresh : [w]))
         : [...job.jiraWrites, ...fresh];
       const said = fresh.length > 0 ? `Jira writes to approve: ${fresh.map((w) => w.title).join('; ')}` : `nothing to write to Jira for the ${event.moment}`;
-      return ok({ ...job, jiraWrites: writes }, [notify(job, said)]);
+      return afterClaim(ok({ ...job, jiraWrites: writes }, [notify(job, said)]), at);
     }
 
     case 'JiraReadFailed': {
@@ -294,15 +286,18 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const next = nextJiraWrite(job);
       if (next === null || next.id !== event.id) return reject(job, next ? `${next.title} comes first` : 'no Jira write is waiting');
       if (next.state === 'writing') return reject(job, `${next.title} is already being written`);
-      return ok(replaceWrite(job, { ...next, state: 'skipped', result: 'skipped by Nick' }));
+      return afterClaim(ok(replaceWrite(job, { ...next, state: 'skipped', result: 'skipped by Nick' })), at);
     }
 
     case 'JiraWriteEnded': {
       const w = job.jiraWrites.find((x) => x.id === event.id);
       if (!w || w.state !== 'writing') return reject(job, `no Jira write ${event.id} is being written`);
-      return ok(replaceWrite(job, { ...w, state: event.ok ? 'done' : 'failed', result: event.result }), [
-        notify(job, `${w.title}: ${event.ok ? 'done' : `FAILED: ${event.result}`}`),
-      ]);
+      return afterClaim(
+        ok(replaceWrite(job, { ...w, state: event.ok ? 'done' : 'failed', result: event.result }), [
+          notify(job, `${w.title}: ${event.ok ? 'done' : `FAILED: ${event.result}`}`),
+        ]),
+        at,
+      );
     }
   }
 }
@@ -328,6 +323,24 @@ function withJira(t: Transition, moment: JiraMoment): Transition {
 }
 
 const readId = (moment: JiraMoment): string => `read-${moment}`;
+
+/** The claim's Jira writes (or the read that drafts them) not yet made or skipped. */
+function claimPending(job: Job): boolean {
+  return job.jiraWrites.some((w) => (w.id === readId('claim') || w.id.startsWith('claim-')) && w.state !== 'done' && w.state !== 'skipped');
+}
+
+/** The build starts once the claim's Jira writes are made or skipped, so colleagues see the ticket picked up first. */
+function startBuild(job: Job, at: string): Transition {
+  if (!claimPending(job)) return runStep(job, 'build', { mode: 'new' }, null, at);
+  return wait({ ...moveStage(job, 'building', at), step: 'build' }, { kind: 'claim-first' });
+}
+
+/** A build held for the claim starts as soon as the last claim write is made or skipped. */
+function afterClaim(t: Transition, at: string): Transition {
+  if (t.job.waiting?.kind !== 'claim-first' || claimPending(t.job)) return t;
+  const started = runStep(t.job, 'build', { mode: 'new' }, null, at);
+  return { ...started, effects: [...t.effects, ...started.effects] };
+}
 
 function replaceWrite(job: Job, write: JiraWrite): Job {
   return { ...job, jiraWrites: job.jiraWrites.map((w) => (w.id === write.id ? write : w)) };
@@ -374,7 +387,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       job = { ...job, visibleChange: check.visibleChange };
       return check.visibleChange
         ? runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at)
-        : runStep(job, 'build', { mode: 'new' }, null, at);
+        : startBuild(job, at);
 
     case 'plan':
       if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
@@ -491,6 +504,8 @@ export function describeWait(waiting: Wait): string {
       return waiting.prUrl !== null
         ? `a PR is already open (${waiting.prUrl}): carry on with it, or start again?`
         : 'the branch is already pushed: carry on and open the PR from it, or start again?';
+    case 'claim-first':
+      return 'make or skip the claim writes to Jira, then the build starts';
     case 'repo-found':
       return `it's in ${waiting.repo}: start there?`;
   }

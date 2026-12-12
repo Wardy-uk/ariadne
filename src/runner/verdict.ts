@@ -1,5 +1,7 @@
-// The safety check on an approval card: a short `claude -p` call that reads what the step wants, its own words for it,
-// its last few actions and the worktree's uncommitted changes, and advises allow, deny or ask. Nick still answers.
+// The safety check on a step's prompt: a short `claude -p` call that reads what the step wants, its own words for it,
+// its last few actions and the worktree's uncommitted changes, and judges it safe and local, safe, deny or ask. A
+// command it calls safe and local, which asking.ts finds no reason to show Nick, runs with no card; anything else is a
+// card with the check's plain question on it.
 // Tested on 2.1.341 (12 Dec 2026) with job-c2a323's `git checkout -- vesta/vite.config.js` card, which would have thrown
 // away the step's uncommitted fix: Sonnet and Haiku both said DENY, naming the fix, in about 9 s. Sonnet's sentence was
 // tighter; about $0.014 a check at list price. No settings sources: Nick's hooks and settings play no part in it.
@@ -10,6 +12,8 @@ import type { Exec } from './exec.js';
 
 export interface VerdictInput {
   step: string;
+  /** The step's own copy: its worktree, or the reviewer's copy. */
+  folder: string;
   request: string;
   /** The card's line: the tool and what it acts on. */
   summary: string;
@@ -20,14 +24,22 @@ export interface VerdictInput {
   changes: string;
 }
 
-const SYSTEM =
-  'You check one action an AI coding agent wants to take, for an engineer who must click Allow or Deny. ' +
-  'Answer with one line only, starting with ALLOW:, DENY: or ASK:, then one plain sentence of at most 25 words saying why. ' +
-  'ALLOW when it is clearly harmless here. DENY when it could lose work, touch things outside the job, reach out over ' +
-  'the network unasked, or do something a customer could see. ASK when it depends on something only the engineer knows.';
+const SYSTEM = [
+  'You check one action an AI coding agent wants to take while working on a job in its own copy of a repo (its folder).',
+  'Answer in exactly these lines and nothing else:',
+  'VERDICT: SAFE_LOCAL, SAFE, DENY or ASK',
+  'WHY: one plain sentence of at most 25 words',
+  'QUESTION: a yes/no question for a non-programmer, at most 15 words, such as "Let this job delete its old build output?"',
+  'YES: what happens if they answer yes, one plain sentence of at most 20 words',
+  'SAFE_LOCAL: clearly harmless, and it reads and writes only inside the folder: no network, no other folders, no',
+  'installs, no machine or user settings, and it loses no work the agent has not committed and still needs.',
+  'SAFE: clearly harmless, but it reaches outside the folder.',
+  'DENY: it could lose work, touch things outside the job, reach out over the network unasked, or do something a',
+  'customer could see. ASK: it depends on something only the engineer knows.',
+].join('\n');
 
-/** How long the app waits for advice before the card says there is none. */
-export const VERDICT_TIMEOUT_MS = 90_000;
+/** How long the app waits for the check before it shows the card with no advice. The step waits all that time. */
+export const VERDICT_TIMEOUT_MS = 60_000;
 
 const cut = (text: string, max: number): string => (text.length > max ? `${text.slice(0, max)}\n[cut]` : text);
 
@@ -35,6 +47,7 @@ const cut = (text: string, max: number): string => (text.length > max ? `${text.
 export function verdictPrompt(i: VerdictInput): string {
   return [
     `Step: ${i.step}. Job: ${cut(i.request.trim(), 600)}`,
+    `The step's folder: ${i.folder}`,
     ...(i.description ? [`The agent says: ${i.description}`] : []),
     `Action: ${cut(i.summary, 3000)}`,
     `Its recent actions, oldest first:\n${cut(i.recent.join('\n'), 2000) || '(none seen)'}`,
@@ -62,26 +75,37 @@ export function verdictArgs(prompt: string): string[] {
   ];
 }
 
-const UNCLEAR: Verdict = { call: 'none', why: 'The safety check gave no clear answer.' };
+const none = (why: string): Verdict => ({ call: 'none', local: false, why });
+const UNCLEAR = none('The safety check gave no clear answer.');
+const CALLS: Record<string, Pick<Verdict, 'call' | 'local'>> = {
+  SAFE_LOCAL: { call: 'allow', local: true },
+  SAFE: { call: 'allow', local: false },
+  DENY: { call: 'deny', local: false },
+  ASK: { call: 'ask', local: false },
+};
 
+/** Reads the check's lines. With no verdict or no why, there is no advice: a command is never let through on a guess. */
 export function parseVerdict(text: string): Verdict {
-  const m = /^(ALLOW|DENY|ASK):\s*(.+)$/s.exec(text.trim());
-  if (!m) return UNCLEAR;
-  return { call: (m[1] as string).toLowerCase() as Verdict['call'], why: (m[2] as string).trim() };
+  const field = (name: string): string | undefined => new RegExp(`^\\s*${name}:[ \\t]*(.+)$`, 'm').exec(text)?.[1]?.trim();
+  const call = CALLS[field('VERDICT') ?? ''];
+  const why = field('WHY');
+  if (call === undefined || why === undefined) return UNCLEAR;
+  const question = field('QUESTION');
+  const yes = field('YES');
+  return { ...call, why, ...(question ? { question } : {}), ...(yes ? { yes } : {}) };
 }
 
 /** Runs the check. Never throws: a failure is advice of `none`, with why. */
 export async function assess(exec: Exec, cmd: ClaudeCommand, env: NodeJS.ProcessEnv, cwd: string, input: VerdictInput): Promise<Verdict> {
   const call = exec(cmd.file, [...cmd.args, ...verdictArgs(verdictPrompt(input))], { cwd, env }).then((r) => {
-    if (r.code !== 0) return { call: 'none', why: `The safety check failed: ${(r.stderr || r.stdout).trim().slice(0, 150)}` } as Verdict;
+    if (r.code !== 0) return none(`The safety check failed: ${(r.stderr || r.stdout).trim().slice(0, 150)}`);
     const out = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean };
     return out.is_error === true || typeof out.result !== 'string' ? UNCLEAR : parseVerdict(out.result);
   });
   const late = new Promise<Verdict>((resolve) => {
-    setTimeout(() => resolve({ call: 'none', why: 'The safety check took too long.' }), VERDICT_TIMEOUT_MS).unref();
+    setTimeout(() => resolve(none('The safety check took too long.')), VERDICT_TIMEOUT_MS).unref();
   });
-  return Promise.race([call, late]).catch((err: unknown) => ({
-    call: 'none' as const,
-    why: `The safety check failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200),
-  }));
+  return Promise.race([call, late]).catch((err: unknown) =>
+    none(`The safety check failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200)),
+  );
 }

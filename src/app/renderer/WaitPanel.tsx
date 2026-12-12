@@ -2,7 +2,7 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
-import type { Job, Verdict } from '../../core/job.js';
+import type { Job, PendingApproval, Verdict } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { type WaitItem, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
@@ -35,19 +35,10 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
     case 'approval':
       body = (
         <>
-          {item.approval.verdict && <VerdictLine verdict={item.approval.verdict} />}
-          {item.approval.description ? (
-            <p>
-              The running step wants to: <strong>{item.approval.description}</strong>
-            </p>
-          ) : (
-            <p>The running step asks to use a tool:</p>
-          )}
-          <pre className="quote">{item.approval.summary}</pre>
-          {item.approval.reason && <p className="muted">Why it asked: {item.approval.reason}</p>}
+          <ApprovalCard approval={item.approval} />
           <div className="actions">
-            {button('Allow', () => act(() => window.workLoop.approve(item.approval.id, true)), true)}
-            {button('Deny', () => act(() => window.workLoop.approve(item.approval.id, false)))}
+            {button('Yes', () => act(() => window.workLoop.approve(item.approval.id, true)), true)}
+            {button('No', () => act(() => window.workLoop.approve(item.approval.id, false)))}
           </div>
         </>
       );
@@ -110,6 +101,9 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
         </>
       );
       break;
+    case 'claim-first':
+      body = <p>The build is ready. It starts once the claim's Jira writes below are made or skipped, so colleagues see the ticket picked up first.</p>;
+      break;
     case 'repo-found':
       body = <RepoFound job={job} repo={item.repo} why={item.why} repos={repos} />;
       break;
@@ -139,14 +133,44 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
   );
 }
 
-/** The safety check's advice, first on the card: what to click and why, in one line. Nick still decides. */
+/**
+ * A prompt as Nick reads it (his brief, 12 Dec 2026): a plain yes/no question, what each answer does, and why it needs
+ * him. The command and the safety check's reasoning are under Details, closed.
+ */
+function ApprovalCard({ approval }: { approval: PendingApproval }) {
+  const { verdict, description } = approval;
+  const question = verdict?.question ?? (approval.tool === 'Bash' ? "Let this step run a command it isn't cleared for?" : `Let this step use ${approval.tool}?`);
+  const yes = verdict?.yes ?? (description ? `the step goes ahead: ${description}.` : 'the step goes ahead.');
+  return (
+    <>
+      <p className="ask">
+        <strong>{question}</strong>
+      </p>
+      <p>
+        <strong>Yes:</strong> {yes}
+      </p>
+      <p>
+        <strong>No:</strong> the step is told no, and finds another way or asks you how to carry on.
+      </p>
+      {approval.reason && <p>Why it's asking: {approval.reason}.</p>}
+      <details>
+        <summary>Details</summary>
+        {description && <p>The step says: {description}</p>}
+        <pre className="quote">{approval.summary}</pre>
+        {verdict && <VerdictLine verdict={verdict} />}
+      </details>
+    </>
+  );
+}
+
+/** The safety check's reasoning, under Details. */
 function VerdictLine({ verdict }: { verdict: Verdict }) {
-  const lead = { checking: 'Checking whether this is safe…', allow: 'Looks safe: allow.', deny: 'Deny.', ask: 'Your call.', none: 'No advice.' }[
+  const lead = { allow: verdict.local ? 'Safe, and stays in the job.' : 'Safe.', deny: 'Could do harm.', ask: 'Your call.', none: 'No advice.' }[
     verdict.call
   ];
   return (
     <p className={`verdict ${verdict.call}`}>
-      <strong>{lead}</strong> {verdict.why}
+      The safety check: <strong>{lead}</strong> {verdict.why}
     </p>
   );
 }

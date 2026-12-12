@@ -83,6 +83,33 @@ export function commandRules(commands: RepoCommands): string[] {
   });
 }
 
+/**
+ * Variables that change what a program loads or runs. A command they prefix is never let through on its own: for
+ * example `NODE_OPTIONS=--require=x.js` runs x.js before the tests.
+ */
+const LOADER_VARIABLES = /^(NODE_OPTIONS|NODE_PATH|PATH|PATHEXT|COMSPEC|LD_\w+|DYLD_\w+|BASH_ENV|ENV|SHELLOPTS|BASHOPTS|IFS|PS4|PROMPT_COMMAND|PYTHON\w*|PERL\w*|RUBY\w*|JAVA_TOOL_OPTIONS|_JAVA_OPTIONS|GIT_\w+|npm_config_\w+|NPM_CONFIG_\w+)$/i;
+
+/**
+ * One of the repo's commands with environment variables set before it, as a step runs it, e.g.
+ * `WALL_REPORT=1 node backend/scripts/run-tests.js backend/x.test.js`. Claude Code's allow rules see past only a few
+ * known-safe variables (docs: permissions, "Wrappers"), and a `*` rule that could match them would match any program,
+ * so the app recognises this form itself: plain NAME=value assignments (none that changes what a program loads), then
+ * exactly one of the repo's commands, then plain arguments. No operator, quote, substitution or redirect fits.
+ */
+export function isRepoCommandWithEnv(command: string, commands: RepoCommands): boolean {
+  const m = /^((?:[A-Za-z_][A-Za-z0-9_]*=[\w.,:/@%+=-]* )+)(.+)$/.exec(command);
+  if (!m?.[1] || !m[2]) return false;
+  const names = m[1].trim().split(' ').map((a) => a.slice(0, a.indexOf('=')));
+  if (names.some((n) => LOADER_VARIABLES.test(n))) return false;
+  const rest = m[2];
+  return COMMAND_KINDS.some((kind) => {
+    const c = commands[kind]?.trim();
+    if (!c) return false;
+    if (rest === c) return true;
+    return rest.startsWith(`${c} `) && /^(?: [\w.,:/@%+=-]+)+$/.test(rest.slice(c.length));
+  });
+}
+
 export function repoKey(path: string): string {
   const p = resolve(path).replace(/\\/g, '/').replace(/\/$/, '');
   return process.platform === 'win32' ? p.toLowerCase() : p;

@@ -661,23 +661,68 @@ describe('approvals', () => {
     expect((stores[0] as Store).approvalsFor('job-1')).toMatchObject([{ step: 'build', tool: 'Bash', summary: 'Bash: npm test', answer: 'allowed' }]);
   });
 
-  it('shows a card at once as being checked, then puts the safety check on it, given the command and the step’s words', async () => {
+  const SAFE_LOCAL = 'VERDICT: SAFE_LOCAL\nWHY: it only touches the job copy.\nQUESTION: Let this job run it?\nYES: It runs.';
+
+  it("runs what the check calls safe and local with no card, and logs each with the check's reason", async () => {
+    // ND-615's and job-c2a323's cards for these were the ones Nick shouldn't have had to answer.
+    const commands = [
+      'rm -rf build',
+      'WALL_REPORT=1 node backend/scripts/run-tests.js backend/services/floor-plan.test.js | tail -40',
+      'npm run build 2>&1 | tail -5',
+    ];
     const runner = await startRunner(
       {
         understand: [{ write: BRIEF_NO }],
-        build: [{ permission: { tool: 'Bash', input: { command: 'rm -rf build', description: 'Clear the old build' } }, write: { 'greet.txt': 'hello' } }],
+        build: [{ permission: commands.map((command) => ({ tool: 'Bash', input: { command, description: 'Clear the old build' } })), write: { 'greet.txt': 'hello' } }],
         review: [{ write: findings(0) }],
       },
-      { assessApprovals: true, env: { FAKE_VERDICT: 'DENY: it deletes the build folder the tests read.' } },
+      { assessApprovals: true, env: { FAKE_VERDICT: SAFE_LOCAL } },
     );
+    let cards = 0;
     await addJob(runner);
-    await until('the advice on the card', () => jobOf().approvals[0]?.verdict?.call === 'deny');
-    expect(jobOf().approvals[0]?.verdict?.why).toBe('it deletes the build folder the tests read.');
+    await until('the PR gate', () => {
+      cards = Math.max(cards, jobOf().approvals.length);
+      return jobOf().waiting?.kind === 'open-pr';
+    });
+    expect(cards).toBe(0);
+    expect(logged().flatMap((l) => (l.decision ? [l.decision.behavior] : []))).toEqual(['allow', 'allow', 'allow']);
+    expect((stores[0] as Store).approvalsFor('job-1')).toMatchObject(
+      commands.map((c) => ({ step: 'build', summary: `Bash: ${c}`, answer: 'ran without asking, because it only touches the job copy.' })),
+    );
     const asked = readFileSync(join(state, 'verdicts.log'), 'utf8');
     expect(asked).toContain('Bash: rm -rf build');
     expect(asked).toContain('Clear the old build');
-    expect(runner.answerApproval(jobOf().approvals[0]?.id ?? '', true)).toBeNull();
+    expect(asked).toContain(`The step's folder: ${workspaceOf()?.worktree}`);
+  });
+
+  it('still shows a card for a push, a PR merge, a Jira write, the internet and another machine, whatever the check says', async () => {
+    const commands = ['git push origin main', 'gh pr merge 1', 'twg jira workitem update ND-1 --summary x', 'curl https://example.com', 'ssh pi5 echo hi'];
+    const runner = await startRunner(
+      {
+        understand: [{ write: BRIEF_NO }],
+        build: [{ permission: commands.map((command) => ({ tool: 'Bash', input: { command } })), write: { 'greet.txt': 'hello' } }],
+        review: [{ write: findings(0) }],
+      },
+      { assessApprovals: true, env: { FAKE_VERDICT: SAFE_LOCAL } },
+    );
+    await addJob(runner);
+    const reasons: string[] = [];
+    for (const command of commands) {
+      await until(`the card for ${command}`, () => jobOf().approvals[0]?.summary === `Bash: ${command}`);
+      const card = jobOf().approvals[0];
+      expect(card?.verdict).toMatchObject({ call: 'allow', local: true, question: 'Let this job run it?' });
+      reasons.push(card?.reason ?? '');
+      expect(runner.answerApproval(card?.id ?? '', false)).toBeNull();
+    }
+    expect(reasons).toEqual([
+      'it would change the shared repo',
+      'it would act on GitHub or Azure DevOps',
+      'it would write to Jira or Confluence',
+      'it would reach the internet',
+      'it would reach another machine',
+    ]);
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect((stores[0] as Store).approvalsFor('job-1').map((a) => a.answer)).toEqual(commands.map(() => 'denied'));
   });
 
   it('denies a prompt from a job with no step running', async () => {

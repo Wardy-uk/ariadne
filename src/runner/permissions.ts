@@ -24,37 +24,39 @@ export const READ_ONLY = [
   ),
 ];
 
+/** A command's ask rules: with arguments, and bare (`git pull` alone). */
+const asked = (...commands: string[]): string[] => commands.flatMap((c) => [`Bash(${c} *)`, `Bash(${c})`]);
+
 /**
- * The design's never-trust list: always a card, whatever else a step may do. Pushes, PRs, merges, deploys and
- * deletes; and anything that reaches out over the network, which is how a step could do something a customer sees.
- * Jira writes are MCP tools, which code steps don't load at all.
+ * The never-trust list: always a card, whatever the safety check says (asking.ts gives each one its reason, and a
+ * test holds the two together). Pushes, PRs, merges, deploys, Jira writes, branch deletes; and anything that leaves
+ * the job's folder: the network, installs, machine settings. That is how a step could do something a customer sees.
  */
 export const NEVER_TRUST = [
-  'Bash(git push *)',
-  'Bash(git merge *)',
-  'Bash(git rm *)',
-  'Bash(git clean *)',
-  'Bash(git reset --hard *)',
-  'Bash(git branch -d *)',
-  'Bash(git branch -D *)',
-  'Bash(gh *)',
-  'Bash(az *)',
-  'Bash(rm *)',
-  'Bash(rmdir *)',
-  'Bash(del *)',
-  'Bash(npm publish *)',
-  'Bash(npm run deploy *)',
-  'Bash(docker push *)',
-  'Bash(kubectl *)',
-  'Bash(terraform *)',
-  'Bash(ssh *)',
-  'Bash(scp *)',
-  'Bash(rsync *)',
-  'Bash(curl *)',
-  'Bash(wget *)',
-  // The Atlassian CLI writes to Jira as well as reading it. A build step may run any Bash, so this must be asked.
-  'Bash(twg *)',
+  ...asked('git push', 'git merge', 'git branch -d', 'git branch -D', 'git branch --delete'),
+  ...asked('git fetch', 'git pull', 'git clone', 'git ls-remote', 'git submodule', 'git config --global', 'git config --system'),
+  ...asked('gh', 'az'),
+  // The Atlassian CLI writes to Jira as well as reading it. A plain ticket read is let through (approvals.ts).
+  ...asked('twg'),
+  ...asked('npm publish', 'npm run deploy', 'docker push', 'kubectl', 'terraform', 'helm'),
+  ...asked('ssh', 'scp', 'sftp', 'rsync', 'curl', 'wget'),
+  ...asked('npm install', 'npm i', 'npm ci', 'npm add', 'npm update', 'npm login', 'npm config set'),
+  ...asked('pnpm install', 'pnpm i', 'pnpm add', 'pnpm update', 'pnpm dlx', 'bun install', 'bun add'),
+  ...asked('yarn install', 'yarn add', 'yarn up', 'yarn upgrade', 'yarn dlx', 'yarn global'),
+  // Bare `yarn` installs; `yarn build` runs a script.
+  'Bash(yarn)',
+  ...asked('pip install', 'pip3 install', 'pipx install', 'python -m pip install', 'gem install', 'cargo install', 'go install', 'go get'),
+  ...asked('winget', 'choco', 'scoop', 'apt', 'apt-get', 'brew', 'msiexec', 'setx', 'reg', 'netsh', 'schtasks'),
 ];
+
+/**
+ * Deletes and resets: they raise a prompt, but inside the job's copy the safety check may let them through with no
+ * card (ND-615's `rm -rf build`). A path outside the copy, or one the app can't read, still asks Nick (asking.ts).
+ */
+export const CHECKED = [...asked('rm', 'rmdir', 'del', 'git rm', 'git clean', 'git reset --hard')];
+
+/** Every step's ask rules: these always reach the app, which shows a card or lets them through (runner.ts decide). */
+const ASK = [...NEVER_TRUST, ...CHECKED];
 
 /**
  * Fetching the sites Nick linked in the request: pasting a link is his approval to read it, in every step of that job.
@@ -150,20 +152,20 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     // and nothing more. Any other command raises a card.
     case 'understand': {
       const repos = (input.searchRepos ?? []).map((r) => `${absoluteRulePath(r)}/**`);
-      return { allow: [...READ_ONLY, ...repos.map((r) => `Read(${r})`)], ask: NEVER_TRUST, deny: repos.map((r) => `Edit(${r})`) };
+      return { allow: [...READ_ONLY, ...repos.map((r) => `Read(${r})`)], ask: ASK, deny: repos.map((r) => `Edit(${r})`) };
     }
     // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
     // screenshot its own mockup).
     case 'plan':
     case 'build':
     case 'fix':
-      return { allow: [...READ_ONLY, 'Bash'], ask: NEVER_TRUST, deny: [] };
+      return { allow: [...READ_ONLY, 'Bash'], ask: ASK, deny: [] };
     case 'review':
     case 'recheck': {
       const job = `${absoluteRulePath(input.jobWorktree)}/**`;
       return {
         allow: [...READ_ONLY, ...commandRules(input.commands)],
-        ask: NEVER_TRUST,
+        ask: ASK,
         deny: [`Read(${job})`, `Edit(${job})`],
         blockReadsOutsideWorkingDirectories: true,
       };
