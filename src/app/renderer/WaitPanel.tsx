@@ -33,8 +33,15 @@ export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onO
     case 'approval':
       body = (
         <>
-          <p>The running step asks to use a tool:</p>
+          {item.approval.description ? (
+            <p>
+              The running step wants to: <strong>{item.approval.description}</strong>
+            </p>
+          ) : (
+            <p>The running step asks to use a tool:</p>
+          )}
           <pre className="quote">{item.approval.summary}</pre>
+          {item.approval.reason && <p className="muted">Why it asked: {item.approval.reason}</p>}
           <div className="actions">
             {button('Allow', () => act(() => window.workLoop.approve(item.approval.id, true)), true)}
             {button('Deny', () => act(() => window.workLoop.approve(item.approval.id, false)))}

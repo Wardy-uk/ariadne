@@ -80,6 +80,28 @@ describe('claude runs', () => {
     expect(summarise('Write', { file_path: 'a.ts', content: '...' })).toBe('Write: a.ts');
   });
 
+  it("puts the step's own words and why it had to ask on the card", async () => {
+    const { cardFor } = await import('../../src/runner/approvals.js');
+    // job-c2a323's cards showed a bare command; Nick had to ask what each one was and why it asked.
+    const revert = 'git checkout -- vesta/vite.config.js && git diff --stat vesta/vite.config.js && rm -f C:/tmp/b.js && echo reverted';
+    expect(cardFor('a1', 'Bash', { command: revert, description: 'Revert my vite.config.js change for VESTA' })).toEqual({
+      id: 'a1',
+      tool: 'Bash',
+      summary: `Bash: ${revert}`,
+      description: 'Revert my vite.config.js change for VESTA',
+      reason: 'It runs rm, which always asks, in every step.',
+    });
+    expect(cardFor('a2', 'Bash', { command: 'set -e; rm -rf /c/tmp/vb; cp -r a b; git push origin x' }).reason).toBe(
+      'It runs git push and rm, which always ask, in every step.',
+    );
+    const edge = cardFor('a3', 'Bash', { command: 'msedge.exe --headless=new --screenshot=a.png file:///a.html', description: '  ' });
+    expect(edge.reason).toBe("This step's rules don't let that command through without asking.");
+    expect('description' in edge).toBe(false);
+    expect(cardFor('a4', 'Bash', { command: 'npm run lint-rm && rmdir x' }).reason).toBe('It runs rmdir, which always asks, in every step.');
+    expect(cardFor('a5', 'WebFetch', { url: 'https://example.com' }).reason).toBe('Only the sites linked in the request are fetched without asking.');
+    expect(cardFor('a6', 'Write', { file_path: 'C:/x.txt' }).reason).toBe("This step's rules don't let Write through without asking.");
+  });
+
   it('shows the whole command on the card, however long', () => {
     // job-c2a323's card cut a build command at 200 characters and hid the junctions it made into the main checkout.
     const command = `set -e; rm -rf /c/tmp/vb; ${'cp -r a b; '.repeat(20)}cmd //c "mklink /J C:\\tmp\\vb\\node_modules C:\\repo\\node_modules"`;

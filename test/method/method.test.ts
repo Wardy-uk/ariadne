@@ -26,6 +26,16 @@ describe('the method plugin', () => {
     }
   });
 
+  it('keeps every step inside its worktree, and has it undo a temporary edit from its own copy', () => {
+    // job-c2a323's build step built in a temp folder with junctions into the main checkout, then tried to undo a
+    // temporary edit with git checkout, which would have thrown away its uncommitted fix in the same file.
+    for (const step of STEPS) {
+      expect(skill(step)).toContain('Work only inside this worktree.');
+      expect(skill(step)).toContain('`.work-loop/tmp/`');
+      expect(skill(step)).toContain('put back your own copy of the file');
+    }
+  });
+
   it('lets understand end a job that does not belong, through stop.md', () => {
     expect(skill('understand')).toContain('`.work-loop/stop.md`');
     expect(skill('understand')).toContain("**If the request doesn't belong in this repo**");

@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { PendingApproval } from '../core/job.js';
+import { NEVER_TRUST } from './permissions.js';
 
 export interface ApprovalHandlers {
   /** A step asks permission. Return null to show it on the card, or a reason to deny it at once. */
@@ -77,7 +78,7 @@ export class ApprovalServer {
     }
     const tool = input.tool_name ?? 'unknown tool';
     if (isTicketRead(tool, input.tool_input ?? {})) return reply(res, { behavior: 'allow' });
-    const approval: PendingApproval = { id: randomUUID().slice(0, 8), tool, summary: summarise(tool, input.tool_input ?? {}) };
+    const approval = cardFor(randomUUID().slice(0, 8), tool, input.tool_input ?? {});
     const refusal = this.handlers.requested(jobId, approval);
     if (refusal !== null) return reply(res, { behavior: 'deny', message: refusal });
 
@@ -123,6 +124,31 @@ export function isTicketRead(tool: string, input: Record<string, unknown>): bool
 }
 
 const TICKET_READ = /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|jira workitem comment query --issue-id [A-Z][A-Z0-9]*-\d+|help)(?: [\w.,:=/@"'-]+)*$/;
+
+/** A card: what the tool wants, the step's own words for it when it gave some, and why it had to ask. */
+export function cardFor(id: string, tool: string, input: Record<string, unknown>): PendingApproval {
+  const description = typeof input.description === 'string' ? input.description.trim() : '';
+  return { id, tool, summary: summarise(tool, input), ...(description ? { description } : {}), reason: askedBecause(tool, input) };
+}
+
+/**
+ * Why a step had to ask, in words for the card. Claude Code tells the hook the tool and its input, not the rule that
+ * matched, so this names the always-ask commands the command runs, and otherwise says only what is always true: the
+ * step's rules don't let it through. It explains the card; it decides nothing.
+ */
+export function askedBecause(tool: string, input: Record<string, unknown>): string {
+  if (tool === 'WebFetch') return 'Only the sites linked in the request are fetched without asking.';
+  if (tool !== 'Bash') return `This step's rules don't let ${tool} through without asking.`;
+  const parts = String(input.command ?? '')
+    .split(/&&|\|\||[;|\n]/)
+    .map((p) => p.trim());
+  const hits = NEVER_TRUST.map((rule) => /^Bash\((.+) \*\)$/.exec(rule)?.[1]).filter(
+    (prefix): prefix is string => prefix !== undefined && parts.some((p) => p === prefix || p.startsWith(`${prefix} `)),
+  );
+  if (hits.length === 0) return "This step's rules don't let that command through without asking.";
+  const list = hits.length === 1 ? hits[0] : `${hits.slice(0, -1).join(', ')} and ${hits.at(-1)}`;
+  return `It runs ${list}, which always ${hits.length === 1 ? 'asks' : 'ask'}, in every step.`;
+}
 
 /**
  * What the card shows: the command, the file or the URL the tool wants, whole. Nick approves what he can read, so it is

@@ -30,6 +30,10 @@ export interface PendingApproval {
   id: string;
   tool: string;
   summary: string;
+  /** The step's own words for what it is doing (the tool's `description`), when it gave some. Older cards lack it. */
+  description?: string;
+  /** Why it needed Nick: the always-ask commands it runs, or that the step's rules don't cover it. Older cards lack it. */
+  reason?: string;
 }
 
 export interface Job {

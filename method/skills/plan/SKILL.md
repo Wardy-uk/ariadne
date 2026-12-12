@@ -13,6 +13,11 @@ You wrote the brief in this session. The job's context follows this skill.
 - Read files with the Read, Grep and Glob tools. Never read through the shell: no loops (`for`, `while`, `xargs`)
   and no `cat` chains. They raise a card for the engineer.
 - You start in the repo's root. Run every command from there, without `cd`: a `cd` raises a card too.
+- Work only inside this worktree. Never write, copy or link anything outside it: no temp folders elsewhere, no
+  junctions or links into another checkout. The app can't see or clean up what you leave there. Scratch files go in
+  `.work-loop/tmp/`. If something you need is missing here, such as a subfolder's dependencies, install it here or ask.
+- To undo a temporary edit, put back your own copy of the file. `git checkout --` and `git restore` also throw away
+  any uncommitted work of yours in it.
 - If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
   turn at once. Don't guess at anything that changes the outcome. The app clears the question once you have the
   answer: never delete it yourself.
