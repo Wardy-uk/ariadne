@@ -47,8 +47,9 @@ several files, or with real risk, gets more. Never a spec longer than the change
    **If the request doesn't belong in this repo**, or the engineer tells you to stop or cancel, write one or two lines
    to `.work-loop/stop.md` saying why, write nothing else, and end your turn. The app ends the job. If you aren't
    sure it doesn't belong, ask instead.
-2. Write `.work-loop/brief.md`: what's wrong or wanted, where in the code, and why you think so.
-   End it with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
+2. Write `.work-loop/brief.md`. Start it with two lines, for the job's card:
+   `Title: <what the job does, under 60 characters>` and `Summary: <one line: what's wrong or wanted>`. Then what's
+   wrong or wanted, where in the code, and why you think so. End it with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
    message, an email), or `Visible change: no`.
 3. Write `.work-loop/done-when.md`: how we'll know it's done, as a numbered list of checks.
    - Each check is one behaviour a reviewer can prove with a test: an input and what must come out.

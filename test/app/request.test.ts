@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isCloneUrl, matchRepo } from '../../src/app/board.js';
-import { investigationOf, jobFromBox, ticketKeyIn } from '../../src/app/request.js';
+import { investigationOf, isTicketAsk, jobFromBox, leadingTicketKey, ticketKeyIn, ticketOfBox, withTicketTitle } from '../../src/app/request.js';
+import { ticketRequest } from '../../src/core/upnext.js';
 
 const repos = [
   { name: 'neuro', path: 'C:/r/nuero' },
@@ -10,9 +11,11 @@ const id = (key: string | null): string => `${key ?? 'job'}-1`;
 
 describe('the one box', () => {
   it('makes a ticket job from a ticket key, in the repo picked', () => {
-    expect(jobFromBox('Read ND-1244, find the problem and fix it', repos, 'C:/r/nuero', id)).toEqual({
+    expect(jobFromBox('ND-1244 find the problem and fix it', repos, 'C:/r/nuero', { id })).toEqual({
       id: 'ND-1244-1',
-      request: 'Read ND-1244, find the problem and fix it',
+      request: 'ND-1244 find the problem and fix it',
+      title: null,
+      summary: null,
       kind: 'ticket',
       ticketKey: 'ND-1244',
       repoPath: 'C:/r/nuero',
@@ -20,39 +23,122 @@ describe('the one box', () => {
   });
 
   it('makes a build job from plain words, in the repo the text names', () => {
-    expect(jobFromBox('Build a feature in NEURO that snoozes reminders', repos, null, id)).toMatchObject({
+    expect(jobFromBox('Build a feature in NEURO that snoozes reminders', repos, null, { id })).toMatchObject({
       kind: 'build',
       ticketKey: null,
       repoPath: 'C:/r/nuero',
     });
-    expect(jobFromBox('In work-loop-scratch, add a farewell', repos, null, id)).toMatchObject({ repoPath: 'C:/r/scratch' });
+    expect(jobFromBox('In work-loop-scratch, add a farewell', repos, null, { id })).toMatchObject({ repoPath: 'C:/r/scratch' });
   });
 
   it('asks for the repo when the text names none, or more than one', () => {
-    expect(jobFromBox('Add a greeting', repos, null, id)).toBe('The request names no repo: pick the repo.');
-    expect(jobFromBox('Port neuro code to work-loop-scratch', repos, null, id)).toBe('The request names neuro and work-loop-scratch: pick the repo.');
-    expect(jobFromBox('neuroscience notes', repos, null, id)).toBe('The request names no repo: pick the repo.');
+    expect(jobFromBox('Add a greeting', repos, null, { id })).toBe('The request names no repo: pick the repo.');
+    expect(jobFromBox('Port neuro code to work-loop-scratch', repos, null, { id })).toBe('The request names neuro and work-loop-scratch: pick the repo.');
+    expect(jobFromBox('neuroscience notes', repos, null, { id })).toBe('The request names no repo: pick the repo.');
   });
 
   it('takes a ticket key typed in lower case, and keeps it upper case', () => {
-    expect(jobFromBox('read nd-905, find the problem and fix it', repos, 'C:/r/nuero', id)).toMatchObject({
+    expect(jobFromBox('nd-905 find the problem and fix it', repos, 'C:/r/nuero', { id })).toMatchObject({
       kind: 'ticket',
       ticketKey: 'ND-905',
     });
-    expect(jobFromBox('make the neuro output utf-8', repos, null, id)).toMatchObject({ kind: 'build', ticketKey: null });
   });
 
   it('asks for the repo of a ticket job that names none, never picking one itself', () => {
-    expect(jobFromBox('read nd-905, find the problem and fix it', repos, null, id)).toBe('The request names no repo: pick the repo.');
+    expect(jobFromBox('nd-905 find the problem and fix it', repos, null, { id })).toBe('The request names no repo: pick the repo.');
   });
 
   it('refuses an empty box', () => {
-    expect(jobFromBox('   ', repos, null, id)).toContain('Type what you want done');
+    expect(jobFromBox('   ', repos, null, { id })).toContain('Type what you want done');
   });
 
   it('makes ids that fit a branch name', () => {
-    const made = jobFromBox('Fix ND-12 in neuro', repos, null);
-    expect(typeof made !== 'string' && made.id).toMatch(/^nd-12-[0-9a-f]{6}$/);
+    const made = jobFromBox('ND-12 in neuro', repos, null);
+    expect(typeof made !== 'string' && !isTicketAsk(made) && made.id).toMatch(/^nd-12-[0-9a-f]{6}$/);
+  });
+});
+
+describe('a ticket job from the box only when the text is the key, or starts with it', () => {
+  it('makes a ticket job, with no question, from the key alone or first (check 8)', () => {
+    for (const text of ['ND-615', 'nd-615', 'ND-615 fix the export', '  ND-615: fix the export']) {
+      expect(jobFromBox(text, repos, 'C:/r/nuero', { id }), text).toMatchObject({ kind: 'ticket', ticketKey: 'ND-615', request: text.trim() });
+    }
+  });
+
+  it('asks "Is this work on ND-615?" when the key is further in, and makes no job (check 9)', () => {
+    const text = 'I was investigating ND-615 and the cards are too long';
+    // Before the repo: the answer may change which repo it needs.
+    expect(jobFromBox(text, repos, null, { id })).toEqual({ ask: 'Is this work on ND-615?', ticketKey: 'ND-615' });
+    expect(jobFromBox(text, repos, 'C:/r/nuero', { id })).toEqual({ ask: 'Is this work on ND-615?', ticketKey: 'ND-615' });
+    // The earlier rule's examples ask too: the key isn't first.
+    expect(isTicketAsk(jobFromBox('Read ND-1244, find the problem and fix it', repos, 'C:/r/nuero', { id }))).toBe(true);
+    expect(isTicketAsk(jobFromBox('read nd-905, find the problem and fix it', repos, 'C:/r/nuero', { id }))).toBe(true);
+  });
+
+  it('makes a ticket job on yes and a build job on no, with the request unchanged (check 9)', () => {
+    const text = 'I was investigating ND-615 and the cards are too long';
+    expect(jobFromBox(text, repos, 'C:/r/nuero', { id, ticket: 'ND-615' })).toMatchObject({ kind: 'ticket', ticketKey: 'ND-615', request: text });
+    expect(jobFromBox(text, repos, 'C:/r/nuero', { id, ticket: null })).toMatchObject({ kind: 'build', ticketKey: null, request: text });
+  });
+
+  it('makes a build job, with no question, from text with no key (check 10)', () => {
+    expect(jobFromBox('make the neuro output utf-8', repos, null, { id })).toMatchObject({ kind: 'build', ticketKey: null });
+    expect(jobFromBox('make the output utf-8', repos, 'C:/r/nuero', { id })).toMatchObject({ kind: 'build', ticketKey: null });
+  });
+
+  it('makes a ticket job, with no question, from Up next or an investigation, whose request does not start with the key (check 11)', () => {
+    const request = ticketRequest({ key: 'ND-917', summary: 'Export fails for large branches' });
+    expect(request.startsWith('ND-917')).toBe(false);
+    expect(jobFromBox(request, repos, 'C:/r/nuero', { id, ticket: 'ND-917' })).toMatchObject({ kind: 'ticket', ticketKey: 'ND-917', request });
+  });
+
+  it('finds the key the job is on: the one settled, else the leading one', () => {
+    expect(leadingTicketKey('nd-615 fix it')).toBe('ND-615');
+    expect(leadingTicketKey('fix nd-615')).toBeNull();
+    expect(leadingTicketKey('utf-8 everywhere')).toBeNull();
+    expect(ticketOfBox('fix nd-615')).toBeNull();
+    expect(ticketOfBox('fix nd-615', 'nd-615')).toBe('ND-615');
+    expect(ticketOfBox('ND-615 fix it', null)).toBeNull();
+  });
+});
+
+describe("a ticket job's title from the box (check 2)", () => {
+  const input = (): Exclude<ReturnType<typeof jobFromBox>, string | { ask: string }> => {
+    const made = jobFromBox('ND-615', repos, 'C:/r/nuero', { id });
+    if (typeof made === 'string' || isTicketAsk(made)) throw new Error('no job');
+    return made;
+  };
+
+  it("is the key and the ticket's summary, under 60 characters", async () => {
+    expect(await withTicketTitle(input(), async () => 'Update admin Node version')).toMatchObject({
+      title: 'ND-615 · Update admin Node version',
+      summary: 'Update admin Node version',
+    });
+    const long = await withTicketTitle(input(), async () => 'Update the admin site and every one of its build agents to the current Node LTS release');
+    expect(long.title?.length).toBeLessThan(60);
+    expect(long.title).toMatch(/^ND-615 · Update the admin .*\w…$/);
+  });
+
+  it('is the key alone when the summary cannot be read, and the job still starts', async () => {
+    expect(await withTicketTitle(input(), async () => Promise.reject(new Error('twg is not signed in')))).toMatchObject({
+      title: 'ND-615',
+      kind: 'ticket',
+      ticketKey: 'ND-615',
+    });
+  });
+
+  it('leaves a job in plain words, or one titled already, alone, and reads nothing', async () => {
+    let reads = 0;
+    const read = async (): Promise<string> => {
+      reads++;
+      return 's';
+    };
+    const plain = jobFromBox('make the output utf-8', repos, 'C:/r/nuero', { id });
+    if (typeof plain === 'string' || isTicketAsk(plain)) throw new Error('no job');
+    expect(await withTicketTitle(plain, read)).toBe(plain);
+    const titled = { ...input(), title: 'ND-615 · Already' };
+    expect(await withTicketTitle(titled, read)).toBe(titled);
+    expect(reads).toBe(0);
   });
 });
 
@@ -64,10 +150,12 @@ describe('a ticket key in the text', () => {
 });
 
 describe('investigating first', () => {
-  it('makes a job with no repo for a ticket', () => {
-    expect(investigationOf('Read ND-917, find the problem and fix it.', 'ND-917', () => 'nd-917-abc')).toEqual({
+  it('makes a job with no repo for a ticket, carrying its title', () => {
+    expect(investigationOf('Read ND-917, find the problem and fix it.', 'ND-917', { id: () => 'nd-917-abc', title: 'ND-917 · Export fails', summary: 'Export fails' })).toEqual({
       id: 'nd-917-abc',
       request: 'Read ND-917, find the problem and fix it.',
+      title: 'ND-917 · Export fails',
+      summary: 'Export fails',
       kind: 'investigate',
       ticketKey: 'ND-917',
       repoPath: '',

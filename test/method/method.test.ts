@@ -54,6 +54,12 @@ describe('the method plugin', () => {
     expect(skill('plan')).toContain('`.work-loop/plan.md`');
   });
 
+  it('has understand start the brief with the Title and Summary lines the card shows', () => {
+    // parseTitle (src/runner/handover.ts) reads these; the card shows the title instead of the whole request.
+    expect(skill('understand')).toContain('`Title: <what the job does, under 60 characters>`');
+    expect(skill('understand')).toContain('`Summary: <one line');
+  });
+
   it('has reviewers end findings.md with the open count, and prove findings with tests in their own copy', () => {
     for (const step of ['review', 'recheck'] as const) {
       expect(skill(step)).toContain('`Open findings: N`');

@@ -8,7 +8,10 @@ import type { SessionPlace } from '../runner/runner.js';
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
-import type { KnownRepo } from './request.js';
+import type { KnownRepo, TicketAsk } from './request.js';
+
+/** What starting a job from the box comes back with: null once started, why not, or a question to ask first. */
+export type StartResult = null | string | TicketAsk;
 
 export interface AppState {
   jobs: Job[];
@@ -47,8 +50,11 @@ export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
 export interface WorkLoopApi {
   state(): Promise<AppState>;
-  /** Starts a job from the box. Returns why not, or null. */
-  start(text: string, repoPath: string | null): Promise<string | null>;
+  /**
+   * Starts a job from the box. Returns null once started, why not, or a question to ask first ("Is this work on
+   * ND-615?"): send the text again with `ticket` as the ask's key for yes, or null for no.
+   */
+  start(text: string, repoPath: string | null, ticket?: string | null): Promise<StartResult>;
   /** Returns why the answer doesn't apply, or null. */
   answer(jobId: string, answer: Answer): Promise<string | null>;
   approve(approvalId: string, allow: boolean): Promise<string | null>;

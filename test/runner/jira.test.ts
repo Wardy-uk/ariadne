@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { JiraWrite } from '../../src/core/job.js';
 import type { Exec } from '../../src/runner/exec.js';
-import { LABS_FIELD, LABS_YES, PRODUCT_FIELD, jiraMe, readFacts, ticketProduct, writeJira } from '../../src/runner/jira.js';
+import { LABS_FIELD, LABS_YES, PRODUCT_FIELD, jiraMe, readFacts, ticketProduct, ticketSummary, writeJira } from '../../src/runner/jira.js';
 import { createJob } from '../../src/core/job.js';
 
 /**
@@ -189,5 +189,18 @@ describe('the product a ticket is about', () => {
     expect(await ticketProduct(exec, 'NT-4')).toBe('Yomdel');
     expect(await ticketProduct(exec, 'ABC-1')).toBeNull();
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("a ticket's summary, for a ticket job's title", () => {
+  it('reads the summary field only, once', async () => {
+    const { exec, calls } = fakeTwg({ 'get ND-615': () => issue({ summary: ' Update admin Node version ' }) });
+    expect(await ticketSummary(exec, 'ND-615')).toBe('Update admin Node version');
+    expect(calls.map((c) => c.args.slice(0, c.args.indexOf('-o')))).toEqual([['jira', 'workitem', 'get', 'ND-615', '--fields', 'summary']]);
+  });
+
+  it('fails when the read fails, so the caller can fall back to the key alone', async () => {
+    const { exec } = fakeTwg({});
+    await expect(ticketSummary(exec, 'ND-615')).rejects.toThrow();
   });
 });

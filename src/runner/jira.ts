@@ -22,6 +22,7 @@ export const PRODUCT_FIELD = 'customfield_13183';
 
 interface Issue {
   key: string;
+  summary?: string;
   status?: { name?: string };
   assignee?: { accountId?: string } | null;
   issuelinks?: { inwardIssue?: { key?: string }; outwardIssue?: { key?: string } }[];
@@ -79,6 +80,13 @@ export async function ticketProduct(exec: Exec, key: string): Promise<string | n
     if (p) return p;
   }
   return null;
+}
+
+/** A ticket's own summary, for a ticket job's title: one read of the `summary` field only. Null when it has none. */
+export async function ticketSummary(exec: Exec, key: string): Promise<string | null> {
+  if (!/^[A-Z][A-Z0-9]*-\d+$/.test(key)) return null;
+  const summary = (await getIssue(exec, key, 'summary')).summary?.trim();
+  return summary ? summary : null;
 }
 
 /** Makes one approved write and reads it back. Returns what happened; throws with why it failed. */

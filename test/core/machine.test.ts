@@ -87,6 +87,22 @@ describe('understand', () => {
     expect(effects).toEqual([{ type: 'RunStep', step: 'plan', session: { mode: 'resume', sessionId: 'A' }, message: null }]);
   });
 
+  it("takes a free-text job's title and summary from the brief, once", () => {
+    const brief = { briefExists: true, doneWhenExists: true, visibleChange: false, title: 'Short card titles', summary: 'Cards show a short title' };
+    const { job } = drive(newJob({ kind: 'build', ticketKey: null, request: 'x '.repeat(300) }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', brief));
+    expect(job.title).toBe('Short card titles');
+    expect(job.summary).toBe('Cards show a short title');
+  });
+
+  it("keeps a ticket job's title from its ticket, and carries on without a title line", () => {
+    const brief = { briefExists: true, doneWhenExists: true, visibleChange: false, title: 'Something else', summary: 'Other words' };
+    const ticket = drive(newJob({ title: 'ND-123 · Export fails', summary: 'Export fails' }), ...understoodInvisible.slice(0, 3), finished('understand', brief));
+    expect([ticket.job.title, ticket.job.summary]).toEqual(['ND-123 · Export fails', 'Export fails']);
+    const untitled = drive(newJob({ kind: 'build', ticketKey: null }), ...understoodInvisible.filter((e) => e !== claimed));
+    expect(untitled.job.stage).toBe('building');
+    expect(untitled.job.title).toBeNull();
+  });
+
   it('stops with a reason when brief.md is missing', () => {
     const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { briefExists: false }));
     expect(job.stopped?.reason).toBe('understand ended without writing brief.md');
