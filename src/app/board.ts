@@ -1,7 +1,17 @@
 // What the board and the job screen show, worked out from the jobs. Pure, so the window's React code only draws
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
-import { type JiraWrite, type Job, type PendingApproval, type Stage, type StepName, nextJiraWrite, waitsOnYou } from '../core/job.js';
+import {
+  type CreateRemoteWait,
+  type JiraWrite,
+  type Job,
+  type PendingApproval,
+  type Stage,
+  type StepName,
+  nextJiraWrite,
+  prStillOpen,
+  waitsOnYou,
+} from '../core/job.js';
 import { displayTitle } from '../core/title.js';
 import type { StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
@@ -26,6 +36,7 @@ export type WaitItem =
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
+  | CreateRemoteWait
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite };
@@ -60,6 +71,9 @@ export function waitLabel(item: WaitItem): string {
       return 'Waiting on you: Jira claim, then the build';
     case 'repo-found':
       return 'Waiting on you: start in the repo found?';
+    case 'create-remote':
+      if (item.state === 'creating') return 'Creating the remote…';
+      return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
     case 'stopped':
       return 'Stopped';
     case 'jira-write':
@@ -71,7 +85,7 @@ export function repoName(repoPath: string): string {
   return repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repoPath;
 }
 
-const STEP_NAMES: Record<StepName, string> = {
+export const STEP_NAMES: Record<StepName, string> = {
   understand: 'Understand',
   plan: 'Plan',
   build: 'Build',
@@ -104,6 +118,8 @@ export interface CardView {
   /** The first thing it waits on Nick for, with how many more; null when it waits on nothing. */
   wait: string | null;
   state: CardState;
+  /** A done card whose PR the app's record says is still open: Clear asks first. */
+  prOpen: boolean;
 }
 
 export interface BoardView {
@@ -111,16 +127,31 @@ export interface BoardView {
   waiting: { job: Job; items: WaitItem[] }[];
   running: number;
   waitingOnYou: number;
+  /** Jobs cleared from the board, most recently cleared first: the way back to their job screens. */
+  cleared: ClearedView[];
+}
+
+export interface ClearedView {
+  id: string;
+  key: string;
+  title: string;
+  /** When it was cleared, and whether by the 7-day rule. */
+  at: string;
+  auto: boolean;
 }
 
 export function boardOf(jobs: Job[], now: number): BoardView {
-  const byAge = [...jobs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  // A cleared job is off the board and off Waiting on you; its record and job screen stay.
+  const byAge = jobs.filter((j) => j.cleared === null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const waiting = byAge.filter(waitsOnYou).map((job) => ({ job, items: waitItems(job) }));
   return {
     columns: COLUMNS.map((c) => ({ ...c, cards: byAge.filter((j) => j.stage === c.stage).map((j) => cardOf(j, now)) })),
     waiting,
     running: jobs.filter((j) => j.running).length,
     waitingOnYou: waiting.length,
+    cleared: jobs
+      .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: displayTitle(j), at: j.cleared.at, auto: j.cleared.auto }]))
+      .sort((a, b) => b.at.localeCompare(a.at)),
   };
 }
 
@@ -135,6 +166,7 @@ function cardOf(job: Job, now: number): CardView {
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
     wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,
     state: cardState(job),
+    prOpen: prStillOpen(job),
   };
 }
 
@@ -149,6 +181,9 @@ export function cardState(job: Job): CardState {
 
 function nowLine(job: Job): string {
   if (job.stage === 'done') return job.closed ? 'Ended' : 'Done';
+  if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
+    return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
+  }
   if (job.stage === 'queued') return 'Waiting for a free slot';
   if (job.stage === 'pr' && job.step === null) return job.prUrl ? 'PR open' : 'At the PR';
   if (job.step === null) return '';
@@ -216,7 +251,8 @@ function stateOf(job: Job, step: StepName, runs: StepRun[]): StepState {
   return runs.some((r) => r.outcome === 'finished') ? 'done' : 'later';
 }
 
-function runMs(r: StepRun): number {
+/** How long a run took: its result's own time, or from start to end. 0 while it runs. */
+export function runMs(r: StepRun): number {
   if (r.durationMs !== null) return r.durationMs;
   if (r.endedAt === null) return 0;
   return Math.max(0, Date.parse(r.endedAt) - Date.parse(r.startedAt));

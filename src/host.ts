@@ -52,7 +52,7 @@ function shutdown(): void {
 
 await runner.start();
 writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
-say(`work-loop host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);
+say(`ARIADNE dev host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);
 createInterface({ input: process.stdin }).on('line', (line) => {
   if (line.trim()) void command(line.trim()).then((out) => console.log(out));
 });

@@ -107,6 +107,18 @@ export async function withTicketTitle(input: JobInput, readSummary: (key: string
   return { ...input, title: ticketTitle(input.ticketKey, summary), summary: summary ? oneLine(summary) : input.summary };
 }
 
+/**
+ * The box's job for "New repo…": its repo doesn't exist yet, so there is none to pick. A ticket key in the text still
+ * makes it a ticket job. Returns what is missing, as jobFromBox does.
+ */
+export function newRepoJobOf(text: string, id = newJobId): Omit<JobInput, 'repoPath'> | string {
+  const request = text.trim();
+  if (!request) return 'Type what the new repo is for: it goes in its AGENTS.md as its purpose.';
+  // As the box: a ticket job only when the request starts with the key, so a key mentioned mid-text is plain words.
+  const ticketKey = leadingTicketKey(request);
+  return { id: id(ticketKey), request, title: null, summary: null, kind: ticketKey ? 'ticket' : 'build', ticketKey };
+}
+
 /** A ticket Nick doesn't know the repo for yet: an investigation, with no repo. */
 export function investigationOf(
   request: string,

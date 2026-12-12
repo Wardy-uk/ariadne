@@ -15,7 +15,7 @@ describe('the Jira writes the app proposes', () => {
       'claim-3 internal-note NT-9 Nick Ward (DevOps) has picked this up under ND-7 and is investigating the cause now. Next update by [day and time].',
       'claim-4 labs NT-9 yes',
     ]);
-    expect(ws[2]?.value).toContain('(Work loop, 12/12: picked up by Nick Ward.)');
+    expect(ws[2]?.value).toContain('(ARIADNE, 12/12: picked up by Nick Ward.)');
   });
 
   it('leaves out what is already so: ND already Nick\'s and in progress', () => {

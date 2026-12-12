@@ -2,8 +2,9 @@
 // folder, and Cancel.
 
 import { useEffect, useState } from 'react';
-import { type Job, ranWithoutAsking } from '../../core/job.js';
+import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, displayTitle } from '../../core/title.js';
+import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
@@ -32,7 +33,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
     if (ended) setOpened(null);
   }, [ended]);
   // Only while the job's worktree is there is there a session or a folder to open.
-  const hasFolder = !ended && Boolean(details?.worktree);
+  const hasFolder = !ended && job.cleared === null && Boolean(details?.worktree);
 
   const runs = details?.runs ?? [];
   const steps = stepsOf(job, runs);
@@ -73,10 +74,14 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           Ended: {job.closed.reason}. {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
         </p>
       )}
-      {details && (
-        <p className="meta">
-          Steps run with claude {details.claude.version ?? '(version unknown)'} at {details.claude.file}
+      {job.cleared && (
+        <p className="notice">
+          Cleared from the board{job.cleared.auto ? ' automatically, after 7 days in Done,' : ''} on {new Date(job.cleared.at).toLocaleString()}.{' '}
+          {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
         </p>
+      )}
+      {details && (
+        <p className="meta">{claudeLine(details.claude)}</p>
       )}
 
       <div className="job-body">
@@ -166,6 +171,15 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               onOpen={() => setShowFile('plan.md')}
             />
           ))}
+          {/* Not a wait on Nick: the app is at work, so it isn't in waitItems. */}
+          {job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating' && (
+            <section className="wait">
+              <h3>Creating the remote…</h3>
+              <p>
+                Making {job.waiting.owner}/{job.waiting.name} on {hostName(job.waiting.host)} and pushing main. The job starts once it's there.
+              </p>
+            </section>
+          )}
 
           <MessageBox job={job} />
 

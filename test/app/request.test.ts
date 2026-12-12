@@ -1,7 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { isCloneUrl, matchRepo } from '../../src/app/board.js';
-import { investigationOf, isTicketAsk, jobFromBox, leadingTicketKey, ticketKeyIn, ticketOfBox, withTicketTitle } from '../../src/app/request.js';
+import { investigationOf, isTicketAsk, jobFromBox, leadingTicketKey, newRepoJobOf, ticketKeyIn, ticketOfBox, withTicketTitle } from '../../src/app/request.js';
 import { ticketRequest } from '../../src/core/upnext.js';
+
+describe('the box with New repo…', () => {
+  it('needs the request, which is the repo’s purpose; only a leading ticket key makes it a ticket job', () => {
+    expect(newRepoJobOf('  ')).toContain('Type what the new repo is for');
+    expect(newRepoJobOf('Build a thing', () => 'job-1')).toEqual({ id: 'job-1', request: 'Build a thing', title: null, summary: null, kind: 'build', ticketKey: null });
+    expect(newRepoJobOf('ND-905: start it fresh', () => 'nd-905-1')).toMatchObject({ kind: 'ticket', ticketKey: 'ND-905' });
+    expect(newRepoJobOf('Read ND-905 and start it fresh', () => 'job-2')).toMatchObject({ kind: 'build', ticketKey: null });
+  });
+});
 
 const repos = [
   { name: 'neuro', path: 'C:/r/nuero' },
@@ -175,5 +184,19 @@ describe('investigating first', () => {
     expect(matchRepo('yomdel', repos)).toBeNull();
     expect(isCloneUrl('https://dev.azure.com/o/p/_git/yomdel')).toBe(true);
     expect(isCloneUrl('yomdel')).toBe(false);
+  });
+
+  it('offers to clone a GitHub repo an investigation found that the app does not know, with its URL filled in', async () => {
+    // ND-615: leadpro-admin found by gh search, but not in repos.json. RepoFound opens Add a repo with initialUrl
+    // when matchRepo is null and isCloneUrl is true.
+    const { parseFound } = await import('../../src/runner/handover.js');
+    const others = [{ name: 'hub', path: 'C:/r/members-hub' }];
+    for (const url of ['https://github.com/PropertyTechnology/leadpro-admin.git', 'https://github.com/PropertyTechnology/leadpro-admin']) {
+      const found = parseFound(`Repo: ${url}\nWhy: the admin site's Node version`);
+      expect(found?.repo).toBe(url);
+      expect(matchRepo(url, others), url).toBeNull();
+      expect(isCloneUrl(url), url).toBe(true);
+      expect(matchRepo(url, [...others, { name: 'leadpro-admin', path: 'C:/r/leadpro-admin' }])?.name, url).toBe('leadpro-admin');
+    }
   });
 });

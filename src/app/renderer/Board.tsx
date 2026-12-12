@@ -5,15 +5,17 @@ import { displayTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration } from '../board.js';
 import type { TicketAsk } from '../request.js';
+import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
+import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
-export function Board({ state, now, open }: { state: AppState; now: number; open: (jobId: string) => void }) {
+export function Board({ state, now, open, reload }: { state: AppState; now: number; open: (jobId: string) => void; reload: () => void }) {
   const board = boardOf(state.jobs, now);
   return (
     <main className="page">
-      <StartBox state={state} />
+      <StartBox state={state} reload={reload} />
 
       {board.waiting.length > 0 && (
         <section aria-labelledby="waiting-h" className="waiting">
@@ -48,20 +50,20 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
             <h2>
               {c.label} <span className="count">{c.cards.length}</span>
             </h2>
+            {c.stage === 'done' && <ClearAllDone jobs={state.jobs} />}
             {/* Three lines at most, each cut with … : the title; repo, step and time; the wait. The id is in the tooltip. */}
             {c.cards.map((k) => (
-              <button
-                key={k.id}
-                type="button"
-                className={`card ${k.state}`}
-                title={`${k.title}\nJob ${k.id}`}
-                onClick={() => open(k.id)}
-              >
-                <span className="card-line card-title">{k.title}</span>
-                <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
-                {k.wait && <span className="card-line card-wait">{k.wait}</span>}
-              </button>
+              <div key={k.id} className={`card ${k.state}`}>
+                <button type="button" className="card-open" title={`${k.title}
+Job ${k.id}`} onClick={() => open(k.id)}>
+                  <span className="card-line card-title">{k.title}</span>
+                  <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
+                  {k.wait && <span className="card-line card-wait">{k.wait}</span>}
+                </button>
+                {c.stage === 'done' && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
+              </div>
             ))}
+            {c.stage === 'done' && <ClearedList cleared={board.cleared} open={open} />}
           </div>
         ))}
       </section>
@@ -69,14 +71,20 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
   );
 }
 
-function StartBox({ state }: { state: AppState }) {
+/** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
+const NEW_REPO = 'new-repo';
+
+function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
   const [text, setText] = useState('');
   const [repo, setRepo] = useState('');
+  const [draft, setDraft] = useState<NewRepoDraft>(EMPTY_DRAFT);
   const [error, setError] = useState<string | null>(null);
   const [ask, setAsk] = useState<TicketAsk | null>(null);
   // Nick's answer to the ask, kept until the text changes: if the start then needs a repo, it doesn't ask again.
   const [answered, setAnswered] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  const newRepo = repo === NEW_REPO;
+  const spec = newRepo ? specOf(draft) : null;
 
   /** `ticket`: left out, the text decides; the key or null answers "Is this work on ND-615?". */
   const start = async (ticket: string | null | undefined = answered): Promise<void> => {
@@ -84,7 +92,11 @@ function StartBox({ state }: { state: AppState }) {
     setBusy(true);
     setError(null);
     setAsk(null);
-    const result = await window.workLoop.start(text, repo || null, ticket);
+    const result = newRepo
+      ? spec
+        ? await window.workLoop.startNewRepo(text, spec)
+        : 'Fill in the new repo first.'
+      : await window.workLoop.start(text, repo || null, ticket);
     setBusy(false);
     if (typeof result === 'string') {
       setError(result);
@@ -98,6 +110,7 @@ function StartBox({ state }: { state: AppState }) {
     setText('');
     setRepo('');
     setAnswered(undefined);
+    setDraft(EMPTY_DRAFT);
   };
 
   return (
@@ -120,22 +133,29 @@ function StartBox({ state }: { state: AppState }) {
           placeholder="ND-1244, or what you want done in plain words"
         />
       </label>
-      <label className="field">
-        <span>Repo</span>
-        <select value={repo} onChange={(e) => setRepo(e.target.value)}>
+      {/* A div, not a label: a button inside the label would also focus the select. */}
+      <div className="field">
+        <span>
+          <label htmlFor="start-repo">Repo</label>{' '}
+          <button type="button" className="link small" onClick={reload} title="Read repos.json again">
+            refresh
+          </button>
+        </span>
+        <select id="start-repo" value={repo} onChange={(e) => setRepo(e.target.value)}>
           <option value="">Named in the request</option>
           {state.repos.map((r) => (
             <option key={r.path} value={r.path}>
               {r.name}
             </option>
           ))}
+          <option value={NEW_REPO}>New repo…</option>
         </select>
-      </label>
+      </div>
       <div className="field">
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
-      <button type="submit" className="primary" disabled={busy || !text.trim()}>
+      <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
         Start job
       </button>
       {ask && (
@@ -149,7 +169,9 @@ function StartBox({ state }: { state: AppState }) {
           </button>
         </div>
       )}
+      {newRepo && <NewRepoFields draft={draft} set={setDraft} />}
       {error && <p className="error wide">{error}</p>}
+      {state.reposError && <p className="error wide">{state.reposError}</p>}
     </form>
   );
 }

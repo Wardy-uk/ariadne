@@ -27,6 +27,40 @@ const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
   ...over,
 });
 
+describe('cleared jobs', () => {
+  const doneCol = (jobs: Job[]): string[] => boardOf(jobs, Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards.map((c) => c.id) ?? [];
+
+  it('a cleared job is in no column and not in Waiting on you, even with a wait left in its data', () => {
+    const cleared = job({ id: 'gone', stage: 'done', cleared: { at: AT, auto: false }, stopped: { reason: 'stale' }, waiting: { kind: 'question', text: '?' } });
+    expect(waitsOnYou(cleared)).toBe(false);
+    expect(waitItems(cleared)).toEqual([]);
+    const kept = job({ id: 'kept', stage: 'done' });
+    const board = boardOf([cleared, kept], Date.parse(AT));
+    expect(board.columns.flatMap((c) => c.cards.map((k) => k.id))).toEqual(['kept']);
+    expect(board.waiting).toEqual([]);
+    expect(board.waitingOnYou).toBe(0);
+    expect(doneCol([cleared, kept])).toEqual(['kept']);
+  });
+
+  it('lists the cleared jobs, most recently cleared first, so their job screens can still be opened', () => {
+    const early = job({ id: 'early', ticketKey: null, stage: 'done', cleared: { at: '2026-12-01T10:00:00.000Z', auto: true } });
+    const late = job({ id: 'late', stage: 'done', cleared: { at: '2026-12-11T10:00:00.000Z', auto: false } });
+    const kept = job({ id: 'kept', stage: 'done' });
+    expect(boardOf([early, kept, late], Date.parse(AT)).cleared).toEqual([
+      { id: 'late', key: 'ND-1', title: 'ND-1 · Fix the export', at: '2026-12-11T10:00:00.000Z', auto: false },
+      { id: 'early', key: 'neuro', title: 'Fix the export', at: '2026-12-01T10:00:00.000Z', auto: true },
+    ]);
+    expect(boardOf([kept], Date.parse(AT)).cleared).toEqual([]);
+  });
+
+  it('a done card says whether its PR is still open, for Clear to ask first', () => {
+    const open = job({ id: 'open', stage: 'done', closed: { reason: 'cancelled by Nick' }, prUrl: 'https://x/pr/1' });
+    const merged = job({ id: 'merged', stage: 'done', prUrl: 'https://x/pr/2' });
+    const cards = boardOf([open, merged], Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards ?? [];
+    expect(cards.map((c) => [c.id, c.prOpen])).toEqual([['open', true], ['merged', false]]);
+  });
+});
+
 describe('waiting on you', () => {
   const cases: Job[] = [
     job(),
@@ -59,7 +93,7 @@ describe('the board', () => {
     const board = boardOf([j], Date.parse(AT) + 12 * 60_000);
     const plan = board.columns.find((c) => c.stage === 'plan');
     expect(plan?.cards).toEqual([
-      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting' },
+      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting', prOpen: false },
     ]);
     expect(board.columns.map((c) => c.cards.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
   });
@@ -67,7 +101,7 @@ describe('the board', () => {
   it('shows a long request as a short title, never the request itself (check 6)', () => {
     const request = `${'Board cards show the whole request, so a long request turns a card into a wall of text. '.repeat(5)}Fix it.`;
     const card = boardOf([job({ kind: 'build', ticketKey: null, request })], Date.parse(AT)).columns[0]?.cards[0];
-    expect(Object.keys(card ?? {}).sort()).toEqual(['id', 'inStageMs', 'now', 'repo', 'state', 'title', 'wait']);
+    expect(Object.keys(card ?? {}).sort()).toEqual(['id', 'inStageMs', 'now', 'prOpen', 'repo', 'state', 'title', 'wait']);
     expect(card?.title.length).toBeLessThan(60);
     expect(card?.title).toMatch(/\w…$/);
     expect(JSON.stringify(card)).not.toContain(request);
@@ -110,6 +144,15 @@ describe('a title in the strip and on the job screen (check 5)', () => {
     const [entry] = boardOf([j], Date.parse(AT)).waiting;
     expect(entry && displayTitle(entry.job).length).toBeLessThan(60);
     expect(entry && displayTitle(entry.job)).not.toBe(request.trim());
+  });
+
+  it('shows a new repo in Queued and in Waiting on you, asking to make the remote', () => {
+    const waiting = { kind: 'create-remote', state: 'asking', error: null, name: 'demo', host: 'github', owner: 'Wardy-uk', repoKind: 'personal', starter: 'empty' } as const;
+    const board = boardOf([job({ kind: 'build', ticketKey: null, repoPath: 'C:/data/work/repos/demo', waiting })], Date.parse(AT));
+    expect(board.columns[0]?.cards[0]).toMatchObject({ repo: 'demo', now: 'New repo: waiting on you to make the remote', wait: 'Waiting on you: create the remote?', state: 'waiting' });
+    expect(board.waiting[0]?.items).toEqual([waiting]);
+    const failed = boardOf([job({ waiting: { ...waiting, state: 'failed', error: 'no' } })], Date.parse(AT));
+    expect(failed.columns[0]?.cards[0]?.wait).toBe('Waiting on you: creating the remote failed');
   });
 });
 

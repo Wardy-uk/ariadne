@@ -13,10 +13,12 @@ const listen = <A extends unknown[]>(channel: string, listener: (...args: A) => 
 const api: WorkLoopApi = {
   state: () => ipcRenderer.invoke(CHANNELS.state),
   start: (text, repoPath, ticket) => ipcRenderer.invoke(CHANNELS.start, text, repoPath, ticket),
+  startNewRepo: (text, spec) => ipcRenderer.invoke(CHANNELS.startNewRepo, text, spec),
   answer: (jobId, answer) => ipcRenderer.invoke(CHANNELS.answer, jobId, answer),
   approve: (approvalId, allow) => ipcRenderer.invoke(CHANNELS.approve, approvalId, allow),
   tell: (jobId, text) => ipcRenderer.invoke(CHANNELS.tell, jobId, text),
   details: (jobId) => ipcRenderer.invoke(CHANNELS.details, jobId),
+  dashboard: (since) => ipcRenderer.invoke(CHANNELS.dashboard, since),
   openSession: (jobId) => ipcRenderer.invoke(CHANNELS.openSession, jobId),
   openFolder: (jobId) => ipcRenderer.invoke(CHANNELS.openFolder, jobId),
   cancel: (jobId) => ipcRenderer.invoke(CHANNELS.cancel, jobId),
@@ -30,8 +32,10 @@ const api: WorkLoopApi = {
   investigateStart: (jobId, repoPath) => ipcRenderer.invoke(CHANNELS.investigateStart, jobId, repoPath),
   pickFolder: () => ipcRenderer.invoke(CHANNELS.pickFolder),
   registerRepo: (folder, kind) => ipcRenderer.invoke(CHANNELS.registerRepo, folder, kind),
+  about: () => ipcRenderer.invoke(CHANNELS.about),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
+  onShowAbout: (listener) => listen(CHANNELS.showAbout, listener),
 };
 
 contextBridge.exposeInMainWorld('workLoop', api);
