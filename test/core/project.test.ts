@@ -626,6 +626,26 @@ describe('moving planned jobs', () => {
     expect(moveOf(d9Out, [], 'D9', rateTarget(d9Out, 'D9', 'must')!, false)).toEqual({ refused: 'D9 needs D2 first' });
   });
 
+  it("a rating change goes before a job of the new band that waits on it through its Add a repo step (finding 2)", () => {
+    // N0 (Must) adds repo n; N1 (Should) is on n, so it needs N0 though its dependsOn is empty.
+    const p: ResolvedProject = {
+      name: 'Test',
+      goal: 'Prove moves',
+      file: 'test.json',
+      phases: [
+        {
+          name: 'One',
+          jobs: [
+            planned('N0', 'C:/r/n', [], { kind: 'add-repo', repo: 'n', repoPath: null, moscow: 'must' }),
+            planned('N1', 'C:/r/n', [], { repo: 'n', repoPath: null }),
+          ],
+        },
+      ],
+    };
+    expect(rateTarget(p, 'N0', 'should')).toEqual({ phase: 'One', moscow: 'should', before: 'N1' });
+    expect(okOf(moveOf(p, [], 'N0', rateTarget(p, 'N0', 'should')!, false)).moscow).toBe('should');
+  });
+
   it('checks what the window sends', () => {
     expect(parseMove({ step: 'up' })).toEqual({ step: 'up' });
     expect(parseMove({ rate: 'wont' })).toEqual({ rate: 'wont' });

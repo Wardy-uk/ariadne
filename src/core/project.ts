@@ -575,9 +575,9 @@ export function moveOf(project: ResolvedProject, jobs: Job[], plannedId: string,
   return { ok: { phases, from: { phase: fromPhase, index: fromIndex }, to: { phase: toPhase, index }, moscow: target.moscow } };
 }
 
-/** What `stepTarget` and `rateTarget` read of a project: its phases and each job's id, band and needs. Views fit it too. */
+/** What `stepTarget` reads of a project: its phases and each job's id and band. Views fit it too. */
 export interface PlanShape {
-  phases: { name: string; jobs: { id: string; moscow?: Moscow | undefined; dependsOn?: string[] }[] }[];
+  phases: { name: string; jobs: { id: string; moscow?: Moscow | undefined }[] }[];
 }
 
 /**
@@ -611,13 +611,14 @@ export function stepTarget(plan: PlanShape, plannedId: string, dir: 'up' | 'down
 /**
  * The drop a new rating means, in the job's own phase: just before the first job of that band that needs it, so the
  * band keeps its dependants' order, else the band's end. A tag click names no place, so it takes the one the order
- * allows. Null for the rating it already has.
+ * allows. A job needs it as `moveOf` counts it (`dependenciesOf`), a job waiting on its Add a repo step included.
+ * Null for the rating it already has.
  */
-export function rateTarget(plan: PlanShape, plannedId: string, moscow: Moscow): MoveTarget | null {
-  const phase = plan.phases.find((p) => p.jobs.some((j) => j.id === plannedId));
+export function rateTarget(project: ResolvedProject, plannedId: string, moscow: Moscow): MoveTarget | null {
+  const phase = project.phases.find((p) => p.jobs.some((j) => j.id === plannedId));
   const job = phase?.jobs.find((j) => j.id === plannedId);
   if (!phase || !job || moscowOf(job) === moscow) return null;
-  const dependant = phase.jobs.find((j) => j.id !== plannedId && moscowOf(j) === moscow && (j.dependsOn ?? []).includes(plannedId));
+  const dependant = phase.jobs.find((j) => j.id !== plannedId && moscowOf(j) === moscow && dependenciesOf(project, j).includes(plannedId));
   return { phase: phase.name, moscow, before: dependant?.id ?? null };
 }
 
