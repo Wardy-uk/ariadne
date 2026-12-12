@@ -64,9 +64,39 @@ export function waitItems(job: Job): WaitItem[] {
   return items;
 }
 
-/** A wait in a few words, for a card's badge. */
-export function waitLabel(item: WaitItem): string {
+/**
+ * What Waiting on you shows for a job the app is at work on just after Nick answered it, so the block he clicked stays
+ * in its place instead of the next job's sliding into it. Never a wait on Nick: not in `waitItems`, and never counted.
+ */
+export type AtWorkItem = { kind: 'opening-pr' } | { kind: 'pr-opened'; prUrl: string };
+
+/** One panel in Waiting on you. */
+export type StripItem = WaitItem | AtWorkItem;
+
+/** How long a PR the app just opened shows its link in Waiting on you, unless Nick dismisses it first. */
+export const PR_OPENED_SHOW_MS = 2 * 60_000;
+
+/** The app is pushing the branch and opening the PR (Open the PR, Open the PR anyway, Start the PR step again). */
+export function openingPr(job: Job): boolean {
+  return job.cleared === null && job.step === 'open-pr' && job.running;
+}
+
+/** The job's at-work panels: opening its PR, or the PR it opened in the last two minutes, unless dismissed. */
+export function atWorkItems(job: Job, now: number, dismissed: ReadonlySet<string> = new Set()): AtWorkItem[] {
+  if (job.cleared !== null) return [];
+  if (openingPr(job)) return [{ kind: 'opening-pr' }];
+  if (job.prUrl === null || job.prOpenedAt === null || dismissed.has(job.id)) return [];
+  const age = now - Date.parse(job.prOpenedAt);
+  return age >= 0 && age < PR_OPENED_SHOW_MS ? [{ kind: 'pr-opened', prUrl: job.prUrl }] : [];
+}
+
+/** A wait in a few words, for a card's badge, or an at-work panel's heading. */
+export function waitLabel(item: StripItem): string {
   switch (item.kind) {
+    case 'opening-pr':
+      return 'Opening the PR…';
+    case 'pr-opened':
+      return 'PR opened';
     case 'approval':
       return 'Waiting on you: approval';
     case 'question':
@@ -177,8 +207,10 @@ export interface CardView {
 
 export interface BoardView {
   columns: { stage: Stage; label: string; cards: CardView[] }[];
-  waiting: { job: Job; items: WaitItem[] }[];
+  /** Waiting on you, oldest first: each job's waits, then its at-work panels, so a block stays where it was clicked. */
+  waiting: { job: Job; items: StripItem[] }[];
   running: number;
+  /** Only the jobs that wait on Nick (`waitsOnYou`); at-work panels don't count. */
   waitingOnYou: number;
   /** Jobs cleared from the board, most recently cleared first: the way back to their job screens. */
   cleared: ClearedView[];
@@ -193,15 +225,19 @@ export interface ClearedView {
   auto: boolean;
 }
 
-export function boardOf(jobs: Job[], now: number): BoardView {
+/** `dismissed`: jobs whose "PR opened" panel Nick has dismissed. */
+export function boardOf(jobs: Job[], now: number, dismissed: ReadonlySet<string> = new Set()): BoardView {
   // A cleared job is off the board and off Waiting on you; its record and job screen stay.
   const byAge = jobs.filter((j) => j.cleared === null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  const waiting = byAge.filter(waitsOnYou).map((job) => ({ job, items: waitItems(job) }));
+  const waiting = byAge.flatMap((job) => {
+    const items: StripItem[] = [...waitItems(job), ...atWorkItems(job, now, dismissed)];
+    return items.length > 0 ? [{ job, items }] : [];
+  });
   return {
     columns: COLUMNS.map((c) => ({ ...c, cards: byAge.filter((j) => j.stage === c.stage).map((j) => cardOf(j, now)) })),
     waiting,
     running: jobs.filter((j) => j.running).length,
-    waitingOnYou: waiting.length,
+    waitingOnYou: byAge.filter(waitsOnYou).length,
     cleared: jobs
       .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: displayTitle(j), at: j.cleared.at, auto: j.cleared.auto }]))
       .sort((a, b) => b.at.localeCompare(a.at)),
@@ -259,6 +295,7 @@ export function nowLine(job: Job): string {
     return job.prUrl ? 'PR open' : 'At the PR';
   }
   if (job.step === null) return '';
+  if (openingPr(job)) return 'Opening the PR…';
   const step = STEP_NAMES[job.step];
   if (job.running) return job.approvals.length > 0 ? `${step}: paused on an approval` : `${step}: running`;
   if (job.stopped) return `${step}: stopped`;

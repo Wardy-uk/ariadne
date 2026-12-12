@@ -31,7 +31,9 @@ export function Board({
   /** For tests; the window uses its localStorage. */
   storage?: () => ModeStorage | null;
 }) {
-  const board = boardOf(state.jobs, now);
+  // The "PR opened" panels Nick has dismissed, kept while the window is open; each also goes 2 minutes after its PR opened.
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const board = boardOf(state.jobs, now, dismissed);
   // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
   const box = useBoxMode(storage);
   return (
@@ -58,6 +60,7 @@ export function Board({
                     item={item}
                     repos={state.repos}
                     onOpen={() => open(job.id)}
+                    onDismiss={() => setDismissed((d) => new Set(d).add(job.id))}
                   />
                 ))}
               </div>

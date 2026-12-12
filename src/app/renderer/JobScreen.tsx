@@ -6,7 +6,7 @@ import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
-import { type StepState, deployStatus, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, openingPr, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
@@ -167,6 +167,12 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
             />
           ))}
           {/* Not waits on Nick: the app is at work, so they aren't in waitItems. */}
+          {openingPr(job) && (
+            <section className="wait">
+              <h3>Opening the PR…</h3>
+              <p>The app is pushing the branch and opening the PR. Its link shows on this screen once it's open.</p>
+            </section>
+          )}
           {job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding' && (
             <section className="wait">
               <h3>Adding the phase…</h3>
