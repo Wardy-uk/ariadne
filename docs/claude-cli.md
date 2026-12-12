@@ -74,6 +74,15 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
   `echo hi && git push …`, `rm -f x` and `for f in a b; do rm -f $f.tmp; done` each raised the PermissionRequest hook.
 - **Tested:** a reviewer with read-only rules, a deny on the job's worktree and `blockReadsOutsideWorkingDirectories`
   was refused Read, `cat`, `grep -r` and `ls` on that worktree, without a prompt.
+- **Tested again (2.1.341, 12 Dec), with Nick's user settings loaded**, including their `Read(//c/Users/NickW/**)`
+  allow: a reviewer in `job-probe-review` tried to read `job-probe/.work-loop/brief.md` nine ways: the Read tool;
+  Grep and Glob on the job's folder; and in Bash, `cat` and `ls` by relative path, `head -1` by absolute path,
+  `grep -r` and `rg` on the folder, and `git -C ../job-probe status`. Every way was refused with no card, by the
+  `Read(<job worktree>/**)` deny alone: Claude Code applies a Read deny to the paths in Bash commands, `grep`, `rg`,
+  `ls` and `git -C` included. With that deny taken out, the file tools were still refused by
+  `blockReadsOutsideWorkingDirectories` (a user Read allow does not lift it), and each Bash read raised a card. So
+  the deny is what keeps the reviewer from even asking. `Grep(path)` and `Glob(path)` are not rules (docs: write the
+  `Read` rule instead), and the docs call Bash rules on arguments fragile: the deny is not a sandbox.
 - `twg` (the Atlassian CLI) writes to Jira as well as reading it, so `Bash(twg *)` is on the never-trust list: a build
   step allows any Bash and would otherwise run a Jira write without a card. Understand and plan instead allow only
   `Bash(twg jira workitem get *)` and `Bash(twg help *)`, and leave `twg *` out of their ask list, since ask beats
