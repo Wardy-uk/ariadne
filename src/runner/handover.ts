@@ -57,7 +57,9 @@ export function parseFound(found: string): { repo: string; why: string } | null 
  */
 export function parseTitle(brief: string): { title: string | null; summary: string | null } {
   const first = (pattern: RegExp): string | null => {
-    const v = pattern.exec(brief)?.[1]?.replace(/^`|`$/g, '').trim();
+    // The lazy value can take a bold label's own closing `**` when nothing follows the colon (`**Title:**`): strip
+    // markdown left at either end, so a label alone reads as missing, not as the title "*".
+    const v = pattern.exec(brief)?.[1]?.replace(/^[\s*_`]+|[\s*_`]+$/g, '');
     return v ? v : null;
   };
   // Spaces and tabs only around the value: `\s` would run on to the next line when one is left empty.

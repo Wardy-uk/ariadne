@@ -25,6 +25,13 @@ describe('handover files', () => {
     expect(long).toMatch(/\w…$/);
   });
 
+  it('takes a bold label with nothing after it as missing, not as a title of "*"', () => {
+    expect(parseTitle('**Title:**\nShort card titles\n\n**Summary:**\nCards show a short title\n\nVisible change: yes')).toEqual({
+      title: null,
+      summary: null,
+    });
+  });
+
   it('reads "Open findings" as a count, or null when it is missing', () => {
     expect(parseOpenFindings('1. x (open)\n\nOpen findings: 2')).toBe(2);
     expect(parseOpenFindings('**Open findings**: 0')).toBe(0);
