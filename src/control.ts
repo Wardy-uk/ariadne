@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
+import { deployStatus } from './app/board.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type Projects, projectsDir } from './runner/projects.js';
 import type { Deploy } from './runner/deploy.js';
@@ -81,6 +82,12 @@ export function control(
           return view ? describeProject(view) : `no project called ${name}`;
         }
         case 'deploy': {
+          // The deploy after a merge: `deploy <job> yes` (also Retry and Deploy now) or `deploy <job> not-now`. The
+          // second word tells it from `deploy <repo> <sha>`: a sha is hex, and these words aren't.
+          if (['yes', 'retry', 'not-now'].includes(arg(1))) {
+            if (rest.length !== 2) return 'usage: deploy <job> yes|retry|not-now';
+            return send({ type: 'DeployAnswered', choice: arg(1) === 'not-now' ? 'not-now' : 'yes' });
+          }
           // `deploy <repo> <sha> [--dry-run]`: puts one commit live by the repo's recipe in repos.json. Each step's
           // line goes to `say` as it ends; without one (no stream), the lines come back with the closing ones.
           const dryRun = rest.includes('--dry-run');
@@ -209,6 +216,9 @@ function describe(job: Job): string {
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   if (job.prMerge?.state === 'conflicts') lines.push(`    conflicts with ${job.baseBranch}: ${job.prMerge.files.join(', ') || 'files not known'}`);
   for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
+  const deploy = deployStatus(job);
+  if (deploy !== null) lines.push(`    deploy ${job.deploy?.state}: ${deploy}${job.deploy?.log ? ` (log ${job.deploy.log})` : ''}`);
+  for (const s of job.deploy?.steps ?? []) lines.push(`      ${s.state} ${s.line}`);
   return lines.join('\n');
 }
 

@@ -13,7 +13,7 @@ import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
-import { deployer } from '../runner/deploy.js';
+import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { exec } from '../runner/exec.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
@@ -61,6 +61,8 @@ let quitting = false;
 const activity = new Map<string, { at: string; text: string }[]>();
 /** What each job waited on when last seen, so a notification goes out only when something new needs Nick. */
 const lastWaits = new Map<string, string[]>();
+/** A real node, for the scripts the app runs: in Electron, process.execPath is the app itself. */
+const nodePath = findNode();
 
 const runner: Runner = new Runner({
   store,
@@ -72,7 +74,9 @@ const runner: Runner = new Runner({
   approvalTimeoutMs: 30 * 60_000,
   assessApprovals: true,
   // In Electron, process.execPath is the app itself, not node: the approvals hook needs a real node.
-  nodePath: findNode(),
+  nodePath,
+  // restart-self, the last step of ARIADNE's own deploy recipe.
+  restartApp: (checkout) => restartFrom(checkout),
   notify: (jobId, text) => {
     const log = activity.get(jobId) ?? [];
     log.push({ at: new Date().toISOString(), text });
@@ -160,6 +164,7 @@ function waitKey(item: WaitItem): string {
   if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
+  if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   return item.kind;
 }
@@ -258,6 +263,27 @@ function quit(): void {
   store.close();
   tray?.destroy();
   app.quit();
+}
+
+/**
+ * restart-self: starts scripts/relaunch.mjs on a real node, detached, then quits. The script waits until this process
+ * has exited, so the new app doesn't lose the single-instance lock to this one, then runs `npm run app` in the
+ * checkout (a build, then the app). Not Electron's app.relaunch(), which starts the same build again and can race the
+ * lock. Its output goes to <data>/logs/relaunch.log.
+ */
+function restartFrom(checkout: string): void {
+  const logs = logsDir(dataDir);
+  mkdirSync(logs, { recursive: true });
+  const script = join(root, 'scripts', 'relaunch.mjs');
+  const child = spawn(nodePath, [script, String(process.pid), checkout, join(logs, 'relaunch.log')], { detached: true, stdio: 'ignore', windowsHide: true });
+  child.once('error', (err) => {
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: err.message }).show();
+  });
+  // Only once the relauncher is running does the app quit: without it, nothing would start the app again.
+  child.once('spawn', () => {
+    child.unref();
+    quit();
+  });
 }
 
 /** Opens a folder in a new VS Code window. `code` is a .cmd, so it needs a shell; the folder is the app's own. */
@@ -496,6 +522,15 @@ function handle(): void {
 
   ipcMain.handle(CHANNELS.openPr, (_e, url: unknown) => {
     if (/^https:\/\//.test(text(url))) void shell.openExternal(text(url));
+  });
+
+  // Only the log on the job's own record, and only under <data>/logs/ (deployLogOf).
+  ipcMain.handle(CHANNELS.openDeployLog, async (_e, jobId: unknown): Promise<string | null> => {
+    const job = store.getJob(text(jobId));
+    if (!job) return 'That job is gone.';
+    const log = deployLogOf(dataDir, job);
+    if ('why' in log) return log.why;
+    return (await shell.openPath(log.path)) || null;
   });
 }
 

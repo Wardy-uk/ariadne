@@ -24,6 +24,11 @@ export type DeployStep = StepBase &
     | { type: 'ssh'; host: string; command: string; expect?: string }
     | { type: 'netlify'; folder: string; site: string; check: string }
     | { type: 'check-url'; url: string; contains?: string; withinSeconds?: number }
+    /**
+     * ARIADNE's own: once no step is running, the app quits and starts again from the repo's checkout. Only as the
+     * last step, and only in a merged job's deploy in the app (not `ctl deploy`, not the dev host).
+     */
+    | { type: 'restart-self' }
   );
 
 export interface DeployRecipe {
@@ -32,7 +37,7 @@ export interface DeployRecipe {
   steps: DeployStep[];
 }
 
-export const STEP_TYPES = ['ff-trunk', 'run', 'ssh', 'netlify', 'check-url'] as const;
+export const STEP_TYPES = ['ff-trunk', 'run', 'ssh', 'netlify', 'check-url', 'restart-self'] as const;
 
 /** check-url's limit when a step sets none. */
 export const DEFAULT_WITHIN_SECONDS = 300;
@@ -60,6 +65,7 @@ export function checkRecipe(x: unknown): string | null {
       return `${named}: when should be a list of path prefixes`;
     }
     if (s.when !== undefined && !(s.when as string[]).some((w) => !w.startsWith('!'))) return `${named}: when needs a path that isn't an exclude`;
+    if (s.type === 'restart-self' && i !== x.steps.length - 1) return `${named} is restart-self: it must be the last step, as the app quits there`;
     const need = (...fields: string[]): string | null => {
       const missing = fields.find((f) => !isText(s[f]));
       return missing ? `${named} (${String(s.type)}) needs ${missing}` : null;

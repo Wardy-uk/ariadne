@@ -8,12 +8,15 @@ import {
   addRepoEntry,
   cloneRepo,
   cloneTarget,
+  deployModeOf,
   isRepoCommandWithEnv,
   loadRepoConfig,
   readKnownRepos,
+  recipeOf,
   registerRepo,
   rememberProduct,
   repoList,
+  repoNameOf,
   reposForProduct,
   watchRepos,
   workRoot,
@@ -37,6 +40,39 @@ afterEach(() => {
 
 const reposJson = (): Record<string, { products?: string[]; protectTrunk?: boolean; askOnStartup?: boolean; name?: string }> =>
   JSON.parse(readFileSync(join(dir, 'repos.json'), 'utf8')) as Record<string, { products?: string[] }>;
+
+describe('deploying after a merge', () => {
+  it('a missing deployAfterMerge is card for a business repo (guardrails on, or not set) and off for a personal one', () => {
+    expect(deployModeOf({})).toBe('card');
+    expect(deployModeOf({ protectTrunk: true, askOnStartup: true })).toBe('card');
+    expect(deployModeOf({ protectTrunk: false, askOnStartup: false })).toBe('off');
+    expect(deployModeOf({ protectTrunk: false, deployAfterMerge: 'auto' })).toBe('auto');
+    expect(deployModeOf({ deployAfterMerge: 'off' })).toBe('off');
+    expect(() => deployModeOf({ deployAfterMerge: 'sometimes' as never })).toThrow('deployAfterMerge in repos.json is "sometimes"');
+  });
+
+  it("reads main's recipe shape, checked: none is null, and anything wrong refuses the deploy rather than skipping a step", () => {
+    expect(recipeOf({})).toBeNull();
+    const ariadne = {
+      deployedSha: { command: 'git rev-parse HEAD' },
+      steps: [
+        { name: 'fast-forward', type: 'ff-trunk' as const },
+        { name: 'restart', type: 'restart-self' as const },
+      ],
+    };
+    expect(recipeOf({ deploy: ariadne })).toEqual(ariadne);
+    const neuro = JSON.parse(readFileSync('test/fixtures/neuro-deploy.json', 'utf8')) as never;
+    expect(recipeOf({ deploy: neuro })).toEqual(neuro);
+    expect(() => recipeOf({ deploy: { ...ariadne, steps: [{ name: 'x', type: 'reboot' }] } as never })).toThrow('step x has an unknown type (reboot)');
+    expect(() => recipeOf({ deploy: [{ type: 'ff-trunk' }] as never })).toThrow('deploy should be an object with deployedSha and steps');
+    expect(() => recipeOf({ deploy: { ...ariadne, steps: [...ariadne.steps].reverse() } })).toThrow('it must be the last step');
+  });
+
+  it('names a repo by its name in repos.json, or its folder', () => {
+    expect(repoNameOf('C:/Users/NickW/Claude/work-loop', { name: 'ariadne' })).toBe('ariadne');
+    expect(repoNameOf('C:/Users/NickW/Claude/nuero/', {})).toBe('nuero');
+  });
+});
 
 describe('repos by product', () => {
   it('finds the repos that serve a product, and remembers a new one once', () => {

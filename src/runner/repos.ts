@@ -5,8 +5,8 @@
 
 import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { DeployRecipe } from '../core/deploy.js';
-import type { RepoKind } from '../core/job.js';
+import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
+import type { DeployMode, RepoKind } from '../core/job.js';
 import { type Exec, run } from './exec.js';
 
 export type { RepoKind };
@@ -36,10 +36,37 @@ export interface RepoConfig {
    */
   products?: string[];
   /**
-   * How to put one commit live, for `ctl deploy <repo> <sha>`: the command that answers the live commit, and the
-   * ordered steps (src/core/deploy.ts). Data here, never a script in the repo.
+   * How to put one commit live, for `ctl deploy <repo> <sha>` and a merged job's deploy: the command that answers the
+   * live commit, and the ordered steps (src/core/deploy.ts). Data here, never a script in the repo. No recipe: a merged
+   * job deploys nothing, and says so.
    */
   deploy?: DeployRecipe;
+  /** After a merge: `auto` deploys at once, `card` asks first, `off` does nothing. Missing: `card` for a business repo, `off` for a personal one. */
+  deployAfterMerge?: DeployMode;
+}
+
+/** When a merged PR deploys. Missing: `card` where the trunk is protected (a business repo, as `guardrailsOf` reads it), else `off`. */
+export function deployModeOf(config: RepoConfig): DeployMode {
+  const mode: unknown = config.deployAfterMerge;
+  if (mode === undefined) return guardrailsOf(config).protectTrunk ? 'card' : 'off';
+  if (mode === 'auto' || mode === 'card' || mode === 'off') return mode;
+  throw new Error(`deployAfterMerge in repos.json is ${JSON.stringify(mode)}: it must be "auto", "card" or "off"`);
+}
+
+/**
+ * The repo's recipe, checked (`checkRecipe`), or null for none. Throws with why for a recipe with anything wrong, so
+ * a merged job's deploy fails before it runs, never skipping a step silently.
+ */
+export function recipeOf(config: RepoConfig): DeployRecipe | null {
+  if (config.deploy === undefined) return null;
+  const problem = checkRecipe(config.deploy);
+  if (problem) throw new Error(`the deploy recipe in repos.json: ${problem}`);
+  return config.deploy;
+}
+
+/** The name Nick uses for a repo: its `name` in repos.json, or its folder's. */
+export function repoNameOf(repoPath: string, config: RepoConfig): string {
+  return config.name ?? (repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || repoPath);
 }
 
 /**
@@ -224,10 +251,7 @@ export function knownRepos(dataDir: string): { name: string; path: string }[] {
 }
 
 function namesOf(all: Record<string, RepoConfig>): { name: string; path: string }[] {
-  return Object.entries(all).map(([path, config]) => ({
-    name: config.name ?? (path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path),
-    path,
-  }));
+  return Object.entries(all).map(([path, config]) => ({ name: repoNameOf(path, config), path }));
 }
 
 /**

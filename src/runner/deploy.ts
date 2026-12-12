@@ -1,6 +1,6 @@
 // Deploys one commit of a repo, end to end, by the recipe in its repos.json entry (`deploy`; the shape and the rules
-// are in src/core/deploy.ts). This is app code run in the app's own process, from `ctl deploy`, not a step's command:
-// the step permission rules (permissions.ts) don't apply to it.
+// are in src/core/deploy.ts). This is app code run in the app's own process, from `ctl deploy` or a merged job's
+// deploy (the runner's `Deploy` effect), not a step's command: the step permission rules (permissions.ts) don't apply.
 //
 // One line per step goes to `say` (ran, skipped and why, or failed and why); it stops at the first failure. Every
 // command's full output goes to a log under <data>/deploys/, never cut. The Netlify token is read from the Netlify
@@ -8,7 +8,7 @@
 // line printed or logged, so it is never shown or stored.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, relative, resolve } from 'node:path';
 import { crc32, deflateRawSync } from 'node:zlib';
 import {
   DEFAULT_WITHIN_SECONDS,
@@ -23,10 +23,38 @@ import {
   pathMatches,
   redact,
 } from '../core/deploy.js';
+import type { Job } from '../core/job.js';
 import type { Exec, ExecResult } from './exec.js';
 import { type RepoConfig, fetchTrunk, knownRepos, loadRepoConfig, repoKey, resolveTrunk } from './repos.js';
 
 export const NETLIFY_API = 'https://api.netlify.com/api/v1';
+
+/** Where every deploy's log goes: the only folder the window's Open log opens a file in. */
+export function deploysDir(dataDir: string): string {
+  return join(dataDir, 'deploys');
+}
+
+/** Where the app's own logs go (restart-self's relaunch.log). */
+export function logsDir(dataDir: string): string {
+  return join(dataDir, 'logs');
+}
+
+/**
+ * The job's deploy log, for the window's Open log: only the path on its record, and only inside <data>/deploys/, so
+ * the window can never open anything else. Returns the path, or why not.
+ */
+export function deployLogOf(dataDir: string, job: Job): { path: string } | { why: string } {
+  const log = job.deploy?.log ?? null;
+  if (log === null) return { why: 'this job has no deploy log yet' };
+  const path = resolve(log);
+  const rel = relative(resolve(deploysDir(dataDir)), path);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) return { why: `the deploy log isn't in ${deploysDir(dataDir)}` };
+  if (!existsSync(path)) return { why: `the deploy log is gone: ${path}` };
+  return { path };
+}
+
+/** How much of a failed command's output the job keeps; the whole of it is in the log. */
+export const OUTPUT_LINES = 40;
 
 /** How long the Netlify deploy may take to be ready. */
 const NETLIFY_READY_MS = 10 * 60_000;
@@ -64,7 +92,7 @@ export function deployer(t: DeployTools): Deploy {
     if (running.has(key)) return `a deploy of ${repo.name} is already running: wait for it to end`;
     running.add(key);
     try {
-      return await runDeploy(t, { repoName: repo.name, repoPath: repo.path, config, sha, dryRun, say });
+      return (await runDeploy(t, { repoName: repo.name, repoPath: repo.path, config, sha, dryRun, say })).text;
     } finally {
       running.delete(key);
     }
@@ -78,6 +106,29 @@ export interface DeployRun {
   sha: string;
   dryRun: boolean;
   say: (line: string) => void;
+  /**
+   * Each recipe step as it changes (by its place in the recipe): running, then ok, skipped (with why) or failed (with
+   * why and a command's last output). A merged job's deploy shows these on the job screen.
+   */
+  onStep?: (index: number, state: 'running' | 'ok' | 'skipped' | 'failed', detail: string | null) => void;
+  /**
+   * restart-self: resolves once the app may restart (no step running), telling `waiting` how many steps it waits on
+   * meanwhile; throws with why it can't. Missing (`ctl deploy`, the dev host): restart-self fails with why. The caller
+   * restarts the app once the deploy is recorded.
+   */
+  restartSelf?: (waiting: (count: number) => void) => Promise<void>;
+}
+
+export interface DeployOutcome {
+  /** No step failed (a dry run's "would fail" isn't a failure). */
+  ok: boolean;
+  /** The closing lines, the last naming the log: what `ctl deploy` prints. */
+  text: string;
+  log: string;
+  /** The first failed line, or null. */
+  error: string | null;
+  /** restart-self ran: the caller restarts the app now. */
+  restart: boolean;
 }
 
 function stampOf(d: Date): string {
@@ -88,8 +139,8 @@ function stampOf(d: Date): string {
 const firstLine = (s: string): string => s.trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 200) ?? '';
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
-/** Runs a recipe. Returns the closing lines, the last naming the log. */
-export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
+/** Runs a recipe. Never throws: a failure is in the outcome. */
+export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOutcome> {
   const { dataDir } = t;
   const sleep = t.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
   const clock = t.clock ?? Date.now;
@@ -98,19 +149,29 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
   const given = r.sha.toLowerCase();
   const logDir = join(dataDir, 'deploys');
   mkdirSync(logDir, { recursive: true });
-  const logFile = join(logDir, `${r.repoName.replace(/[^\w.-]/g, '_')}-${stampOf((t.now ?? (() => new Date()))())}-${given.slice(0, 7)}.log`);
+  // One log per attempt: a second one in the same second (a quick Retry) gets -2, -3 and so on.
+  const stem = `${r.repoName.replace(/[^\w.-]/g, '_')}-${stampOf((t.now ?? (() => new Date()))())}-${given.slice(0, 7).replace(/[^\w]/g, '_')}`;
+  let logFile = join(logDir, `${stem}.log`);
+  for (let n = 2; existsSync(logFile); n++) logFile = join(logDir, `${stem}-${n}.log`);
+  appendFileSync(logFile, '');
 
   // Every printed or logged text goes through redact, with the token once it has been read.
   const secrets: string[] = [];
+  let error: string | null = null;
+  let restart = false;
   const log = (text: string): void => appendFileSync(logFile, `${redact(text, secrets)}\n`);
   const line = (text: string): void => {
     log(text);
-    r.say(redact(text, secrets));
+    const shown = redact(text, secrets);
+    if (error === null && shown.startsWith('failed')) error = shown;
+    r.say(shown);
   };
-  const finish = (text: string): string => {
+  const finish = (text: string): DeployOutcome => {
     log(text);
-    return redact(`${text}\nlog: ${logFile}`, secrets);
+    return { ok: error === null, text: redact(`${text}\nlog: ${logFile}`, secrets), log: logFile, error, restart: error === null && restart };
   };
+  /** A failed command's output, as the job keeps it: hidden, then its last lines. */
+  let failedOutput: string | null = null;
   /**
    * Text from outside (a command's output, an HTTP body) is hidden where it comes in, before anything cuts it short:
    * a token cut in two would no longer match, and its first part would show.
@@ -131,6 +192,11 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
 
   line(`deploy ${r.repoName} ${given.slice(0, 7)}${r.dryRun ? ' (dry run: nothing is changed)' : ''}`);
   log(`repo ${r.repoPath}`);
+  // The sha goes into git as an argument: nothing but a sha is taken.
+  if (!isShaLike(given)) {
+    line(`failed ${given}: it isn't a commit's sha`);
+    return finish('stopped before step 1');
+  }
   const problem = checkRecipe(r.config.deploy);
   if (problem) {
     line(`failed recipe: ${problem}`);
@@ -198,11 +264,12 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
     const p: Placeholders = { sha, sha7: sha.slice(0, 7), from };
     line(`live is ${from.slice(0, 7)}; ${files.length} file${files.length === 1 ? '' : 's'} changed since`);
 
-    for (const step of recipe.steps) {
+    for (const [index, step] of recipe.steps.entries()) {
       const decided = matchesWhen(step.when, files);
       const why = step.when ? `: ${decided.why}` : '';
       if (!decided.run) {
         line(`${r.dryRun ? 'would skip ' : 'skipped'} ${step.name}${why}`);
+        r.onStep?.(index, 'skipped', decided.why);
         continue;
       }
       log(`\n== ${step.name} (${step.type})`);
@@ -213,22 +280,28 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
             ? await ffTrunk(git, trunk, sha, true)
             : step.type === 'netlify'
               ? tokenProblem
-              : null;
+              : step.type === 'restart-self' && !r.restartSelf
+                ? RESTART_ONLY_IN_APP
+                : null;
         if (step.type === 'run' || step.type === 'ssh') log(`would run: ${describeCommand(stepCommand(step, p))}`);
         line(refusal ? `would fail  ${step.name}: ${refusal} (a real deploy stops here)` : `would run   ${step.name}${why}`);
         continue;
       }
       let failure: string | null;
+      failedOutput = null;
+      r.onStep?.(index, 'running', null);
       try {
         failure = await runStep(step);
       } catch (err) {
-        failure = messageOf(err);
+        failure = hide(messageOf(err));
       }
       if (failure !== null) {
         line(`failed ${step.name}: ${failure}`);
+        r.onStep?.(index, 'failed', failedOutput ? `${failure}\n${failedOutput}` : failure);
         return finish(`stopped at ${step.name}: nothing after it ran`);
       }
       line(`ran ${step.name}`);
+      r.onStep?.(index, 'ok', null);
     }
     return finish(r.dryRun ? 'dry run: nothing was changed' : `deployed ${r.repoName} at ${sha.slice(0, 7)}`);
 
@@ -241,6 +314,8 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
           const c = stepCommand(step, p);
           const res = await runCommand(exec, r.repoPath, c);
           logResult(describeCommand(c), res);
+          const output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
+          failedOutput = output ? output.split(/\r?\n/).slice(-OUTPUT_LINES).join('\n') : null;
           if (res.code !== 0) return `exit ${res.code}${firstLine(res.stderr || res.stdout) ? `: ${firstLine(res.stderr || res.stdout)}` : ''}`;
           if (step.expect !== undefined) {
             const want = fill(step.expect, p);
@@ -251,6 +326,18 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
         case 'netlify':
           if (token === null) return tokenProblem ?? 'no Netlify token';
           return netlify(step, token);
+        case 'restart-self': {
+          if (!r.restartSelf) return RESTART_ONLY_IN_APP;
+          let last: number | null = null;
+          await r.restartSelf((count) => {
+            if (count === last) return;
+            last = count;
+            log(`waiting for ${count} running step${count === 1 ? '' : 's'} to finish before restarting`);
+          });
+          log(`restarting ARIADNE with ${sha.slice(0, 7)}`);
+          restart = true;
+          return null;
+        }
         case 'check-url':
           return checkUrl(fill(step.url, p), step.contains === undefined ? null : fill(step.contains, p), (step.withinSeconds ?? DEFAULT_WITHIN_SECONDS) * 1000);
       }
@@ -323,6 +410,9 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
     return finish('stopped');
   }
 }
+
+/** Why restart-self fails outside a merged job's deploy in the app. */
+export const RESTART_ONLY_IN_APP = "restart-self runs only in a merged job's deploy in the app, not ctl deploy or the dev host: restart ARIADNE by hand";
 
 /** ff-trunk's checks, then (not in a dry run) the fast-forward. The trunk was fetched before step 1. */
 async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: string, sha: string, dryRun: boolean): Promise<string | null> {

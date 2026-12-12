@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { boardOf, cardState, conflictOf, formatDuration, prViewOf, stepsOf, waitItems } from '../../src/app/board.js';
-import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import { boardOf, cardState, conflictOf, deployStatus, formatDuration, prViewOf, stepsOf, waitItems, waitLabel } from '../../src/app/board.js';
+import { type Deploy, type Job, createJob, waitsOnYou } from '../../src/core/job.js';
 import { displayTitle } from '../../src/core/title.js';
 import type { StepRun } from '../../src/store/store.js';
 
@@ -25,6 +25,52 @@ const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
   numTurns: 3,
   costUsd: 0.1,
   ...over,
+});
+
+describe('the deploy after the merge', () => {
+  const SHA = '1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5';
+  const deploy = (state: Deploy['state'], over: Partial<Deploy> = {}): Deploy => ({
+    sha: SHA,
+    repo: 'neuro',
+    restart: false,
+    state,
+    steps: [{ line: 'run bash scripts/deploy.sh 1a2b3c4', state: state === 'failed' ? 'failed' : 'ok', output: state === 'failed' ? 'boom' : null }],
+    log: 'C:/data/logs/deploy-j1-1.log',
+    error: state === 'failed' ? 'run bash scripts/deploy.sh 1a2b3c4 failed' : null,
+    waitingFor: null,
+    ...over,
+  });
+  const done = (d: Deploy | null): Job => job({ stage: 'done', prUrl: 'https://github.com/x/y/pull/1', deploy: d });
+
+  it('is a wait item exactly when waitsOnYou says so: its card, or a failed run', () => {
+    for (const state of ['asking', 'running', 'done', 'failed', 'not-now', 'none'] as const) {
+      const j = done(deploy(state));
+      expect(waitItems(j).some((i) => i.kind === 'deploy')).toBe(waitsOnYou(j));
+      expect(waitsOnYou(j)).toBe(state === 'asking' || state === 'failed');
+    }
+    expect(waitItems(done(null))).toEqual([]);
+    // A cleared job never waits, whatever its deploy.
+    expect(waitItems({ ...done(deploy('failed')), cleared: { at: AT, auto: false } })).toEqual([]);
+  });
+
+  it('labels the card with its question, or where it failed', () => {
+    const [asking] = waitItems(done(deploy('asking')));
+    expect(asking && waitLabel(asking)).toBe('Waiting on you: Deploy 1a2b3c4 of neuro?');
+    const [restart] = waitItems(done(deploy('asking', { repo: 'ariadne', restart: true })));
+    expect(restart && waitLabel(restart)).toBe('Waiting on you: Restart ARIADNE with 1a2b3c4?');
+    const [failed] = waitItems(done(deploy('failed')));
+    expect(failed && waitLabel(failed)).toBe('Waiting on you: deploy of 1a2b3c4 failed at run bash scripts/deploy.sh 1a2b3c4');
+  });
+
+  it("says on the job screen what the deploy did, including no recipe and restart-self's wait", () => {
+    expect(deployStatus(done(null))).toBeNull();
+    expect(deployStatus(done(deploy('none', { sha: null, steps: [] })))).toBe('No deploy recipe for neuro: nothing deployed.');
+    expect(deployStatus(done(deploy('done')))).toBe('Deployed 1a2b3c4 of neuro.');
+    expect(deployStatus(done(deploy('running', { restart: true, waitingFor: 2 })))).toBe(
+      'Waiting for 2 running steps to finish before restarting. No queued job starts meanwhile.',
+    );
+    expect(deployStatus(done(deploy('failed')))).toBe('Deploy of 1a2b3c4 failed at run bash scripts/deploy.sh 1a2b3c4: run bash scripts/deploy.sh 1a2b3c4 failed');
+  });
 });
 
 describe('a planning job on the board', () => {

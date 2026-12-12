@@ -4,14 +4,18 @@
 import {
   type ApprovePhaseWait,
   type CreateRemoteWait,
+  type Deploy,
   type JiraWrite,
   type Job,
   type PendingApproval,
   type Stage,
   type StepName,
+  deployQuestion,
+  deployWaits,
   conflictOf,
   nextJiraWrite,
   prStillOpen,
+  shortSha,
   waitsOnYou,
 } from '../core/job.js';
 import { displayTitle } from '../core/title.js';
@@ -44,7 +48,9 @@ export type WaitItem =
   | ApprovePhaseWait
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
-  | { kind: 'jira-write'; write: JiraWrite };
+  | { kind: 'jira-write'; write: JiraWrite }
+  /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
+  | { kind: 'deploy'; deploy: Deploy };
 
 /** What the job waits on Nick for: empty exactly when waitsOnYou(job) is false. */
 export function waitItems(job: Job): WaitItem[] {
@@ -54,6 +60,7 @@ export function waitItems(job: Job): WaitItem[] {
   if (job.stopped) items.push({ kind: 'stopped', reason: job.stopped.reason });
   const write = nextJiraWrite(job);
   if (write && (write.state === 'proposed' || write.state === 'failed')) items.push({ kind: 'jira-write', write });
+  if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
   return items;
 }
 
@@ -86,6 +93,39 @@ export function waitLabel(item: WaitItem): string {
       return 'Stopped';
     case 'jira-write':
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
+    case 'deploy':
+      return item.deploy.state === 'failed' ? `Waiting on you: ${deployFailedLine(item.deploy)}` : `Waiting on you: ${deployQuestion(item.deploy)}`;
+  }
+}
+
+/** "Deploy of 1a2b3c4 failed at push to pi5" (the step's name in the recipe), or "Restart with … failed" for ARIADNE's own. */
+export function deployFailedLine(d: Deploy): string {
+  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  const step = d.steps.find((s) => s.state === 'failed');
+  return `${d.restart ? `restart with ${at}` : `deploy of ${at}`} failed${step ? ` at ${step.line}` : ''}`;
+}
+
+/** The job screen's Deploy section, in one line, or null when the job has no deploy. */
+export function deployStatus(job: Job): string | null {
+  const d = job.deploy ?? null;
+  if (d === null) return null;
+  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  switch (d.state) {
+    case 'none':
+      return `No deploy recipe for ${d.repo}: nothing deployed.`;
+    case 'asking':
+      return `${deployQuestion(d)} Waiting on you.`;
+    case 'running':
+      if (d.waitingFor !== null) {
+        return `Waiting for ${d.waitingFor} running step${d.waitingFor === 1 ? '' : 's'} to finish before restarting. No queued job starts meanwhile.`;
+      }
+      return d.restart ? `Getting ready to restart ARIADNE with ${at}…` : `Deploying ${at} of ${d.repo}…`;
+    case 'done':
+      return d.restart ? `Restarted ARIADNE with ${at}.` : `Deployed ${at} of ${d.repo}.`;
+    case 'failed':
+      return `${deployFailedLine(d).replace(/^./, (c) => c.toUpperCase())}${d.error ? `: ${d.error}` : ''}`;
+    case 'not-now':
+      return `Not deployed yet: you chose Not now. Deploy now runs ${at} when you're ready.`;
   }
 }
 
@@ -202,7 +242,11 @@ export function cardState(job: Job): CardState {
 
 /** What is happening now, in a few words: a card's middle line, and a banner chip's tooltip. */
 export function nowLine(job: Job): string {
-  if (job.stage === 'done') return job.closed ? 'Ended' : 'Done';
+  if (job.stage === 'done') {
+    if (job.closed) return 'Ended';
+    if (job.deploy?.state === 'running') return job.deploy.waitingFor !== null ? 'Done: waiting to restart' : 'Done: deploying';
+    return job.deploy?.state === 'done' ? (job.deploy.restart ? 'Done: restarted' : 'Done: deployed') : 'Done';
+  }
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
     return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
   }

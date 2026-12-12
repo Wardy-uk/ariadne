@@ -10,8 +10,10 @@ import { dirname, join } from 'node:path';
 import { inflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeployRecipe, DeployStep } from '../../src/core/deploy.js';
-import { type DeployTools, deployer } from '../../src/runner/deploy.js';
+import { type Job, createJob } from '../../src/core/job.js';
+import { type DeployRun, type DeployTools, RESTART_ONLY_IN_APP, deployLogOf, deployer, deploysDir, runDeploy } from '../../src/runner/deploy.js';
 import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/exec.js';
+import { loadRepoConfig } from '../../src/runner/repos.js';
 
 // Each deploy runs git a dozen times: slow on Windows.
 vi.setConfig({ testTimeout: 30_000 });
@@ -623,5 +625,121 @@ describe('the Netlify token, cut short', () => {
     const r = await deploy(tools(fakeExec(pi5(base), []), { netlifyApi: `${s.url}/api/v1` }), base);
     expect(r.lines.at(-1)).toMatch(/^failed upload: Netlify answered 401: /);
     expect(r.lines.join('\n')).not.toContain(TOKEN.slice(0, 10));
+  });
+});
+
+/** A merged job's deploy, as the runner calls it: runDeploy with each step's progress and, for restart-self, the hold. */
+async function afterMerge(t: DeployTools, sha: string, restartSelf?: DeployRun['restartSelf']) {
+  const steps: [number, string, string | null][] = [];
+  const outcome = await runDeploy(t, {
+    repoName: 'neuro',
+    repoPath: repo,
+    config: loadRepoConfig(dataDir, repo),
+    sha,
+    dryRun: false,
+    say: () => {},
+    onStep: (index, state, detail) => steps.push([index, state, detail]),
+    ...(restartSelf ? { restartSelf } : {}),
+  });
+  return { outcome, steps };
+}
+
+describe("a merged job's deploy (runDeploy with its step progress)", () => {
+  it('reports each step running, then ok, skipped with why, or failed with its output; nothing after a failure runs', async () => {
+    const sha = landed(['frontend/x.js']);
+    setRecipe(
+      recipe(
+        { name: 'one', type: 'run', command: 'echo one' },
+        { name: 'vesta only', type: 'run', command: 'echo vesta', when: ['vesta/'] },
+        { name: 'build', type: 'run', command: 'npm run build' },
+        { name: 'never', type: 'run', command: 'echo never' },
+      ),
+    );
+    const calls: Call[] = [];
+    const remote = (command: string): ExecResult =>
+      command === 'npm run build' ? { code: 3, stdout: 'building\n', stderr: 'boom: the build broke\n' } : pi5(sha)(command);
+    const { outcome, steps } = await afterMerge(tools(fakeExec(remote, calls)), sha);
+    expect(outcome.ok).toBe(false);
+    expect(outcome.restart).toBe(false);
+    expect(outcome.error).toBe('failed build: exit 3: boom: the build broke');
+    expect(outcome.log.startsWith(deploysDir(dataDir))).toBe(true);
+    expect(steps.map(([i, state]) => `${i} ${state}`)).toEqual(['0 running', '0 ok', '1 skipped', '2 running', '2 failed']);
+    expect(steps[2]?.[2]).toBe('nothing under vesta/ changed');
+    const failed = steps[4]?.[2] ?? '';
+    expect(failed).toContain('exit 3: boom: the build broke');
+    expect(failed).toContain('building');
+    expect(calls.some((c) => c.command === 'echo never')).toBe(false);
+    expect(readFileSync(outcome.log, 'utf8')).toContain('boom: the build broke');
+  });
+
+  it('restart-self waits through the hold, logging the steps it waits on, then asks the caller to restart', async () => {
+    const sha = landed(['backend/routes/x.js']);
+    setRecipe({
+      deployedSha: { command: 'git rev-parse HEAD' },
+      steps: [
+        { name: 'fast-forward', type: 'ff-trunk' },
+        { name: 'restart', type: 'restart-self' },
+      ],
+    });
+    const remote = (command: string): ExecResult => (command === 'git rev-parse HEAD' ? ok(`${base}\n`) : ok(''));
+    const counts: number[] = [];
+    const { outcome, steps } = await afterMerge(tools(fakeExec(remote, [])), sha, async (waiting) => {
+      for (const n of [2, 2, 1]) {
+        counts.push(n);
+        waiting(n);
+      }
+    });
+    expect(outcome).toMatchObject({ ok: true, restart: true, error: null });
+    expect(counts).toEqual([2, 2, 1]);
+    expect(steps.map(([i, state]) => `${i} ${state}`)).toEqual(['0 running', '0 ok', '1 running', '1 ok']);
+    expect(git('rev-parse', 'live')).toBe(sha);
+    const log = readFileSync(outcome.log, 'utf8');
+    expect(log).toContain('waiting for 2 running steps to finish before restarting');
+    expect(log).toContain('waiting for 1 running step to finish before restarting');
+    expect(log.match(/waiting for 2/g)).toHaveLength(1);
+    expect(log).toContain(`restarting ARIADNE with ${sha.slice(0, 7)}`);
+  });
+
+  it("restart-self fails with why when it can't restart (the hold throws, or ctl deploy has no hold), and asks for no restart", async () => {
+    const sha = landed(['backend/routes/x.js']);
+    setRecipe({ deployedSha: { command: 'git rev-parse HEAD' }, steps: [{ name: 'restart', type: 'restart-self' }] });
+    const remote = (command: string): ExecResult => (command === 'git rev-parse HEAD' ? ok(`${base}\n`) : ok(''));
+    const thrown = await afterMerge(tools(fakeExec(remote, [])), sha, async () => {
+      throw new Error('the app is stopping');
+    });
+    expect(thrown.outcome).toMatchObject({ ok: false, restart: false, error: 'failed restart: the app is stopping' });
+    const byCtl = await deploy(tools(fakeExec(remote, [])), sha);
+    expect(byCtl.lines).toContain(`failed restart: ${RESTART_ONLY_IN_APP}`);
+    const dry = await deploy(tools(fakeExec(remote, [])), sha, true);
+    expect(dry.lines.some((l) => l.startsWith('would fail  restart') && l.includes(RESTART_ONLY_IN_APP))).toBe(true);
+  });
+
+  it('takes nothing but a sha', async () => {
+    setRecipe(recipe({ name: 'one', type: 'run', command: 'echo <sha>' }));
+    const calls: Call[] = [];
+    const { outcome, steps } = await afterMerge(tools(fakeExec(pi5(base), calls)), 'main & echo');
+    expect(outcome).toMatchObject({ ok: false, error: "failed main & echo: it isn't a commit's sha" });
+    expect(steps).toEqual([]);
+    expect(calls).toEqual([]);
+  });
+});
+
+describe("the window's Open log", () => {
+  const withLog = (log: string | null): Job => ({
+    ...createJob({ id: 'job-1', request: 'r', kind: 'build', repoPath: repo, baseBranch: 'live' }, 'T0'),
+    deploy: { sha: null, repo: 'neuro', restart: false, state: 'failed', steps: [], log, error: null, waitingFor: null },
+  });
+
+  it("opens only the log on the job's record, and only under <data>/deploys/", () => {
+    mkdirSync(deploysDir(dataDir), { recursive: true });
+    const log = join(deploysDir(dataDir), 'neuro-20261212-140500-1a2b3c4.log');
+    writeFileSync(log, '');
+    expect(deployLogOf(dataDir, withLog(log))).toEqual({ path: log });
+    expect(deployLogOf(dataDir, withLog(null))).toEqual({ why: 'this job has no deploy log yet' });
+    const outside = join(root, 'x.log');
+    writeFileSync(outside, '');
+    expect(deployLogOf(dataDir, withLog(outside))).toHaveProperty('why');
+    expect(deployLogOf(dataDir, withLog(join(deploysDir(dataDir), '..', 'repos.json')))).toHaveProperty('why');
+    expect(deployLogOf(dataDir, withLog(join(deploysDir(dataDir), 'gone.log')))).toHaveProperty('why');
   });
 });
