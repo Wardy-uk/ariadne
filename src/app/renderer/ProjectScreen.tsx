@@ -1,5 +1,5 @@
-// One project's screen, from Open project: the project block full size (phases, planned jobs with their actions, the
-// keep going switch), then Plan the next phase. With a phase still unfinished or a planning job still open, it says
+// One project's screen, from Open project, the main screen's project line or the Plans screen: the project block full
+// size (phases, planned jobs by short title with their actions, the keep going switch), then Plan the next phase. With a phase still unfinished or a planning job still open, it says
 // so first, and planning another takes a second, deliberate click.
 
 import { useState } from 'react';
@@ -18,7 +18,7 @@ export function ProjectScreen({ project, jobs, open, back }: { project: ProjectV
           ← My agents
         </button>
       </header>
-      <ProjectBlock project={project} open={open} full />
+      <ProjectBlock project={project} open={open} />
       <PlanNextPhase project={project} jobs={jobs} />
     </main>
   );

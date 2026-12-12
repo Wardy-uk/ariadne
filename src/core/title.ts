@@ -49,6 +49,15 @@ export function displayTitle(job: Pick<Job, 'request' | 'ticketKey'> & { title?:
   return shortTitle(request);
 }
 
+/**
+ * A planned job's title, where the main screen's project line and the project screen name it: `Add <repo>` for an
+ * Add a repo step, else its request cut as a job with no title is (`displayTitle`'s rule). The full request stays
+ * behind a click.
+ */
+export function plannedTitle(planned: { request: string; repo: string; kind?: 'job' | 'add-repo' }): string {
+  return planned.kind === 'add-repo' ? `Add ${planned.repo}` : shortTitle(planned.request);
+}
+
 /** The job's one-line summary, or null until it has one. */
 export function displaySummary(job: { summary?: string | null }): string | null {
   return job.summary ?? null;
