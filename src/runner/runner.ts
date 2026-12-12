@@ -5,7 +5,8 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
-import { type Job, type NewJob, type StepName, createJob } from '../core/job.js';
+import { draftWrites } from '../core/jira.js';
+import { type JiraMoment, type JiraWrite, type Job, type NewJob, type StepName, createJob } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
@@ -13,6 +14,7 @@ import { ApprovalServer, type ExtraRoute } from './approvals.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
+import { jiraMe, readFacts, writeJira } from './jira.js';
 import { stepPermissions } from './permissions.js';
 import { type RepoCommands, guardrailsOf, loadRepoConfig, resolveTrunk, withBase } from './repos.js';
 import { checkPr, openPr } from './pr.js';
@@ -78,6 +80,8 @@ export class Runner {
   private readonly stepping = new Map<string, Promise<void>>();
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
+  /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
+  private jiraUser: Promise<{ accountId: string; name: string }> | null = null;
   private port = 0;
   private depth = 0;
   private scheduling = false;
@@ -134,9 +138,36 @@ export class Runner {
       this.store.endRun(run.id, this.now(), 'interrupted');
     }
     for (const job of this.store.allJobs()) {
-      if (job.running) this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
+      // A Jira write or read the app was making when it stopped is handed back to Nick, running step or not.
+      if (job.running || job.jiraWrites.some((w) => w.state === 'writing')) {
+        this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
+      }
     }
     this.schedule();
+  }
+
+  /** Reads the job's ticket and drafts the moment's Jira writes, for Nick to approve one by one. */
+  private async proposeJira(jobId: string, moment: JiraMoment): Promise<void> {
+    const job = this.store.getJob(jobId);
+    if (!job) return;
+    try {
+      this.jiraUser ??= jiraMe(this.exec);
+      const facts = await readFacts(this.exec, job, await this.jiraUser);
+      const at = new Date(this.now());
+      const today = `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')}`;
+      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today) });
+    } catch (err) {
+      this.jiraUser = null;
+      this.dispatch(jobId, { type: 'JiraReadFailed', moment, reason: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  private async writeJira(jobId: string, write: JiraWrite): Promise<void> {
+    try {
+      this.dispatch(jobId, { type: 'JiraWriteEnded', id: write.id, ok: true, result: await writeJira(this.exec, write) });
+    } catch (err) {
+      this.dispatch(jobId, { type: 'JiraWriteEnded', id: write.id, ok: false, result: err instanceof Error ? err.message : String(err) });
+    }
   }
 
   /** A `claude` an interrupted job left running, if it is still the one the app started. */
@@ -319,6 +350,12 @@ export class Runner {
         return;
       case 'MoveBase':
         this.moving.set(after.id, this.moveBase(after, effect.branch));
+        return;
+      case 'ProposeJira':
+        void this.proposeJira(after.id, effect.moment);
+        return;
+      case 'WriteJira':
+        void this.writeJira(after.id, effect.write);
         return;
     }
   }

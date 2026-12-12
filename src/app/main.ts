@@ -102,7 +102,9 @@ function noticeWaits(job: Job): void {
 }
 
 function waitKey(item: WaitItem): string {
-  return item.kind === 'approval' ? `approval:${item.approval.id}` : item.kind;
+  if (item.kind === 'approval') return `approval:${item.approval.id}`;
+  if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
+  return item.kind;
 }
 
 let pending: NodeJS.Timeout | null = null;

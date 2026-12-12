@@ -70,6 +70,43 @@ export interface Job {
   closed: { reason: string } | null;
 
   prUrl: string | null;
+
+  /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
+  jiraWrites: JiraWrite[];
+}
+
+/** When the app proposes Jira writes: the job starts, its PR opens, its PR is merged. */
+export type JiraMoment = 'claim' | 'pr' | 'merged';
+
+/**
+ * One write to Jira, shown on the card before it is made. Never made without Nick's approval in this job.
+ * - assign: `value` is the account to assign to;
+ * - transition: `value` is the status to move to, with `comment` carried by the transition if not null;
+ * - internal-note: `value` is the note (NT only), read back once written: it must come back internal;
+ * - labs: Worked on by Labs = yes (NT only), with every NT the job writes to;
+ * - read: not a write. Reading Jira to draft a moment's writes failed; `value` is the moment, to try again.
+ */
+export interface JiraWrite {
+  id: string;
+  ticket: string;
+  kind: 'assign' | 'transition' | 'internal-note' | 'labs' | 'read';
+  value: string;
+  comment: string | null;
+  /** What the card says it will do. */
+  title: string;
+  state: 'proposed' | 'writing' | 'done' | 'skipped' | 'failed';
+  /** What happened, or why it failed. */
+  result: string | null;
+}
+
+/** The write Nick answers next: writes are made in order, so it is the first not yet done or skipped. */
+export function nextJiraWrite(job: Job): JiraWrite | null {
+  return job.jiraWrites.find((w) => w.state !== 'done' && w.state !== 'skipped') ?? null;
+}
+
+/** A draft with a gap only Nick can fill, written in square brackets, is never approvable. */
+export function hasGap(text: string): boolean {
+  return /\[[^\]\n]+\]/.test(text);
 }
 
 export interface NewJob {
@@ -104,6 +141,7 @@ export function createJob(input: NewJob, at: string): Job {
     stopped: null,
     closed: null,
     prUrl: null,
+    jiraWrites: [],
   };
 }
 
@@ -114,7 +152,13 @@ export function createJob(input: NewJob, at: string): Job {
  * Phase 2: when "waiting on a colleague" arrives, it must not be a `Wait` counted here. Split it out then.
  */
 export function waitsOnYou(job: Job): boolean {
-  return job.waiting !== null || job.approvals.length > 0 || job.stopped !== null;
+  const write = nextJiraWrite(job);
+  return (
+    job.waiting !== null ||
+    job.approvals.length > 0 ||
+    job.stopped !== null ||
+    (write !== null && (write.state === 'proposed' || write.state === 'failed'))
+  );
 }
 
 export function stageOf(step: StepName): Stage {

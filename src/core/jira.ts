@@ -1,0 +1,58 @@
+// What the app proposes to write to Jira, and when: the t2 rules in the design note, as code. Pure: the runner reads
+// the facts and makes each write only once Nick approves it on the card.
+// - ND is DevOps's: on claim, assign to Nick and move to In Progress; on the PR, move to peer review with the PR
+//   link as the transition's comment; on merge, move to Done.
+// - NT is Customer Care's: internal notes only, when work is picked up and when the fix is merged. Each follows the
+//   golden rules (a named owner, what is happening, a specific time), and a gap only Nick can fill is in square
+//   brackets, so the card can't approve it until he does. Every NT written to gets Worked on by Labs = yes.
+// - Per ticket the order is notes first, a transition last.
+
+import type { JiraMoment, JiraWrite } from './job.js';
+
+export interface JiraFacts {
+  me: { accountId: string; name: string };
+  /** The ND ticket as it stands, when the job's ticket is an ND one. */
+  nd: { key: string; status: string; assigneeId: string | null } | null;
+  /** The NT tickets to keep informed: those linked to the ND ticket, or the job's own ticket if it is an NT one. */
+  nts: string[];
+}
+
+export type DraftWrite = Omit<JiraWrite, 'state' | 'result'>;
+
+/** ND's statuses at each moment. */
+export const ND_STATUS = { claim: 'In Progress', pr: 'To Peer Review', merged: 'Done' } as const;
+
+export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string | null, today: string): DraftWrite[] {
+  const { me, nd } = facts;
+  const out: Omit<DraftWrite, 'id'>[] = [];
+  const nt = (note: string, done: string): void => {
+    for (const key of facts.nts) {
+      out.push({ ticket: key, kind: 'internal-note', value: `${note}\n\n(Work loop, ${today}: ${done}.)`, comment: null, title: `Internal note on ${key}` });
+      out.push({ ticket: key, kind: 'labs', value: 'yes', comment: null, title: `Worked on by Labs = yes on ${key}` });
+    }
+  };
+  const move = (status: string, comment: string | null): void => {
+    if (nd && nd.status.toLowerCase() !== status.toLowerCase()) {
+      out.push({ ticket: nd.key, kind: 'transition', value: status, comment, title: `Move ${nd.key} to ${status}` });
+    }
+  };
+  const under = nd ? ` under ${nd.key}` : '';
+
+  switch (moment) {
+    case 'claim':
+      if (nd && nd.assigneeId !== me.accountId) {
+        out.push({ ticket: nd.key, kind: 'assign', value: me.accountId, comment: null, title: `Assign ${nd.key} to ${me.name}` });
+      }
+      move(ND_STATUS.claim, null);
+      nt(`${me.name} (DevOps) has picked this up${under} and is investigating the cause now. Next update by [day and time].`, `picked up by ${me.name}`);
+      break;
+    case 'pr':
+      move(ND_STATUS.pr, prUrl ? `PR for review: ${prUrl}` : null);
+      break;
+    case 'merged':
+      nt(`The fix for this has been merged by ${me.name}${under}${prUrl ? `: ${prUrl}` : ''}. It reaches customers with [release and date].`, `fix merged by ${me.name}`);
+      move(ND_STATUS.merged, null);
+      break;
+  }
+  return out.map((w, i) => ({ ...w, id: `${moment}-${i + 1}` }));
+}

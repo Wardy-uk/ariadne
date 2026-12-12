@@ -2,7 +2,19 @@
 // and the effects the runner must carry out. No I/O, no clock (callers pass `at`), so every move is
 // unit-tested. This is the part Theseus spread across leads and duties.
 
-import { type Job, type PendingApproval, type Stage, type StepName, type Wait, stageOf } from './job.js';
+import type { DraftWrite } from './jira.js';
+import {
+  type JiraMoment,
+  type JiraWrite,
+  type Job,
+  type PendingApproval,
+  type Stage,
+  type StepName,
+  type Wait,
+  hasGap,
+  nextJiraWrite,
+  stageOf,
+} from './job.js';
 
 export type ClaudeStep = Exclude<StepName, 'open-pr' | 'check-pr'>;
 
@@ -38,6 +50,10 @@ export type Effect =
    * remove its worktrees through safe-remove. The branch and the job's record stay.
    */
   | { type: 'CloseJob'; approvals: string[] }
+  /** Read the job's ticket and propose the moment's Jira writes. Ends with JiraWritesProposed or JiraReadFailed. */
+  | { type: 'ProposeJira'; moment: JiraMoment }
+  /** Make one Jira write Nick approved, and read it back. Ends with JiraWriteEnded. */
+  | { type: 'WriteJira'; write: JiraWrite }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -85,7 +101,13 @@ export type JobEvent =
   | { type: 'Cancel' }
   | { type: 'AppRestarted' }
   /** The app restarted, and the job's repo asks before anything carries on (repos.json `askOnStartup`). */
-  | { type: 'Interrupted' };
+  | { type: 'Interrupted' }
+  | { type: 'JiraWritesProposed'; moment: JiraMoment; writes: DraftWrite[] }
+  | { type: 'JiraReadFailed'; moment: JiraMoment; reason: string }
+  /** Nick approves the next write, with the note as he edited it. Approving a failed write tries it again. */
+  | { type: 'JiraWriteApproved'; id: string; value?: string }
+  | { type: 'JiraWriteSkipped'; id: string }
+  | { type: 'JiraWriteEnded'; id: string; ok: boolean; result: string };
 
 export interface Transition {
   job: Job;
@@ -98,7 +120,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
   switch (event.type) {
     case 'SlotGranted':
       if (job.stage !== 'queued' || job.running || job.stopped) return reject(job, 'job is not waiting for a slot');
-      return runStep(job, 'understand', { mode: 'new' }, null, at);
+      return withJira(runStep(job, 'understand', { mode: 'new' }, null, at), 'claim');
 
     case 'SessionStarted': {
       if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
@@ -155,9 +177,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const found = job.waiting;
       if (event.choice === 'start-again') return startOpenPr(job, true, at);
       if (found.prUrl !== null) {
-        return ok({ ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl }, [
-          notify(job, `carrying on with the PR already open: ${found.prUrl}`),
-        ]);
+        return withJira(
+          ok({ ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl }, [
+            notify(job, `carrying on with the PR already open: ${found.prUrl}`),
+          ]),
+          'pr',
+        );
       }
       return startOpenPr(job, false, at);
     }
@@ -174,7 +199,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'PrMerged':
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
-      return ok({ ...moveStage(job, 'done', at), step: null, waiting: null });
+      return withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null }), 'merged');
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
@@ -195,10 +220,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
+      job = writesInterrupted(job);
       if (!job.running || job.step === null) return ok(job);
       return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
+      job = writesInterrupted(job);
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
       if (job.step === 'open-pr') {
@@ -211,7 +238,98 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         'The app restarted while this step was running. Carry on and finish the step.',
         at,
       );
+
+    case 'JiraWritesProposed': {
+      // The moment's writes take the place of its read, so they keep their turn in the order.
+      const have = new Set(job.jiraWrites.map((w) => w.id));
+      const fresh = event.writes.filter((w) => !have.has(w.id)).map((w): JiraWrite => ({ ...w, state: 'proposed', result: null }));
+      const read = readId(event.moment);
+      const writes = job.jiraWrites.some((w) => w.id === read)
+        ? job.jiraWrites.flatMap((w) => (w.id === read ? fresh : [w]))
+        : [...job.jiraWrites, ...fresh];
+      const said = fresh.length > 0 ? `Jira writes to approve: ${fresh.map((w) => w.title).join('; ')}` : `nothing to write to Jira for the ${event.moment}`;
+      return ok({ ...job, jiraWrites: writes }, [notify(job, said)]);
+    }
+
+    case 'JiraReadFailed': {
+      const read = job.jiraWrites.find((w) => w.id === readId(event.moment));
+      if (!read || read.state !== 'writing') return reject(job, `no read for the ${event.moment} writes is going`);
+      return ok(replaceWrite(job, { ...read, state: 'failed', result: event.reason }), [
+        notify(job, `couldn't read Jira for the ${event.moment} writes: ${event.reason}`),
+      ]);
+    }
+
+    case 'JiraWriteApproved': {
+      const next = nextJiraWrite(job);
+      if (next === null || next.id !== event.id) return reject(job, next ? `approve ${next.title} first: writes are made in order` : 'no Jira write is waiting');
+      if (next.state !== 'proposed' && next.state !== 'failed') return reject(job, `${next.title} is already being written`);
+      if (next.kind === 'read') {
+        return ok(replaceWrite(job, { ...next, state: 'writing', result: null }), [{ type: 'ProposeJira', moment: next.value as JiraMoment }]);
+      }
+      const value = event.value?.trim() ? event.value.trim() : next.value;
+      if (hasGap(value)) return reject(job, 'fill in the parts in square brackets first');
+      const writing: JiraWrite = { ...next, value, state: 'writing', result: null };
+      return ok(replaceWrite(job, writing), [{ type: 'WriteJira', write: writing }]);
+    }
+
+    case 'JiraWriteSkipped': {
+      const next = nextJiraWrite(job);
+      if (next === null || next.id !== event.id) return reject(job, next ? `${next.title} comes first` : 'no Jira write is waiting');
+      if (next.state === 'writing') return reject(job, `${next.title} is already being written`);
+      return ok(replaceWrite(job, { ...next, state: 'skipped', result: 'skipped by Nick' }));
+    }
+
+    case 'JiraWriteEnded': {
+      const w = job.jiraWrites.find((x) => x.id === event.id);
+      if (!w || w.state !== 'writing') return reject(job, `no Jira write ${event.id} is being written`);
+      return ok(replaceWrite(job, { ...w, state: event.ok ? 'done' : 'failed', result: event.result }), [
+        notify(job, `${w.title}: ${event.ok ? 'done' : `FAILED: ${event.result}`}`),
+      ]);
+    }
   }
+}
+
+/**
+ * A ticket job proposes its Jira writes at the moment that has just come. Reading the ticket to draft them is on
+ * the list too, as a read in progress: if the app stops before the writes are drafted, the read is there to retry.
+ */
+function withJira(t: Transition, moment: JiraMoment): Transition {
+  const job = t.job;
+  if (t.rejected !== null || job.ticketKey === null || job.jiraWrites.some((w) => w.id === readId(moment))) return t;
+  const read: JiraWrite = {
+    id: readId(moment),
+    ticket: job.ticketKey,
+    kind: 'read',
+    value: moment,
+    comment: null,
+    title: `Read ${job.ticketKey} to draft the ${moment} writes`,
+    state: 'writing',
+    result: null,
+  };
+  return { ...t, job: { ...job, jiraWrites: [...job.jiraWrites, read] }, effects: [...t.effects, { type: 'ProposeJira', moment }] };
+}
+
+const readId = (moment: JiraMoment): string => `read-${moment}`;
+
+function replaceWrite(job: Job, write: JiraWrite): Job {
+  return { ...job, jiraWrites: job.jiraWrites.map((w) => (w.id === write.id ? write : w)) };
+}
+
+/** A write the app was making when it stopped may or may not have happened: Nick checks, then retries or skips. */
+function writesInterrupted(job: Job): Job {
+  if (!job.jiraWrites.some((w) => w.state === 'writing')) return job;
+  return {
+    ...job,
+    jiraWrites: job.jiraWrites.map((w) =>
+      w.state !== 'writing'
+        ? w
+        : {
+            ...w,
+            state: 'failed',
+            result: w.kind === 'read' ? 'the app stopped while reading Jira: Retry' : `the app stopped during this write: check ${w.ticket} in Jira, then Retry or Skip`,
+          },
+    ),
+  };
 }
 
 export const FIX_MESSAGE =
@@ -260,7 +378,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'open-pr':
       if (!check.prUrl) return stop(job, 'open-pr ended without a PR link');
-      return ok({ ...job, step: null, prUrl: check.prUrl }, [notify(job, `PR opened: ${check.prUrl}`)]);
+      return withJira(ok({ ...job, step: null, prUrl: check.prUrl }, [notify(job, `PR opened: ${check.prUrl}`)]), 'pr');
 
     case 'check-pr': {
       if (check.branchPushed === undefined) return stop(job, 'check-pr ended without saying whether the branch is pushed');
@@ -322,6 +440,8 @@ function close(job: Job, reason: string, at: string): Transition {
     approvals: [],
     stopped: null,
     closed: { reason },
+    // A write already going finishes; nothing more is written for a job that has ended without a merge.
+    jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),
   };
   return ok(closed, [{ type: 'CloseJob', approvals: job.approvals.map((a) => a.id) }, notify(job, `ended: ${reason}`)]);
 }

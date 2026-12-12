@@ -93,6 +93,17 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
           return runner.hold(arg(0), arg(1) as ClaudeStep) ?? `holding ${arg(0)} before its next ${arg(1)}`;
         case 'release':
           return runner.release(arg(0)) ?? 'ok';
+        case 'jira-ok':
+          // `jira-ok <job> <write> [the note as edited]`
+          return send(tail(2) ? { type: 'JiraWriteApproved', id: arg(1), value: tail(2) } : { type: 'JiraWriteApproved', id: arg(1) });
+        case 'jira-skip':
+          return send({ type: 'JiraWriteSkipped', id: arg(1) });
+        case 'jira':
+          return (
+            (store.getJob(arg(0))?.jiraWrites ?? [])
+              .map((w) => `${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}${w.kind === 'internal-note' ? `\n  ${w.value.replace(/\n/g, '\n  ')}` : ''}`)
+              .join('\n') || 'no Jira writes'
+          );
         case 'merged':
           return send({ type: 'PrMerged' });
         case 'quit':
@@ -117,6 +128,7 @@ function describe(job: Job): string {
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
+  for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
   return lines.join('\n');
 }
 

@@ -1,7 +1,7 @@
 // What the board and the job screen show, worked out from the jobs. Pure, so the window's React code only draws
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
-import { type Job, type PendingApproval, type Stage, type StepName, waitsOnYou } from '../core/job.js';
+import { type JiraWrite, type Job, type PendingApproval, type Stage, type StepName, nextJiraWrite, waitsOnYou } from '../core/job.js';
 import type { StepRun } from '../store/store.js';
 
 export const COLUMNS: { stage: Stage; label: string }[] = [
@@ -22,7 +22,9 @@ export type WaitItem =
   | { kind: 'open-pr' }
   | { kind: 'findings-remain'; openFindings: number }
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
-  | { kind: 'stopped'; reason: string };
+  | { kind: 'stopped'; reason: string }
+  /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
+  | { kind: 'jira-write'; write: JiraWrite };
 
 /** What the job waits on Nick for: empty exactly when waitsOnYou(job) is false. */
 export function waitItems(job: Job): WaitItem[] {
@@ -30,6 +32,8 @@ export function waitItems(job: Job): WaitItem[] {
   const items: WaitItem[] = job.approvals.map((approval) => ({ kind: 'approval', approval }));
   if (job.waiting) items.push(job.waiting);
   if (job.stopped) items.push({ kind: 'stopped', reason: job.stopped.reason });
+  const write = nextJiraWrite(job);
+  if (write && (write.state === 'proposed' || write.state === 'failed')) items.push({ kind: 'jira-write', write });
   return items;
 }
 
@@ -50,6 +54,8 @@ export function waitLabel(item: WaitItem): string {
       return 'Waiting on you: earlier PR';
     case 'stopped':
       return 'Stopped';
+    case 'jira-write':
+      return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
   }
 }
 

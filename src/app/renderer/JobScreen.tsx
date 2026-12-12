@@ -120,6 +120,20 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
             </>
           )}
 
+          {job.jiraWrites.length > 0 && (
+            <>
+              <h2>Jira</h2>
+              <ul className="activity">
+                {job.jiraWrites.map((w) => (
+                  <li key={w.id}>
+                    {w.title} · {w.state}
+                    {w.result ? `: ${w.result}` : ''}
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
+
           <h2>Activity</h2>
           <ul className="activity">
             {(details?.activity ?? []).slice(-15).map((a, i) => (

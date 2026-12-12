@@ -6,6 +6,7 @@ import type { Job } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { type WaitItem, waitLabel } from '../board.js';
 import { CancelButton } from './CancelButton.js';
+import { JiraWritePanel } from './JiraWritePanel.js';
 
 export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onOpen?: () => void }) {
   const [text, setText] = useState('');
@@ -109,6 +110,10 @@ export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onO
           </div>
         </>
       );
+      break;
+    case 'jira-write':
+      // Keyed by the write and its state, so a retry or the next write starts from its own draft.
+      body = <JiraWritePanel key={`${item.write.id}:${item.write.state}`} job={job} write={item.write} />;
       break;
   }
 

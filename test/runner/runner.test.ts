@@ -382,6 +382,40 @@ describe('the trunk guard', () => {
   }
 });
 
+describe('Jira writes for a ticket job', () => {
+  it('drafts the claim from the ticket, writes nothing until Nick approves, then writes each one he approves', async () => {
+    const api: string[] = [];
+    const jiraExec: Exec = async (file, args, opts) => {
+      if (file !== 'twg') return realExec(file, args, opts);
+      const path = (args.find((a) => a.startsWith('/ex/jira/')) ?? '').replace(/^.*\/rest\/api\/3/, '');
+      const method = args[args.indexOf('-X') + 1] ?? '';
+      api.push(`${method} ${path}`);
+      const bodies: Record<string, unknown> = {
+        'GET /myself': { accountId: 'acc-nick', displayName: 'Nick Ward' },
+        'GET /issue/ND-7?fields=status,assignee,issuelinks': { key: 'ND-7', fields: { status: { name: 'To Do' }, assignee: null, issuelinks: [{ inwardIssue: { key: 'NT-9' } }] } },
+      };
+      const status = method === 'GET' ? 200 : 204;
+      return { code: 0, stdout: JSON.stringify({ data: { status, body: bodies[`${method} ${path}`] ?? null } }), stderr: '' };
+    };
+    const runner = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec: jiraExec });
+    await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
+
+    await until('the claim drafted', () => jobOf().jiraWrites.some((w) => w.id === 'claim-1'));
+    expect(jobOf().jiraWrites.map((w) => `${w.id} ${w.kind} ${w.ticket} ${w.state}`)).toEqual([
+      'claim-1 assign ND-7 proposed',
+      'claim-2 transition ND-7 proposed',
+      'claim-3 internal-note NT-9 proposed',
+      'claim-4 labs NT-9 proposed',
+    ]);
+    expect(api.filter((c) => !c.startsWith('GET'))).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'JiraWriteApproved', id: 'claim-1' })).toBeNull();
+    await until('the assignment written', () => jobOf().jiraWrites[0]?.state === 'done');
+    expect(api.filter((c) => !c.startsWith('GET'))).toEqual(['PUT /issue/ND-7/assignee']);
+    expect(jobOf().jiraWrites[0]?.result).toBe('assigned');
+  });
+});
+
 describe('only on the claude.ai login', () => {
   it('stops the card when a run reports an API key', async () => {
     const runner = await startRunner({}, { env: { FAKE_KEY_SOURCE: 'ANTHROPIC_API_KEY' } });

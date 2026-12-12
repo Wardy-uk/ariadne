@@ -1,0 +1,54 @@
+// One Jira write, shown before it is made: approve it (a note as edited here) or skip it. A failed one shows why,
+// to retry or skip. A note with a gap in square brackets can't be approved until Nick fills it.
+
+import { useState } from 'react';
+import { type JiraWrite, type Job, hasGap } from '../../core/job.js';
+
+export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
+  const [note, setNote] = useState(write.value);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const isNote = write.kind === 'internal-note';
+  const failed = write.state === 'failed';
+
+  const send = async (approve: boolean): Promise<void> => {
+    setBusy(true);
+    setError(null);
+    const why = await window.workLoop.answer(
+      job.id,
+      approve ? { type: 'JiraWriteApproved', id: write.id, ...(isNote ? { value: note } : {}) } : { type: 'JiraWriteSkipped', id: write.id },
+    );
+    setBusy(false);
+    if (why) setError(why);
+  };
+
+  const gap = isNote && hasGap(note);
+  return (
+    <>
+      <p>
+        <strong>{write.title}</strong>
+      </p>
+      {failed && <pre className="quote">{write.result}</pre>}
+      {isNote ? (
+        <label className="field">
+          <span>The internal note, as it will be written (customers never see it)</span>
+          <textarea rows={5} value={note} onChange={(e) => setNote(e.target.value)} />
+        </label>
+      ) : (
+        write.comment && <pre className="quote">{write.comment}</pre>
+      )}
+      {gap && <p className="muted">Fill in the parts in square brackets first.</p>}
+      <div className="actions">
+        <button type="button" className="primary" disabled={busy || gap} onClick={() => void send(true)}>
+          {failed ? 'Retry' : write.kind === 'read' ? 'Read again' : 'Write it'}
+        </button>
+        {write.kind !== 'read' && (
+          <button type="button" disabled={busy} onClick={() => void send(false)}>
+            Skip
+          </button>
+        )}
+      </div>
+      {error && <p className="error">{error}</p>}
+    </>
+  );
+}

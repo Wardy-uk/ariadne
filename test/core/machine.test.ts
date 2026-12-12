@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import type { DraftWrite } from '../../src/core/jira.js';
 import { type Effect, type JobEvent, FIX_MESSAGE, transition } from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
 
@@ -43,11 +44,16 @@ describe('starting', () => {
     expect(waitsOnYou(job)).toBe(false);
   });
 
-  it('a slot starts the understand step in a new session', () => {
+  it('a slot starts the understand step in a new session, and a ticket job reads its ticket for the claim writes', () => {
     const { job, effects } = drive(newJob(), { type: 'SlotGranted' });
     expect(job.stage).toBe('understanding');
     expect(job.running).toBe(true);
-    expect(effects).toEqual([{ type: 'RunStep', step: 'understand', session: { mode: 'new' }, message: null }]);
+    expect(effects).toEqual([
+      { type: 'RunStep', step: 'understand', session: { mode: 'new' }, message: null },
+      { type: 'ProposeJira', moment: 'claim' },
+    ]);
+    const build = drive(newJob({ kind: 'build', ticketKey: null }), { type: 'SlotGranted' });
+    expect(build.effects.map((e) => e.type)).toEqual(['RunStep']);
   });
 
   it('records the session id and the author session when it starts', () => {
@@ -449,10 +455,11 @@ describe('app restart', () => {
   });
 
   it('waiting, queued and stopped jobs are left as they are', () => {
-    const queued = newJob();
-    const waiting = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+    const build = { kind: 'build' as const, ticketKey: null };
+    const queued = newJob(build);
+    const waiting = drive(newJob(build), { type: 'SlotGranted' }, started('understand', 'A'),
       { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'q' } }).job;
-    const stopped = drive(newJob(), { type: 'SlotGranted' },
+    const stopped = drive(newJob(build), { type: 'SlotGranted' },
       { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'x' } }).job;
     for (const job of [queued, waiting, stopped]) {
       const t = transition(job, { type: 'AppRestarted' }, T1);
@@ -612,5 +619,86 @@ describe('what counts as fixed', () => {
     const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
       finished('understand', { briefExists: true, doneWhenExists: false, visibleChange: false }));
     expect(job.stopped?.reason).toBe('understand ended without writing done-when.md');
+  });
+});
+
+describe('Jira writes', () => {
+  const claimDrafts: DraftWrite[] = [
+    { id: 'claim-1', ticket: 'ND-123', kind: 'transition', value: 'In Progress', comment: null, title: 'Move ND-123 to In Progress' },
+    { id: 'claim-2', ticket: 'NT-9', kind: 'internal-note', value: 'Picked up. Next update by [day and time].', comment: null, title: 'Internal note on NT-9' },
+    { id: 'claim-3', ticket: 'NT-9', kind: 'labs', value: 'yes', comment: null, title: 'Worked on by Labs = yes on NT-9' },
+  ];
+  const proposed = (): Job =>
+    drive(newJob(), { type: 'SlotGranted' }, { type: 'JiraWritesProposed', moment: 'claim', writes: claimDrafts }).job;
+  const ended = (id: string, ok = true): JobEvent => ({ type: 'JiraWriteEnded', id, ok, result: ok ? 'done' : 'Jira said no' });
+
+  it('reading the ticket is on the list while it runs, and the drafts take its place', () => {
+    const reading = drive(newJob(), { type: 'SlotGranted' }).job;
+    expect(reading.jiraWrites.map((w) => `${w.id} ${w.state}`)).toEqual(['read-claim writing']);
+    expect(waitsOnYou(reading)).toBe(false);
+    const job = proposed();
+    expect(job.jiraWrites.map((w) => `${w.id} ${w.state}`)).toEqual(['claim-1 proposed', 'claim-2 proposed', 'claim-3 proposed']);
+    expect(waitsOnYou(job)).toBe(true);
+  });
+
+  it('are approved one at a time, in order, and each is made only once approved', () => {
+    let job = proposed();
+    expect(transition(job, { type: 'JiraWriteApproved', id: 'claim-2' }, T1).rejected).toContain('Move ND-123 to In Progress first');
+    const t = drive(job, { type: 'JiraWriteApproved', id: 'claim-1' });
+    expect(t.effects).toEqual([{ type: 'WriteJira', write: { ...claimDrafts[0], state: 'writing', result: null } }]);
+    expect(waitsOnYou(t.job)).toBe(false);
+    job = drive(t.job, ended('claim-1')).job;
+    expect(job.jiraWrites[0]?.state).toBe('done');
+    expect(waitsOnYou(job)).toBe(true);
+  });
+
+  it('a note with a gap in square brackets is refused until Nick fills it, then written as he edited it', () => {
+    const job = drive(proposed(), { type: 'JiraWriteApproved', id: 'claim-1' }, ended('claim-1')).job;
+    expect(transition(job, { type: 'JiraWriteApproved', id: 'claim-2' }, T1).rejected).toBe('fill in the parts in square brackets first');
+    const t = drive(job, { type: 'JiraWriteApproved', id: 'claim-2', value: 'Picked up. Next update by Friday 16:00.' });
+    expect(t.effects[0]).toMatchObject({ type: 'WriteJira', write: { id: 'claim-2', value: 'Picked up. Next update by Friday 16:00.' } });
+  });
+
+  it('a skip moves on; a failure waits on Nick to retry or skip', () => {
+    let job = drive(proposed(), { type: 'JiraWriteSkipped', id: 'claim-1' }).job;
+    expect(job.jiraWrites[0]).toMatchObject({ state: 'skipped', result: 'skipped by Nick' });
+    job = drive(job, { type: 'JiraWriteApproved', id: 'claim-2', value: 'Picked up. Next update by Friday 16:00.' }, ended('claim-2', false)).job;
+    expect(job.jiraWrites[1]).toMatchObject({ state: 'failed', result: 'Jira said no' });
+    expect(waitsOnYou(job)).toBe(true);
+    const retry = drive(job, { type: 'JiraWriteApproved', id: 'claim-2' });
+    expect(retry.effects[0]).toMatchObject({ type: 'WriteJira', write: { id: 'claim-2', value: 'Picked up. Next update by Friday 16:00.' } });
+  });
+
+  it('a failed read waits on Nick, and Read again reads again', () => {
+    const job = drive(newJob(), { type: 'SlotGranted' }, { type: 'JiraReadFailed', moment: 'claim', reason: 'twg not signed in' }).job;
+    expect(job.jiraWrites[0]).toMatchObject({ kind: 'read', state: 'failed', result: 'twg not signed in' });
+    expect(waitsOnYou(job)).toBe(true);
+    const t = drive(job, { type: 'JiraWriteApproved', id: 'read-claim' });
+    expect(t.effects).toEqual([{ type: 'ProposeJira', moment: 'claim' }]);
+    expect(t.job.jiraWrites[0]?.state).toBe('writing');
+  });
+
+  it('a write going when the app stopped is handed back to Nick, to check and retry or skip', () => {
+    const job = drive(proposed(), { type: 'JiraWriteApproved', id: 'claim-1' }).job;
+    for (const event of [{ type: 'AppRestarted' }, { type: 'Interrupted' }] as JobEvent[]) {
+      const after = transition({ ...job, running: false }, event, T1).job;
+      expect(after.jiraWrites[0]).toMatchObject({ state: 'failed', result: 'the app stopped during this write: check ND-123 in Jira, then Retry or Skip' });
+    }
+  });
+
+  it('the PR and the merge each read the ticket for their writes; a build job writes nothing', () => {
+    const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+    const opened = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', { prUrl: 'https://x/pr/1' }));
+    expect(opened.effects).toContainEqual({ type: 'ProposeJira', moment: 'pr' });
+    const merged = drive(opened.job, { type: 'PrMerged' });
+    expect(merged.effects).toContainEqual({ type: 'ProposeJira', moment: 'merged' });
+    const buildJob = drive(newJob({ kind: 'build', ticketKey: null }), ...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', { prUrl: 'https://x/pr/1' }), { type: 'PrMerged' });
+    expect(buildJob.job.jiraWrites).toEqual([]);
+  });
+
+  it('Cancel leaves the writes not yet made unmade', () => {
+    const job = drive(proposed(), { type: 'Cancel' }).job;
+    expect(job.jiraWrites.map((w) => w.state)).toEqual(['skipped', 'skipped', 'skipped']);
+    expect(waitsOnYou(job)).toBe(false);
   });
 });

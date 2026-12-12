@@ -39,6 +39,8 @@ export const ANSWERS = [
   'PrFoundDecision',
   'Resume',
   'PrMerged',
+  'JiraWriteApproved',
+  'JiraWriteSkipped',
 ] as const;
 export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
