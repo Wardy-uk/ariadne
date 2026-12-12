@@ -139,10 +139,14 @@ export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): P
 
 function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
   switch (step) {
-    // Every step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to screenshot
-    // its own mockup). A ticket read matches the never-trust twg rule, and ask beats allow, so the app answers a plain
-    // read itself (approvals.ts isTicketRead) and every other twg command raises a card.
+    // A ticket read matches the never-trust twg rule, and ask beats allow, so the app answers a plain read itself
+    // (approvals.ts isTicketRead) and every other twg command raises a card.
+    // understand reads customer-written NT text, so it is the step most exposed to injected instructions: it may read
+    // and nothing more. Any other command raises a card.
     case 'understand':
+      return { allow: READ_ONLY, ask: NEVER_TRUST, deny: [] };
+    // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
+    // screenshot its own mockup).
     case 'plan':
     case 'build':
     case 'fix':

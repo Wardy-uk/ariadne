@@ -114,14 +114,21 @@ function reply(res: ServerResponse, decision: Decision): void {
 /**
  * A plain ticket read, which the app allows without a card. Every step asks before any twg command (twg writes to
  * Jira too), and ask beats allow, so a rule can't let the reads through. One twg read or help command, with words and
- * flags only: no operator, substitution, redirect or newline can join another command to it. Anything else is a card.
+ * flags only: no operator, substitution, redirect or newline can join another command to it. The reads are a ticket
+ * (`get <KEY>`) and its comments (`comment query --issue-id <KEY>`: that command takes no positional key). Anything
+ * else is a card.
  */
 export function isTicketRead(tool: string, input: Record<string, unknown>): boolean {
-  return tool === 'Bash' && /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|help)(?: [\w.,:=/@"'-]+)*$/.test(String(input.command ?? ''));
+  return tool === 'Bash' && TICKET_READ.test(String(input.command ?? ''));
 }
 
-/** One line for the card: the command, the file or the URL the tool wants. */
+const TICKET_READ = /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|jira workitem comment query --issue-id [A-Z][A-Z0-9]*-\d+|help)(?: [\w.,:=/@"'-]+)*$/;
+
+/**
+ * What the card shows: the command, the file or the URL the tool wants, whole. Nick approves what he can read, so it is
+ * never cut (job-c2a323's card cut a command at 200 characters and hid the junctions it made); the card scrolls instead.
+ */
 export function summarise(tool: string, input: Record<string, unknown>): string {
   const detail = input.command ?? input.file_path ?? input.url ?? input.pattern ?? JSON.stringify(input);
-  return `${tool}: ${String(detail).slice(0, 200)}`;
+  return `${tool}: ${String(detail)}`;
 }

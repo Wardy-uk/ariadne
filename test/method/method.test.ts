@@ -82,5 +82,16 @@ describe('reading a ticket in understand', () => {
     expect(gets.find((g) => g.includes('<NT-KEY>'))).not.toContain('description');
     expect(text).toContain('--first 8 --order-by=-created');
     expect(text).toContain('Never fetch the same ticket twice.');
+    expect(text).toContain('no pipe, nothing joined to it');
+    expect(text).toContain('`twg jira workitem comment query --issue-id <KEY>');
+  });
+});
+
+describe('the ticket reads understand names', () => {
+  it('are each one the app lets through without a card, as written', async () => {
+    const { isTicketRead } = await import('../../src/runner/approvals.js');
+    const reads = (skill('understand').match(/`twg [^`]+`/g) ?? []).map((c) => c.slice(1, -1).replace('<NT-KEY>', 'NT-12').replace('<KEY>', 'ND-905'));
+    expect(reads).toHaveLength(3);
+    for (const command of reads) expect(isTicketRead('Bash', { command }), command).toBe(true);
   });
 });

@@ -79,6 +79,12 @@ describe('claude runs', () => {
     expect(summarise('Bash', { command: 'npm test', description: 'run tests' })).toBe('Bash: npm test');
     expect(summarise('Write', { file_path: 'a.ts', content: '...' })).toBe('Write: a.ts');
   });
+
+  it('shows the whole command on the card, however long', () => {
+    // job-c2a323's card cut a build command at 200 characters and hid the junctions it made into the main checkout.
+    const command = `set -e; rm -rf /c/tmp/vb; ${'cp -r a b; '.repeat(20)}cmd //c "mklink /J C:\\tmp\\vb\\node_modules C:\\repo\\node_modules"`;
+    expect(summarise('Bash', { command })).toBe(`Bash: ${command}`);
+  });
 });
 
 describe('PRs', () => {
@@ -188,14 +194,14 @@ describe('permissions and repo settings', () => {
     expect(absoluteRulePath('/home/n/job-1/')).toBe('//home/n/job-1');
   });
 
-  it('asks before anything on the never-trust list in every step, and lets every step but the reviewers run any command', async () => {
+  it('asks before anything on the never-trust list in every step, and lets plan, build and fix run any command', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
     const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' }, protectedTrunks: null, request: '' };
     for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
       const p = stepPermissions(step, input);
       expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(az *)']));
       // job-c2a323's plan step raised a card to screenshot its own mockup with headless Edge.
-      expect(p.allow.includes('Bash')).toBe(step !== 'review' && step !== 'recheck');
+      expect(p.allow.includes('Bash')).toBe(step === 'plan' || step === 'build' || step === 'fix');
     }
     const review = stepPermissions('review', input);
     // The repo's own commands, exactly and with arguments; nothing else beyond reading.
@@ -205,6 +211,40 @@ describe('permissions and repo settings', () => {
     expect(review.allow.filter((r) => r.startsWith('Bash(') && !r.includes('git ')).every((r) => !r.includes('node'))).toBe(true);
     expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)']);
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
+  });
+
+  it('gives understand a card for anything but reading: ssh, python3, and any twg command but a ticket read', async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    const { isTicketRead } = await import('../../src/runner/approvals.js');
+    const p = stepPermissions('understand', { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test' }, protectedTrunks: null, request: 'Fix ND-905' });
+    // A Bash rule matches the command itself (`Bash(x)`), or it and what follows a space (`Bash(x *)`), or any (`Bash`).
+    const matches = (rules: string[], command: string): boolean =>
+      rules.some((r) => {
+        if (r === 'Bash') return true;
+        const m = /^Bash\((.*)\)$/.exec(r);
+        if (!m?.[1]) return false;
+        const rule = m[1];
+        return rule.endsWith(' *') ? command === rule.slice(0, -2) || command.startsWith(rule.slice(0, -1)) : command === rule;
+      });
+    const card = (command: string): boolean => matches(p.ask, command) ? !isTicketRead('Bash', { command }) : !matches(p.allow, command);
+    for (const command of [
+      'ssh pi-dev',
+      'python3 -c "print(1)"',
+      'npm test',
+      'twg jira workitem edit ND-905 --summary x',
+      'twg jira workitem transition ND-905 Done',
+      'twg jira workitem comment create --issue-id ND-905 --body x',
+      'twg api -X PUT /ex/jira/x/rest/api/3/issue/ND-905',
+    ]) {
+      expect(card(command), command).toBe(true);
+    }
+    for (const command of [
+      'git log -5',
+      'twg jira workitem get ND-905 --fields summary,issuelinks -o json --output-summary none',
+      'twg jira workitem comment query --issue-id NT-12 --first 8 --order-by=-created -o json --output-summary none',
+    ]) {
+      expect(card(command), command).toBe(false);
+    }
   });
 
   it('asks before any twg command in every step: a ticket read is answered by the app, not by a rule', async () => {
@@ -221,6 +261,8 @@ describe('permissions and repo settings', () => {
     for (const command of [
       'twg jira workitem get ND-905',
       'twg jira workitem get ND-905 --fields summary,status,issuelinks -o json',
+      'twg jira workitem get ND-905 --fields summary,status,priority,assignee,issuelinks,description -o json --output-summary none',
+      'twg jira workitem comment query --issue-id NT-12 --first 8 --order-by=-created -o json --output-summary none',
       'twg help jira',
     ]) {
       expect(isTicketRead('Bash', { command })).toBe(true);
@@ -234,6 +276,11 @@ describe('permissions and repo settings', () => {
       'twg jira workitem get ND-905\ntwg jira workitem edit ND-905',
       'twg jira workitem get ND-905 > out.txt',
       'twg jira workitem getx ND-905',
+      'twg jira workitem comment create --issue-id ND-905 --body x',
+      'twg jira workitem comment query ND-905',
+      'twg jira workitem comment query --issue-id ND-905 | sh',
+      'twg jira workitem comment query --issue-id ND-905 && twg jira workitem comment delete --id 1 --issue-id ND-905',
+      'twg jira workitem get --issue-id ND-905',
     ]) {
       expect(isTicketRead('Bash', { command })).toBe(false);
     }
