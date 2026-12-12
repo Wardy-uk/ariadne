@@ -213,6 +213,14 @@ describe('reading repos.json for the window', () => {
     }
   });
 
+  it('returns an entry that is not an object, or a name that is not a string, as an error naming the entry', () => {
+    for (const entry of [null, [], 'hub', 3, { name: 3 }, { name: { first: 'hub' } }]) {
+      writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {}, 'C:/r/tally': entry }));
+      const read = readKnownRepos(dir);
+      expect(read, JSON.stringify(entry)).toEqual({ error: expect.stringContaining('the entry for C:/r/tally') as string });
+    }
+  });
+
   it('keeps the last list that parsed while repos.json is broken, and clears the error on the next good save', () => {
     const list = repoList(dir);
     writeFileSync(file(), JSON.stringify({ 'C:/r/hub': { name: 'hub' } }));

@@ -232,8 +232,15 @@ export function readKnownRepos(dataDir: string): { repos: { name: string; path: 
   } catch (err) {
     return { error: `repos.json doesn't parse: ${err instanceof Error ? err.message : String(err)}` };
   }
-  if (typeof all !== 'object' || all === null || Array.isArray(all)) {
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObject(all)) {
     return { error: "repos.json doesn't parse: it should be an object, keyed by each repo's path" };
+  }
+  // Each entry too: a hand-edit can leave `"C:/r/tally": null`, which parses but has no settings to read.
+  for (const [path, entry] of Object.entries(all)) {
+    if (!isObject(entry) || (entry.name !== undefined && typeof entry.name !== 'string')) {
+      return { error: `repos.json doesn't parse: the entry for ${path} should be an object, with a name in quotes if it has one` };
+    }
   }
   return { repos: namesOf(all as Record<string, RepoConfig>) };
 }
