@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { Job } from '../core/job.js';
+import { type Job, isSha } from '../core/job.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
 import { readHandover } from './handover.js';
@@ -177,6 +177,28 @@ export async function checkPr(exec: Exec, w: Workspace): Promise<{ branchPushed:
   const out = await az(exec, w.worktree, ['repos', 'pr', 'list', '--source-branch', w.branch, '--status', 'active', '--output', 'json']);
   const prs = JSON.parse(out || '[]') as AzPr[];
   return { branchPushed, prUrl: prs[0] ? azPrUrl(prs[0]) : null };
+}
+
+/**
+ * Whether a PR has merged, and its merge commit: `gh pr view <url> --json state,mergeCommit`. GitHub only (Azure DevOps
+ * PRs aren't read yet). Throws with why when gh fails, or a merged PR gives no merge commit.
+ */
+export async function prMergeState(exec: Exec, cwd: string | undefined, url: string): Promise<{ merged: boolean; sha: string | null }> {
+  if (hostOf(url) !== 'github') throw new Error(`only GitHub PRs can be read for their merge, not ${url}`);
+  // `--` so a URL can never be read as an option.
+  const out = await run(exec, 'gh', ['pr', 'view', '--json', 'state,mergeCommit', '--', url], cwd);
+  const pr = JSON.parse(out || '{}') as { state?: unknown; mergeCommit?: { oid?: unknown } | null };
+  if (pr.state !== 'MERGED') return { merged: false, sha: null };
+  const sha = pr.mergeCommit?.oid;
+  if (typeof sha !== 'string' || !isSha(sha)) throw new Error(`gh says ${url} is merged, but gives no merge commit`);
+  return { merged: true, sha };
+}
+
+/** The merge commit of a merged PR, or why it can't be read. */
+export async function mergeShaOf(exec: Exec, cwd: string | undefined, url: string): Promise<string> {
+  const state = await prMergeState(exec, cwd, url);
+  if (!state.merged || state.sha === null) throw new Error(`${url} isn't merged on GitHub yet, so there is no merge commit to deploy`);
+  return state.sha;
 }
 
 export type MergeState = 'mergeable' | 'conflicts' | 'unknown';

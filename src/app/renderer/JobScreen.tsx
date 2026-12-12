@@ -6,11 +6,11 @@ import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
-import { type StepState, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
-import { WaitPanel } from './WaitPanel.js';
+import { DeploySteps, WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
 
 const STATE_LABEL: Record<StepState, string> = { done: 'Done', running: 'Running', waiting: 'Waiting on you', stopped: 'Stopped', later: 'Not yet' };
@@ -53,7 +53,10 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
           <JobId id={job.id} />
           <p className="meta">
-            {job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo {repoName(job.repoPath) || 'not known yet'} · base {job.baseBranch} · started{' '}
+            {job.kind === 'plan-phase'
+              ? `Planning · plans ${job.planning?.project ?? 'a project'} from ${job.planning?.brief ?? 'its brief'} · changes no repo`
+              : `${job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo ${repoName(job.repoPath) || 'not known yet'} · base ${job.baseBranch}`}{' '}
+            · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
             {job.project ? ` · project ${job.project.project}, planned job ${job.project.plannedId}` : ''}
           </p>
@@ -104,6 +107,8 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
             ))}
           </ol>
           {job.prUrl && <PrLine job={job} />}
+
+          <DeploySection job={job} />
 
           {(details?.approvals.length ?? 0) > 0 && (
             <>
@@ -161,7 +166,13 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               onOpen={() => setShowFile('plan.md')}
             />
           ))}
-          {/* Not a wait on Nick: the app is at work, so it isn't in waitItems. */}
+          {/* Not waits on Nick: the app is at work, so they aren't in waitItems. */}
+          {job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding' && (
+            <section className="wait">
+              <h3>Adding the phase…</h3>
+              <p>Adding the approved phase to {job.planning?.project ?? 'the project'}'s file. The job is done once it's there.</p>
+            </section>
+          )}
           {job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating' && (
             <section className="wait">
               <h3>Creating the remote…</h3>
@@ -195,6 +206,37 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
         </aside>
       </div>
     </main>
+  );
+}
+
+/**
+ * The deploy after the merge: one line per recipe step with its result, what it is doing or waiting for, Deploy now
+ * after Not now, and the log. The card itself (Yes / Not now, Retry) is the wait panel beside it.
+ */
+function DeploySection({ job }: { job: Job }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const status = deployStatus(job);
+  const d = job.deploy ?? null;
+  if (status === null || d === null) return null;
+  return (
+    <>
+      <h2>Deploy</h2>
+      <p>{status}</p>
+      <DeploySteps deploy={d} />
+      <div className="actions">
+        {d.state === 'not-now' && job.cleared === null && (
+          <button type="button" className="primary" onClick={() => void window.workLoop.answer(job.id, { type: 'DeployAnswered', choice: 'yes' }).then(setSaid)}>
+            Deploy now
+          </button>
+        )}
+        {d.log && (
+          <button type="button" onClick={() => void window.workLoop.openDeployLog(job.id).then(setSaid)}>
+            Open log
+          </button>
+        )}
+      </div>
+      {said && <p className="error">{said}</p>}
+    </>
   );
 }
 

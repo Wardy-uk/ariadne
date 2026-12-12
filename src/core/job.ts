@@ -15,6 +15,7 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
 // the app starts merging the trunk into the job's branch, the step settles the conflicts, tests and commits, and the
 // app pushes the job's branch. leave-update is the app's own: Leave it as it was, putting the branch back where it was
 // before the update, then back to the open PR.
+// plan-phase is a planning job's one step (author session): it reads a brief and writes a project phase's jobs.
 export type StepName =
   | 'understand'
   | 'plan'
@@ -25,7 +26,8 @@ export type StepName =
   | 'open-pr'
   | 'check-pr'
   | 'update'
-  | 'leave-update';
+  | 'leave-update'
+  | 'plan-phase';
 
 /**
  * Whether the job's open PR can merge into its trunk, as last read from GitHub or Azure DevOps. `files` are the files
@@ -42,8 +44,17 @@ export interface PrMerge {
  * - ticket: a ticket's fix, in the repo picked; build: plain words, in the repo picked;
  * - investigate: a ticket whose repo Nick doesn't know yet. Only understand runs, with no repo and no worktree (its
  *   `repoPath` and `baseBranch` are empty). It ends with the repo it's in, "not a code job", or a question.
+ * - plan-phase: "Plan a phase". Only the plan-phase step runs, with no repo and no worktree, reading a brief and
+ *   writing a project phase's planned jobs into plan.md. Nick approves it at the gate, and the app adds the phase to
+ *   the project's file. It changes no repo.
  */
-export type JobKind = 'ticket' | 'build' | 'investigate';
+export type JobKind = 'ticket' | 'build' | 'investigate' | 'plan-phase';
+
+/** A planning job's project (existing, or new) and its brief (a full path to a file). */
+export interface Planning {
+  project: string;
+  brief: string;
+}
 
 /** Something only Nick can settle. While a job has one, it waits on him. */
 export type Wait =
@@ -57,7 +68,14 @@ export type Wait =
   | { kind: 'claim-first' }
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
   | { kind: 'repo-found'; repo: string; why: string }
-  | CreateRemoteWait;
+  | CreateRemoteWait
+  | ApprovePhaseWait;
+
+/**
+ * A planning job's gate: Nick approves the phase plan (the app then adds it to the project's file: adding), or sends
+ * it back with a note. A write that failed keeps the gate, failed with why; Approve tries again.
+ */
+export type ApprovePhaseWait = { kind: 'approve-phase'; state: 'asking' | 'adding' | 'failed'; error: string | null };
 
 /** Business repos get the guardrails on, personal ones off (repos.ts `guardrailsFor`). */
 export type RepoKind = 'business' | 'personal';
@@ -192,11 +210,77 @@ export interface Job {
   /** The project's planned job this job carries out, or null. Jobs saved before projects lack it: read `?? null`. */
   project?: ProjectLink | null;
 
+  /** A planning job's project and brief; null for any other job. Jobs saved before planning lack it: read `?? null`. */
+  planning?: Planning | null;
+
   /**
    * Set when a done job is cleared from the board: by Nick (`auto` false), or after 7 days in Done (`auto` true). The
    * board and Waiting on you leave it out, its worktrees are removed, and its record stays.
    */
   cleared: { at: string; auto: boolean } | null;
+
+  /**
+   * The deploy after the job's PR merged, by the repo's recipe (repos.json `deploy`, `deployAfterMerge`). Null before
+   * the merge, for a repo set to `off`, and in jobs saved before deploys: read `?? null`.
+   */
+  deploy?: Deploy | null;
+}
+
+/** When a merged PR deploys: at once, once Nick says yes on the card, or never. */
+export type DeployMode = 'auto' | 'card' | 'off';
+
+/** A full or short commit sha, the only thing ever put into a recipe's command or a git argument from a merge. */
+export function isSha(text: string): boolean {
+  return /^[0-9a-f]{7,40}$/i.test(text);
+}
+
+export function shortSha(sha: string): string {
+  return sha.slice(0, 7);
+}
+
+/** One recipe step (src/core/deploy.ts) as a merged job's deploy shows it. */
+export interface DeployStepRecord {
+  /** The step's name in the recipe. */
+  line: string;
+  state: 'pending' | 'running' | 'ok' | 'skipped' | 'failed';
+  /** A skipped step's why, or a failed step's why and a command's last output; the whole of it is in the log. */
+  output: string | null;
+}
+
+/**
+ * - asking: the card waits on Nick (`card` repos); running: the recipe is running; done; failed: waits on Nick with Retry;
+ * - not-now: Nick said Not now, so nothing waits, and the job screen keeps Deploy now;
+ * - none: the repo has no recipe: nothing ran, and the job says so.
+ */
+export type DeployState = 'asking' | 'running' | 'done' | 'failed' | 'not-now' | 'none';
+
+export interface Deploy {
+  /** The merge commit. Null until it is read from the PR (a merge marked by hand), or when it couldn't be read. */
+  sha: string | null;
+  /** The repo by the name Nick uses for it. */
+  repo: string;
+  /** The recipe ends by restarting ARIADNE: the card asks "Restart ARIADNE with <sha>?". */
+  restart: boolean;
+  state: DeployState;
+  steps: DeployStepRecord[];
+  /** The log of the last run, under <data>/deploys/, or null before any. */
+  log: string | null;
+  /** Why it failed, in a line. */
+  error: string | null;
+  /** While restart-self waits: how many steps are still running. Null otherwise. */
+  waitingFor: number | null;
+}
+
+/** The deploy card's question: "Deploy 1a2b3c4 of neuro?" or "Restart ARIADNE with 1a2b3c4?". */
+export function deployQuestion(d: Deploy): string {
+  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  return d.restart ? `Restart ARIADNE with ${at}?` : `Deploy ${at} of ${d.repo}?`;
+}
+
+/** The deploy waits on Nick: its card, or a failed run to retry. */
+export function deployWaits(job: Job): boolean {
+  const state = job.deploy?.state;
+  return state === 'asking' || state === 'failed';
 }
 
 /** The link from a job to the planned job it carries out (src/core/project.ts). */
@@ -257,7 +341,11 @@ export interface NewJob {
   repoPath: string;
   baseBranch: string;
   project?: ProjectLink | null;
-  /** A wait the job starts with: a new repo's create-remote card. The scheduler starts no job that waits. */
+  planning?: Planning | null;
+  /**
+   * A wait the job starts with: a new repo's create-remote card, or a planned job's questions. The scheduler starts no
+   * job that waits.
+   */
   waiting?: Wait | null;
 }
 
@@ -290,7 +378,9 @@ export function createJob(input: NewJob, at: string): Job {
     prOpenedAt: null,
     jiraWrites: [],
     project: input.project ?? null,
+    planning: input.planning ?? null,
     cleared: null,
+    deploy: null,
   };
 }
 
@@ -305,12 +395,16 @@ export function waitsOnYou(job: Job): boolean {
   if (job.cleared !== null) return false;
   const write = nextJiraWrite(job);
   // While the app makes a new repo's remote, the app is the one working, as with a Jira write being made.
-  const appWorking = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
+  // Likewise while it adds an approved phase to the project's file.
+  const appWorking =
+    (job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating') ||
+    (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding');
   return (
     (job.waiting !== null && !appWorking) ||
     job.approvals.length > 0 ||
     job.stopped !== null ||
-    (write !== null && (write.state === 'proposed' || write.state === 'failed'))
+    (write !== null && (write.state === 'proposed' || write.state === 'failed')) ||
+    deployWaits(job)
   );
 }
 
@@ -319,6 +413,7 @@ export function stageOf(step: StepName): Stage {
     case 'understand':
       return 'understanding';
     case 'plan':
+    case 'plan-phase':
       return 'plan';
     case 'build':
       return 'building';

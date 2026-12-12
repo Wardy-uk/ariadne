@@ -6,6 +6,7 @@ import {
   canStart,
   describeProject,
   offersOf,
+  plannedQuestion,
   plannedRequest,
   plannedState,
   progressOf,
@@ -203,5 +204,66 @@ describe('describeProject', () => {
     expect(text).toContain('keep going: on');
     expect(describeProject(viewOf(project(), [], none, false))).toMatch(/B {2}waiting {2}no job {2}r1 {2}waits on A[\s\S]*keep going: off/);
     expect(describeProject(viewOf(project(), [jobFor('A', cancelled)], none, false))).toMatch(/A {2}ended .*ended: Nick cancelled it/);
+  });
+});
+
+describe("what planning adds: questions, Add a repo steps and jobs done elsewhere", () => {
+  it("makes one card of a job's questions, numbered when there are several; none with no questions", () => {
+    expect(plannedQuestion({ id: 'C4', questions: ['Which three?', 'Page or tab?'] })).toBe(
+      'Before C4 starts, the plan leaves this to you:\n1. Which three?\n2. Page or tab?\nYour answer goes into its request.',
+    );
+    expect(plannedQuestion({ id: 'C0', questions: ['Where do PRs go?'] })).toBe('Before C0 starts, the plan leaves this to you:\nWhere do PRs go?\nYour answer goes into its request.');
+    expect(plannedQuestion({ id: 'A' })).toBeNull();
+    expect(plannedQuestion({ id: 'A', questions: [] })).toBeNull();
+  });
+
+  /** One: A done elsewhere, N0 adding repo n (not known yet), N1 on n, D on r1 after A and N1. */
+  const planning = (nKnown = false): ResolvedProject => ({
+    name: 'Test',
+    goal: 'Prove planning',
+    file: 'test.json',
+    phases: [
+      {
+        name: 'One',
+        jobs: [
+          planned('A', 'C:/r/r1', [], { done: 'merged by hand' }),
+          planned('N0', 'C:/r/n', [], { kind: 'add-repo', repo: 'n', repoPath: nKnown ? 'C:/r/n' : null }),
+          planned('N1', 'C:/r/n', [], { repo: 'n', repoPath: nKnown ? 'C:/r/n' : null }),
+          planned('D', 'C:/r/r1', ['A', 'N1']),
+        ],
+      },
+    ],
+  });
+  const stateOf = (p: ResolvedProject, id: string, jobs: Job[] = []) => plannedState(p, p.phases[0]!.jobs.find((j) => j.id === id)!, jobs, none);
+
+  it('counts a job done elsewhere as merged: never offered, and its dependants wait only on the rest', () => {
+    const p = planning();
+    expect(stateOf(p, 'A')).toBe('merged');
+    expect(ids(offersOf(p, [], none))).toEqual(['N0']);
+    expect(canStart(p, 'A', [], true)).toBe('A was done outside the project: merged by hand');
+    expect(progressOf(p, [])[0]).toEqual({ name: 'One', planned: 3, running: 0, merged: 1 });
+  });
+
+  it("offers an Add a repo step, never starts or auto-starts it, and holds its repo's jobs until the repo is known", () => {
+    const p = planning();
+    expect(stateOf(p, 'N0')).toBe('offered');
+    expect(stateOf(p, 'N1')).toBe('waiting');
+    expect(viewOf(p, [], none, true).phases[0]!.jobs.find((j) => j.id === 'N1')?.waitsOn).toEqual(['N0']);
+    expect(canStart(p, 'N0', [], false)).toMatch(/N0 is Add a repo/);
+    expect(canStart(p, 'N1', [], true)).toMatch(/can't start until n is added/);
+    expect(toAutoStart([p], [], none, () => true, [])).toEqual([]);
+
+    const known = planning(true);
+    expect([stateOf(known, 'N0'), stateOf(known, 'N1')]).toEqual(['merged', 'offered']);
+    expect(toAutoStart([known], [], none, () => true, []).map((x) => x.planned.id)).toEqual(['N1']);
+  });
+
+  it('shows the new fields in the view and in ctl project', () => {
+    const view = viewOf(planning(), [], none, false);
+    const n0 = view.phases[0]!.jobs.find((j) => j.id === 'N0')!;
+    expect([n0.kind, n0.questions, n0.done]).toEqual(['add-repo', [], null]);
+    const text = describeProject(view);
+    expect(text).toMatch(/A {2}merged {2}no job {2}r1 {2}done: merged by hand/);
+    expect(text).toMatch(/N0 {2}offered {2}no job {2}n {2}add-repo/);
   });
 });

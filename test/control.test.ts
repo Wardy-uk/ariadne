@@ -1,9 +1,16 @@
 // The text commands, against a store and a stand-in runner that feeds events to the machine and saves the job.
 
-import { describe, expect, it } from 'vitest';
-import { control } from '../src/control.js';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer, request } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { control, controlRoute } from '../src/control.js';
 import { type Job, createJob } from '../src/core/job.js';
 import { type JobEvent, transition } from '../src/core/machine.js';
+import { type Deploy, deployer } from '../src/runner/deploy.js';
+import type { Exec } from '../src/runner/exec.js';
 import type { Runner } from '../src/runner/runner.js';
 import { Store } from '../src/store/store.js';
 
@@ -31,6 +38,111 @@ const job = (id: string, over: Partial<Job> = {}): Job => ({
 });
 const merged = (id: string): Job => job(id, { stage: 'done', prUrl: `https://x/pr/${id}` });
 const openPr = (id: string): Job => job(id, { stage: 'done', prUrl: `https://x/pr/${id}`, closed: { reason: 'cancelled by Nick' } });
+
+describe('ctl deploy', () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), 'work-loop-ctl-deploy-'));
+    writeFileSync(
+      join(dir, 'repos.json'),
+      JSON.stringify({
+        'C:/r/neuro': { name: 'neuro', deploy: { deployedSha: { command: 'git rev-parse HEAD' }, steps: [{ name: 'a', type: 'run', command: 'x' }] } },
+        'C:/r/tally': { name: 'tally' },
+      }),
+    );
+  });
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  /** control() with a real deployer whose exec and fetch fail the test if anything runs. */
+  function withDeployer(): { run: (line: string) => Promise<string>; ran: string[] } {
+    const ran: string[] = [];
+    const exec: Exec = async (file, args) => {
+      ran.push(`${file} ${args.join(' ')}`);
+      return { code: 1, stdout: '', stderr: '' };
+    };
+    const fetchNothing = (async () => {
+      ran.push('fetch');
+      throw new Error('no HTTP here');
+    }) as typeof fetch;
+    const store = new Store(':memory:');
+    const run = control({} as Runner, store, () => {}, undefined, undefined, deployer({ exec, fetch: fetchNothing, dataDir: dir, appData: undefined }));
+    return { run, ran };
+  }
+
+  it.each([
+    ['deploy', 'usage: deploy <repo> <sha> [--dry-run]'],
+    ['deploy neuro', 'usage: deploy <repo> <sha> [--dry-run]'],
+    ['deploy neuro --dry-run', 'usage: deploy <repo> <sha> [--dry-run]'],
+    ['deploy nowhere abcdef1 --dry-run', 'no repo called nowhere in repos.json'],
+    ['deploy tally abcdef1', 'tally has no deploy recipe in repos.json'],
+    ['deploy neuro not-a-sha', "usage: deploy <repo> <sha> [--dry-run] (not-a-sha isn't a commit's sha)"],
+  ])('%s: one line, and nothing runs', async (line, answer) => {
+    const { run, ran } = withDeployer();
+    expect(await run(line)).toBe(answer);
+    expect(ran).toEqual([]);
+  });
+
+  it('is in the command list', async () => {
+    const { run } = withDeployer();
+    expect(await run('nonsense')).toContain('deploy');
+  });
+
+  it("passes the repo, sha and --dry-run on; with no stream, the step lines come back before the deploy's last lines", async () => {
+    const seen: unknown[] = [];
+    const fake: Deploy = async (repo, sha, dryRun, say) => {
+      seen.push([repo, sha, dryRun]);
+      say('would run   one');
+      return 'dry run: nothing was changed\nlog: x.log';
+    };
+    const run = control({} as Runner, new Store(':memory:'), () => {}, undefined, undefined, fake);
+    expect(await run('deploy neuro abcdef1 --dry-run')).toBe('would run   one\ndry run: nothing was changed\nlog: x.log');
+    expect(seen).toEqual([['neuro', 'abcdef1', true]]);
+  });
+
+  it('streams each line to the ctl client as it is said, before the deploy ends', async () => {
+    let release = (): void => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const route = controlRoute('t0ken', async (_line, say) => {
+      say('ran one');
+      await gate;
+      say('ran two');
+      return 'deployed neuro at abcdef1\nlog: x.log';
+    });
+    const server = createServer((req, res) => {
+      let body = '';
+      req.on('data', (d: Buffer) => (body += d.toString()));
+      req.on('end', () => route(req, res, body) || res.writeHead(404).end());
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    try {
+      const port = (server.address() as AddressInfo).port;
+      const chunks: string[] = [];
+      let firstChunk = (): void => {};
+      const first = new Promise<void>((r) => (firstChunk = r));
+      const done = new Promise<void>((resolve, reject) => {
+        const req = request({ host: '127.0.0.1', port, path: '/control', method: 'POST', headers: { 'x-work-loop-token': 't0ken' } }, (res) => {
+          res.setEncoding('utf8');
+          res.on('data', (c: string) => {
+            chunks.push(c);
+            firstChunk();
+          });
+          res.on('end', resolve);
+        });
+        req.on('error', reject);
+        req.end('deploy neuro abcdef1');
+      });
+      await first;
+      // The first step's line is here while the deploy is still running.
+      expect(chunks.join('')).toBe('ran one\n');
+      release();
+      await done;
+      expect(chunks.join('')).toBe('ran one\nran two\ndeployed neuro at abcdef1\nlog: x.log');
+    } finally {
+      server.closeAllConnections();
+      server.close();
+    }
+  });
+});
 
 describe('ctl jobs and clear', () => {
   it('jobs leaves out a cleared job; jobs --all lists it, marked cleared', async () => {

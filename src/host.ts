@@ -11,6 +11,8 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { control, controlRoute } from './control.js';
 import { childEnv, resolveClaude } from './runner/claude.js';
+import { deployer } from './runner/deploy.js';
+import { exec } from './runner/exec.js';
 import { Projects, watchProjects } from './runner/projects.js';
 import { Runner } from './runner/runner.js';
 import { Store } from './store/store.js';
@@ -43,10 +45,11 @@ const runner: Runner = new Runner({
   notify: (_jobId, text) => say(text),
   // Keep going looks again whenever a job changes: one merged may offer the next.
   onChange: () => void projects.tick(),
-  extraRoute: controlRoute(token, (line) => command(line)),
+  extraRoute: controlRoute(token, (line, sayLine) => command(line, sayLine)),
 });
 const projects: Projects = new Projects({ dataDir, store, add: (input) => runner.add(input) });
-const command = control(runner, store, shutdown, undefined, projects);
+const deploy = deployer({ exec, fetch, dataDir, appData: process.env.APPDATA });
+const command = control(runner, store, shutdown, undefined, projects, deploy);
 const unwatchProjects = watchProjects(dataDir, () => void projects.tick());
 
 function shutdown(): void {
@@ -62,6 +65,6 @@ void projects.tick();
 writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
 say(`ARIADNE dev host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);
 createInterface({ input: process.stdin }).on('line', (line) => {
-  if (line.trim()) void command(line.trim()).then((out) => console.log(out));
+  if (line.trim()) void command(line.trim(), (l) => console.log(l)).then((out) => console.log(out));
 });
 process.on('SIGINT', shutdown);

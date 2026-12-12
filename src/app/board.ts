@@ -2,15 +2,20 @@
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
 import {
+  type ApprovePhaseWait,
   type CreateRemoteWait,
+  type Deploy,
   type JiraWrite,
   type Job,
   type PendingApproval,
   type Stage,
   type StepName,
+  deployQuestion,
+  deployWaits,
   conflictOf,
   nextJiraWrite,
   prStillOpen,
+  shortSha,
   waitsOnYou,
 } from '../core/job.js';
 import { displayTitle } from '../core/title.js';
@@ -40,9 +45,12 @@ export type WaitItem =
   | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
   | CreateRemoteWait
+  | ApprovePhaseWait
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
-  | { kind: 'jira-write'; write: JiraWrite };
+  | { kind: 'jira-write'; write: JiraWrite }
+  /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
+  | { kind: 'deploy'; deploy: Deploy };
 
 /** What the job waits on Nick for: empty exactly when waitsOnYou(job) is false. */
 export function waitItems(job: Job): WaitItem[] {
@@ -52,6 +60,7 @@ export function waitItems(job: Job): WaitItem[] {
   if (job.stopped) items.push({ kind: 'stopped', reason: job.stopped.reason });
   const write = nextJiraWrite(job);
   if (write && (write.state === 'proposed' || write.state === 'failed')) items.push({ kind: 'jira-write', write });
+  if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
   return items;
 }
 
@@ -77,10 +86,46 @@ export function waitLabel(item: WaitItem): string {
     case 'create-remote':
       if (item.state === 'creating') return 'Creating the remote…';
       return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
+    case 'approve-phase':
+      if (item.state === 'adding') return 'Adding the phase…';
+      return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';
     case 'stopped':
       return 'Stopped';
     case 'jira-write':
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
+    case 'deploy':
+      return item.deploy.state === 'failed' ? `Waiting on you: ${deployFailedLine(item.deploy)}` : `Waiting on you: ${deployQuestion(item.deploy)}`;
+  }
+}
+
+/** "Deploy of 1a2b3c4 failed at push to pi5" (the step's name in the recipe), or "Restart with … failed" for ARIADNE's own. */
+export function deployFailedLine(d: Deploy): string {
+  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  const step = d.steps.find((s) => s.state === 'failed');
+  return `${d.restart ? `restart with ${at}` : `deploy of ${at}`} failed${step ? ` at ${step.line}` : ''}`;
+}
+
+/** The job screen's Deploy section, in one line, or null when the job has no deploy. */
+export function deployStatus(job: Job): string | null {
+  const d = job.deploy ?? null;
+  if (d === null) return null;
+  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  switch (d.state) {
+    case 'none':
+      return `No deploy recipe for ${d.repo}: nothing deployed.`;
+    case 'asking':
+      return `${deployQuestion(d)} Waiting on you.`;
+    case 'running':
+      if (d.waitingFor !== null) {
+        return `Waiting for ${d.waitingFor} running step${d.waitingFor === 1 ? '' : 's'} to finish before restarting. No queued job starts meanwhile.`;
+      }
+      return d.restart ? `Getting ready to restart ARIADNE with ${at}…` : `Deploying ${at} of ${d.repo}…`;
+    case 'done':
+      return d.restart ? `Restarted ARIADNE with ${at}.` : `Deployed ${at} of ${d.repo}.`;
+    case 'failed':
+      return `${deployFailedLine(d).replace(/^./, (c) => c.toUpperCase())}${d.error ? `: ${d.error}` : ''}`;
+    case 'not-now':
+      return `Not deployed yet: you chose Not now. Deploy now runs ${at} when you're ready.`;
   }
 }
 
@@ -99,6 +144,7 @@ export const STEP_NAMES: Record<StepName, string> = {
   'check-pr': 'Check the PR',
   update: 'Bring up to date',
   'leave-update': 'Leave it as it was',
+  'plan-phase': 'Plan the phase',
 };
 
 /**
@@ -168,7 +214,7 @@ function cardOf(job: Job, now: number): CardView {
   return {
     id: job.id,
     title: displayTitle(job),
-    repo: [job.kind === 'investigate' && !job.repoPath ? 'repo not known yet' : repoName(job.repoPath), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
+    repo: [repoLine(job), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
     wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,
@@ -176,6 +222,13 @@ function cardOf(job: Job, now: number): CardView {
     prOpen: prStillOpen(job),
     conflicts: job.step === null ? (conflictOf(job)?.files ?? null) : null,
   };
+}
+
+/** The card's repo, or what stands for it on a job with none. */
+function repoLine(job: Job): string {
+  if (job.kind === 'plan-phase') return `plans ${job.planning?.project ?? 'a project'}`;
+  if (job.kind === 'investigate' && !job.repoPath) return 'repo not known yet';
+  return repoName(job.repoPath);
 }
 
 /** The card's state, for its edge. What waits on Nick comes only from waitsOnYou, so a running job paused on an approval is waiting. */
@@ -189,11 +242,17 @@ export function cardState(job: Job): CardState {
 
 /** What is happening now, in a few words: a card's middle line, and a banner chip's tooltip. */
 export function nowLine(job: Job): string {
-  if (job.stage === 'done') return job.closed ? 'Ended' : 'Done';
+  if (job.stage === 'done') {
+    if (job.closed) return 'Ended';
+    if (job.deploy?.state === 'running') return job.deploy.waitingFor !== null ? 'Done: waiting to restart' : 'Done: deploying';
+    return job.deploy?.state === 'done' ? (job.deploy.restart ? 'Done: restarted' : 'Done: deployed') : 'Done';
+  }
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
     return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
   }
+  if (job.stage === 'queued' && job.waiting?.kind === 'question') return 'Asks you first';
   if (job.stage === 'queued') return 'Waiting for a free slot';
+  if (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding') return 'Adding the phase to the project';
   if (job.stage === 'pr' && job.step === null) {
     const conflict = conflictOf(job);
     if (conflict) return `Conflicts with ${conflict.trunk}`;
@@ -252,11 +311,14 @@ const SESSION: Record<StepName, string> = {
   'check-pr': 'the app',
   update: 'fresh session',
   'leave-update': 'the app',
+  'plan-phase': 'Session A',
 };
 
 /** The job's steps in order, with each one's state, time and cost so far. Optional steps show once reached. */
 export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
-  const order: StepName[] = ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr', 'update'];
+  // A planning job has one step; its gate is that step's wait.
+  const order: StepName[] =
+    job.kind === 'plan-phase' ? ['plan-phase'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr', 'update'];
   const reached = (s: StepName): boolean => job.step === s || runs.some((r) => r.step === s);
   return order
     .filter((s) => {
@@ -280,7 +342,7 @@ export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
 
 function stateOf(job: Job, step: StepName, runs: StepRun[]): StepState {
   // Waiting to open the PR, or on an earlier PR attempt, is the PR step's wait, whichever step came before it.
-  const atPr = job.step === 'check-pr' || job.waiting?.kind === 'open-pr' || job.waiting?.kind === 'pr-found';
+  const atPr = job.kind !== 'plan-phase' && (job.step === 'check-pr' || job.waiting?.kind === 'open-pr' || job.waiting?.kind === 'pr-found');
   const current = step === 'open-pr' ? atPr || job.step === 'open-pr' : job.step === step && !atPr;
   if (current && job.running) return 'running';
   if (current && job.stopped) return 'stopped';

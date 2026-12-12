@@ -2,9 +2,9 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
-import { type Job, type PendingApproval, type Verdict, createRemoteQuestion, hostName } from '../../core/job.js';
+import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { type WaitItem, waitLabel } from '../board.js';
+import { type WaitItem, deployFailedLine, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
@@ -138,6 +138,29 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
       );
       break;
     }
+    case 'approve-phase': {
+      // The plan gate's two answers. Only asking or failed reach here: while the app adds the phase, nothing waits on Nick.
+      const project = job.planning?.project ?? 'the project';
+      body = (
+        <>
+          <p>
+            The phase plan is written: its jobs, each with its repo, what it depends on, its done-when and any questions. Nothing is added to{' '}
+            {project} until you approve it.
+          </p>
+          {item.state === 'failed' && <pre className="quote">Adding it failed: {item.error}</pre>}
+          {onOpen && button('Read the plan', onOpen)}
+          <label className="field">
+            <span>Or send it back with what to change</span>
+            <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <div className="actions">
+            {button(item.state === 'failed' ? 'Approve: try again' : 'Approve the plan', () => answer({ type: 'PlanApproved' }), true)}
+            {button('Send it back', () => answer({ type: 'PlanRejected', feedback: text }), false, !text.trim())}
+          </div>
+        </>
+      );
+      break;
+    }
     case 'stopped':
       body = (
         <>
@@ -153,6 +176,33 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
       // Keyed by the write and its state, so a retry or the next write starts from its own draft.
       body = <JiraWritePanel key={`${item.write.id}:${item.write.state}`} job={job} write={item.write} />;
       break;
+    case 'deploy': {
+      // Only asking or failed reach here: while the recipe runs, nothing waits on Nick (waitsOnYou).
+      const d = item.deploy;
+      const failed = d.state === 'failed';
+      body = (
+        <>
+          <p className="ask">
+            <strong>{failed ? deployFailedLine(d).replace(/^./, (c) => c.toUpperCase()) : deployQuestion(d)}</strong>
+          </p>
+          {failed && d.error && <pre className="quote">{d.error}</pre>}
+          <DeploySteps deploy={d} />
+          <p>
+            <strong>{failed ? 'Retry' : 'Yes'}:</strong> the app runs {d.repo}'s deploy recipe from its first step, in {job.repoPath}
+            {d.restart ? ', waits until no step is running (starting no queued job meanwhile), then closes ARIADNE and starts it again from there.' : '.'}
+          </p>
+          <p>
+            <strong>Not now:</strong> nothing runs and this stops waiting on you. Deploy now on the job screen runs it later.
+          </p>
+          <div className="actions">
+            {button(failed ? 'Retry' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
+            {failed && d.log && button('Open log', () => act(() => window.workLoop.openDeployLog(job.id)))}
+            {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
+          </div>
+        </>
+      );
+      break;
+    }
   }
 
   return (
@@ -161,6 +211,23 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
       {body}
       {error && <p className="error">{error}</p>}
     </section>
+  );
+}
+
+const DEPLOY_MARK = { pending: '·', running: '…', ok: '✓', skipped: '–', failed: '✗' } as const;
+
+/** The recipe's steps, one line each with its result, and a skipped step's why or a failed step's output under its line. */
+export function DeploySteps({ deploy }: { deploy: Deploy }) {
+  if (deploy.steps.length === 0) return null;
+  return (
+    <ol className="activity deploy-steps">
+      {deploy.steps.map((s, i) => (
+        <li key={i} className={`deploy-step ${s.state}`}>
+          <span aria-label={s.state}>{DEPLOY_MARK[s.state]}</span> {s.line}
+          {s.output && <pre className="quote">{s.output}</pre>}
+        </li>
+      ))}
+    </ol>
   );
 }
 

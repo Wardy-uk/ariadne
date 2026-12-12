@@ -82,6 +82,8 @@ export const ANSWERS = [
   'JiraWriteApproved',
   'JiraWriteSkipped',
   'CreateRemoteAnswered',
+  // The deploy card's Yes / Not now; Yes is also Retry and Deploy now.
+  'DeployAnswered',
   // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
   'Clear',
 ] as const;
@@ -99,6 +101,11 @@ export interface WorkLoopApi {
    * asks before anything remote is made. Returns why not, or null.
    */
   startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
+  /**
+   * "Plan a phase": a planning job for a project (one of the projects, or a new name) from a brief file's full path,
+   * with `note` (the box's text, may be empty) for the planner. Returns why not, or null once added.
+   */
+  startPlanPhase(project: string, brief: string, note: string): Promise<string | null>;
   /** Returns why the answer doesn't apply, or null. */
   answer(jobId: string, answer: Answer): Promise<string | null>;
   approve(approvalId: string, allow: boolean): Promise<string | null>;
@@ -114,6 +121,8 @@ export interface WorkLoopApi {
   /** Ends the job: stops its step, removes its worktrees, keeps its record. Returns why not, or null. */
   cancel(jobId: string): Promise<string | null>;
   openPr(url: string): Promise<void>;
+  /** Opens the job's last deploy log (only the one on its record, under <data>/logs/). Returns why not, or null. */
+  openDeployLog(jobId: string): Promise<string | null>;
   /** Up next: read the ND queues again. */
   upNextRefresh(): Promise<void>;
   /**
@@ -154,6 +163,7 @@ export const CHANNELS = {
   state: 'work-loop:state',
   start: 'work-loop:start',
   startNewRepo: 'work-loop:start-new-repo',
+  startPlanPhase: 'work-loop:start-plan-phase',
   answer: 'work-loop:answer',
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',
@@ -163,6 +173,7 @@ export const CHANNELS = {
   openFolder: 'work-loop:open-folder',
   cancel: 'work-loop:cancel',
   openPr: 'work-loop:open-pr',
+  openDeployLog: 'work-loop:open-deploy-log',
   upNextRefresh: 'work-loop:up-next-refresh',
   upNextStart: 'work-loop:up-next-start',
   upNextSkip: 'work-loop:up-next-skip',

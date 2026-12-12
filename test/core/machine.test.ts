@@ -1,7 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { type CreateRemoteWait, type JiraWrite, type Job, type Wait, conflictOf, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
+import { type CreateRemoteWait, type Deploy, type JiraWrite, type Job, type Wait, conflictOf, createJob, deployQuestion, prStillOpen, waitsOnYou } from '../../src/core/job.js';
 import type { DraftWrite } from '../../src/core/jira.js';
-import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, describeWait, transition, updateMessage } from '../../src/core/machine.js';
+import {
+  AUTO_CLEAR_MS,
+  DEPLOY_INTERRUPTED,
+  type Effect,
+  type JobEvent,
+  FIX_MESSAGE,
+  PR_OPEN_QUESTION,
+  describeWait,
+  noRecipe,
+  transition,
+  updateMessage,
+} from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
 
 const T0 = '2026-12-11T09:00:00.000Z';
@@ -1200,5 +1211,280 @@ describe('a new repo', () => {
     // Likewise after a restart mid-create, which hands the card back as failed.
     const restarted = drive(newRepoJob(), yes, { type: 'AppRestarted' }).job;
     expect(drive(restarted, no).job.closed?.reason).not.toContain('nothing was made');
+  });
+});
+
+describe('deploying after the merge', () => {
+  const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+  const prOpened = [...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', { prUrl: 'https://github.com/x/y/pull/1' })] as JobEvent[];
+  const SHA = '1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5';
+  const T2 = '2026-12-11T10:00:00.000Z';
+  /** A build job (no Jira writes) merged. */
+  const merged = (): Job => drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened, { type: 'PrMerged', sha: SHA }).job;
+  const planned = (mode: 'auto' | 'card' | 'none', extra: Partial<Extract<JobEvent, { type: 'DeployPlanned' }>> = {}): JobEvent => ({
+    type: 'DeployPlanned',
+    mode,
+    repo: 'scratch',
+    sha: SHA,
+    restart: false,
+    lines: ['ff-trunk main → 1a2b3c4', 'run bash deploy.sh 1a2b3c4', 'run echo done'],
+    ...extra,
+  });
+  const step = (state: 'pending' | 'running' | 'ok' | 'failed', line: string, output: string | null = null) => ({ line, state, output });
+  const allOk = [step('ok', 'ff-trunk main → 1a2b3c4'), step('ok', 'run bash deploy.sh 1a2b3c4'), step('ok', 'run echo done')];
+  const failedAt2 = [step('ok', 'ff-trunk main → 1a2b3c4'), step('failed', 'run bash deploy.sh 1a2b3c4', 'boom\nexit 1'), step('pending', 'run echo done')];
+  const ended = (ok: boolean): JobEvent => ({
+    type: 'DeployEnded',
+    ok,
+    steps: ok ? allOk : failedAt2,
+    sha: SHA,
+    log: 'C:/data/logs/deploy-job-1-1.log',
+    error: ok ? null : 'run bash deploy.sh 1a2b3c4 failed',
+  });
+
+  it('the merge, with or without its sha, moves to Done at the time passed in and asks the runner to plan the deploy', () => {
+    const before = drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened).job;
+    const seen = transition(before, { type: 'PrMerged', sha: SHA }, T2);
+    expect(seen.job).toMatchObject({ stage: 'done', stageSince: T2, closed: null, deploy: null });
+    expect(seen.effects).toEqual([{ type: 'PlanDeploy', sha: SHA }]);
+    expect(transition(before, { type: 'PrMerged' }, T2).effects).toEqual([{ type: 'PlanDeploy', sha: null }]);
+    // A ticket job's merged Jira read still comes, as before.
+    const ticket = drive(newJob(), ...prOpened, { type: 'JiraWritesProposed', moment: 'pr', writes: [] }, { type: 'PrMerged', sha: SHA });
+    expect(ticket.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }]);
+  });
+
+  it('takes nothing but a sha as the merge commit', () => {
+    const before = drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened).job;
+    expect(transition(before, { type: 'PrMerged', sha: 'main && echo x' }, T1).rejected).toBe('main && echo x is not a commit sha');
+    expect(transition(merged(), planned('auto', { sha: 'abc; echo' }), T1).rejected).toBe('abc; echo is not a commit sha');
+  });
+
+  it('auto: deploys at once, and nothing waits on Nick while it runs or once it is done', () => {
+    const t = transition(merged(), planned('auto'), T2);
+    expect(t.job.deploy).toMatchObject({ state: 'running', sha: SHA, repo: 'scratch', error: null });
+    expect(t.job.deploy?.steps.map((s) => s.state)).toEqual(['pending', 'pending', 'pending']);
+    expect(t.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    expect(waitsOnYou(t.job)).toBe(false);
+    const done = drive(t.job, ended(true)).job;
+    expect(done.deploy).toMatchObject({ state: 'done', steps: allOk, log: 'C:/data/logs/deploy-job-1-1.log' });
+    expect(waitsOnYou(done)).toBe(false);
+  });
+
+  it('card: asks "Deploy <7> of <repo>?" with nothing run; Yes runs it; Not now stops waiting and Yes still runs it later', () => {
+    const t = transition(merged(), planned('card'), T2);
+    expect(t.job.deploy?.state).toBe('asking');
+    expect(t.effects.some((e) => e.type === 'Deploy')).toBe(false);
+    expect(waitsOnYou(t.job)).toBe(true);
+    expect(deployQuestion(t.job.deploy as Deploy)).toBe('Deploy 1a2b3c4 of scratch?');
+
+    const yes = drive(t.job, { type: 'DeployAnswered', choice: 'yes' });
+    expect(yes.job.deploy?.state).toBe('running');
+    expect(yes.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    expect(waitsOnYou(yes.job)).toBe(false);
+
+    const notNow = drive(t.job, { type: 'DeployAnswered', choice: 'not-now' });
+    expect(notNow.job.deploy?.state).toBe('not-now');
+    expect(notNow.effects.some((e) => e.type === 'Deploy')).toBe(false);
+    expect(waitsOnYou(notNow.job)).toBe(false);
+    const later = drive(notNow.job, { type: 'DeployAnswered', choice: 'yes' });
+    expect(later.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+  });
+
+  it('a recipe ending in restart-self asks "Restart ARIADNE with <7>?"', () => {
+    const lines = ['ff-trunk main → 1a2b3c4', 'restart-self: restart ARIADNE with 1a2b3c4'];
+    const t = transition(merged(), planned('card', { repo: 'ariadne', restart: true, lines }), T2);
+    expect(deployQuestion(t.job.deploy as Deploy)).toBe('Restart ARIADNE with 1a2b3c4?');
+  });
+
+  it('no recipe: says so on the job, runs nothing and waits on nobody', () => {
+    const t = transition(merged(), planned('none', { sha: null, lines: [] }), T2);
+    expect(t.job.deploy).toMatchObject({ state: 'none', steps: [] });
+    expect(t.effects).toHaveLength(1);
+    expect(t.effects[0]).toMatchObject({ type: 'Notify', text: expect.stringContaining('no deploy recipe for scratch: nothing deployed') });
+    expect(waitsOnYou(t.job)).toBe(false);
+    expect(transition(t.job, { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe(noRecipe('scratch'));
+  });
+
+  it('a plan that failed (settings, or the merge commit unreadable) waits on Nick with why', () => {
+    const t = transition(merged(), planned('auto', { sha: null, error: "couldn't read the merge commit from the PR: gh failed" }), T2);
+    expect(t.job.deploy).toMatchObject({ state: 'failed', error: "couldn't read the merge commit from the PR: gh failed" });
+    expect(t.effects.some((e) => e.type === 'Deploy')).toBe(false);
+    expect(waitsOnYou(t.job)).toBe(true);
+    expect(drive(t.job, { type: 'DeployAnswered', choice: 'yes' }).effects).toEqual([{ type: 'Deploy', sha: null }]);
+  });
+
+  it('a failed run keeps its steps, output and log and waits; Retry runs from the first step; a pass stops the wait', () => {
+    const running = drive(merged(), planned('auto')).job;
+    const failed = drive(running, ended(false)).job;
+    expect(failed.deploy).toMatchObject({ state: 'failed', steps: failedAt2, log: 'C:/data/logs/deploy-job-1-1.log', error: 'run bash deploy.sh 1a2b3c4 failed' });
+    expect(waitsOnYou(failed)).toBe(true);
+    const retry = drive(failed, { type: 'DeployAnswered', choice: 'yes' });
+    expect(retry.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    expect(retry.job.deploy?.steps.map((s) => [s.state, s.output])).toEqual([['pending', null], ['pending', null], ['pending', null]]);
+    expect(waitsOnYou(drive(retry.job, ended(true)).job)).toBe(false);
+    // Not now from a failure stops the wait too.
+    expect(waitsOnYou(drive(failed, { type: 'DeployAnswered', choice: 'not-now' }).job)).toBe(false);
+  });
+
+  it('progress records the steps and the count restart-self waits on, only while running', () => {
+    const running = drive(merged(), planned('auto')).job;
+    const progress: JobEvent = { type: 'DeployProgress', steps: [step('ok', 'a'), step('running', 'b')], waitingFor: 2, sha: SHA, log: 'L' };
+    const t = transition(running, progress, T2);
+    expect(t.job.deploy).toMatchObject({ state: 'running', waitingFor: 2, log: 'L', steps: [step('ok', 'a'), step('running', 'b')] });
+    expect(t.effects).toEqual([]);
+    expect(transition(drive(running, ended(true)).job, progress, T2).rejected).toBe('no deploy is running');
+  });
+
+  it('refuses answers that no longer apply', () => {
+    const running = drive(merged(), planned('auto')).job;
+    expect(transition(running, { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe('the deploy is already running');
+    expect(transition(drive(running, ended(true)).job, { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe('it is already deployed');
+    expect(transition(merged(), { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe('no deploy is waiting');
+    expect(transition(merged(), ended(true), T1).rejected).toBe('no deploy is running');
+    // Planned once only, and only for a merged job.
+    expect(transition(running, planned('card'), T1).rejected).not.toBeNull();
+    expect(transition(newJob(), planned('card'), T1).rejected).not.toBeNull();
+    const cleared = drive(merged(), { type: 'Clear' }).job;
+    expect(transition(cleared, planned('card'), T1).rejected).toBe('the job was cleared before its deploy was planned: nothing deployed');
+  });
+
+  it('a deploy running when the app stopped is handed back to Nick as failed, to check and retry', () => {
+    const progress: JobEvent = { type: 'DeployProgress', steps: [step('ok', 'a'), step('running', 'b')], waitingFor: null, sha: SHA, log: 'L' };
+    const running = drive(merged(), planned('auto'), progress).job;
+    for (const event of [{ type: 'AppRestarted' }, { type: 'Interrupted' }] as JobEvent[]) {
+      const after = transition(running, event, T2).job;
+      expect(after.deploy).toMatchObject({ state: 'failed', error: DEPLOY_INTERRUPTED, steps: [step('ok', 'a'), step('failed', 'b')] });
+      expect(waitsOnYou(after)).toBe(true);
+    }
+  });
+
+  it('Clear and AutoClear wait while the deploy asks, runs or failed; after Not now, a finished deploy or none they clear', () => {
+    const DAY = 24 * 60 * 60 * 1000;
+    const late = new Date(Date.parse(T1) + 8 * DAY).toISOString();
+    const asking = drive(merged(), planned('card')).job;
+    const running = drive(merged(), planned('auto')).job;
+    const failed = drive(running, ended(false)).job;
+    for (const job of [asking, running, failed]) {
+      expect(transition(job, { type: 'Clear' }, T1).rejected).not.toBeNull();
+      expect(transition(job, { type: 'Clear', anyway: true }, T1).rejected).not.toBeNull();
+      expect(transition(job, { type: 'AutoClear' }, late).rejected).not.toBeNull();
+    }
+    expect(transition(running, { type: 'Clear' }, T1).rejected).toBe('its deploy is running: clear it once that ends');
+    expect(transition(asking, { type: 'Clear' }, T1).rejected).toBe('it still waits on you: answer its deploy first');
+    const notNow = drive(asking, { type: 'DeployAnswered', choice: 'not-now' }).job;
+    const done = drive(running, ended(true)).job;
+    const none = drive(merged(), planned('none', { lines: [] })).job;
+    for (const job of [notNow, done, none]) {
+      expect(transition(job, { type: 'Clear' }, T1).rejected).toBeNull();
+      expect(transition(job, { type: 'AutoClear' }, late).rejected).toBeNull();
+    }
+  });
+});
+
+describe('a planning job', () => {
+  const planning = (): Job =>
+    newJob({
+      kind: 'plan-phase',
+      ticketKey: null,
+      repoPath: '',
+      baseBranch: '',
+      request: 'Plan a phase of ARIADNE from C:/vault/brief.md',
+      planning: { project: 'ARIADNE', brief: 'C:/vault/brief.md' },
+    });
+  const planned = (check: object = { planExists: true, phasePlanError: null }) => drive(planning(), { type: 'SlotGranted' }, started('plan-phase', 'P'), finished('plan-phase', check));
+  const atGate = (): Job => planned().job;
+  const approve: JobEvent = { type: 'PlanApproved' };
+
+  it('runs only plan-phase, in the author session, with no Jira, branch or PR', () => {
+    const t = drive(planning(), { type: 'SlotGranted' });
+    expect(t.effects).toEqual([{ type: 'RunStep', step: 'plan-phase', session: { mode: 'new' }, message: null }]);
+    expect(t.job.stage).toBe('plan');
+    expect(drive(t.job, started('plan-phase', 'P')).job.sessions.author).toBe('P');
+    expect(atGate().jiraWrites).toEqual([]);
+  });
+
+  it('waits at the phase gate when plan.md checks out', () => {
+    const job = atGate();
+    expect(job.waiting).toEqual({ kind: 'approve-phase', state: 'asking', error: null });
+    expect(waitsOnYou(job)).toBe(true);
+    expect(describeWait(job.waiting as Wait)).toBe('approve the phase plan');
+  });
+
+  it("doesn't reach the gate without plan.md, or with one that can't be added: it stops with why, and Resume tells the step", () => {
+    expect(planned({ planExists: false }).job.stopped?.reason).toBe('plan-phase ended without writing plan.md');
+    const bad = planned({ planExists: true, phasePlanError: 'A is already a planned job in ARIADNE: give it a new id' }).job;
+    expect(bad.waiting).toBeNull();
+    expect(bad.stopped?.reason).toBe("plan.md can't be added to the project: A is already a planned job in ARIADNE: give it a new id");
+    const resumed = drive(bad, { type: 'Resume' });
+    expect(resumed.effects[0]).toMatchObject({ type: 'RunStep', step: 'plan-phase', session: { mode: 'resume', sessionId: 'P' } });
+    expect((resumed.effects[0] as { message: string }).message).toContain('A is already a planned job in ARIADNE');
+  });
+
+  it('Approve adds the phase (the app is at work, not waiting on Nick), then the job is done', () => {
+    const adding = drive(atGate(), approve);
+    expect(adding.effects).toEqual([{ type: 'AddPhase' }]);
+    expect(adding.job.waiting).toEqual({ kind: 'approve-phase', state: 'adding', error: null });
+    expect(waitsOnYou(adding.job)).toBe(false);
+    expect(transition(adding.job, approve, T1).rejected).toBe('the phase is already being added');
+    expect(transition(adding.job, { type: 'Cancel' }, T1).rejected).toBe('the phase is being added: cancel once that ends');
+    const done = drive(adding.job, { type: 'PhaseAdded', ok: true }).job;
+    expect([done.stage, done.closed, done.waiting, done.step]).toEqual(['done', null, null, null]);
+    expect(waitsOnYou(done)).toBe(false);
+  });
+
+  it('a write that fails keeps the gate, failed with why; Approve tries again', () => {
+    const failed = drive(atGate(), approve, { type: 'PhaseAdded', ok: false, error: 'B is already a planned job in ARIADNE' }).job;
+    expect(failed.waiting).toEqual({ kind: 'approve-phase', state: 'failed', error: 'B is already a planned job in ARIADNE' });
+    expect(waitsOnYou(failed)).toBe(true);
+    expect(failed.stage).toBe('plan');
+    expect(drive(failed, approve).effects).toEqual([{ type: 'AddPhase' }]);
+  });
+
+  it('a restart while adding hands the gate back as failed, to approve again', () => {
+    for (const type of ['AppRestarted', 'Interrupted'] as const) {
+      const job = drive(atGate(), approve, { type }).job;
+      expect(job.waiting).toEqual({ kind: 'approve-phase', state: 'failed', error: 'the app restarted while adding the phase: Approve to try again' });
+    }
+  });
+
+  it('Send back reruns plan-phase on the same session with the note, and it returns to the gate', () => {
+    const back = drive(atGate(), { type: 'PlanRejected', feedback: 'Put C0 behind the NOVA add-repo step' });
+    expect(back.effects).toEqual([{ type: 'RunStep', step: 'plan-phase', session: { mode: 'resume', sessionId: 'P' }, message: 'Put C0 behind the NOVA add-repo step' }]);
+    expect(back.job.running).toBe(true);
+    const again = drive(back.job, finished('plan-phase', { planExists: true, phasePlanError: null })).job;
+    expect(again.waiting).toEqual({ kind: 'approve-phase', state: 'asking', error: null });
+  });
+
+  it('refuses Send back with an empty note, or while the phase is being added', () => {
+    expect(transition(atGate(), { type: 'PlanRejected', feedback: '  ' }, T1).rejected).toBe('say what to change: the note goes to the planning step');
+    const adding = drive(atGate(), approve).job;
+    expect(transition(adding, { type: 'PlanRejected', feedback: 'x' }, T1).rejected).toBe('the phase is being added: send it back once that ends');
+  });
+
+  it('has no base to change', () => {
+    expect(transition(planning(), { type: 'BaseChanged', branch: 'dev' }, T1).rejected).toBe('a planning job has no repo, so no base');
+  });
+});
+
+describe("a planned job's questions, asked before it starts", () => {
+  const waiting = (): Job =>
+    newJob({ kind: 'build', ticketKey: null, request: 'Do C4\n\nDone when: it renders', waiting: { kind: 'question', text: 'Before C4 starts: which three?' } });
+
+  it('the scheduler does not start it until answered', () => {
+    expect(jobsToStart([waiting()], 3)).toEqual([]);
+    expect(waitsOnYou(waiting())).toBe(true);
+  });
+
+  it('answering puts the answer into its request and queues it, with nothing run yet', () => {
+    const t = drive(waiting(), { type: 'QuestionAnswered', answer: 'Nick, Sam and Lee' });
+    expect(t.job.request).toBe("Do C4\n\nDone when: it renders\n\nNick's answers before the start:\nNick, Sam and Lee");
+    expect([t.job.waiting, t.job.stage, t.job.step, t.job.running]).toEqual([null, 'queued', null, false]);
+    expect(t.effects.map((e) => e.type)).toEqual(['Notify']);
+    expect(jobsToStart([t.job], 3)).toHaveLength(1);
+    expect(drive(t.job, { type: 'SlotGranted' }).effects[0]).toMatchObject({ type: 'RunStep', step: 'understand' });
+  });
+
+  it('refuses an empty answer', () => {
+    expect(transition(waiting(), { type: 'QuestionAnswered', answer: ' ' }, T1).rejected).toBe('the answer is empty');
   });
 });
