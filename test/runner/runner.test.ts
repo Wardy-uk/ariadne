@@ -1004,7 +1004,8 @@ describe('planning a phase', () => {
     writeFileSync(join(root, 'data', 'projects', 'greeter.json'), '{ "name": "Someone else", ');
     runner.dispatch('job-1', { type: 'PlanApproved' });
     await until('the failed write', () => (jobOf().waiting as { state?: string } | null)?.state === 'failed');
-    expect((jobOf().waiting as { error: string }).error).toMatch(/greeter.json is already in the projects folder/);
+    // It may be Greeter's own file mid-edit: the app says so, and makes no second file.
+    expect((jobOf().waiting as { error: string }).error).toMatch(/Greeter isn't among the projects, but a project file doesn't load \(greeter.json: doesn't parse/);
     expect(waitsOnYou(jobOf())).toBe(true);
     expect(readFileSync(join(root, 'data', 'projects', 'greeter.json'), 'utf8')).toBe('{ "name": "Someone else", ');
   });

@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type Job, createJob } from '../../src/core/job.js';
 import { transition } from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
-import { type AddJob, type KnownRepoName, Projects, addPhase, parsePhasePlan, readProjects } from '../../src/runner/projects.js';
+import { type AddJob, type KnownRepoName, Projects, addPhase, parsePhasePlan, projectForPlan, readProjects } from '../../src/runner/projects.js';
 import { Store } from '../../src/store/store.js';
 
 let dir: string;
@@ -410,6 +410,18 @@ describe('adding an approved phase to the project', () => {
     expect(() => addPhase(dir, 'Test', planMd(phaseOf([{ ...D, repo: 'r9' }])), REPOS)).toThrow(/no repo called r9/);
     expect(readFileSync(join(dir, 'projects', 'test.json'), 'utf8')).toBe(before);
     expect(projectFiles()).toEqual(['test.json']);
+  });
+
+  it("checks a plan against no project while a project file doesn't parse: it may be this one", () => {
+    writeProject('ariadne-build.json', '{ "name": "ARIADNE", "goal": "x", "phases": [], }');
+    expect(projectForPlan(dir, 'ARIADNE', REPOS)).toMatch(
+      /ARIADNE isn't among the projects, but a project file doesn't load \(ariadne-build.json: doesn't parse.*\): fix it first, as it may be ARIADNE/,
+    );
+    // With every file loading, a project not there is a new one, and one there is found.
+    rmSync(join(dir, 'projects', 'ariadne-build.json'));
+    expect(projectForPlan(dir, 'ARIADNE', REPOS)).toBeNull();
+    writeProject('test.json', testProject());
+    expect(projectForPlan(dir, 'test', REPOS)).toMatchObject({ name: 'Test' });
   });
 
   it("refuses when the project's file doesn't load, and changes nothing", () => {

@@ -156,8 +156,17 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     // them, and writes only its own .work-loop/.
     case 'understand':
     case 'plan-phase': {
-      const repos = (input.searchRepos ?? []).map((r) => `${absoluteRulePath(r)}/**`);
-      return { allow: [...READ_ONLY, ...repos.map((r) => `Read(${r})`)], ask: ASK, deny: repos.map((r) => `Edit(${r})`) };
+      const folders = (input.searchRepos ?? []).map(absoluteRulePath);
+      // A deny beats acceptEdits, so a folder that holds the step's own folder (a brief in the home folder, or at a
+      // drive root, holds the data folder) gets no Edit deny: the step must still write its handover files. An edit
+      // there outside its own folder still raises a card, as any edit outside the working folder does.
+      const own = absoluteRulePath(input.jobWorktree).toLowerCase();
+      const holdsOwn = (f: string): boolean => own === f.toLowerCase() || own.startsWith(`${f.toLowerCase().replace(/\/$/, '')}/`);
+      return {
+        allow: [...READ_ONLY, ...folders.map((f) => `Read(${f}/**)`)],
+        ask: ASK,
+        deny: folders.filter((f) => !holdsOwn(f)).map((f) => `Edit(${f}/**)`),
+      };
     }
     // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
     // screenshot its own mockup).

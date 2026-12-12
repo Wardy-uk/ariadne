@@ -29,7 +29,7 @@ import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover }
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
-import { addPhase, parsePhasePlan, readProjects } from './projects.js';
+import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
@@ -793,7 +793,9 @@ export class Runner {
     if (planMd === null) return 'plan.md is missing';
     if (!job.planning) return 'the job has no project';
     const repos = knownRepos(this.opts.dataDir);
-    const checked = parsePhasePlan(planMd, this.projectNamed(job.planning.project, repos), repos);
+    const project = projectForPlan(this.opts.dataDir, job.planning.project, repos);
+    if (typeof project === 'string') return project;
+    const checked = parsePhasePlan(planMd, project, repos);
     return typeof checked === 'string' ? checked : null;
   }
 

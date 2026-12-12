@@ -271,6 +271,21 @@ function findLoop(jobs: PlannedJob[]): string[] | null {
   return null;
 }
 
+/**
+ * The project a plan is for, as it stands: found by name (case ignored), or null for a new one. But while any project
+ * file doesn't load (Nick mid-edit, a trailing comma), a project not found may be in it: returns why, so the plan is
+ * neither checked as a new project nor written to a second file for the same one.
+ */
+export function projectForPlan(dataDir: string, name: string, repos: KnownRepoName[]): ResolvedProject | null | string {
+  const read = readProjects(dataDir, repos);
+  const found = read.projects.find((p) => p.name.toLowerCase() === name.trim().toLowerCase());
+  if (found) return found;
+  if (read.errors.length === 0) return null;
+  const what = read.errors.map((e) => `${e.file}: ${e.reason}`).join('; ');
+  const one = read.errors.length === 1;
+  return `${name.trim()} isn't among the projects, but ${one ? "a project file doesn't" : "some project files don't"} load (${what}): fix ${one ? 'it' : 'them'} first, as ${one ? 'it' : 'one'} may be ${name.trim()}`;
+}
+
 /** A project file's name for a new project: its name in lower case, letters and digits, dashes between. */
 export function projectFileName(name: string): string {
   return `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project'}.json`;
@@ -289,6 +304,9 @@ export function addPhase(dataDir: string, project: string, planMd: string, repos
   mkdirSync(dir, { recursive: true });
   const found = findProjectFile(dir, project);
   if (found === null) {
+    // Not found may only mean its file doesn't parse right now: never make a second file for the same project.
+    const blocked = projectForPlan(dataDir, project, repos);
+    if (typeof blocked === 'string') throw new Error(blocked);
     const file = projectFileName(project);
     if (existsSync(join(dir, file))) throw new Error(`${file} is already in the projects folder, for another project or one that doesn't load: rename one of them`);
     const checked = checkPhasePlan(plan, null, repos);
