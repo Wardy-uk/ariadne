@@ -25,6 +25,11 @@ import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './bo
 import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
+// productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
+// %APPDATA%\ARIADNE: an older copy still running would then not block this one, and both would run the jobs. Keep it
+// at work-loop until the internal rename moves it on purpose. It must be set before the lock.
+app.setPath('userData', join(app.getPath('appData'), 'work-loop'));
+
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
