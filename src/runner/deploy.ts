@@ -90,7 +90,7 @@ const messageOf = (err: unknown): string => (err instanceof Error ? err.message 
 
 /** Runs a recipe. Returns the closing lines, the last naming the log. */
 export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
-  const { exec, dataDir } = t;
+  const { dataDir } = t;
   const sleep = t.sleep ?? ((ms: number) => new Promise<void>((res) => setTimeout(res, ms)));
   const clock = t.clock ?? Date.now;
   const everyMs = t.everyMs ?? 15_000;
@@ -111,6 +111,16 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
     log(text);
     return redact(`${text}\nlog: ${logFile}`, secrets);
   };
+  /**
+   * Text from outside (a command's output, an HTTP body) is hidden where it comes in, before anything cuts it short:
+   * a token cut in two would no longer match, and its first part would show.
+   */
+  const hide = (text: string): string => redact(text, secrets);
+  const exec: Exec = async (file, args, opts) => {
+    const res = await t.exec(file, args, opts);
+    return { ...res, stdout: hide(res.stdout), stderr: hide(res.stderr) };
+  };
+  const bodyOf = async (res: Response): Promise<string> => hide(await res.text());
   const logResult = (what: string, res: ExecResult): void =>
     log([`$ ${what}`, `exit ${res.code}`, ...(res.stdout ? ['stdout:', res.stdout.trimEnd()] : []), ...(res.stderr ? ['stderr:', res.stderr.trimEnd()] : [])].join('\n'));
   const git = async (args: string[]): Promise<ExecResult> => {
@@ -161,7 +171,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
     }
 
     // <from> is read once, now: pi5's HEAD moves during the deploy, and every `when` is decided against this answer.
-    const fromRes = await runCommand(exec, r.repoPath, recipe.deployedSha).catch((err: unknown) => ({ code: -1, stdout: '', stderr: messageOf(err) }));
+    const fromRes = await runCommand(exec, r.repoPath, recipe.deployedSha).catch((err: unknown) => ({ code: -1, stdout: '', stderr: hide(messageOf(err)) }));
     logResult(`deployedSha: ${describeCommand(recipe.deployedSha)}`, fromRes);
     const from = fromRes.stdout.trim().toLowerCase();
     if (fromRes.code !== 0) {
@@ -263,7 +273,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
         body: new Uint8Array(zip),
         signal: AbortSignal.timeout(NETLIFY_READY_MS),
       });
-      let text = await posted.text();
+      let text = await bodyOf(posted);
       log(`POST ${api}/sites/${site}/deploys: ${posted.status}\n${text}`);
       if (!posted.ok) return `Netlify answered ${posted.status}: ${firstLine(text).slice(0, 120)}`;
       let d = parseDeploy(text);
@@ -275,7 +285,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
         if (clock() >= deadline) return `Netlify's deploy was still ${d.state ?? 'unknown'} after ${NETLIFY_READY_MS / 60_000} minutes`;
         await sleep(everyMs);
         const got = await t.fetch(`${api}/deploys/${encodeURIComponent(id)}`, { headers: auth, signal: AbortSignal.timeout(30_000) });
-        text = await got.text();
+        text = await bodyOf(got);
         log(`GET deploy ${id}: ${got.status}\n${text}`);
         if (!got.ok) return `Netlify answered ${got.status} about deploy ${id}`;
         d = parseDeploy(text) ?? { id, state: 'unknown' };
@@ -295,7 +305,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<string> {
       for (;;) {
         try {
           const res = await t.fetch(url, { headers: { 'Cache-Control': 'no-cache' }, signal: AbortSignal.timeout(30_000) });
-          const body = await res.text();
+          const body = await bodyOf(res);
           log(`GET ${url}: ${res.status}\n${body.slice(0, 2000)}`);
           if (res.status === 200 && (want === null || body.includes(want))) return null;
           last = res.status === 200 ? `answered 200 without ${want}` : `answered ${res.status}`;

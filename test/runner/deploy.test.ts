@@ -598,3 +598,30 @@ describe('deployer', () => {
     expect(calls).toHaveLength(0);
   });
 });
+
+describe('the Netlify token, cut short', () => {
+  const shown = (r: { lines: string[]; out: string; log: string }): string => [...r.lines, r.out, r.log].join('\n');
+
+  it('no part of it shows when a failing step prints it past the 200th character of its last line', async () => {
+    setRecipe(
+      recipe(
+        { name: 'leak and fail', type: 'run', command: 'print it late and fail' },
+        { name: 'upload', type: 'netlify', folder: 'vesta/dist', site: 'site-1', check: 'x' },
+      ),
+    );
+    const remote = (c: string): ExecResult =>
+      c === 'print it late and fail' ? { code: 1, stdout: '', stderr: `${'x'.repeat(175)} ${TOKEN}\n` } : pi5(base)(c);
+    const r = await deploy(tools(fakeExec(remote, [])), base);
+    expect(r.lines.at(-1)).toMatch(/^failed leak and fail: exit 1: /);
+    expect(shown(r)).not.toContain(TOKEN.slice(0, 20));
+  });
+
+  it('no part of it shows when Netlify echoes it past the 120th character of a refusal', async () => {
+    write('vesta/dist/assets/index-abc.js', 'x\n');
+    const s = await serve((h, res) => res.writeHead(401).end(`{"code":401,"message":"Access Denied: ${'y'.repeat(40)} bad token ${String(h.headers.authorization)}"}`));
+    setRecipe(recipe({ name: 'upload', type: 'netlify', folder: 'vesta/dist', site: 'site-1', check: 'assets/index-*.js' }));
+    const r = await deploy(tools(fakeExec(pi5(base), []), { netlifyApi: `${s.url}/api/v1` }), base);
+    expect(r.lines.at(-1)).toMatch(/^failed upload: Netlify answered 401: /);
+    expect(r.lines.join('\n')).not.toContain(TOKEN.slice(0, 10));
+  });
+});
