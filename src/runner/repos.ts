@@ -5,6 +5,7 @@
 
 import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { DeployRecipe } from '../core/deploy.js';
 import type { RepoKind } from '../core/job.js';
 import { type Exec, run } from './exec.js';
 
@@ -34,6 +35,11 @@ export interface RepoConfig {
    * of them starts here without asking. Phase 1's stand-in for NOVA's repo registry; learnt as Nick picks repos.
    */
   products?: string[];
+  /**
+   * How to put one commit live, for `ctl deploy <repo> <sha>`: the command that answers the live commit, and the
+   * ordered steps (src/core/deploy.ts). Data here, never a script in the repo.
+   */
+  deploy?: DeployRecipe;
 }
 
 /**

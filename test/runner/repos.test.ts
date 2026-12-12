@@ -1,13 +1,15 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkRecipe } from '../../src/core/deploy.js';
 import type { Exec } from '../../src/runner/exec.js';
 import {
   addRepoEntry,
   cloneRepo,
   cloneTarget,
   isRepoCommandWithEnv,
+  loadRepoConfig,
   readKnownRepos,
   registerRepo,
   rememberProduct,
@@ -276,5 +278,28 @@ describe('a repo command with variables set before it', () => {
     for (const name of ['NODE_OPTIONS', 'PATH', 'LD_PRELOAD', 'BASH_ENV', 'PYTHONPATH', 'GIT_DIR', 'npm_config_script_shell']) {
       expect(isRepoCommandWithEnv(`${name}=x node backend/scripts/run-tests.js a.test.js`, commands), name).toBe(false);
     }
+  });
+});
+
+describe('a deploy recipe in repos.json', () => {
+  const recipe = JSON.parse(readFileSync('test/fixtures/neuro-deploy.json', 'utf8')) as unknown;
+
+  it('still reads: readKnownRepos and loadRepoConfig take an entry with deploy', () => {
+    writeFileSync(join(dir, 'repos.json'), JSON.stringify({ 'C:/r/neuro': { name: 'neuro', trunk: 'live', deploy: recipe }, 'C:/r/hub': {} }));
+    expect(readKnownRepos(dir)).toEqual({ repos: [{ name: 'neuro', path: 'C:/r/neuro' }, { name: 'hub', path: 'C:/r/hub' }] });
+    expect(loadRepoConfig(dir, 'C:/r/neuro').deploy).toEqual(recipe);
+  });
+
+  // Nick's own repos.json, on his machine only: neuro's recipe there is the fixture the when tests run against.
+  const liveData = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
+  const live = join(liveData, 'repos.json');
+  const liveNeuro = (): string | undefined =>
+    existsSync(live) ? Object.keys(JSON.parse(readFileSync(live, 'utf8')) as object).find((k) => k.toLowerCase() === 'c:/users/nickw/claude/nuero') : undefined;
+
+  it.skipIf(liveNeuro() === undefined)("the live repos.json has neuro's recipe, identical to the fixture, and still reads", () => {
+    expect('error' in readKnownRepos(liveData)).toBe(false);
+    const all = JSON.parse(readFileSync(live, 'utf8')) as Record<string, { deploy?: unknown }>;
+    expect(all[liveNeuro() as string]?.deploy).toEqual(recipe);
+    expect(checkRecipe(all[liveNeuro() as string]?.deploy)).toBeNull();
   });
 });

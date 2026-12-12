@@ -7,6 +7,7 @@ import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from '
 import { describeProject, progressLine } from './core/project.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type Projects, projectsDir } from './runner/projects.js';
+import type { Deploy } from './runner/deploy.js';
 import type { Runner } from './runner/runner.js';
 import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
@@ -18,8 +19,9 @@ export function control(
   quit: () => void,
   upNext?: UpNext,
   projects?: Projects,
-): (line: string) => Promise<string> {
-  return async (line) => {
+  deploy?: Deploy,
+): (line: string, say?: (line: string) => void) => Promise<string> {
+  return async (line, say) => {
     const words = line.split(/\s+/);
     // `new --base <branch> ...` / `ticket --base <branch> ...`: start from that branch instead of the repo's trunk.
     let base: string | undefined;
@@ -77,6 +79,17 @@ export function control(
           }
           const view = projects.view(name);
           return view ? describeProject(view) : `no project called ${name}`;
+        }
+        case 'deploy': {
+          // `deploy <repo> <sha> [--dry-run]`: puts one commit live by the repo's recipe in repos.json. Each step's
+          // line goes to `say` as it ends; without one (no stream), the lines come back with the closing ones.
+          const dryRun = rest.includes('--dry-run');
+          const [repo, sha, extra] = rest.filter((w) => w !== '' && w !== '--dry-run');
+          if (!repo || !sha || extra !== undefined) return 'usage: deploy <repo> <sha> [--dry-run]';
+          if (!deploy) return 'deploy is not set up here';
+          const lines: string[] = [];
+          const last = await deploy(repo, sha, dryRun, say ?? ((l) => lines.push(l)));
+          return [...lines, last].join('\n');
         }
         case 'jobs': {
           // Cleared jobs are off the board; `jobs --all` lists them too.
@@ -163,7 +176,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -187,15 +200,26 @@ function describe(job: Job): string {
   return lines.join('\n');
 }
 
-/** The control route for the runner's server: POST /control with the run's token. */
-export function controlRoute(token: string, run: (line: string) => Promise<string>): ExtraRoute {
+/**
+ * The control route for the runner's server: POST /control with the run's token. The answer streams: any line a
+ * command says as it goes (a deploy's steps) is written at once, and the command's own answer ends the reply, so a
+ * long command never leaves ctl waiting on silence.
+ */
+export function controlRoute(token: string, run: (line: string, say: (line: string) => void) => Promise<string>): ExtraRoute {
   return (req, res, body) => {
     if (req.method !== 'POST' || req.url !== '/control') return false;
     if (req.headers['x-work-loop-token'] !== token) {
       res.writeHead(403).end();
       return true;
     }
-    void run(body.trim()).then((out) => res.writeHead(200, { 'content-type': 'text/plain' }).end(out));
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    const say = (line: string): void => {
+      if (!res.writableEnded && !res.destroyed) res.write(`${line}\n`);
+    };
+    void run(body.trim(), say).then(
+      (out) => res.end(out),
+      (err: unknown) => res.end(`error: ${err instanceof Error ? err.message : String(err)}`),
+    );
     return true;
   };
 }
