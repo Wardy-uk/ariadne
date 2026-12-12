@@ -5,7 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
-import { deployStatus } from './app/board.js';
+import { deployStatus, mergeViewOf } from './app/board.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type Projects, projectsDir } from './runner/projects.js';
 import type { Deploy } from './runner/deploy.js';
@@ -182,6 +182,15 @@ export function control(
           const m = store.getJob(arg(0))?.prMerge;
           return m ? `${m.state}${m.files.length > 0 ? `: ${m.files.join(', ')}` : ''} (read ${m.at})` : 'not read: no PR is open with no step on it';
         }
+        case 'merge':
+          // Nick's Merge from the command line: read fresh, merged only if safe. Typing it is his click: no second ask.
+          if (!arg(0)) return 'usage: merge <job>';
+          return (await runner.mergeNow(arg(0))) ?? `merged ${arg(0)}: it moves on to Done and its deploy`;
+        case 'merge-when-checks-pass': {
+          if (!arg(0) || (arg(1) !== '' && arg(1) !== 'cancel')) return 'usage: merge-when-checks-pass <job> [cancel]';
+          const on = arg(1) !== 'cancel';
+          return (await runner.mergeWhenReady(arg(0), on)) ?? (on ? `${arg(0)} merges by itself once its required checks pass` : 'cancelled');
+        }
         case 'update':
           return send({ type: 'BringUpToDate' });
         case 'leave-update':
@@ -194,7 +203,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, pr-state, update, leave-update, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -215,6 +224,11 @@ function describe(job: Job): string {
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   if (job.prMerge?.state === 'conflicts') lines.push(`    conflicts with ${job.baseBranch}: ${job.prMerge.files.join(', ') || 'files not known'}`);
+  const merge = mergeViewOf(job);
+  if (merge?.kind === 'merge') {
+    const line = merge.merging ? 'merging' : merge.armed ? (merge.armedLine ?? 'merges when checks pass') : (merge.block ?? 'can merge now (merge <job>)');
+    lines.push(`    merge: ${line}${merge.error ? ` (last try: ${merge.error})` : ''}`);
+  }
   for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
   const deploy = deployStatus(job);
   if (deploy !== null) lines.push(`    deploy ${job.deploy?.state}: ${deploy}${job.deploy?.log ? ` (log ${job.deploy.log})` : ''}`);

@@ -6,7 +6,7 @@
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Job, isSha } from '../core/job.js';
+import { type Job, type PrChecks, type PrState, isGitHubPr, isSha } from '../core/job.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
 import { readHandover } from './handover.js';
@@ -15,7 +15,7 @@ import { fetchTrunk } from './repos.js';
 export type PrHost = 'github' | 'azure-devops';
 
 export function hostOf(remoteUrl: string): PrHost | null {
-  if (/github\.com[/:]/i.test(remoteUrl)) return 'github';
+  if (isGitHubPr(remoteUrl)) return 'github';
   if (/dev\.azure\.com|\.visualstudio\.com/i.test(remoteUrl)) return 'azure-devops';
   return null;
 }
@@ -237,37 +237,117 @@ export function parseMergeTree(stdout: string): string[] {
 /**
  * The files the job's branch and its trunk both changed in ways that conflict, worked out locally: neither CLI names
  * them. Fetches the trunk (into the local repo only), then merges in memory with `git merge-tree` (git 2.38+), which
- * touches neither the worktree nor the index. Exit 1 means conflicts; anything else, or a failed fetch, gives [].
+ * touches neither the worktree nor the index. Exit 1 means conflicts; exit 0 merges cleanly, so []. A failed fetch or
+ * any other answer is null: couldn't tell, which is not the same as merging cleanly.
  */
-export async function conflictFiles(exec: Exec, w: Workspace): Promise<string[]> {
+export async function conflictFiles(exec: Exec, w: Workspace): Promise<string[] | null> {
   try {
     await fetchTrunk(exec, w.worktree, w.baseBranch);
   } catch {
-    return [];
+    return null;
   }
   const r = await exec('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', `refs/remotes/origin/${w.baseBranch}`], {
     cwd: w.worktree,
   }).catch(() => null);
-  return r?.code === 1 ? parseMergeTree(r.stdout) : [];
+  if (r?.code === 1) return parseMergeTree(r.stdout);
+  return r?.code === 0 ? [] : null;
+}
+
+/** `gh pr view --json state,isDraft`: OPEN (or a draft), CLOSED or MERGED. A missing state reads as open. */
+export function githubPrState(view: { state?: string; isDraft?: boolean }): PrState {
+  const state = (view.state ?? 'OPEN').toUpperCase();
+  if (state === 'MERGED') return 'merged';
+  if (state === 'CLOSED') return 'closed';
+  return view.isDraft === true ? 'draft' : 'open';
 }
 
 /**
- * Whether the job's PR can merge into its trunk, and on a conflict, the files. Only reads: `gh pr view` or
- * `az repos pr show`, then a fetch and an in-memory merge in the local repo. Nothing is written to the host.
+ * `gh pr checks --required --json name,bucket`: each check's bucket is pass, fail, pending, skipping or cancel. A
+ * skipped check counts as passed (GitHub merges past it), a cancelled one as failed; anything else as still running.
  */
-export async function readPrMerge(exec: Exec, w: Workspace, prUrl: string): Promise<{ state: MergeState; files: string[] }> {
+export function parseChecks(json: string): PrChecks {
+  const rows = JSON.parse(json || '[]') as { name?: unknown; bucket?: unknown }[];
+  const checks: PrChecks = { total: 0, passed: 0, pending: [], failed: [] };
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const name = typeof row.name === 'string' && row.name ? row.name : 'a check';
+    const bucket = typeof row.bucket === 'string' ? row.bucket.toLowerCase() : '';
+    checks.total++;
+    if (bucket === 'pass' || bucket === 'skipping') checks.passed++;
+    else if (bucket === 'fail' || bucket === 'cancel') checks.failed.push(name);
+    else checks.pending.push(name);
+  }
+  return checks;
+}
+
+/** What gh says when a PR has no (required) checks at all: it exits 1, and that is 0 of 0, passed. */
+const NO_CHECKS = /no (?:required )?checks reported/i;
+
+/**
+ * The PR's required checks: `gh pr checks --required --json name,bucket -- <url>`. gh exits 8 while checks are pending,
+ * with the JSON all the same; with no required checks (as in a repo with no CI) it exits 1 saying so, which reads as
+ * 0 of 0. Only reads. Throws with why on anything else.
+ */
+export async function readChecks(exec: Exec, cwd: string | undefined, prUrl: string): Promise<PrChecks> {
+  const r = await exec('gh', ['pr', 'checks', '--required', '--json', 'name,bucket', '--', prUrl], cwd === undefined ? {} : { cwd });
+  const out = r.stdout.trim();
+  if (out.startsWith('[')) return parseChecks(out);
+  if (NO_CHECKS.test(`${r.stderr}\n${r.stdout}`)) return { total: 0, passed: 0, pending: [], failed: [] };
+  throw new Error(`gh pr checks failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
+}
+
+/** What one read of an open PR found. */
+export interface PrReading {
+  state: MergeState;
+  files: string[];
+  /** The PR's state; Azure DevOps PRs read as open (only GitHub PRs merge from the app). */
+  pr: PrState;
+  /** Its required checks (GitHub), or null when they couldn't be read, and for Azure DevOps. */
+  checks: PrChecks | null;
+  /**
+   * The host said it conflicts, but the trunk, fetched just now, merges into the branch cleanly in memory. Right after
+   * a push (Bring up to date) GitHub can answer with its old CONFLICTING before it works the merge out again (PR #20,
+   * 12 Dec 2026): such a read is read again rather than kept.
+   */
+  locallyClean: boolean;
+}
+
+/**
+ * Whether the job's PR can merge into its trunk, and on a conflict, the files; on GitHub, the PR's state and its
+ * required checks too. Only reads: `gh pr view` and `gh pr checks`, or `az repos pr show`, then a fetch and an
+ * in-memory merge in the local repo. Nothing is written to the host.
+ */
+export async function readPrMerge(exec: Exec, w: Workspace, prUrl: string): Promise<PrReading> {
   const host = await remoteHost(exec, w);
   let state: MergeState;
+  let pr: PrState = 'open';
+  let checks: PrChecks | null = null;
   if (host === 'github') {
-    const out = await run(exec, 'gh', ['pr', 'view', prUrl, '--json', 'mergeable,mergeStateStatus'], w.worktree);
-    state = githubMergeState(JSON.parse(out || '{}') as { mergeable?: string; mergeStateStatus?: string });
+    const out = await run(exec, 'gh', ['pr', 'view', prUrl, '--json', 'state,isDraft,mergeable,mergeStateStatus'], w.worktree);
+    const view = JSON.parse(out || '{}') as { state?: string; isDraft?: boolean; mergeable?: string; mergeStateStatus?: string };
+    state = githubMergeState(view);
+    pr = githubPrState(view);
+    // A failed checks read leaves the merge state as read: Merge then says it couldn't read the checks.
+    if (pr === 'open' || pr === 'draft') checks = await readChecks(exec, w.worktree, prUrl).catch(() => null);
   } else {
     const id = azurePrId(prUrl);
     if (id === null) throw new Error(`can't find the PR's id in ${prUrl}`);
     const out = await az(exec, w.worktree, ['repos', 'pr', 'show', '--id', id, '--output', 'json']);
     state = azureMergeState(JSON.parse(out || '{}') as { mergeStatus?: string });
   }
-  return { state, files: state === 'conflicts' ? await conflictFiles(exec, w) : [] };
+  if (state !== 'conflicts') return { state, files: [], pr, checks, locallyClean: false };
+  const files = await conflictFiles(exec, w);
+  return { state, files: files ?? [], pr, checks, locallyClean: files !== null && files.length === 0 };
+}
+
+/**
+ * Merges the PR on GitHub with a merge commit, as this repo's PRs are: `gh pr merge --merge -- <url>`. Nothing else:
+ * no `--delete-branch` (GitHub's own setting for the repo decides), no `--admin`, no `--auto`. Throws gh's reason.
+ * App code, run only for Nick's Merge or his Merge when checks pass; a step is denied `gh pr merge` (permissions.ts).
+ */
+export async function mergePr(exec: Exec, cwd: string | undefined, prUrl: string): Promise<void> {
+  if (hostOf(prUrl) !== 'github') throw new Error(`only GitHub PRs merge from ARIADNE, not ${prUrl}`);
+  const r = await exec('gh', ['pr', 'merge', '--merge', '--', prUrl], cwd === undefined ? {} : { cwd });
+  if (r.code !== 0) throw new Error((r.stderr || r.stdout).trim().slice(0, 500) || `gh pr merge exited ${r.code}`);
 }
 
 interface AzPr {

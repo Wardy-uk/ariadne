@@ -11,13 +11,17 @@ import {
   azurePrId,
   conflictFiles,
   githubMergeState,
+  githubPrState,
   hostOf,
+  mergePr,
   openPr,
+  parseChecks,
   parseFindings,
   parseMergeTree,
   parseTests,
   prBody,
   prTitle,
+  readChecks,
   readPrMerge,
   shorten,
 } from '../../src/runner/pr.js';
@@ -364,13 +368,13 @@ describe("reading whether a PR can merge", () => {
     expect(githubMergeState({ mergeable: 'UNKNOWN', mergeStateStatus: 'UNKNOWN' })).toBe('unknown');
     expect(githubMergeState({})).toBe('unknown');
     const { exec, calls } = host(GITHUB, { mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' });
-    expect(await readPrMerge(exec, w, 'https://github.com/Wardy-uk/x/pull/5')).toEqual({ state: 'conflicts', files: ['a.txt', 'src/b.ts'] });
-    expect(calls).toContainEqual(['gh', 'pr', 'view', 'https://github.com/Wardy-uk/x/pull/5', '--json', 'mergeable,mergeStateStatus']);
+    expect(await readPrMerge(exec, w, 'https://github.com/Wardy-uk/x/pull/5')).toMatchObject({ state: 'conflicts', files: ['a.txt', 'src/b.ts'], locallyClean: false });
+    expect(calls).toContainEqual(['gh', 'pr', 'view', 'https://github.com/Wardy-uk/x/pull/5', '--json', 'state,isDraft,mergeable,mergeStateStatus']);
     // The files come from an in-memory merge with a fresh fetch of the trunk.
     expect(calls).toContainEqual(['git', 'fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
     expect(calls).toContainEqual(['git', 'merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', 'refs/remotes/origin/main']);
     const unknown = host(GITHUB, { mergeable: 'UNKNOWN' });
-    expect(await readPrMerge(unknown.exec, w, 'https://github.com/Wardy-uk/x/pull/5')).toEqual({ state: 'unknown', files: [] });
+    expect(await readPrMerge(unknown.exec, w, 'https://github.com/Wardy-uk/x/pull/5')).toMatchObject({ state: 'unknown', files: [] });
     expect(unknown.calls.some((c) => c[1] === 'merge-tree')).toBe(false);
   });
 
@@ -384,11 +388,17 @@ describe("reading whether a PR can merge", () => {
     expect(azurePrId('https://dev.azure.com/org/proj/_git/repo/pullrequest/4821?_a=files')).toBe('4821');
     expect(azurePrId('https://dev.azure.com/org/proj/_git/repo')).toBeNull();
     const { exec, calls } = host(AZURE, { pullRequestId: 4821, mergeStatus: 'conflicts' });
-    expect(await readPrMerge(exec, w, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/4821')).toEqual({ state: 'conflicts', files: ['a.txt', 'src/b.ts'] });
+    expect(await readPrMerge(exec, w, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/4821')).toEqual({
+      state: 'conflicts',
+      files: ['a.txt', 'src/b.ts'],
+      pr: 'open',
+      checks: null,
+      locallyClean: false,
+    });
     const az = calls.find((c) => c.includes('az'));
     expect(az?.slice(az.indexOf('az'))).toEqual(['az', 'repos', 'pr', 'show', '--id', '4821', '--output', 'json']);
     const merges = host(AZURE, { mergeStatus: 'succeeded' });
-    expect(await readPrMerge(merges.exec, w, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/7')).toEqual({ state: 'mergeable', files: [] });
+    expect(await readPrMerge(merges.exec, w, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/7')).toMatchObject({ state: 'mergeable', files: [] });
   });
 
   it('only reads: no push, no gh pr write, and no az repos pr command but show', async () => {
@@ -401,7 +411,7 @@ describe("reading whether a PR can merge", () => {
       for (const c of calls) {
         expect(c.slice(0, 2), c.join(' ')).not.toEqual(['git', 'push']);
         if (c[0] === 'git') expect(['remote', 'fetch', 'rev-parse', 'merge-tree'], c.join(' ')).toContain(c[1]);
-        if (c[0] === 'gh') expect(c.slice(1, 3), c.join(' ')).toEqual(['pr', 'view']);
+        if (c[0] === 'gh') expect([['pr', 'view'], ['pr', 'checks']], c.join(' ')).toContainEqual(c.slice(1, 3));
         const az = c.indexOf('az');
         if (az !== -1) expect(c.slice(az + 1, az + 4), c.join(' ')).toEqual(['repos', 'pr', 'show']);
       }
@@ -414,10 +424,10 @@ describe("reading whether a PR can merge", () => {
     expect(parseMergeTree('f00d\n')).toEqual([]);
     // Exit 128: an old git with no --write-tree, or a bad ref. The host's answer stands.
     const old = host(GITHUB, { mergeable: 'CONFLICTING' }, { code: 128, stdout: '' });
-    await expect(readPrMerge(old.exec, w, 'https://github.com/Wardy-uk/x/pull/5')).resolves.toEqual({ state: 'conflicts', files: [] });
+    await expect(readPrMerge(old.exec, w, 'https://github.com/Wardy-uk/x/pull/5')).resolves.toMatchObject({ state: 'conflicts', files: [], locallyClean: false });
     // A fetch that fails gives no files too.
     const offline: Exec = async (file, args, opts) => (args[0] === 'fetch' ? { code: 1, stdout: '', stderr: 'no network' } : old.exec(file, args, opts));
-    await expect(readPrMerge(offline, w, 'https://github.com/Wardy-uk/x/pull/5')).resolves.toEqual({ state: 'conflicts', files: [] });
+    await expect(readPrMerge(offline, w, 'https://github.com/Wardy-uk/x/pull/5')).resolves.toMatchObject({ state: 'conflicts', files: [], locallyClean: false });
   });
 
   it('lists only the files both sides changed, in a real repo', async () => {
@@ -459,6 +469,108 @@ describe("reading whether a PR can merge", () => {
   });
 });
 
+describe('merging a PR from ARIADNE', () => {
+  const w = { jobId: 'j', worktree: 'W', branch: 'work-loop/j', baseBranch: 'main', baseCommit: 'abc' };
+  const URL = 'https://github.com/Wardy-uk/x/pull/20';
+
+  /** A fake gh: `gh pr view` answers `view`, `gh pr checks` answers `checks`; local git as for a clean or conflicting merge. */
+  function gh(view: object, checks: { code: number; stdout: string; stderr?: string }, mergeTree = { code: 0, stdout: 'f00d\n' }) {
+    const calls: string[][] = [];
+    const exec: Exec = async (file, args) => {
+      calls.push([file, ...args]);
+      if (args[0] === 'remote') return { code: 0, stdout: 'https://github.com/Wardy-uk/x.git\n', stderr: '' };
+      if (args[0] === 'merge-tree') return { ...mergeTree, stderr: '' };
+      if (file === 'gh' && args[1] === 'view') return { code: 0, stdout: JSON.stringify(view), stderr: '' };
+      if (file === 'gh' && args[1] === 'checks') return { stderr: '', ...checks };
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    return { exec, calls };
+  }
+  const OPEN = { state: 'OPEN', isDraft: false, mergeable: 'MERGEABLE', mergeStateStatus: 'CLEAN' };
+  const rows = (...r: [string, string][]): string => JSON.stringify(r.map(([name, bucket]) => ({ name, bucket })));
+
+  it("reads the PR's state: open, a draft, closed or merged", () => {
+    expect(githubPrState({ state: 'OPEN', isDraft: false })).toBe('open');
+    expect(githubPrState({ state: 'OPEN', isDraft: true })).toBe('draft');
+    expect(githubPrState({ state: 'CLOSED' })).toBe('closed');
+    expect(githubPrState({ state: 'MERGED' })).toBe('merged');
+  });
+
+  it('reads the required checks: passed (skipped counts), failed (cancelled counts), the rest still running', () => {
+    expect(parseChecks(rows(['test', 'pass'], ['lint', 'skipping'], ['build', 'pending']))).toEqual({ total: 3, passed: 2, pending: ['build'], failed: [] });
+    expect(parseChecks(rows(['test', 'fail'], ['e2e', 'cancel']))).toEqual({ total: 2, passed: 0, pending: [], failed: ['test', 'e2e'] });
+    expect(parseChecks('[]')).toEqual({ total: 0, passed: 0, pending: [], failed: [] });
+  });
+
+  it('reads checks still running from gh exit 8, and no required checks (exit 1, saying so) as 0 of 0, passed (check 1)', async () => {
+    const pending = gh(OPEN, { code: 8, stdout: rows(['test', 'pass'], ['typecheck', 'pass'], ['e2e', 'pending']) });
+    expect(await readChecks(pending.exec, 'W', URL)).toEqual({ total: 3, passed: 2, pending: ['e2e'], failed: [] });
+    expect(pending.calls).toContainEqual(['gh', 'pr', 'checks', '--required', '--json', 'name,bucket', '--', URL]);
+    const none = gh(OPEN, { code: 1, stdout: '', stderr: "no required checks reported on the 'work-loop/j' branch" });
+    expect(await readChecks(none.exec, 'W', URL)).toEqual({ total: 0, passed: 0, pending: [], failed: [] });
+    const noCi = gh(OPEN, { code: 1, stdout: '', stderr: "no checks reported on the 'work-loop/j' branch" });
+    expect(await readChecks(noCi.exec, 'W', URL)).toEqual({ total: 0, passed: 0, pending: [], failed: [] });
+    const broken = gh(OPEN, { code: 1, stdout: '', stderr: 'HTTP 502' });
+    await expect(readChecks(broken.exec, 'W', URL)).rejects.toThrow('gh pr checks failed: HTTP 502');
+  });
+
+  it('reads the PR, its state and its checks in one reading; an unreadable checks read leaves the merge state as read', async () => {
+    const ok = gh(OPEN, { code: 0, stdout: rows(['test', 'pass']) });
+    expect(await readPrMerge(ok.exec, w, URL)).toEqual({ state: 'mergeable', files: [], pr: 'open', checks: { total: 1, passed: 1, pending: [], failed: [] }, locallyClean: false });
+    const broken = gh({ ...OPEN, isDraft: true }, { code: 1, stdout: '', stderr: 'HTTP 502' });
+    expect(await readPrMerge(broken.exec, w, URL)).toMatchObject({ state: 'mergeable', pr: 'draft', checks: null });
+    // A merged PR's checks aren't read.
+    const merged = gh({ state: 'MERGED', mergeable: 'UNKNOWN' }, { code: 0, stdout: '[]' });
+    expect(await readPrMerge(merged.exec, w, URL)).toMatchObject({ pr: 'merged', checks: null });
+    expect(merged.calls.some((c) => c[0] === 'gh' && c[2] === 'checks')).toBe(false);
+  });
+
+  it("marks a CONFLICTING answer whose trunk merges in cleanly here as locally clean, so it is read again (check 4)", async () => {
+    const stale = gh({ ...OPEN, mergeable: 'CONFLICTING', mergeStateStatus: 'DIRTY' }, { code: 0, stdout: '[]' });
+    expect(await readPrMerge(stale.exec, w, URL)).toMatchObject({ state: 'conflicts', files: [], locallyClean: true });
+    // A real conflict here, or no way to tell (merge-tree failed), is the host's conflict as before.
+    const real = gh({ ...OPEN, mergeable: 'CONFLICTING' }, { code: 0, stdout: '[]' }, { code: 1, stdout: 'f00d\na.txt\n' });
+    expect(await readPrMerge(real.exec, w, URL)).toMatchObject({ state: 'conflicts', files: ['a.txt'], locallyClean: false });
+    const cant = gh({ ...OPEN, mergeable: 'CONFLICTING' }, { code: 0, stdout: '[]' }, { code: 128, stdout: '' });
+    expect(await readPrMerge(cant.exec, w, URL)).toMatchObject({ state: 'conflicts', files: [], locallyClean: false });
+  });
+
+  it('merges with exactly `gh pr merge --merge -- <url>`: a merge commit, no branch delete, no admin, no auto (check 6)', async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (file, args) => {
+      calls.push([file, ...args]);
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    await mergePr(exec, 'C:/r/x', URL);
+    expect(calls).toEqual([['gh', 'pr', 'merge', '--merge', '--', URL]]);
+  });
+
+  it("throws gh's reason when the merge is refused, and never runs gh for a PR not on GitHub (checks 6, 10)", async () => {
+    const calls: string[][] = [];
+    const refuses: Exec = async (file, args) => {
+      calls.push([file, ...args]);
+      return { code: 1, stdout: '', stderr: 'X Pull request Wardy-uk/x#20 is not mergeable: the base branch policy prohibits the merge.\n' };
+    };
+    await expect(mergePr(refuses, undefined, URL)).rejects.toThrow('is not mergeable: the base branch policy prohibits the merge.');
+    calls.length = 0;
+    await expect(mergePr(refuses, undefined, 'https://dev.azure.com/org/proj/_git/repo/pullrequest/7')).rejects.toThrow('only GitHub PRs merge from ARIADNE');
+    expect(calls).toEqual([]);
+  });
+
+  it('denies `gh pr merge` to every step, in a personal repo as in a business one (check 9)', async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    const steps = ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'update', 'plan-phase'] as const;
+    for (const step of steps) {
+      for (const protectedTrunks of [null, ['main']]) {
+        const p = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks, request: '' });
+        expect(p.deny, `${step}, ${protectedTrunks ? 'business' : 'personal'}`).toEqual(expect.arrayContaining(['Bash(gh pr merge *)', 'Bash(gh pr merge)']));
+        // Once each, though the trunk guard names it too.
+        expect(p.deny.filter((r) => r === 'Bash(gh pr merge *)')).toHaveLength(1);
+      }
+    }
+  });
+});
+
 describe('permissions and repo settings', () => {
   it('writes an absolute Windows path in the POSIX form rules match against', async () => {
     const { absoluteRulePath } = await import('../../src/runner/permissions.js');
@@ -481,7 +593,7 @@ describe('permissions and repo settings', () => {
       expect.arrayContaining(['Bash(npm test)', 'Bash(npm test *)', 'Bash(npx tsc --noEmit)', 'Bash(npx tsc --noEmit *)']),
     );
     expect(review.allow.filter((r) => r.startsWith('Bash(') && !r.includes('git ')).every((r) => !r.includes('node'))).toBe(true);
-    expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)']);
+    expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)', 'Bash(gh pr merge *)', 'Bash(gh pr merge)']);
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
@@ -495,7 +607,7 @@ describe('permissions and repo settings', () => {
       searchRepos: ['C:/r/ariadne', 'C:/vault/Projects'],
     });
     expect(p.allow).toEqual(expect.arrayContaining(['Read', 'Grep', 'Glob', 'Read(//c/r/ariadne/**)', 'Read(//c/vault/Projects/**)']));
-    expect(p.deny).toEqual(['Edit(//c/r/ariadne/**)', 'Edit(//c/vault/Projects/**)']);
+    expect(p.deny).toEqual(['Edit(//c/r/ariadne/**)', 'Edit(//c/vault/Projects/**)', 'Bash(gh pr merge *)', 'Bash(gh pr merge)']);
     expect(p.allow).not.toContain('Bash');
     expect(p.allow.filter((r) => r.startsWith('Bash(')).every((r) => /^Bash\((git (status|diff|log|show|ls-files|rev-parse|blame|grep|describe|cat-file|branch --show-current)|ls|cat|head|tail|wc|grep|rg|pwd|echo|sort|uniq|diff|tree|which|file|stat|cut|basename|dirname|realpath|date)\b/.test(r))).toBe(true);
     expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(npm install *)']));
@@ -698,7 +810,7 @@ describe('permissions and repo settings', () => {
     expect(www.allow.filter((r) => r.startsWith('WebFetch')).sort()).toEqual(['WebFetch(domain:example.com)', 'WebFetch(domain:www.example.com)']);
   });
 
-  it('refuses PR merges and approvals, policy bypasses and trunk pushes in a protected repo; asks for them otherwise', async () => {
+  it('refuses PR merges and approvals, policy bypasses and trunk pushes in a protected repo; asks for them otherwise, but a PR merge never', async () => {
     const { stepPermissions, NEVER_TRUST } = await import('../../src/runner/permissions.js');
     const steps = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const;
     const guarded = [
@@ -718,7 +830,8 @@ describe('permissions and repo settings', () => {
       // Deleting a branch and a force-push to any other branch still raise a card.
       expect(p.deny.some((r) => r.includes('branch -D') || r === 'Bash(git push *)')).toBe(false);
       const open = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request: '' });
-      expect(open.deny.some((r) => r.includes('gh ') || r.includes('git push') || r.startsWith('mcp__'))).toBe(false);
+      // Merging a PR is Nick's in every repo (Merge in ARIADNE): denied to a step in a personal repo too, and nothing else is.
+      expect(open.deny.filter((r) => r.includes('gh ') || r.includes('git push') || r.startsWith('mcp__'))).toEqual(['Bash(gh pr merge *)', 'Bash(gh pr merge)']);
       expect(open.ask).toEqual(expect.arrayContaining(['Bash(gh *)', 'Bash(az *)', 'Bash(git push *)']));
     }
     expect(NEVER_TRUST).toEqual(expect.arrayContaining(['Bash(gh *)', 'Bash(az *)', 'Bash(git push *)', 'Bash(git branch -D *)']));

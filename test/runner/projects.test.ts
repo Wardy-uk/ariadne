@@ -310,6 +310,26 @@ describe('keep going', () => {
     expect(started(calls)).toEqual(['A', 'C']);
     expect(p.view('Test')!.phases[0]!.jobs[0]!.error).toBe("can't find the trunk");
   });
+
+  it('never merges: a job at an open PR ready to merge stays at its PR, and B waits for a merge only Nick makes (check 9)', async () => {
+    writeProject('test.json', testProject());
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    p.setKeepGoing('Test', true);
+    await p.tick();
+    // A sits at an open GitHub PR: open, mergeable, every required check passed. Merge would be enabled.
+    const ready: Job = {
+      ...jobOf('A'),
+      stage: 'pr',
+      prUrl: 'https://github.com/Wardy-uk/r1/pull/3',
+      prMerge: { state: 'mergeable', files: [], at: '2026-12-12T10:00:00.000Z', pr: 'open', checks: { total: 0, passed: 0, pending: [], failed: [] } },
+    };
+    store.saveJob(ready);
+    for (let i = 0; i < 3; i++) await p.tick();
+    // Keep going is given only `add`: it starts jobs and can send no event, so it can't merge or arm one.
+    expect(jobOf('A')).toEqual(ready);
+    expect(started(calls)).toEqual(['A', 'C']);
+  });
 });
 
 /** A plan.md as a planning step writes it: the list for Nick, then the one json block. */

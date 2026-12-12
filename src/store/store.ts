@@ -237,6 +237,9 @@ function parseJob(json: string): Job {
     planning: null,
     prMerge: null,
     deploy: null,
+    mergeWhenReady: null,
+    merging: null,
+    mergeError: null,
     ...(JSON.parse(json) as Partial<Job>),
   } as Job;
 }

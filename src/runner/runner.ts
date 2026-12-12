@@ -19,8 +19,10 @@ import {
   RAN_WITHOUT_ASKING,
   type StepName,
   createJob,
+  isGitHubPr,
 } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
+import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { plannedState } from '../core/project.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
@@ -49,7 +51,7 @@ import {
   withBase,
   workRoot,
 } from './repos.js';
-import { checkPr, hostOf, mergeShaOf, openPr, prMergeState, readPrMerge } from './pr.js';
+import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, readPrMerge } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, type PlanningContext, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
@@ -145,10 +147,19 @@ export interface RunnerOptions {
   prMergeEveryMs?: number;
   /** How long after an "unknown" merge state the app reads again. Default: 30 s. Tests set it short. */
   prMergeRecheckMs?: number;
+  /** How often a job armed with Merge when checks pass is read again. Default: 30 s. Tests set it short. */
+  mergeWatchEveryMs?: number;
+  /** After `gh pr merge`, how long between tries at reading the merge commit. Default: 2 s. Tests set it short. */
+  mergeShaRetryMs?: number;
 }
 
 /** How often the app asks GitHub whether each open PR has merged. */
 const PR_WATCH_EVERY_MS = 3 * 60 * 1000;
+/** How often an armed job's PR is read again, to merge it soon after its checks pass. */
+const MERGE_WATCH_EVERY_MS = 30_000;
+/** After the app's merge, the tries at reading its merge commit, and the time between them. */
+const MERGE_SHA_TRIES = 3;
+const MERGE_SHA_RETRY_MS = 2000;
 const RESTART_POLL_MS = 2000;
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
@@ -193,7 +204,11 @@ export class Runner {
   /** A worktree removal in progress per job (a closed or cleared job's). */
   private readonly removing = new Map<string, Promise<void>>();
   /** Each job's last read of its PR's merge state: when it started, and the read while it is going. */
-  private readonly mergeReads = new Map<string, { at: number; going: Promise<void> | null }>();
+  private readonly mergeReads = new Map<string, { at: number; going: Promise<boolean> | null }>();
+  /** Each job's `gh pr merge` in progress, so Nick's Merge can wait for it and show gh's reason if it fails. */
+  private readonly merges = new Map<string, Promise<void>>();
+  /** Reads each armed job's PR every half minute while the app is up. */
+  private armedTimer: NodeJS.Timeout | null = null;
   /** Runs autoClear every hour while the app is up. */
   private clearTimer: NodeJS.Timeout | null = null;
   /** Runs watchPrs every few minutes while the app is up. */
@@ -278,7 +293,8 @@ export class Runner {
       const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
       const deploying = job.deploy?.state === 'running';
       const addingPhase = job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding';
-      if (job.running || makingRemote || deploying || addingPhase || job.jiraWrites.some((w) => w.state === 'writing')) {
+      const merging = (job.merging ?? null) !== null;
+      if (job.running || makingRemote || deploying || addingPhase || merging || job.jiraWrites.some((w) => w.state === 'writing')) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -290,6 +306,9 @@ export class Runner {
     // Open PRs are asked about every few minutes: a merge marks the job merged, then deploys it by the repo's recipe.
     this.prTimer = setInterval(() => void this.watchPrs(), this.opts.prWatchEveryMs ?? PR_WATCH_EVERY_MS);
     this.prTimer.unref();
+    // A job Nick armed with Merge when checks pass is read more often, so it merges soon after its checks pass.
+    this.armedTimer = setInterval(() => this.watchArmed(), this.opts.mergeWatchEveryMs ?? MERGE_WATCH_EVERY_MS);
+    this.armedTimer.unref();
   }
 
   /**
@@ -371,6 +390,8 @@ export class Runner {
     this.clearTimer = null;
     if (this.prTimer !== null) clearInterval(this.prTimer);
     this.prTimer = null;
+    if (this.armedTimer !== null) clearInterval(this.armedTimer);
+    this.armedTimer = null;
   }
 
   /**
@@ -595,6 +616,13 @@ export class Runner {
         // After this dispatch has saved the job as adding: PhaseAdded comes back as its own dispatch.
         setImmediate(() => this.addPhase(after.id));
         return;
+      case 'MergePr': {
+        const going = this.merge(after.id).finally(() => {
+          if (this.merges.get(after.id) === going) this.merges.delete(after.id);
+        });
+        this.merges.set(after.id, going);
+        return;
+      }
     }
   }
 
@@ -801,8 +829,8 @@ export class Runner {
    * job screen asks on every redraw, and a read's own result redraws it. After "unknown", it reads again by itself.
    * A failed read is told, and the last state stays.
    */
-  readPrMerge(jobId: string, opts: { force?: boolean; recheck?: number } = {}): Promise<void> {
-    const idle = Promise.resolve();
+  readPrMerge(jobId: string, opts: { force?: boolean; recheck?: number } = {}): Promise<boolean> {
+    const idle = Promise.resolve(false);
     if (this.halted) return idle;
     const job = this.store.getJob(jobId);
     if (!job || job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return idle;
@@ -813,24 +841,111 @@ export class Runner {
     if (!w || !existsSync(w.worktree)) return idle;
     const prUrl = job.prUrl;
     const recheck = opts.recheck ?? 0;
-    const entry: { at: number; going: Promise<void> | null } = { at: Date.now(), going: null };
+    const entry: { at: number; going: Promise<boolean> | null } = { at: Date.now(), going: null };
     entry.going = (async () => {
       try {
         const read = await readPrMerge(this.exec, w, prUrl);
-        if (this.halted) return;
-        this.dispatch(jobId, { type: 'PrMergeRead', state: read.state, files: read.files });
-        if (read.state === 'unknown' && recheck < PR_MERGE_RECHECKS) {
+        if (this.halted) return false;
+        // GitHub can still say CONFLICTING just after a push that settled the conflict (PR #20, after Bring up to
+        // date): when the trunk merges in cleanly here, it is taken as still being worked out and read again, until
+        // the host agrees or the tries run out, when its word stands.
+        const state = read.locallyClean && recheck < PR_MERGE_RECHECKS ? 'unknown' : read.state;
+        const files = state === 'conflicts' ? read.files : [];
+        this.dispatch(jobId, { type: 'PrMergeRead', state, files, pr: read.pr, checks: read.checks });
+        if (state === 'unknown' && recheck < PR_MERGE_RECHECKS) {
           const again = setTimeout(() => void this.readPrMerge(jobId, { force: true, recheck: recheck + 1 }), this.opts.prMergeRecheckMs ?? PR_MERGE_RECHECK_MS);
           again.unref();
         }
+        return true;
       } catch (err) {
         if (!this.halted) this.opts.notify?.(jobId, `couldn't read whether the PR can merge: ${err instanceof Error ? err.message : String(err)}`);
+        return false;
       } finally {
         entry.going = null;
       }
     })();
     this.mergeReads.set(jobId, entry);
     return entry.going;
+  }
+
+  /**
+   * Nick's Merge: reads the PR fresh (past the throttle), then the machine merges it only if that reading is safe
+   * (`mergeBlock`). Waits for `gh pr merge` to end, and returns why not, gh's reason if it failed, or null once merged.
+   */
+  async mergeNow(jobId: string): Promise<string | null> {
+    const job = this.store.getJob(jobId);
+    if (!job) return `no job ${jobId}`;
+    if (job.prUrl !== null && !isGitHubPr(job.prUrl)) return `only GitHub PRs merge from ARIADNE: open ${job.prUrl} to merge it there`;
+    if (!(await this.readPrMerge(jobId, { force: true }))) {
+      // No fresh reading, so nothing merges on an old one. Say why when the job says it (a step on it, a merge going).
+      const now = this.store.getJob(jobId);
+      const why = now === null ? null : mergeBlock(now);
+      return why !== null && !why.startsWith('Reading') ? why : "couldn't read the PR just now, so nothing was merged: try again";
+    }
+    const refused = this.dispatch(jobId, { type: 'MergePr' });
+    if (refused !== null) return refused;
+    await this.merges.get(jobId);
+    return this.store.getJob(jobId)?.mergeError ?? null;
+  }
+
+  /** Nick arms Merge when checks pass, read fresh first, or cancels it. Returns why not, or null. */
+  async mergeWhenReady(jobId: string, on: boolean): Promise<string | null> {
+    if (on && !(await this.readPrMerge(jobId, { force: true }))) return "couldn't read the PR just now: try again";
+    return this.dispatch(jobId, { type: 'MergeWhenReady', on });
+  }
+
+  /**
+   * The one confirmation before a merge, naming the PR, the trunk and what follows from the repo's deploy settings,
+   * read as the deploy after the merge will read them.
+   */
+  mergeQuestion(jobId: string, whenChecksPass = false): string {
+    const job = this.store.getJob(jobId);
+    if (!job?.prUrl) return 'No PR is open.';
+    return mergeQuestion({ prUrl: job.prUrl, trunk: job.baseBranch, follow: this.followOf(job), whenChecksPass });
+  }
+
+  private followOf(job: Job): MergeFollow {
+    let config: RepoConfig = {};
+    try {
+      config = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const repo = repoNameOf(job.repoPath, config);
+      const recipe = recipeOf(config);
+      const mode = deployModeOf(config);
+      if (mode === 'off' || recipe === null) return { mode: 'none', repo, restart: false };
+      return { mode, repo, restart: recipe.steps.some((s) => s.type === 'restart-self') };
+    } catch {
+      // Settings that don't read: the deploy will fail on its card and wait on Nick, so it asks.
+      return { mode: 'card', repo: repoNameOf(job.repoPath, config), restart: false };
+    }
+  }
+
+  /** `gh pr merge` for the MergePr effect, then the merge commit, then MergeEnded. */
+  private async merge(jobId: string): Promise<void> {
+    const job = this.store.getJob(jobId);
+    if (!job?.prUrl) return;
+    const cwd = existsSync(job.repoPath) ? job.repoPath : undefined;
+    try {
+      await mergePr(this.exec, cwd, job.prUrl);
+    } catch (err) {
+      if (!this.halted) this.dispatch(jobId, { type: 'MergeEnded', ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    // GitHub may take a moment to give the merge commit; without it, the deploy reads it from the PR itself.
+    let sha: string | null = null;
+    for (let i = 0; i < MERGE_SHA_TRIES && sha === null && !this.halted; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, this.opts.mergeShaRetryMs ?? MERGE_SHA_RETRY_MS));
+      sha = await prMergeState(this.exec, cwd, job.prUrl).then((s) => (s.merged ? s.sha : null)).catch(() => null);
+    }
+    if (this.halted) return;
+    // The PR watch may have seen the merge first and moved the job on: then this is refused, and nothing doubles.
+    this.dispatch(jobId, sha === null ? { type: 'MergeEnded', ok: true } : { type: 'MergeEnded', ok: true, sha });
+  }
+
+  /** Reads every armed job's PR again, past the throttle: the read merges it once its checks pass. */
+  watchArmed(): void {
+    for (const job of this.store.allJobs()) {
+      if ((job.mergeWhenReady ?? null) !== null && job.cleared === null) void this.readPrMerge(job.id, { force: true });
+    }
   }
 
   /** Reads the merge state of every job at an open PR, throttled as readPrMerge is. */
