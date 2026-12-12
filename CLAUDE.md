@@ -58,6 +58,9 @@ npm run ctl -- <command>   # sends a command to the running app or host (`ctl --
   `git worktree remove`: setup leaves links in `node_modules`, and deleting through one has deleted NEURO's main checkout.
 - **No secrets or ticket content in the repo or logs.** Ticket content lives in the job's worktree, which is git-ignored.
 - **Jira is never written without an approval card in that job.** Approval never carries over.
+- **Name a job by its request as well as its id** when writing to Nick (messages, HANDOFF.md, docs): "job-330a44
+  (read nd-905, find the problem and fix it)". The app shows the id small on each card, but Nick knows jobs by their
+  request.
 - Commit on a working branch. Push only when Nick says. No Co-Authored-By lines.
 
 After every slice, update this file's Layout table.

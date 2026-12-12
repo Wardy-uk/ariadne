@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration, jobTitle } from '../board.js';
+import { JobId } from './JobId.js';
 import { WaitPanel } from './WaitPanel.js';
 
 export function Board({ state, now, open }: { state: AppState; now: number; open: (jobId: string) => void }) {
@@ -21,6 +22,7 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
                   <button type="button" className="link" onClick={() => open(job.id)}>
                     {jobTitle(job)}
                   </button>
+                  <JobId id={job.id} />
                   <WaitPanel job={job} item={item} onOpen={() => open(job.id)} />
                 </div>
               )),
@@ -36,19 +38,22 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
               {c.label} <span className="count">{c.cards.length}</span>
             </h2>
             {c.cards.map((k) => (
-              <button type="button" key={k.id} className="card" onClick={() => open(k.id)}>
-                <span className="card-top">
-                  <strong>{k.key}</strong>
-                  <span>{formatDuration(k.inStageMs)}</span>
-                </span>
-                <span className="card-title">{k.title}</span>
-                <span className="card-now">{k.now}</span>
-                {k.badges.map((b) => (
-                  <span key={b} className={b === 'Stopped' ? 'badge stopped' : 'badge'}>
-                    {b}
+              <div key={k.id} className="card">
+                <button type="button" className="card-open" onClick={() => open(k.id)}>
+                  <span className="card-top">
+                    <strong>{k.key}</strong>
+                    <span>{formatDuration(k.inStageMs)}</span>
                   </span>
-                ))}
-              </button>
+                  <span className="card-title">{k.title}</span>
+                  <span className="card-now">{k.now}</span>
+                  {k.badges.map((b) => (
+                    <span key={b} className={b === 'Stopped' ? 'badge stopped' : 'badge'}>
+                      {b}
+                    </span>
+                  ))}
+                </button>
+                <JobId id={k.id} />
+              </div>
             ))}
           </div>
         ))}

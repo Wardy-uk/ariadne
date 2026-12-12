@@ -43,7 +43,7 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
   the summary, the done-when checks, the review outcome and the reviewer's `Tests:` line.
 - **Dev only:** `hold <job> <step>` and `release <job>`, so a check can change a job's branch before a step.
 
-**The planted-bug check passed live** (job `job-18bfd6`, PR #3):
+**The planted-bug check passed live** (job-18bfd6, "Make greet capitalise each word of the name", PR #3):
 - Held before review, a bug was committed together with a test changed to agree with it.
 - The reviewer caught it in 25 s, with a failing test.
 - The builder asked whether the foreign commit was deliberate, then fixed it and added the reviewer's test.
@@ -105,9 +105,12 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - **Understand can end a job:** if the request doesn't belong in the repo, or Nick says stop, it writes
   `.work-loop/stop.md` and the app closes the job as Cancel does.
 - **Ticket jobs never default a repo.** The box reads `nd-905` as `ND-905`, and the repo picked in the box resets after
-  each start. Job-330a44 ran in work-loop-scratch because its lower-case key wasn't seen and a repo was picked.
+  each start. Job-330a44 ("read nd-905, find the problem and fix it") ran in work-loop-scratch because its
+  lower-case key wasn't seen and a repo was picked. It is stuck at build; cancel it once Nick says so.
+- **Job ids are shown** small on every card, in the Waiting on you strip and on the job screen, with a Copy button.
 - **Approval cards are kept** (table `approvals`; `ctl approvals <job>`; the job screen). Before this, nothing kept them.
-  The transcripts of jobs 5975ce and 330a44 show 5 cards, all in 330a44's understand step: 4 `twg` Jira reads, which
+  The transcripts of job-5975ce ("In work-loop-scratch, add a farewell function…") and job-330a44 show 5 cards, all
+  in job-330a44's understand step: 4 `twg` Jira reads, which
   understand and plan now allow, and an `rm .work-loop/question.md`. The skills now say the app clears the question.
   Build steps allowed every Bash command, so a `twg` Jira write would have gone through with no card. `Bash(twg *)` is
   now on the never-trust list.
