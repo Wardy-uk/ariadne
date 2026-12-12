@@ -8,10 +8,23 @@ import { displayTitle } from '../core/title.js';
 import { STEP_NAMES, formatDuration, runMs } from './board.js';
 
 /**
- * A running step silent this long, and not paused on an approval, is marked quiet. A long `npm test` or `npm ci`
- * sends no events until it ends, so a shorter limit would cry wolf.
+ * A running step silent for more than this, and not paused on an approval, is quiet: here and on the banner's health
+ * light, which opens this screen, so the two always agree. A long `npm test` or `npm ci` sends no events until it
+ * ends, so expect the odd quiet step during one.
  */
-export const QUIET_AFTER_MS = 10 * 60_000;
+export const QUIET_AFTER_MS = 5 * 60_000;
+
+/**
+ * How long a running step has been quiet, or null if it isn't: running, not paused on an approval (that is waiting on
+ * Nick), with a sign of life seen and more than QUIET_AFTER_MS ago. None seen since the app started is never quiet.
+ */
+export function quietMsOf(job: Job, activity: StepActivity | undefined, now: number): number | null {
+  if (!job.running || job.approvals.length > 0) return null;
+  const last = activity?.lastEventAt;
+  if (!last) return null;
+  const ago = Math.max(0, now - Date.parse(last));
+  return ago > QUIET_AFTER_MS ? ago : null;
+}
 /** How many of a step's latest tool calls a row shows. */
 export const CALLS_SHOWN = 5;
 export const NOTHING_RUNNING = 'Nothing is running.';
@@ -28,7 +41,7 @@ export interface RunningRow {
   paused: boolean;
   /** Since its last sign of life. Null when none has been seen since the app started. */
   lastEventAgoMs: number | null;
-  /** Set only when it isn't paused and has been silent for QUIET_AFTER_MS or more. */
+  /** Set only when it isn't paused and has been silent for more than QUIET_AFTER_MS (`quietMsOf`). */
   quietMs: number | null;
   /** Its latest tool calls, newest first, at most CALLS_SHOWN. */
   calls: { agoMs: number; text: string }[];
@@ -111,7 +124,7 @@ function runningRow(job: Job, runs: StepRun[], activity: StepActivity | undefine
   const ago = (at: string): number => Math.max(0, now - Date.parse(at));
   const paused = job.approvals.length > 0;
   const lastEventAgoMs = activity?.lastEventAt ? ago(activity.lastEventAt) : null;
-  const quietMs = !paused && lastEventAgoMs !== null && lastEventAgoMs >= QUIET_AFTER_MS ? lastEventAgoMs : null;
+  const quietMs = quietMsOf(job, activity, now);
   return {
     id: job.id,
     title: displayTitle(job),

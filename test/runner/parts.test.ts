@@ -1,3 +1,6 @@
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
 import { createJob } from '../../src/core/job.js';
 import { childEnv, parseEvent, startClaude, stepArgs } from '../../src/runner/claude.js';
@@ -105,6 +108,55 @@ describe('claude runs', () => {
     expect(parseEvent('{"type":"user","message":{"role":"user","content":[]}}')).toBeNull();
     expect(parseEvent('{"type":"assistant"}')).toBeNull();
     expect(parseEvent('not json')).toBeNull();
+  });
+
+  describe('a rate_limit_event', () => {
+    // Recorded from a real `claude -p --output-format stream-json --verbose` run on 12 Dec 2026, ids blanked.
+    const fixture = readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'rate-limit-event.jsonl'), 'utf8').trim();
+    type Windows = Record<string, Record<string, unknown>>;
+    const withWindows = (change: (w: Windows) => void): string => {
+      const e = JSON.parse(fixture) as { rate_limit_info: { unifiedWindows: Windows } };
+      change(e.rate_limit_info.unifiedWindows);
+      return JSON.stringify(e);
+    };
+
+    it('reads the five_hour and seven_day windows of the recorded line', () => {
+      expect(parseEvent(fixture)).toEqual({
+        type: 'rate-limit',
+        windows: [
+          { key: 'five_hour', utilization: 0.96, resetsAt: 1797096000 },
+          { key: 'seven_day', utilization: 0.49, resetsAt: 1797454800 },
+        ],
+      });
+    });
+
+    it('reads any other window too, ignores fields it does not know, and leaves out a window missing a number', () => {
+      const line = withWindows((w) => {
+        w.seven_day_opus = { utilization: 0.31, resetsAt: 1797400000, status: 'allowed', somethingNew: { a: 1 } };
+        w.seven_day_sonnet = { utilization: 0.2, status: 'allowed' };
+        w.five_hour = { ...w.five_hour, resetsAt: '1797096000' };
+      });
+      expect(parseEvent(line)).toEqual({
+        type: 'rate-limit',
+        windows: [
+          { key: 'seven_day', utilization: 0.49, resetsAt: 1797454800 },
+          { key: 'seven_day_opus', utilization: 0.31, resetsAt: 1797400000 },
+        ],
+      });
+    });
+
+    it('gives nothing, so the last reading stands, for an event with no readable window', () => {
+      expect(parseEvent(withWindows((w) => {
+        delete w.five_hour;
+        delete w.seven_day;
+      }))).toBeNull();
+      expect(parseEvent(withWindows((w) => {
+        w.five_hour = { utilization: null, resetsAt: 1 };
+        delete w.seven_day;
+      }))).toBeNull();
+      expect(parseEvent('{"type":"rate_limit_event","rate_limit_info":{"status":"allowed"}}')).toBeNull();
+      expect(parseEvent('{"type":"rate_limit_event"}')).toBeNull();
+    });
   });
 
   it('shows an approval as the tool and what it acts on', () => {

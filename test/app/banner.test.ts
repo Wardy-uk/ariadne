@@ -2,97 +2,255 @@ import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { BANNER_EMPTY, BANNER_STAGES, bannerOf } from '../../src/app/banner.js';
-import { type Job, createJob } from '../../src/core/job.js';
+import { NOTHING_RUNNING, NO_ACTIVITY_SEEN, USAGE_NOT_READ, bannerOf, healthOf, usageLabel, usageOf } from '../../src/app/banner.js';
+import { type Job, type JiraWrite, createJob } from '../../src/core/job.js';
 import { displayTitle } from '../../src/core/title.js';
+import { parseEvent } from '../../src/runner/claude.js';
+import type { StepActivity, UsageReading } from '../../src/runner/runner.js';
+import type { StepRun } from '../../src/store/store.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
-const NOW = Date.parse('2026-12-12T12:00:00.000Z');
+// Local times, so a reset "today" or on "Wed" means the day on this machine's clock, as in the window. Sat 12 Dec 2026.
+const NOW = new Date(2026, 11, 12, 14, 0, 0).getTime();
 const MIN = 60_000;
 const at = (minutesAgo: number): string => new Date(NOW - minutesAgo * MIN).toISOString();
+const unix = (d: Date): number => d.getTime() / 1000;
 
 const job = (id: string, over: Partial<Job> = {}, createdMinutesAgo = 60): Job => ({
   ...createJob({ id, request: `Request of ${id}`, kind: 'build', repoPath: 'C:/r/x', baseBranch: 'main' }, at(createdMinutesAgo)),
   ...over,
 });
+const building = (id: string, over: Partial<Job> = {}, createdMinutesAgo = 60): Job =>
+  job(id, { stage: 'building', step: 'build', running: true, ...over }, createdMinutesAgo);
 const approval = { id: 'a1', tool: 'Bash', summary: 'npm install' };
+const seen = (minutesAgo: number): StepActivity => ({ lastEventAt: at(minutesAgo), calls: [] });
 
-describe('bannerOf', () => {
-  it('gives one chip per job neither in Done nor cleared, oldest first', () => {
+let nextRun = 1;
+const run = (jobId: string, step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
+  id: nextRun++,
+  jobId,
+  step,
+  sessionId: 's',
+  pid: null,
+  startedAt: at(60),
+  endedAt: null,
+  apiKeySource: 'none',
+  outcome: null,
+  durationMs: null,
+  numTurns: null,
+  costUsd: null,
+  claudePath: null,
+  claudeVersion: null,
+  ...over,
+});
+
+const view = (jobs: Job[], activity: Record<string, StepActivity> = {}, runs: StepRun[] = [], usage: UsageReading | null = null) =>
+  bannerOf({ jobs, runs, activity, usage, now: NOW });
+const health = (jobs: Job[], activity: Record<string, StepActivity> = {}) => healthOf(jobs, activity, NOW);
+
+describe('the health light', () => {
+  it('is green with how many run when each running step shows signs of life', () => {
+    const two = [building('a'), building('b')];
+    expect(health(two, { a: seen(1 / 3), b: seen(1 / 3) })).toEqual({ light: 'green', text: 'All 2 running' });
+    expect(health([building('a')], { a: seen(1 / 3) })).toEqual({ light: 'green', text: '1 running' });
+  });
+
+  it('is amber when a job waits on Nick: a question, or an approval card on a running step', () => {
+    const question = job('q', { stage: 'building', step: 'build', waiting: { kind: 'question', text: 'Which one?' } });
+    expect(health([building('a'), question], { a: seen(0.5) })).toEqual({ light: 'amber', text: '1 waiting on you' });
+    const asking = building('p', { approvals: [approval] });
+    expect(health([building('a'), asking], { a: seen(0.5), p: seen(0.5) })).toEqual({ light: 'amber', text: '1 waiting on you' });
+  });
+
+  it('is amber when a running step has been quiet for more than 5 minutes, and says how long', () => {
+    expect(health([building('a')], { a: seen(6) })).toEqual({ light: 'amber', text: '1 quiet for 6 min' });
+    expect(health([building('a'), building('b')], { a: seen(7), b: seen(12) })).toEqual({ light: 'amber', text: '2 quiet, longest 12 min' });
+    expect(health([building('a')], { a: seen(4) })).toEqual({ light: 'green', text: '1 running' });
+  });
+
+  it('never calls a step quiet with no sign of life seen since the app started', () => {
+    // No activity entry, 20 minutes into its run.
+    const v = view([building('a')], {}, [run('a', 'build', { startedAt: at(20) })]);
+    expect(v.health).toEqual({ light: 'green', text: '1 running' });
+  });
+
+  it('counts a step paused on an approval as waiting, not quiet, however long since its last event', () => {
+    const paused = building('p', { approvals: [approval] });
+    expect(health([paused], { p: seen(20) })).toEqual({ light: 'amber', text: '1 waiting on you' });
+  });
+
+  it('is red when a job has stopped, with the stopped count first', () => {
+    const jobs = [
+      job('s', { stage: 'building', step: 'build', stopped: { reason: 'crashed' } }),
+      job('w', { stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } }),
+      building('r'),
+    ];
+    expect(health(jobs, { r: seen(0.5) })).toEqual({ light: 'red', text: '1 stopped · 1 waiting on you' });
+  });
+
+  it('is grey "Nothing running" with no jobs, or only a queued job and one at an open PR', () => {
+    expect(health([])).toEqual({ light: 'grey', text: NOTHING_RUNNING });
+    expect(NOTHING_RUNNING).toBe('Nothing running');
+    const idle = [job('q'), job('p', { stage: 'pr', prUrl: 'https://github.com/o/r/pull/1' })];
+    expect(health(idle)).toEqual({ light: 'grey', text: 'Nothing running' });
+  });
+
+  it("counts a done job's Jira write waiting for approval, as the header does", () => {
+    const write: JiraWrite = { id: 'w1', ticket: 'ND-1', kind: 'transition', value: 'Done', comment: null, title: 'Move ND-1 to Done', state: 'proposed', result: null };
+    expect(health([job('d', { stage: 'done', jiraWrites: [write] })])).toEqual({ light: 'amber', text: '1 waiting on you' });
+  });
+
+  it('opens What\'s happening when clicked, and a chip still opens its job', () => {
+    // No renderer harness here: read the window's source, as userdata.test.ts does for main.ts.
+    const main = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'main.tsx'), 'utf8');
+    const mount = main.indexOf("<Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} />");
+    expect(mount, 'main.tsx mounts the banner under the header, outside the view switch').toBeGreaterThan(main.indexOf('</header>'));
+    expect(mount).toBeLessThan(main.indexOf('{job ? ('));
+    expect(main.match(/<Banner /g)).toHaveLength(1);
+    const component = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'Banner.tsx'), 'utf8');
+    expect(component).toContain('onClick={openHappening}');
+    expect(component).toContain('onClick={() => open(chip.id)}');
+  });
+});
+
+describe('the chips', () => {
+  it('gives one chip per job neither in Done nor cleared, oldest first, titled with its short title', () => {
+    const ticket = job('t', { ticketKey: 'ND-615', title: 'ND-615 · Short titles on cards' }, 40);
     const jobs = [
       job('cleared', { stage: 'building', step: 'build', cleared: { at: at(1), auto: false } }, 5),
       job('done', { stage: 'done' }, 10),
-      job('building', { stage: 'building', step: 'build', running: true }, 20),
-      job('queued', {}, 30),
+      building('b', {}, 20),
+      ticket,
     ];
-    expect(bannerOf(jobs, NOW).chips.map((c) => c.id)).toEqual(['queued', 'building']);
-  });
-
-  it("titles a chip with the job's short title and gives its id", () => {
-    const ticket = job('t', { ticketKey: 'ND-615', title: 'ND-615 · Short titles on cards' });
-    const free = job('f', { request: 'Put a banner across the top of the window' }, 30);
-    const chips = bannerOf([ticket, free], NOW).chips;
+    const chips = view(jobs).chips;
     expect(chips.map((c) => [c.id, c.title])).toEqual([
       ['t', displayTitle(ticket)],
-      ['f', displayTitle(free)],
+      ['b', 'Request of b'],
     ]);
     expect(chips[0]?.title).toBe('ND-615 · Short titles on cards');
   });
 
-  it("takes its state from the card's: running, waiting on an approval, failed, idle", () => {
-    const chips = bannerOf(
-      [
-        job('run', { stage: 'building', step: 'build', running: true }, 40),
-        job('ask', { stage: 'building', step: 'build', running: true, approvals: [approval] }, 30),
-        job('stop', { stage: 'building', step: 'build', stopped: { reason: 'crashed' } }, 20),
-        job('slot', {}, 10),
-      ],
-      NOW,
-    ).chips;
-    expect(chips.map((c) => [c.id, c.state])).toEqual([
-      ['run', 'running'],
-      ['ask', 'waiting'],
-      ['stop', 'failed'],
-      ['slot', 'idle'],
-    ]);
-  });
-
-  it("places a job on the board's columns without Done", () => {
-    expect(BANNER_STAGES.map((s) => s.label)).toEqual(['Queued', 'Understanding', 'Plan', 'Building', 'Independent review', 'PR']);
-    const chips = bannerOf(
-      [job('q', {}, 30), job('b', { stage: 'building', step: 'build', running: true }, 20), job('p', { stage: 'pr' }, 10)],
-      NOW,
-    ).chips;
-    expect(chips.map((c) => [c.id, c.stageIndex, c.stageCount, c.stageLabel])).toEqual([
-      ['q', 0, 6, 'Queued'],
-      ['b', 3, 6, 'Building'],
-      ['p', 5, 6, 'PR'],
-    ]);
-  });
-
-  it('says nothing is running when no job is active, and nothing otherwise', () => {
-    expect(bannerOf([], NOW)).toEqual({ chips: [], note: BANNER_EMPTY });
-    expect(BANNER_EMPTY).toBe('Nothing is running.');
-    const onlyOld = [job('d', { stage: 'done' }), job('c', { stage: 'plan', cleared: { at: at(1), auto: true } })];
-    expect(bannerOf(onlyOld, NOW)).toEqual({ chips: [], note: BANNER_EMPTY });
-    expect(bannerOf([job('q')], NOW).note).toBeNull();
-  });
-
-  it("is mounted under the header, outside the view switch, and a chip opens the job's screen", () => {
-    // No renderer harness here: read the window's source, as userdata.test.ts does for main.ts.
-    const main = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'main.tsx'), 'utf8');
-    const banner = main.indexOf('<Banner jobs={state.jobs} now={now} open={setJobId} />');
-    expect(banner, 'main.tsx mounts the banner, its clicks opening the job').toBeGreaterThan(main.indexOf('</header>'));
-    expect(banner).toBeLessThan(main.indexOf('{job ? ('));
-    expect(main.match(/<Banner /g)).toHaveLength(1);
+  it("shows the running step's name and how long its unfinished run has gone, with no stage dots", () => {
+    const runs = [run('b', 'understand', { startedAt: at(40), endedAt: at(30), outcome: 'finished' }), run('b', 'build', { startedAt: at(12) })];
+    const chip = view([building('b', { stageSince: at(30) })], { b: seen(0.5) }, runs).chips[0];
+    expect(chip?.step).toBe('Build');
+    expect(chip?.timeMs).toBe(12 * MIN);
+    expect(chip?.text).toBe('Build · 12 min');
+    expect(Object.keys(chip ?? {}).filter((k) => /stage|dot/i.test(k))).toEqual([]);
     const component = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'Banner.tsx'), 'utf8');
-    expect(component).toContain('onClick={() => open(chip.id)}');
+    expect(component).not.toMatch(/className=\{?[`'"]dots?\b/);
   });
 
-  it('puts the stage, what is happening and how long in its tooltip, with the job id', () => {
-    const chip = bannerOf([job('b', { stage: 'building', step: 'build', running: true, stageSince: at(6) })], NOW).chips[0];
-    expect(chip?.inStageMs).toBe(6 * MIN);
-    expect(chip?.tooltip).toBe('Request of b\nBuilding · Build: running · 6 min\nb');
-    expect(chip?.label).toBe('Request of b: Building · Build: running · 6 min');
+  it("shows the stage's label and time in it when no step is on the job", () => {
+    const chips = view([job('q', { stageSince: at(3) }, 30), job('p', { stage: 'pr', prUrl: 'https://x/pull/1', stageSince: at(65) }, 20)]).chips;
+    expect(chips.map((c) => c.text)).toEqual(['Queued · 3 min', 'PR · 1 h 05']);
+  });
+
+  it('gives each chip its live dot: live, quiet, stopped, waiting, steady or idle', () => {
+    const jobs = [
+      building('live', {}, 60),
+      building('quiet', {}, 50),
+      job('stopped', { stage: 'building', step: 'build', stopped: { reason: 'crashed' } }, 40),
+      building('waiting', { approvals: [approval] }, 30),
+      building('steady', {}, 20),
+      job('idle', {}, 10),
+    ];
+    const chips = view(jobs, { live: seen(0.3), quiet: seen(6), waiting: seen(0.3) }).chips;
+    expect(chips.map((c) => [c.id, c.life])).toEqual([
+      ['live', 'live'],
+      ['quiet', 'quiet'],
+      ['stopped', 'stopped'],
+      ['waiting', 'waiting'],
+      ['steady', 'steady'],
+      ['idle', 'idle'],
+    ]);
+    // The chip keeps its card colour.
+    expect(chips.map((c) => c.state)).toEqual(['running', 'running', 'failed', 'waiting', 'running', 'idle']);
+  });
+
+  it('pulses only a live dot, and nothing under prefers-reduced-motion', () => {
+    const css = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'styles.css'), 'utf8');
+    const animated = [...css.matchAll(/([^{}]+)\{[^{}]*animation:([^;]+);/g)].filter((m) => m[2]?.trim() !== 'none').map((m) => m[1]?.trim());
+    expect(animated).toEqual(['.live-dot.live']);
+    expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\) \{ \.live-dot\.live \{ animation: none; \} \}/);
+    expect(css).toMatch(/\.live-dot\.waiting \{[^}]*background: transparent;[^}]*border: 2px solid/);
+  });
+
+  it('lists every step as done, now or to come on hover, then the last sign of life, then the job id', () => {
+    const runs = [
+      run('b', 'understand', { startedAt: at(50), endedAt: at(40), outcome: 'finished' }),
+      run('b', 'plan', { startedAt: at(40), endedAt: at(30), outcome: 'finished' }),
+      run('b', 'build', { startedAt: at(12) }),
+    ];
+    const b = building('b', { title: 'ND-905 · Fix the export', visibleChange: true });
+    const chip = view([b], { b: { lastEventAt: new Date(NOW - 20_000).toISOString(), calls: [] } }, runs).chips[0];
+    expect(chip?.tooltip.split('\n')).toEqual([
+      'ND-905 · Fix the export',
+      '✓ Understand',
+      '✓ Plan',
+      '▶ Build (12 min)',
+      '○ Independent review',
+      '○ Open the PR',
+      'last activity 20 s ago',
+      'b',
+    ]);
+    const unseen = view([b], {}, runs).chips[0];
+    expect(unseen?.tooltip.split('\n').at(-2)).toBe(NO_ACTIVITY_SEEN);
+    expect(NO_ACTIVITY_SEEN).toBe('no activity seen since the app started');
+  });
+});
+
+describe('usage', () => {
+  const fixture = readFileSync(join(ROOT, 'test', 'runner', 'fixtures', 'rate-limit-event.jsonl'), 'utf8').trim();
+  /** The recorded line with its numbers set: utilization, and resetsAt from local dates. */
+  const recorded = (fiveHour: number, sevenDay: number, extra: Record<string, unknown> = {}): string => {
+    const e = JSON.parse(fixture) as { rate_limit_info: { unifiedWindows: Record<string, Record<string, unknown>> } };
+    const w = e.rate_limit_info.unifiedWindows;
+    w.five_hour = { ...w.five_hour, utilization: fiveHour, resetsAt: unix(new Date(2026, 11, 12, 17, 20)) };
+    w.seven_day = { ...w.seven_day, utilization: sevenDay, resetsAt: unix(new Date(2026, 11, 16, 21, 0)) };
+    Object.assign(w, extra);
+    return JSON.stringify(e);
+  };
+  const readingOf = (line: string, atTime = new Date(2026, 11, 12, 13, 52)): UsageReading => {
+    const event = parseEvent(line);
+    if (event?.type !== 'rate-limit') throw new Error(`not a reading: ${line}`);
+    return { at: atTime.toISOString(), windows: event.windows };
+  };
+
+  it('shows the Session and Week windows of a recorded rate_limit_event, with local reset times and its age', () => {
+    const usage = usageOf(readingOf(recorded(0.89, 0.48)), NOW);
+    expect(usage?.bars.map((b) => b.text)).toEqual(['Session 89% · resets 17:20', 'Week 48% · resets Wed 21:00']);
+    expect(usage?.bars.map((b) => [b.label, b.percent, b.light, b.resets])).toEqual([
+      ['Session', 89, 'amber', '17:20'],
+      ['Week', 48, 'green', 'Wed 21:00'],
+    ]);
+    expect(usage?.asOf).toBe('13:52');
+  });
+
+  it('colours a bar amber from 80% and red from 95%, on the shown percentage', () => {
+    const lights = (u: number) => usageOf(readingOf(recorded(u, 0.1)), NOW)?.bars[0];
+    expect([0.79, 0.8, 0.94, 0.95].map((u) => lights(u)?.light)).toEqual(['green', 'amber', 'amber', 'red']);
+    expect([lights(0.795)?.percent, lights(0.795)?.light]).toEqual([80, 'amber']);
+  });
+
+  it('shows any other window as its own bar, labelled from its key, after Session and Week', () => {
+    const extra = { seven_day_opus: { utilization: 0.31, resetsAt: unix(new Date(2026, 11, 13, 9, 5)), status: 'allowed' } };
+    const usage = usageOf(readingOf(recorded(0.5, 0.6, extra)), NOW);
+    expect(usage?.bars.map((b) => b.text)).toEqual(['Session 50% · resets 17:20', 'Week 60% · resets Wed 21:00', 'Week (opus) 31% · resets Sun 09:05']);
+    expect(['five_hour_sonnet', 'seven_day_oauth_apps', 'other_window'].map(usageLabel)).toEqual(['Session (sonnet)', 'Week (oauth apps)', 'other window']);
+  });
+
+  it('says "usage: not read yet", with no bars, when no step has given a reading', () => {
+    expect(usageOf(null, NOW)).toBeNull();
+    expect(view([]).usage).toBeNull();
+    expect(USAGE_NOT_READ).toBe('usage: not read yet');
+    const component = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'Banner.tsx'), 'utf8');
+    expect(component).toContain('{view.usage === null ? (');
+    expect(component).toContain('{USAGE_NOT_READ}');
+  });
+
+  it('carries the reading through bannerOf', () => {
+    const v = view([], {}, [], readingOf(recorded(0.89, 0.48)));
+    expect(v.usage?.bars.map((b) => b.percent)).toEqual([89, 48]);
   });
 });

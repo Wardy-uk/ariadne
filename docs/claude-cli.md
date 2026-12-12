@@ -23,6 +23,13 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
 - `--session-id <uuid>` chooses the id up front (**tested**: init's `session_id` echoes it), so the app knows a step's
   session before it starts. `--resume <id>` keeps the same id (docs: cli-reference); `--fork-session` would change it.
 - **Tested** event types: `system`/`init`, `assistant`, `rate_limit_event`, `result`.
+- **Tested** (2.1.341, 12 Dec 2026; the line is `test/runner/fixtures/rate-limit-event.jsonl`, ids blanked): every
+  run sends a `rate_limit_event` early in its stream. Its usage windows sit at `rate_limit_info.unifiedWindows`, keyed
+  `five_hour` (the session limit) and `seven_day` (the week), each `{ utilization, resetsAt, status,
+  surpassedThreshold? }`, `utilization` 0 to 1 and `resetsAt` in Unix seconds. `rate_limit_info` also has top-level
+  `status`, `resetsAt`, `rateLimitType`, `utilization` (the window nearest its limit), and overage fields. The app reads
+  only each window's `utilization` and `resetsAt` (`parseEvent`), takes any other key under `unifiedWindows` the same
+  way, and ignores everything else. The banner's usage comes only from steps' own streams: no call is made to read it.
 - **Tested** `result` fields used: `subtype` (`success`, or `error_*`), `is_error`, `result` (final text),
   `num_turns`, `duration_ms`, `usage`, `total_cost_usd`, `permission_denials`, `terminal_reason`.
   `total_cost_usd` is a list-price estimate, not billing (docs: cost tracking). Keep it only as a rough measure of

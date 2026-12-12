@@ -288,7 +288,13 @@ const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 function handle(): void {
   ipcMain.handle(CHANNELS.state, (): AppState => {
     const list = repos();
-    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views() };
+    const jobs = store.allJobs();
+    const banner = {
+      runs: jobs.filter((j) => j.cleared === null && j.stage !== 'done').flatMap((j) => store.runsFor(j.id)),
+      activity: runner.activity(),
+      usage: runner.usage(),
+    };
+    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner };
   });
 
   ipcMain.handle(CHANNELS.projectStart, (_e, name: unknown, plannedId: unknown, anyway: unknown) =>

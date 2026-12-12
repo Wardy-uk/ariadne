@@ -6,7 +6,8 @@
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
 //                   An action: { permission?: {tool, input} or a list of them, tools?: [{name, input}], sleepMs?,
 //                   write?: {path: text}, git?: [[arg, ...], ...] (run in order after the writes, each must succeed),
-//                   ask?: text, fail?: text }. `tools` are sent as tool_use events before the sleep.
+//                   ask?: text, fail?: text, rateLimit?: info or a list of them }. `tools` are sent as tool_use
+//                   events before the sleep; each `rateLimit` before them, as a rate_limit_event with that rate_limit_info.
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
@@ -115,6 +116,11 @@ for (const [i, permission] of permissions.entries()) {
   log({ step, decision });
   // As a real session would carry on thinking after a no; a list goes straight on to its next prompt.
   if (decision.behavior !== 'allow' && i === permissions.length - 1) await sleep(5000);
+}
+// Usage readings: each `rateLimit` entry is sent as a rate_limit_event line, its `rate_limit_info` as given.
+for (const info of [action.rateLimit ?? []].flat()) {
+  out({ type: 'rate_limit_event', rate_limit_info: info, uuid: 'u', session_id: sessionId });
+  await sleep(10);
 }
 // Tool calls the step "makes": one assistant event each, as a real session's tool_use, before it sleeps.
 for (const tool of action.tools ?? []) {

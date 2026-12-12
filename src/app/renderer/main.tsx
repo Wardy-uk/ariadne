@@ -89,7 +89,7 @@ function App() {
           About
         </button>
       </header>
-      <Banner jobs={state.jobs} now={now} open={setJobId} />
+      <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} />
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
       ) : view === 'about' ? (
