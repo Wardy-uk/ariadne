@@ -96,6 +96,7 @@ const STEP_NAMES: Record<StepName, string> = {
   'open-pr': 'Open the PR',
   'check-pr': 'Check the PR',
   update: 'Bring up to date',
+  'leave-update': 'Leave it as it was',
 };
 
 export interface CardView {
@@ -218,6 +219,7 @@ const SESSION: Record<StepName, string> = {
   'open-pr': 'the app',
   'check-pr': 'the app',
   update: 'fresh session',
+  'leave-update': 'the app',
 };
 
 /** The job's steps in order, with each one's state, time and cost so far. Optional steps show once reached. */

@@ -245,7 +245,7 @@ function PrLine({ job }: { job: Job }) {
 function MessageBox({ job }: { job: Job }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<string | null>(null);
-  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr';
+  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr' && job.step !== 'leave-update';
 
   const send = async (): Promise<void> => {
     const why = await window.workLoop.tell(job.id, text);

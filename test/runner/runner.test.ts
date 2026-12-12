@@ -993,6 +993,9 @@ describe('a PR that conflicts with its trunk', () => {
     expect(git(join(root, 'origin.git'), 'show', `${BRANCH}:greet.txt`)).toBe('hello\nhola');
     expect(jobOf()).toMatchObject({ stage: 'pr', running: false, stopped: null, waiting: null });
     expect(workspaceOf()?.baseCommit).toBe(main);
+    // The mark of where the branch was before the update is local only, and gone once it is pushed.
+    expect(git(repo, 'for-each-ref', 'refs/work-loop/')).toBe('');
+    expect(git(join(root, 'origin.git'), 'for-each-ref', 'refs/work-loop/')).toBe('');
     // The handover the job screen shows.
     expect(SHOWN_HANDOVER).toContain('update.md');
     expect(readFileSync(join(worktree, '.work-loop', 'update.md'), 'utf8')).toContain('greet.txt: both added a greeting');
@@ -1060,6 +1063,32 @@ describe('a PR that conflicts with its trunk', () => {
     await until('read again', () => views() > viewsBefore);
     expect(jobOf()).toMatchObject({ stage: 'pr', step: null, waiting: null, prMerge: { state: 'conflicts' } });
     expect(git(worktree, 'status', '--porcelain')).toBe('');
+    expect(pushes()).toEqual([]);
+  });
+
+  it('Leave it as it was undoes a merge the step committed before it asked, so a later Bring up to date pushes nothing Nick left', async () => {
+    prJob();
+    // The skill commits first when the test command takes a range, then asks when the tests fail.
+    const runner = await startRunner({ update: [{ write: RESOLVED, git: COMMIT, ask: 'The tests fail after the merge: how?' }, {}] }, { exec: ghExec() });
+    await runner.readPrMerge('job-1');
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the question', () => jobOf().waiting?.kind === 'question');
+    expect(pushes()).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'LeaveUpdate' })).toBeNull();
+    await until('back at the PR', () => jobOf().step === null);
+    // "Undoes the merge in the worktree": the job's branch no longer holds main.
+    let localHasMain = true;
+    try {
+      git(worktree, 'merge-base', '--is-ancestor', 'origin/main', 'HEAD');
+    } catch {
+      localHasMain = false;
+    }
+    expect.soft(localHasMain).toBe(false);
+
+    // Pressing Bring up to date again starts a fresh merge; a step that settles nothing pushes nothing.
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    await until('the second update ends', () => runsOf('update').length === 2 && jobOf().running === false);
     expect(pushes()).toEqual([]);
   });
 });

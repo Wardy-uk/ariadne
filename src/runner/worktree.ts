@@ -107,16 +107,31 @@ async function isAncestor(exec: Exec, worktree: string, commit: string, of: stri
 }
 
 /**
+ * Where the job's branch was before Bring up to date started its merge: a local ref, never pushed (only the job's
+ * branch is), so Leave it as it was can put the branch back even after the step committed the merge.
+ */
+export function beforeUpdateRef(w: Workspace): string {
+  return `refs/work-loop/${w.jobId}/before-update`;
+}
+
+async function readRef(exec: Exec, worktree: string, ref: string): Promise<string | null> {
+  const r = await exec('git', ['rev-parse', '-q', '--verify', `${ref}^{commit}`], { cwd: worktree });
+  return r.code === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : null;
+}
+
+/**
  * Bring up to date, before its session: starts merging a fresh fetch of the trunk into the job's branch, without
  * committing, and returns the trunk commit being merged. Merge, never rebase: the branch is pushed with a PR open on it.
  * It never merges twice: a merge already in progress (a resumed step) is left as it is, with its resolutions so far,
- * and a trunk already in HEAD is not merged again. Conflicts are expected; the step settles them.
+ * and a trunk already in HEAD is not merged again. Conflicts are expected; the step settles them. Before it merges, it
+ * marks where the branch was (`beforeUpdateRef`).
  */
 export async function startMerge(exec: Exec, w: Workspace): Promise<string> {
   const inProgress = await mergeHead(exec, w.worktree);
   if (inProgress !== null) return inProgress;
   const trunk = await fetchTrunk(exec, w.worktree, w.baseBranch);
   if (await isAncestor(exec, w.worktree, trunk, 'HEAD')) return trunk;
+  await run(exec, 'git', ['update-ref', beforeUpdateRef(w), 'HEAD'], w.worktree);
   const r = await exec('git', ['merge', '--no-ff', '--no-commit', trunk], { cwd: w.worktree });
   // Exit 1 with a merge in progress is a merge with conflicts; anything else, or no merge started, failed.
   if ((r.code !== 0 && r.code !== 1) || (await mergeHead(exec, w.worktree)) === null) {
@@ -144,9 +159,27 @@ export async function pushJobBranch(exec: Exec, w: Workspace): Promise<void> {
   await run(exec, 'git', ['push', 'origin', `${ref}:${ref}`], w.worktree);
 }
 
-/** Undoes a merge in progress in the worktree, if there is one. The branch and origin are untouched. */
-export async function abortMerge(exec: Exec, w: Workspace): Promise<void> {
+/**
+ * Leave it as it was: undoes Bring up to date in the worktree. Aborts a merge in progress, then puts the job's branch
+ * back where it was before the merge started (`beforeUpdateRef`), which also drops a merge the step committed before it
+ * asked. It only moves the branch back along its own history, never anywhere else. Origin is untouched.
+ */
+export async function undoMerge(exec: Exec, w: Workspace): Promise<void> {
   if ((await mergeHead(exec, w.worktree)) !== null) await run(exec, 'git', ['merge', '--abort'], w.worktree);
+  const before = await readRef(exec, w.worktree, beforeUpdateRef(w));
+  if (before === null) return;
+  if (!(await isAncestor(exec, w.worktree, before, 'HEAD'))) {
+    throw new Error(`the branch has moved off where it was before the update (${before.slice(0, 12)}): undo it by hand`);
+  }
+  await run(exec, 'git', ['reset', '--hard', before], w.worktree);
+  await endUpdate(exec, w);
+}
+
+/** Bring up to date is over (pushed, or left): forgets where the branch was before it. */
+export async function endUpdate(exec: Exec, w: Workspace): Promise<void> {
+  if ((await readRef(exec, w.worktree, beforeUpdateRef(w))) !== null) {
+    await run(exec, 'git', ['update-ref', '-d', beforeUpdateRef(w)], w.worktree);
+  }
 }
 
 /** Whether the worktree differs from the job's base: new commits, or uncommitted changes outside the handover folder. */

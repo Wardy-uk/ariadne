@@ -13,8 +13,19 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
 // open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
 // that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session at the PR:
 // the app starts merging the trunk into the job's branch, the step settles the conflicts, tests and commits, and the
-// app pushes the job's branch.
-export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr' | 'check-pr' | 'update';
+// app pushes the job's branch. leave-update is the app's own: Leave it as it was, putting the branch back where it was
+// before the update, then back to the open PR.
+export type StepName =
+  | 'understand'
+  | 'plan'
+  | 'build'
+  | 'review'
+  | 'fix'
+  | 'recheck'
+  | 'open-pr'
+  | 'check-pr'
+  | 'update'
+  | 'leave-update';
 
 /**
  * Whether the job's open PR can merge into its trunk, as last read from GitHub or Azure DevOps. `files` are the files
@@ -247,6 +258,7 @@ export function stageOf(step: StepName): Stage {
     case 'open-pr':
     case 'check-pr':
     case 'update':
+    case 'leave-update':
       return 'pr';
   }
 }

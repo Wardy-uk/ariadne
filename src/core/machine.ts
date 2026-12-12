@@ -18,10 +18,13 @@ import {
   stageOf,
 } from './job.js';
 
-export type ClaudeStep = Exclude<StepName, 'open-pr' | 'check-pr'>;
+/** The steps the app carries out itself, with no Claude session. */
+type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
+
+export type ClaudeStep = Exclude<StepName, AppStep>;
 
 function isClaudeStep(step: StepName | null): step is ClaudeStep {
-  return step !== null && step !== 'open-pr' && step !== 'check-pr';
+  return step !== null && step !== 'open-pr' && step !== 'check-pr' && step !== 'leave-update';
 }
 
 export type SessionPlan = { mode: 'new' } | { mode: 'resume'; sessionId: string };
@@ -60,7 +63,10 @@ export type Effect =
   | { type: 'WriteJira'; write: JiraWrite }
   /** Read now, past the throttle, whether the job's PR can merge. Only reads the host. Ends with PrMergeRead. */
   | { type: 'ReadPrMerge' }
-  /** Undo the merge Bring up to date started, in the job's worktree only (`git merge --abort`). Nothing is pushed. */
+  /**
+   * Leave it as it was: abort Bring up to date's merge and put the job's branch back where it was before it, in the
+   * worktree only. Nothing is pushed. Ends with StepEnded for 'leave-update'.
+   */
   | { type: 'AbortMerge' }
   | { type: 'Notify'; text: string };
 
@@ -234,6 +240,9 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'PrMergeRead':
       // A read that lands while a step is on the job (Bring up to date) says nothing about the branch it leaves.
       if (job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return reject(job, 'no PR is open with no step on it');
+      // UNKNOWN is the host still working it out: it shows nothing new. A conflict already read stands, so "It is
+      // merged" stays refused, until the host says otherwise.
+      if (event.state === 'unknown' && job.prMerge !== null) return ok(job);
       return ok({ ...job, prMerge: { state: event.state, files: event.files, at } });
 
     case 'BringUpToDate':
@@ -245,12 +254,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'LeaveUpdate':
       if (job.step !== 'update' || job.running) return reject(job, 'no Bring up to date is waiting');
       if (job.waiting?.kind !== 'question' && job.stopped === null) return reject(job, 'no Bring up to date is waiting');
-      // The PR stays as it was: still conflicting, so it is read again.
-      return ok({ ...job, step: null, stepSessionId: null, waiting: null, stopped: null, approvals: [] }, [
-        { type: 'AbortMerge' },
-        { type: 'ReadPrMerge' },
-        notify(job, `left as it was: the merge with ${job.baseBranch} is undone in the worktree, and nothing was pushed`),
-      ]);
+      // The job is back at the PR only once the branch is back where it was: nothing else runs on it meanwhile.
+      return startAppStep({ ...job, approvals: [] }, 'leave-update', { type: 'AbortMerge' }, at);
 
     case 'InvestigationHandedOn':
       if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
@@ -258,6 +263,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
+      if (job.step === 'leave-update') return startAppStep(job, 'leave-update', { type: 'AbortMerge' }, at);
       if (!isClaudeStep(job.step)) return startCheckPr(job, at);
       return runStep(
         job,
@@ -298,6 +304,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       job = writesInterrupted(job);
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
+      // Undoing is safe to run again: the mark of where the branch was stays until the undo has finished.
+      if (job.step === 'leave-update') return startAppStep(job, 'leave-update', { type: 'AbortMerge' }, at);
       if (job.step === 'open-pr') {
         return stop(job, 'the app restarted while opening the PR. Check the branch and the PR, then Resume');
       }
@@ -507,6 +515,13 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         notify(job, `brought up to date with ${job.baseBranch} and pushed`),
         { type: 'ReadPrMerge' },
       ]);
+
+    case 'leave-update':
+      // The PR stays as it was: still conflicting, so it is read again.
+      return ok({ ...job, step: null, stepSessionId: null }, [
+        notify(job, `left as it was: the merge with ${job.baseBranch} is undone in the worktree, and nothing was pushed`),
+        { type: 'ReadPrMerge' },
+      ]);
   }
 }
 
@@ -530,7 +545,7 @@ function startCheckPr(job: Job, at: string): Transition {
   return startAppStep(job, 'check-pr', { type: 'CheckPr' }, at);
 }
 
-function startAppStep(job: Job, step: 'open-pr' | 'check-pr', effect: Effect, at: string): Transition {
+function startAppStep(job: Job, step: AppStep, effect: Effect, at: string): Transition {
   const next: Job = {
     ...moveStage(job, 'pr', at),
     step,

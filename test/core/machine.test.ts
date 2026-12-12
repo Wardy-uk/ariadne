@@ -949,6 +949,12 @@ describe('a PR that conflicts with its trunk', () => {
     }
   });
 
+  it('an UNKNOWN read after a conflict shows nothing new: the conflict stands and "It is merged" is still refused', () => {
+    const job = drive(atPr('conflicts', ['a.txt']), { type: 'PrMergeRead', state: 'unknown', files: [] }).job;
+    expect(conflictOf(job)).toEqual({ trunk: 'main', files: ['a.txt'] });
+    expect(transition(job, { type: 'PrMerged' }, T1).rejected).toBe('the PR conflicts with main: Bring up to date first');
+  });
+
   it('Bring up to date runs the update as a fresh Claude session at the PR, told the app has started the merge', () => {
     const { job, effects } = drive(atPr('conflicts'), { type: 'BringUpToDate' });
     expect(job).toMatchObject({ stage: 'pr', step: 'update', running: true, stepSessionId: null });
@@ -1021,12 +1027,23 @@ describe('a PR that conflicts with its trunk', () => {
   it('Leave it as it was undoes the merge in the worktree, goes back to the PR still conflicting, and reads it again', () => {
     const asked = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U'),
       { type: 'StepEnded', step: 'update', outcome: { kind: 'question', text: 'Which?' } }).job;
-    const { job, effects } = drive(asked, { type: 'LeaveUpdate' });
+    // The app undoes it as its own step: the job is back at the PR only once the branch is back where it was.
+    const leaving = drive(asked, { type: 'LeaveUpdate' });
+    expect(leaving.job).toMatchObject({ stage: 'pr', step: 'leave-update', running: true, waiting: null, stopped: null });
+    expect(leaving.effects).toEqual([{ type: 'AbortMerge' }]);
+    expect(transition(leaving.job, { type: 'BringUpToDate' }, T1).rejected).toBe('leave-update is on the job: wait for it to end');
+    expect(transition(leaving.job, { type: 'PrMerged' }, T1).rejected).toBe('leave-update is on the job: wait for it to end');
+    const { job, effects } = drive(leaving.job, finished('leave-update'));
     expect(job).toMatchObject({ stage: 'pr', step: null, running: false, waiting: null, stopped: null, prMerge: { state: 'conflicts' } });
-    expect(effects.slice(0, 2)).toEqual([{ type: 'AbortMerge' }, { type: 'ReadPrMerge' }]);
+    expect(effects).toContainEqual({ type: 'ReadPrMerge' });
     expect(effects.some((e) => e.type === 'RunStep')).toBe(false);
+    // An undo the app stopped during runs again on a restart, or on Resume once it failed.
+    expect(drive(leaving.job, { type: 'AppRestarted' }).effects).toEqual([{ type: 'AbortMerge' }]);
+    const failed = drive(leaving.job, { type: 'StepEnded', step: 'leave-update', outcome: { kind: 'failed', reason: 'moved' } }).job;
+    expect(failed.stopped?.reason).toBe('leave-update failed: moved');
+    expect(drive(failed, { type: 'Resume' }).effects).toEqual([{ type: 'AbortMerge' }]);
     const stopped = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U'), updateFinished({ mergeDone: false })).job;
-    expect(drive(stopped, { type: 'LeaveUpdate' }).job.step).toBeNull();
+    expect(drive(stopped, { type: 'LeaveUpdate' }, finished('leave-update')).job.step).toBeNull();
     // Not while it runs, and not on any other step.
     const running = drive(atPr('conflicts'), { type: 'BringUpToDate' }).job;
     expect(transition(running, { type: 'LeaveUpdate' }, T1).rejected).toBe('no Bring up to date is waiting');

@@ -34,13 +34,14 @@ import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import {
   HANDOVER_DIR,
   type WorktreeTools,
-  abortMerge,
   createWorktree,
+  endUpdate,
   moveBase,
   prepareReviewWorktree,
   pushJobBranch,
   removeWorktree,
   startMerge,
+  undoMerge,
 } from './worktree.js';
 
 /** How many of a step's last tool calls the safety check on a card sees. */
@@ -393,7 +394,8 @@ export class Runner {
   }
 
   private carryOut(before: Job, after: Job, effect: Effect): void {
-    if (effect.type === 'RunStep' || effect.type === 'OpenPr' || effect.type === 'CheckPr' || effect.type === 'CloseJob') {
+    const startsWork = ['RunStep', 'OpenPr', 'CheckPr', 'AbortMerge', 'CloseJob'];
+    if (startsWork.includes(effect.type)) {
       this.endLeftovers(after.id);
     }
     switch (effect.type) {
@@ -436,7 +438,13 @@ export class Runner {
         void this.readPrMerge(after.id, { force: true });
         return;
       case 'AbortMerge':
-        void this.undoMerge(after.id);
+        this.track(
+          after.id,
+          this.appStep(after.id, 'leave-update', async (w) => {
+            await undoMerge(this.exec, w);
+            return {};
+          }),
+        );
         return;
     }
   }
@@ -490,17 +498,6 @@ export class Runner {
   async markMerged(jobId: string): Promise<string | null> {
     await this.readPrMerge(jobId, { force: true });
     return this.dispatch(jobId, { type: 'PrMerged' });
-  }
-
-  /** Leave it as it was: undoes Bring up to date's merge in the job's worktree. A failure is told; nothing is pushed. */
-  private async undoMerge(jobId: string): Promise<void> {
-    const w = this.store.getWorkspace(jobId);
-    if (!w || !existsSync(w.worktree)) return;
-    try {
-      await abortMerge(this.exec, w);
-    } catch (err) {
-      this.opts.notify?.(jobId, `couldn't undo the merge in ${w.worktree}: ${err instanceof Error ? err.message : String(err)}`);
-    }
   }
 
   private track(jobId: string, step: Promise<void>): void {
@@ -605,6 +602,8 @@ export class Runner {
       const known = await this.workspace(job);
       // Bring up to date: the app starts the merge (fetch and merge are on the never-trust list), and the step runs
       // against the trunk commit it merges, so `<base>` and the check at its end use it. A resumed step's merge is kept.
+      // A merge-state read still going fetches in the same repo: it ends first, so two fetches don't meet.
+      if (e.step === 'update') await this.mergeReads.get(jobId)?.going;
       const w = e.step === 'update' ? { ...known, baseCommit: await startMerge(this.exec, known) } : known;
       let resume = e.session.mode === 'resume';
       const sessionId = e.session.mode === 'resume' ? e.session.sessionId : randomUUID();
@@ -696,6 +695,7 @@ export class Runner {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
         await pushJobBranch(this.exec, w);
+        await endUpdate(this.exec, w);
         this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
         outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
       }
@@ -744,7 +744,7 @@ export class Runner {
 
   private async appStep(
     jobId: string,
-    step: 'open-pr' | 'check-pr',
+    step: 'open-pr' | 'check-pr' | 'leave-update',
     work: (w: Workspace, job: Job) => Promise<StepCheck>,
   ): Promise<void> {
     let outcome: StepOutcome;

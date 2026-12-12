@@ -97,6 +97,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
       return { mergeDone: await mergeDone(exec, w, w.baseCommit) };
     case 'open-pr':
     case 'check-pr':
+    case 'leave-update':
       return {};
   }
 }
