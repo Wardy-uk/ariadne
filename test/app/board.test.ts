@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boardOf, formatDuration, stepsOf, waitItems } from '../../src/app/board.js';
+import { boardOf, formatDuration, jobTitle, stepsOf, waitItems } from '../../src/app/board.js';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
 import type { StepRun } from '../../src/store/store.js';
 
@@ -66,6 +66,14 @@ describe('the board', () => {
   it('names a build job by its repo', () => {
     const board = boardOf([job({ kind: 'build', ticketKey: null })], Date.parse(AT));
     expect(board.columns[0]?.cards[0]?.key).toBe('neuro');
+  });
+
+  it("tags a project's job with its project and planned job, and shows its request up to the first blank line", () => {
+    const j = job({ kind: 'build', ticketKey: null, request: 'Do A\n\nDone when: A is done', project: { project: 'Test', plannedId: 'A' } });
+    const card = boardOf([j], Date.parse(AT)).columns[0]?.cards[0];
+    expect(card?.key).toBe('neuro · Test · A');
+    expect(card?.title).toBe('Do A');
+    expect(jobTitle(j)).toBe('Do A');
   });
 });
 

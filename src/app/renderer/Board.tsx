@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration, jobTitle } from '../board.js';
 import { JobId } from './JobId.js';
+import { Projects } from './Projects.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
@@ -38,6 +39,8 @@ export function Board({ state, now, open, reload }: { state: AppState; now: numb
           </div>
         </section>
       )}
+
+      <Projects state={state} open={open} />
 
       <section aria-label="Board" className="board">
         <UpNextColumn state={state} />

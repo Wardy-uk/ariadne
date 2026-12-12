@@ -117,4 +117,14 @@ input, select { height: 40px; box-sizing: border-box; }
 .activity time { color: var(--muted); margin-right: 6px; }
 
 .up-next .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.projects { display: flex; flex-direction: column; gap: 10px; }
+.project-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.phase { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+.phase-head { margin: 0 0 6px; }
+.planned { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.planned-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.planned-id { font-family: Consolas, ui-monospace, monospace; font-weight: 700; min-width: 2em; }
+.planned-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.planned-actions button { min-height: 30px; }
 .small { font-size: 12px; }

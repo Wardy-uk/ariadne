@@ -16,6 +16,7 @@ import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { ticketProduct } from '../runner/jira.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
+import { Projects, watchProjects } from '../runner/projects.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
@@ -80,6 +81,8 @@ const runner: Runner = new Runner({
   onChange: (job) => {
     noticeWaits(job);
     changed();
+    // Keep going looks again whenever a job changes: one merged or ended may free a repo or offer the next.
+    void projects.tick();
   },
   extraRoute: controlRoute(token, (line) => command(line)),
 });
@@ -103,9 +106,19 @@ const upNext = new UpNext({
 const repos = repoList(dataDir);
 /** Closes the repos.json watch. */
 let unwatchRepos = (): void => {};
+/** Closes the projects folder watch. */
+let unwatchProjects = (): void => {};
+/** Projects, and keep going: it only ever adds jobs, through the runner's add. */
+const projects: Projects = new Projects({
+  dataDir,
+  store,
+  add: (input) => runner.add(input),
+  repos: () => repos().repos,
+  onChange: () => changed(),
+});
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
-const command = control(runner, store, quit, upNext);
+const command = control(runner, store, quit, upNext, projects);
 
 function findNode(): string {
   try {
@@ -217,7 +230,9 @@ function showAbout(): void {
 
 function quit(): void {
   quitting = true;
+  projects.stop();
   unwatchRepos();
+  unwatchProjects();
   runner.stop();
   store.close();
   tray?.destroy();
@@ -255,8 +270,15 @@ const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 function handle(): void {
   ipcMain.handle(CHANNELS.state, (): AppState => {
     const list = repos();
-    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view() };
+    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views() };
   });
+
+  ipcMain.handle(CHANNELS.projectStart, (_e, name: unknown, plannedId: unknown, anyway: unknown) =>
+    projects.start(text(name), text(plannedId), anyway === true),
+  );
+  ipcMain.handle(CHANNELS.projectSkip, (_e, name: unknown, plannedId: unknown) => projects.skip(text(name), text(plannedId)));
+  // The only way keep going is turned on: Nick's switch in the window.
+  ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => projects.setKeepGoing(text(name), on === true));
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
     let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
@@ -417,10 +439,19 @@ void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   handle();
   // A repo added to repos.json by hand or by another tool shows in the window with no restart.
-  unwatchRepos = watchRepos(dataDir, changed);
+  // A repo becoming known may clear a planned job's problem, so keep going looks again too.
+  unwatchRepos = watchRepos(dataDir, () => {
+    changed();
+    void projects.tick();
+  });
+  unwatchProjects = watchProjects(dataDir, () => {
+    changed();
+    void projects.tick();
+  });
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
+  void projects.tick();
   writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
   tray = new Tray(trayIcon(false));
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));

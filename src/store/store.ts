@@ -69,6 +69,7 @@ export class Store {
         id TEXT PRIMARY KEY, job_id TEXT NOT NULL, step TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL,
         asked_at TEXT NOT NULL, answered_at TEXT, answer TEXT);
       CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS project_switches (name TEXT PRIMARY KEY, keep_going INTEGER NOT NULL, at TEXT NOT NULL);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -161,6 +162,19 @@ export class Store {
     return rows.map((r) => ({ key: r.key, kind: r.kind as Dismissal['kind'], until: r.until }));
   }
 
+  /**
+   * A project's keep going switch: off unless Nick turned it on in the window. Kept here, never in the project file,
+   * so writing a project file can't turn it on.
+   */
+  keepGoing(project: string): boolean {
+    const row = this.db.prepare('SELECT keep_going FROM project_switches WHERE name = ?').get(project) as { keep_going: number } | undefined;
+    return row?.keep_going === 1;
+  }
+
+  setKeepGoing(project: string, on: boolean, at: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO project_switches (name, keep_going, at) VALUES (?, ?, ?)').run(project, on ? 1 : 0, at);
+  }
+
   endRun(
     id: number,
     endedAt: string,
@@ -207,5 +221,5 @@ export class Store {
 
 /** A saved job, with fields added since it was saved filled in. */
 function parseJob(json: string): Job {
-  return { closed: null, jiraWrites: [], ...(JSON.parse(json) as Partial<Job>) } as Job;
+  return { closed: null, jiraWrites: [], project: null, ...(JSON.parse(json) as Partial<Job>) } as Job;
 }

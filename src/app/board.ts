@@ -67,7 +67,13 @@ export function waitLabel(item: WaitItem): string {
 }
 
 export function jobTitle(job: Job): string {
-  return job.ticketKey ? `${job.ticketKey} · ${job.request}` : job.request;
+  const request = requestHead(job.request);
+  return job.ticketKey ? `${job.ticketKey} · ${request}` : request;
+}
+
+/** A request up to its first blank line: a planned job's done-when follows one, and would fill the card. */
+export function requestHead(request: string): string {
+  return request.split(/\r?\n[ \t]*\r?\n/)[0]?.trim() ?? request;
 }
 
 export function repoName(repoPath: string): string {
@@ -116,8 +122,8 @@ export function boardOf(jobs: Job[], now: number): BoardView {
 function cardOf(job: Job, now: number): CardView {
   return {
     id: job.id,
-    key: job.ticketKey ?? repoName(job.repoPath),
-    title: job.request,
+    key: [job.ticketKey ?? repoName(job.repoPath), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
+    title: requestHead(job.request),
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
     badges: waitItems(job).map(waitLabel),

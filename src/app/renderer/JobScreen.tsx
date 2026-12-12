@@ -5,7 +5,7 @@ import { useEffect, useState } from 'react';
 import { type Job, ranWithoutAsking } from '../../core/job.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
-import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
+import { type StepState, formatDuration, jobTitle, repoName, requestHead, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -52,7 +52,9 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           <p className="meta">
             {job.kind === 'ticket' ? 'Ticket job' : 'Build job'} · repo {repoName(job.repoPath)} · base {job.baseBranch} · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
+            {job.project ? ` · project ${job.project.project}, planned job ${job.project.plannedId}` : ''}
           </p>
+          {requestHead(job.request) !== job.request.trim() && <pre className="muted">{job.request}</pre>}
         </div>
         {hasFolder && (
           <>
