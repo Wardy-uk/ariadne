@@ -3,6 +3,7 @@
 // unit-tested. This is the part Theseus spread across leads and duties.
 
 import type { DraftWrite } from './jira.js';
+import { checksPending, mergeBlock, mergeGivesUp } from './merge.js';
 import {
   type Deploy,
   type DeployStepRecord,
@@ -10,7 +11,9 @@ import {
   type JiraWrite,
   type Job,
   type PendingApproval,
+  type PrChecks,
   type PrMerge,
+  type PrState,
   type Stage,
   type StepName,
   type Wait,
@@ -95,6 +98,11 @@ export type Effect =
    * phase to it (a new file for a new project), all or nothing. Ends with PhaseAdded.
    */
   | { type: 'AddPhase' }
+  /**
+   * Merge the job's PR on GitHub (`gh pr merge --merge`), then read its merge commit. Ends with MergeEnded. Emitted only
+   * for Nick's Merge (MergePr) or a read that finds the checks passed on a job he armed (MergeWhenReady).
+   */
+  | { type: 'MergePr' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -162,8 +170,17 @@ export type JobEvent =
   /** The recipe's steps so far, from the runner, and how many steps restart-self is waiting on. */
   | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null }
   | { type: 'DeployEnded'; ok: boolean; steps: DeployStepRecord[]; sha: string | null; log: string | null; error: string | null }
-  /** What the host said about whether the PR can merge, and the files that conflict. Only at the PR with no step on it. */
-  | { type: 'PrMergeRead'; state: PrMerge['state']; files: string[] }
+  /**
+   * What the host said about whether the PR can merge, and the files that conflict. Only at the PR with no step on it.
+   * `pr` and `checks` (GitHub): the PR's state and its required checks, read with it; `checks` null when unreadable.
+   */
+  | { type: 'PrMergeRead'; state: PrMerge['state']; files: string[]; pr?: PrState; checks?: PrChecks | null }
+  /** Nick's Merge (the window's, after one confirmation, or `ctl merge`). Read fresh first (Runner.mergeNow). */
+  | { type: 'MergePr' }
+  /** Nick arms Merge when checks pass (`on`), or cancels it. */
+  | { type: 'MergeWhenReady'; on: boolean }
+  /** The app's `gh pr merge` ended: merged (with the merge commit, when it could be read), or not, with gh's reason. */
+  | { type: 'MergeEnded'; ok: boolean; sha?: string; error?: string }
   /** Nick pressed Bring up to date on a PR that conflicts with its trunk. */
   | { type: 'BringUpToDate' }
   /** Nick leaves a Bring up to date that asked or stopped: its merge is undone in the worktree, and nothing is pushed. */
@@ -329,8 +346,36 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // Marked by hand (no sha), a PR that conflicts by the last read is refused. Seen merged by the PR watch, GitHub
       // has merged it, so an older conflict read doesn't hold it back.
       if (event.sha === undefined && job.prMerge?.state === 'conflicts') return reject(job, conflictRefusal(job));
-      const merged = withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null, prMerge: null }), 'merged');
-      return { ...merged, effects: [...merged.effects, { type: 'PlanDeploy', sha: event.sha ?? null }] };
+      // While the app's own merge is going, the PR watch may see it land first: it is the same merge, taken once.
+      return merged(job, event.sha ?? null, at);
+    }
+
+    case 'MergePr': {
+      // Nick's Merge. The same rule as the button, on the reading just made (Runner.mergeNow reads first).
+      const refusal = mergeBlock(job);
+      if (refusal !== null) return reject(job, refusal);
+      return startMerging(job, 'merging the PR', at);
+    }
+
+    case 'MergeWhenReady': {
+      const armed = (job.mergeWhenReady ?? null) !== null;
+      if (!event.on) {
+        if (!armed) return reject(job, 'Merge when checks pass is not on');
+        return ok({ ...job, mergeWhenReady: null }, [notify(job, 'Merge when checks pass cancelled: nothing will merge by itself')]);
+      }
+      if (armed) return ok(job);
+      // The checks passed between the reading Nick saw and his Yes: what he asked for is a merge, so it merges now.
+      if (mergeBlock(job) === null) return startMerging(job, 'the checks have passed: merging the PR', at);
+      if (!checksPending(job)) return reject(job, mergeBlock(job) ?? 'nothing is running to wait for');
+      return ok({ ...job, mergeWhenReady: { at }, mergeError: null }, [notify(job, 'merges by itself once its required checks pass')]);
+    }
+
+    case 'MergeEnded': {
+      if ((job.merging ?? null) === null) return reject(job, 'no merge is going');
+      if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
+      if (event.ok) return merged(job, event.sha ?? null, at);
+      const error = event.error ?? 'it failed, with no reason given';
+      return ok({ ...job, merging: null, mergeError: error }, [notify(job, `${MERGE_FAILED}: ${error}`)]);
     }
 
     case 'DeployPlanned': {
@@ -390,19 +435,28 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return ok({ ...job, deploy: { ...ended, state: 'failed', error } }, [notify(job, `deploy of ${at} failed: ${error}`)]);
     }
 
-    case 'PrMergeRead':
+    case 'PrMergeRead': {
       // A read that lands while a step is on the job (Bring up to date) says nothing about the branch it leaves.
       if (job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return reject(job, 'no PR is open with no step on it');
-      // UNKNOWN is the host still working it out: it shows nothing new. A conflict already read stands, so "It is
-      // merged" stays refused, until the host says otherwise.
-      if (event.state === 'unknown' && job.prMerge !== null) return ok(job);
-      return ok({ ...job, prMerge: { state: event.state, files: event.files, at } });
+      // UNKNOWN is the host still working it out. A conflict already read stands, so "It is merged" stays refused,
+      // until the host says otherwise. Any other reading gives way to it, so Merge never acts on an older mergeable.
+      const read = {
+        ...(event.pr === undefined ? {} : { pr: event.pr }),
+        ...(event.checks === undefined ? {} : { checks: event.checks }),
+      };
+      const prMerge: PrMerge =
+        event.state === 'unknown' && job.prMerge?.state === 'conflicts'
+          ? { ...job.prMerge, ...read }
+          : { state: event.state, files: event.files, at, ...read };
+      return afterRead({ ...job, prMerge }, at);
+    }
 
     case 'BringUpToDate':
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
       if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
+      if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: wait for it to end');
       if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
-      return runStep(job, 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
+      return runStep({ ...job, mergeWhenReady: null }, 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
 
     case 'LeaveUpdate':
       if (job.step !== 'update' || job.running) return reject(job, 'no Bring up to date is waiting');
@@ -430,6 +484,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.stage === 'done') return reject(job, 'the job has already ended');
       // Killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
       if (job.running && job.step === 'open-pr') return reject(job, 'the PR is being opened: cancel once that ends');
+      // Likewise a PR that may merge after the card says the job ended.
+      if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: cancel once that ends');
       // Likewise a remote half made, and an entry in repos.json for a job that has ended.
       if (job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating') {
         return reject(job, 'the remote is being made: cancel once that ends');
@@ -484,12 +540,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
-      job = deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job))));
+      job = mergeInterrupted(deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job)))));
       if (!job.running || job.step === null) return ok(job);
       return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
-      job = deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job))));
+      job = mergeInterrupted(deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job)))));
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
       // Undoing is safe to run again: the mark of where the branch was stays until the undo has finished.
@@ -638,6 +694,40 @@ function deployInterrupted(job: Job): Job {
   if (d?.state !== 'running') return job;
   const steps = d.steps.map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
   return { ...job, deploy: { ...d, state: 'failed', steps, error: DEPLOY_INTERRUPTED, waitingFor: null } };
+}
+
+/**
+ * The PR merged: seen by the PR watch, marked by Nick, or merged by the app. The job goes to Done, proposes the merged
+ * Jira writes, and plans the deploy on the merge commit (read from the PR when `sha` is null).
+ */
+function merged(job: Job, sha: string | null, at: string): Transition {
+  const done: Job = { ...moveStage(job, 'done', at), step: null, waiting: null, prMerge: null, merging: null, mergeWhenReady: null, mergeError: null };
+  const t = withJira(ok(done), 'merged');
+  return { ...t, effects: [...t.effects, { type: 'PlanDeploy', sha }] };
+}
+
+/** The app merges the PR: Nick's Merge, or his Merge when checks pass once they have. The only way to the MergePr effect. */
+function startMerging(job: Job, said: string, at: string): Transition {
+  return ok({ ...job, merging: { at }, mergeWhenReady: null, mergeError: null }, [{ type: 'MergePr' }, notify(job, said)]);
+}
+
+/** How the notes begin that also go to the desktop: Merge when checks pass gave up, or a merge failed. */
+export const MERGE_GAVE_UP = 'Merge when checks pass gave up';
+export const MERGE_FAILED = "couldn't merge the PR";
+
+/** What a read means for Merge when checks pass: merge once it may, give up on a failure or a conflict, else keep waiting. */
+function afterRead(job: Job, at: string): Transition {
+  if ((job.mergeWhenReady ?? null) === null) return ok(job);
+  if (mergeBlock(job) === null) return startMerging(job, 'the checks have passed: merging the PR', at);
+  const why = mergeGivesUp(job);
+  if (why === null) return ok(job);
+  return ok({ ...job, mergeWhenReady: null }, [notify(job, `${MERGE_GAVE_UP}: ${why}`)]);
+}
+
+/** A merge the app was making when it stopped may have landed: the PR watch sees it if it did, and Merge is offered again if not. */
+function mergeInterrupted(job: Job): Job {
+  if ((job.merging ?? null) === null) return job;
+  return { ...job, merging: null, mergeError: 'the app stopped while merging: if the PR merged, the app sees it within a few minutes' };
 }
 
 /** Runs the recipe from its first step: Retry and Deploy now are the same as Yes. */
@@ -821,6 +911,7 @@ function close(job: Job, reason: string, at: string): Transition {
     approvals: [],
     stopped: null,
     prMerge: null,
+    mergeWhenReady: null,
     closed: { reason },
     // A write already going finishes; nothing more is written for a job that has ended without a merge.
     jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),

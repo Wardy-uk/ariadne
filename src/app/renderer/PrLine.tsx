@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { prViewOf } from '../board.js';
+import { MergeControl } from './MergeControl.js';
 
 /**
  * The PR link and what can be done with it: "It is merged", or, while it conflicts with its trunk, the files and Bring
@@ -34,6 +35,8 @@ export function PrLine({ job }: { job: Job }) {
           </button>
         )}
       </p>
+      {/* Merge on its own row; Bring up to date is in the conflict section below, so not beside it here. */}
+      {view.merge && <MergeControl job={job} />}
       {view.conflict && (
         <section className="wait stopped" aria-label="The PR conflicts">
           <h3>Conflicts with {view.conflict.trunk}</h3>

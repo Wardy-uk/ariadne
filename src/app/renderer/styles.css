@@ -184,6 +184,11 @@ input, select { height: 40px; box-sizing: border-box; }
 .card-open { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
 .card-files { font-size: 12px; color: var(--stop-text); }
 .card .clear { align-self: flex-start; font-size: 12px; padding: 0 8px; min-height: 0; }
+/* Merge: the button, why it is greyed, and Merge when checks pass / Bring up to date, wrapping on a narrow card. */
+.merge-control { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; margin-top: 6px; min-width: 0; }
+.merge-control .merge-why { min-width: 0; overflow-wrap: anywhere; }
+.card .merge-control button { font-size: 12px; padding: 0 8px; min-height: 0; }
+.card .merge-control .meta { font-size: 12px; }
 .clear-ask { display: flex; flex-wrap: wrap; flex-direction: column; gap: 4px; }
 .clear-ask button { font-size: 12px; padding: 0 8px; min-height: 0; }
 .clear-all { display: flex; flex-direction: column; gap: 8px; }

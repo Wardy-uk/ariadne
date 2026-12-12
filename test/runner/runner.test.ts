@@ -365,7 +365,7 @@ describe('the trunk guard', () => {
   };
 
   for (const protectTrunk of [true, false]) {
-    it(`${protectTrunk ? 'denies' : 'asks for'} a PR merge and a trunk push in the steps, and the app still pushes its job branch, when protectTrunk is ${protectTrunk}`, async () => {
+    it(`${protectTrunk ? 'denies' : 'asks for'} a trunk push in the steps, denies a PR merge either way, and the app still pushes its job branch, when protectTrunk is ${protectTrunk}`, async () => {
       repoSettings({ protectTrunk, askOnStartup: false });
       const runner = await startRunner(
         { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] },
@@ -375,10 +375,10 @@ describe('the trunk guard', () => {
       await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
 
       const rules = settingsOf(runsOf('build')[0]).permissions;
-      for (const rule of ['Bash(gh pr merge *)', 'Bash(git push * main)']) {
-        expect(rules.deny.includes(rule)).toBe(protectTrunk);
-      }
-      // Unprotected, both still raise a card: `gh pr merge` through `Bash(gh *)`, the push through `Bash(git push *)`.
+      expect(rules.deny.includes('Bash(git push * main)')).toBe(protectTrunk);
+      // Merging a PR is Nick's, through Merge in ARIADNE: no step may, in any repo.
+      expect(rules.deny.includes('Bash(gh pr merge *)')).toBe(true);
+      // Unprotected, the push still raises a card through `Bash(git push *)`, and other gh commands through `Bash(gh *)`.
       expect(rules.ask).toContain('Bash(gh *)');
       expect(rules.ask).toContain('Bash(git push *)');
 
@@ -1002,9 +1002,9 @@ describe('a PR that conflicts with its trunk', () => {
     expect(await runner.markMerged('job-1')).toBe('the PR conflicts with main: Bring up to date first');
     expect(views()).toBe(2);
     expect(jobOf().stage).toBe('pr');
-    // Reading wrote nothing: no push, and gh was only asked to view.
+    // Reading wrote nothing: no push, and gh was only asked to view the PR and its checks.
     expect(pushes()).toEqual([]);
-    expect(calls.filter((c) => c[0] === 'gh').every((c) => c[1] === 'pr' && c[2] === 'view')).toBe(true);
+    expect(calls.filter((c) => c[0] === 'gh').every((c) => c[1] === 'pr' && (c[2] === 'view' || c[2] === 'checks'))).toBe(true);
   });
 
   it('reads again by itself after GitHub says UNKNOWN', async () => {
@@ -1058,6 +1058,39 @@ describe('a PR that conflicts with its trunk', () => {
     // The handover the job screen shows.
     expect(SHOWN_HANDOVER).toContain('update.md');
     expect(readFileSync(join(worktree, '.work-loop', 'update.md'), 'utf8')).toContain('greet.txt: both added a greeting');
+  });
+
+  it("after Bring up to date pushes, reads the PR at once, and GitHub's stale CONFLICTING right after the push doesn't stick (PR #20, check 4)", async () => {
+    prJob();
+    // GitHub's first answer after the push is its old one; it works the merge out again after that.
+    let staleGiven = 0;
+    const answer = (): string | null => {
+      if (pushes().length === 0 || staleGiven > 0) return null;
+      staleGiven++;
+      return 'CONFLICTING';
+    };
+    /** What the job held at its open PR after the push, read by read. */
+    const after: (string | null)[] = [];
+    const runner = await startRunner(
+      { update: [{ write: RESOLVED, git: COMMIT }] },
+      {
+        exec: ghExec(answer),
+        prMergeRecheckMs: 50,
+        onChange: (j) => {
+          if (pushes().length > 0 && j.step === null) after.push(j.prMerge?.state ?? null);
+        },
+      },
+    );
+    await runner.readPrMerge('job-1');
+    expect(jobOf().prMerge?.state).toBe('conflicts');
+    const viewsBefore = views();
+    expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
+    // Nobody reads by hand from here: the update's end reads at once, and the stale answer is read again.
+    await until('the read straight after the push', () => staleGiven === 1);
+    await until('mergeable with no hand read', () => jobOf().step === null && jobOf().prMerge?.state === 'mergeable');
+    expect(views() - viewsBefore).toBeGreaterThanOrEqual(2);
+    expect(after).not.toContain('conflicts');
+    expect(after).toContain('unknown');
   });
 
   it('pushes nothing when the step ends without committing the merge, and stops saying so', async () => {

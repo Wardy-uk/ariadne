@@ -90,6 +90,31 @@ describe('ctl deploy', () => {
   });
 });
 
+describe('ctl merge', () => {
+  it("sends Nick's merge and Merge when checks pass through the runner's own reads, and jobs shows why it can't merge yet", async () => {
+    const asked: string[] = [];
+    const runner = {
+      mergeNow: async (id: string) => (asked.push(`merge ${id}`), null),
+      mergeWhenReady: async (id: string, on: boolean) => (asked.push(`when ${id} ${on}`), null),
+    } as unknown as Runner;
+    const run = control(runner, store, () => {});
+    expect(await run('merge job-1')).toBe('merged job-1: it moves on to Done and its deploy');
+    expect(await run('merge-when-checks-pass job-1')).toBe('job-1 merges by itself once its required checks pass');
+    expect(await run('merge-when-checks-pass job-1 cancel')).toBe('cancelled');
+    expect(await run('merge')).toBe('usage: merge <job>');
+    expect(await run('merge-when-checks-pass job-1 now')).toBe('usage: merge-when-checks-pass <job> [cancel]');
+    expect(asked).toEqual(['merge job-1', 'when job-1 true', 'when job-1 false']);
+
+    store.saveJob({
+      ...createJob({ id: 'job-1', request: 'r', kind: 'build', repoPath: 'C:/r/neuro', baseBranch: 'main' }, '2026-12-12T10:00:00.000Z'),
+      stage: 'pr',
+      prUrl: 'https://github.com/Wardy-uk/neuro/pull/7',
+      prMerge: { state: 'mergeable', files: [], at: '2026-12-12T10:00:00.000Z', pr: 'open', checks: { total: 3, passed: 2, pending: ['e2e'], failed: [] } },
+    });
+    expect(await run('jobs')).toContain('merge: CI running (2 of 3 checks)');
+  });
+});
+
 describe('ctl project', () => {
   it("lists a project's planned jobs by phase with state and job id, the progress and the switch; the name may have spaces", async () => {
     const { projects, run } = ctl();

@@ -80,6 +80,10 @@ export const ANSWERS = [
   // A PR that conflicts with its trunk: run Bring up to date, or leave one that asked or stopped as it was.
   'BringUpToDate',
   'LeaveUpdate',
+  // Merge, after its one confirmation: read fresh, then merged by the app (Runner.mergeNow). Merge when checks pass,
+  // armed or cancelled. Only Nick's answers merge: no step, and nothing the app does by itself, sends these.
+  'MergePr',
+  'MergeWhenReady',
   'JiraWriteApproved',
   'JiraWriteSkipped',
   'CreateRemoteAnswered',
@@ -127,6 +131,11 @@ export interface WorkLoopApi {
   /** Ends the job: stops its step, removes its worktrees, keeps its record. Returns why not, or null. */
   cancel(jobId: string): Promise<string | null>;
   openPr(url: string): Promise<void>;
+  /**
+   * The one question before a merge: "Merge PR #20 into main, then restart ARIADNE?", from the repo's deploy settings.
+   * `whenChecksPass`: the question for arming Merge when checks pass.
+   */
+  mergeQuestion(jobId: string, whenChecksPass: boolean): Promise<string>;
   /** Opens the job's last deploy log (only the one on its record, under <data>/logs/). Returns why not, or null. */
   openDeployLog(jobId: string): Promise<string | null>;
   /** Up next: read the ND queues again. */
@@ -186,6 +195,7 @@ export const CHANNELS = {
   openFolder: 'work-loop:open-folder',
   cancel: 'work-loop:cancel',
   openPr: 'work-loop:open-pr',
+  mergeQuestion: 'work-loop:merge-question',
   openDeployLog: 'work-loop:open-deploy-log',
   upNextRefresh: 'work-loop:up-next-refresh',
   upNextStart: 'work-loop:up-next-start',

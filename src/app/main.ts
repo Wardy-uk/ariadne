@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
+import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { parseMove } from '../core/project.js';
 import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
@@ -83,6 +84,13 @@ const runner: Runner = new Runner({
     const log = activity.get(jobId) ?? [];
     log.push({ at: new Date().toISOString(), text });
     activity.set(jobId, log.slice(-100));
+    // Merge when checks pass giving up, or a merge gh refused, isn't a wait, but Nick is told at once: he chose to merge.
+    if ((text.includes(MERGE_GAVE_UP) || text.includes(MERGE_FAILED)) && Notification.isSupported()) {
+      const job = store.getJob(jobId);
+      const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text });
+      n.on('click', () => showJob(jobId));
+      n.show();
+    }
     // Some news changes no job (a worktree removed after a cancel), but the job screen still has to redraw.
     changed();
   },
@@ -498,8 +506,13 @@ function handle(): void {
     if (!a || !(ANSWERS as readonly string[]).includes(a.type)) return 'not an answer the window may send';
     // "It is merged" is taken only after a fresh read of whether the PR can merge.
     if (a.type === 'PrMerged') return runner.markMerged(text(jobId));
+    // Merge reads the PR fresh, merges only if that reading is safe, and waits for gh to say how it went.
+    if (a.type === 'MergePr') return runner.mergeNow(text(jobId));
+    if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(text(jobId), a.on === true);
     return runner.dispatch(text(jobId), a);
   });
+
+  ipcMain.handle(CHANNELS.mergeQuestion, (_e, jobId: unknown, whenChecksPass: unknown): string => runner.mergeQuestion(text(jobId), whenChecksPass === true));
 
   ipcMain.handle(CHANNELS.approve, (_e, id: unknown, allow: unknown) => runner.answerApproval(text(id), allow === true));
 

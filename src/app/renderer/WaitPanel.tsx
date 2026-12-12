@@ -8,6 +8,7 @@ import { type StripItem, deployFailedLine, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
+import { MergeControl } from './MergeControl.js';
 import { RepoFound } from './RepoFound.js';
 
 /** `onDismiss`: takes a "PR opened" panel away (Waiting on you only). */
@@ -105,6 +106,7 @@ export function WaitPanel({
               {item.prUrl}
             </button>
           </p>
+          <MergeControl job={job} bringUpToDate />
           {onDismiss && <div className="actions">{button('Dismiss', onDismiss)}</div>}
         </>
       );
