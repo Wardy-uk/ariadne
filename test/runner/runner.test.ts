@@ -356,9 +356,13 @@ describe('worktrees', () => {
     const jobDir = resolve(workspaceOf()?.worktree ?? '');
     const reviewDir = `${jobDir}-review`;
     expect(lines('setup.log').map((l) => resolve(l))).toEqual([jobDir, reviewDir, reviewDir]);
-    // The recheck got a new worktree: the old one went through safe-remove, never rm or git clean.
-    expect(lines('removes.log').map((l) => JSON.parse(l) as string[])).toEqual([[reviewDir, '--worktree', '--force']]);
-    expect(existsSync(join(reviewDir, 'reviewer.test.js'))).toBe(false);
+    // Each finished review's copy is thrown away through safe-remove, never rm or git clean; the recheck gets a new one.
+    expect(lines('removes.log').map((l) => JSON.parse(l) as string[])).toEqual([
+      [reviewDir, '--worktree', '--force'],
+      [reviewDir, '--worktree', '--force'],
+    ]);
+    expect(existsSync(reviewDir)).toBe(false);
+    expect(readFileSync(join(jobDir, '.work-loop', 'findings.md'), 'utf8')).toContain('Open findings: 0');
     expect(runsOf('recheck')[0]?.handover).toEqual(['done-when.md', 'findings.md']);
   });
 
@@ -377,7 +381,8 @@ describe('holding a job before a step (dev only)', () => {
   it('holds the review until released, so a check can commit to the branch the reviewer then sees', async () => {
     const notes: string[] = [];
     const runner = await startRunner(
-      { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] },
+      // The review asks, so its copy stays for the test to look in: a finished review's copy is thrown away.
+      { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ ask: 'Was bug.js meant?' }] },
       { notify: (_id, text) => notes.push(text) },
     );
     await addJob(runner);
@@ -391,7 +396,7 @@ describe('holding a job before a step (dev only)', () => {
     execFileSync('git', ['commit', '-q', '-m', 'plant'], { cwd: jobDir });
     expect(runner.release('job-1')).toBeNull();
 
-    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    await until('the review question', () => jobOf().waiting?.kind === 'question');
     expect(readFileSync(join(`${jobDir}-review`, 'bug.js'), 'utf8')).toMatch(/^planted\r?\n$/);
     expect(runner.release('job-1')).toBe('no hold on job-1');
   });
@@ -438,6 +443,20 @@ describe('carrying a session on by hand', () => {
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ write: findings(0) }] });
     await addJob(runner);
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId });
+  });
+
+  it("gives the builder's session once the recheck has ended and its copy is gone", async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ write: { 'greet.txt': 'hi' } }],
+      review: [{ write: findings(1) }],
+      fix: [{ write: { 'greet.txt': 'hi there' } }],
+      recheck: [{ write: findings(1) }],
+    });
+    await addJob(runner);
+    await until('findings left after the recheck', () => jobOf().waiting?.kind === 'findings-remain');
+    expect(existsSync(`${workspaceOf()?.worktree}-review`)).toBe(false);
     expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId });
   });
 

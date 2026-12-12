@@ -1,4 +1,4 @@
-# Handoff: DevOps Work Loop, phase 1: slice 4 (desktop app) built, its check is Nick's; slice 5 next
+# Handoff: DevOps Work Loop, phase 1: slice 4 (desktop app) done and checked; slice 5 next
 
 Written 11 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is the
 vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —
@@ -6,10 +6,11 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 153 tests (`npm test`, about 60 s), type check clean.
+- Branch `nick/phase-1`, local only; nothing pushed. 154 tests (`npm test`, about 60 s), type check clean.
 - Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
   every probed CLI fact; `method/README.md` holds the method's contract with the app.
-- **Slice 4's check is not done yet:** Nick starts a job from the box and answers a question on the card (below).
+- **Slice 4's check passed (11–12 Dec):** Nick started a job from the box, answered its question on the card,
+  resumed a step's session with Open session in terminal, and cancelled a job from its screen.
 - **The app** (`npm run app`) replaces the dev host; run one or the other, never both. `npm run ctl -- jobs` talks to
   whichever is running, and `npm run ctl -- quit` stops it. Jobs carry on when it starts again.
 - **Scratch GitHub repo:** `Wardy-uk/work-loop-scratch` (private). Its clone's path is in `repos.json`; it was under
@@ -117,6 +118,12 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - **One work root:** new worktrees go under `%LOCALAPPDATA%\work-loop\work\jobs\`, clones later under `work\repos\`.
   Trust tested (`docs/claude-cli.md`, "Folder trust"): a worktree already takes its repo's trust, and a clone asks once.
 - `removeWorktree` ran safe-remove with `process.execPath`, which in the app is electron.exe. It now uses `nodePath`.
+- **The reviewer's copy is thrown away after each finished review or recheck**, as the skills tell the reviewer. Before
+  this, only a new review replaced it, so the last one stayed for good. A review that asks or stops keeps its copy to
+  carry on in. Once it's gone, Open session in terminal gives the builder's session. The copies left before the fix
+  (`worktrees\job-18bfd6-review` and `job-5975ce-review` under `%LOCALAPPDATA%\work-loop`) wait on Nick's say-so.
+- After a cancel, the job screen drops Open session and Open folder, the handover files and the Cancel notice, and the
+  Ended line says whether the worktrees are still being removed.
 
 ## The slice 4 check (Nick)
 
@@ -142,7 +149,6 @@ dialog. Don't write `~/.claude.json`: every running session writes to that file.
 
 ## Still to test
 
-- The resume tab from Open session in terminal, on a real step's session, seen on screen.
 - neuro's `npm ci` setup and its commands through the app (its first real job). Set on 11 Dec:
   - `test`: `bash scripts/pidev/quick-test.sh <base>..HEAD`. It tests what the job's whole branch changed: neuro
     `0809c451` added the range form. The app fills in `<base>` with the job's base commit, in the prompt and in the

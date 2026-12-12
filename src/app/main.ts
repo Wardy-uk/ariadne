@@ -63,6 +63,8 @@ const runner: Runner = new Runner({
     const log = activity.get(jobId) ?? [];
     log.push({ at: new Date().toISOString(), text });
     activity.set(jobId, log.slice(-100));
+    // Some news changes no job (a worktree removed after a cancel), but the job screen still has to redraw.
+    changed();
   },
   onChange: (job) => {
     noticeWaits(job);

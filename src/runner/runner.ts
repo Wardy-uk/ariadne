@@ -225,14 +225,20 @@ export class Runner {
     const sessionId = atPr ? (job.sessions.builder ?? job.sessions.author) : (job.stepSessionId ?? job.sessions.builder ?? job.sessions.author);
     if (!w || sessionId === null) return 'no session has started yet';
     const isReview = !atPr && sessionId === job.stepSessionId && (job.step === 'review' || job.step === 'recheck');
+    // A finished review's copy is gone (findings left after the recheck): the builder's session is the one to open.
+    if (isReview && !existsSync(reviewDirOf(w))) {
+      const builder = job.sessions.builder ?? job.sessions.author;
+      return builder === null ? 'no session has started yet' : { folder: w.worktree, sessionId: builder };
+    }
     const folder = isReview ? reviewDirOf(w) : w.worktree;
     if (!existsSync(folder)) return `the session's folder is gone: ${folder}`;
     return { folder, sessionId };
   }
 
-  /** The job's worktree, where its handover files are. Null before it is made. */
+  /** The job's worktree, where its handover files are. Null before it is made, and once it is removed. */
   worktreeOf(jobId: string): string | null {
-    return this.store.getWorkspace(jobId)?.worktree ?? null;
+    const worktree = this.store.getWorkspace(jobId)?.worktree ?? null;
+    return worktree !== null && existsSync(worktree) ? worktree : null;
   }
 
   /** Nick's answer to an approval card, found by its id across jobs. */
@@ -312,14 +318,17 @@ export class Runner {
     await this.moving.get(job.id);
     const w = this.store.getWorkspace(job.id);
     if (!w) return;
-    for (const path of [reviewDirOf(w), w.worktree]) {
-      if (!existsSync(path)) continue;
-      try {
-        await removeWorktree(this.tools(job), path);
-        this.opts.notify?.(job.id, `removed ${path}`);
-      } catch (err) {
-        this.opts.notify?.(job.id, `couldn't remove ${path}: ${err instanceof Error ? err.message : String(err)}`);
-      }
+    for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
+  }
+
+  /** Removes a worktree through safe-remove if it is there. A failure is told, never thrown: the job goes on. */
+  private async removeQuietly(job: Job, path: string): Promise<void> {
+    if (!existsSync(path)) return;
+    try {
+      await removeWorktree(this.tools(job), path);
+      this.opts.notify?.(job.id, `removed ${path}`);
+    } catch (err) {
+      this.opts.notify?.(job.id, `couldn't remove ${path}: ${err instanceof Error ? err.message : String(err)}`);
     }
   }
 
@@ -431,7 +440,12 @@ export class Runner {
         if (this.halted) return;
       }
       outcome = await this.outcomeOf(e.step, result, live, stepDir);
-      if (isReview && outcome.kind === 'finished') copyHandover(dir, w.worktree, 'findings.md');
+      if (isReview && outcome.kind === 'finished') {
+        copyHandover(dir, w.worktree, 'findings.md');
+        // The reviewer's copy is thrown away once its findings are back, as the skill tells it. A question or a stop
+        // keeps it, so the reviewer can carry on there.
+        await this.removeQuietly(job, dir);
+      }
     } catch (err) {
       if (this.halted) return;
       outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) };

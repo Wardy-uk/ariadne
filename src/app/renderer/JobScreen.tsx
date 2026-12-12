@@ -23,6 +23,14 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
     };
   }, [job.id, version]);
 
+  // Once the job has ended, the Ended line says it all: drop what Cancel or a button said before.
+  const ended = job.closed !== null;
+  useEffect(() => {
+    if (ended) setOpened(null);
+  }, [ended]);
+  // Only while the job's worktree is there is there a session or a folder to open.
+  const hasFolder = !ended && Boolean(details?.worktree);
+
   const runs = details?.runs ?? [];
   const steps = stepsOf(job, runs);
   const totalMs = steps.reduce((s, x) => s + x.ms, 0);
@@ -43,16 +51,24 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
           </p>
         </div>
-        <button type="button" onClick={() => void window.workLoop.openSession(job.id).then(setOpened)}>
-          Open session in terminal
-        </button>
-        <button type="button" onClick={() => void window.workLoop.openFolder(job.id).then(setOpened)}>
-          Open folder in VS Code
-        </button>
+        {hasFolder && (
+          <>
+            <button type="button" onClick={() => void window.workLoop.openSession(job.id).then(setOpened)}>
+              Open session in terminal
+            </button>
+            <button type="button" onClick={() => void window.workLoop.openFolder(job.id).then(setOpened)}>
+              Open folder in VS Code
+            </button>
+          </>
+        )}
         {job.stage !== 'done' && <CancelButton job={job} done={setOpened} />}
       </header>
       {opened && <p className="notice">{opened}</p>}
-      {job.closed && <p className="notice">Ended: {job.closed.reason}. Its worktrees were removed; the record stays.</p>}
+      {job.closed && (
+        <p className="notice">
+          Ended: {job.closed.reason}. {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
+        </p>
+      )}
       {details && (
         <p className="meta">
           Steps run with claude {details.claude.version ?? '(version unknown)'} at {details.claude.file}
@@ -133,16 +149,18 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
             </section>
           )}
 
-          <section className="panel">
-            <h2>Handover files</h2>
-            {details?.worktree ? <p className="meta">In {details.worktree}\.work-loop</p> : <p className="meta">No worktree yet.</p>}
-            {(details?.handover ?? []).map((h) => (
-              <details key={h.file} open={showFile === h.file} onToggle={(e) => e.currentTarget.open && setShowFile(h.file)}>
-                <summary>{h.file}</summary>
-                <pre>{h.text}</pre>
-              </details>
-            ))}
-          </section>
+          {!ended && (
+            <section className="panel">
+              <h2>Handover files</h2>
+              {details?.worktree ? <p className="meta">In {details.worktree}\.work-loop</p> : <p className="meta">No worktree yet.</p>}
+              {(details?.handover ?? []).map((h) => (
+                <details key={h.file} open={showFile === h.file} onToggle={(e) => e.currentTarget.open && setShowFile(h.file)}>
+                  <summary>{h.file}</summary>
+                  <pre>{h.text}</pre>
+                </details>
+              ))}
+            </section>
+          )}
         </aside>
       </div>
     </main>

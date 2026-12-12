@@ -171,6 +171,4 @@ tab once, the first time it is cloned, so Nick accepts the dialog. Writing `hasT
 `~/.claude.json` would work too, but every running session writes to that file, so the app could lose an edit or
 damage the file. Don't do it.
 
-## Still to test
-
-- The resume tab on a real step's session, seen on screen (Nick's next check).
+**Seen in Nick's check (12 Dec):** Open session in terminal resumed a real step's session, with its history.
