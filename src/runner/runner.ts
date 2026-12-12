@@ -26,7 +26,7 @@ import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { stepPermissions } from './permissions.js';
-import { type RepoCommands, guardrailsOf, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
+import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
@@ -82,6 +82,8 @@ interface Live {
   recent: string[];
   /** The folder the step runs in, its worktree or the reviewer's copy, once known: a prompt that leaves it asks Nick. */
   folder: string | null;
+  /** The repo's commands as the step's rules have them (`<base>` filled in), once known. */
+  commands: RepoCommands;
 }
 
 export class Runner {
@@ -439,7 +441,7 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [], folder: null };
+    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [], folder: null, commands: {} };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -482,6 +484,7 @@ export class Runner {
       const investigating = job.kind === 'investigate';
       const repo = investigating ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
+      live.commands = commands;
       const searchRepos = investigating ? knownRepos(this.opts.dataDir) : null;
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
@@ -655,6 +658,11 @@ export class Runner {
     const job = this.store.getJob(jobId);
     if (!live || !job || live.folder === null) return approval;
     const must = whyAsk(approval.tool, input, live.folder);
+    // One of the repo's own commands with variables set before it (`WALL_REPORT=1 node …`): the allow rules can't see
+    // past the variables, so the app lets it through itself, with no need for the check.
+    if (must === null && approval.tool === 'Bash' && typeof input['command'] === 'string' && isRepoCommandWithEnv(input['command'], live.commands)) {
+      return this.ranWithoutAsking(jobId, job, approval, 'a repo command with variables set before it');
+    }
     if (!this.opts.assessApprovals) return { ...approval, reason: must ?? "this step's rules don't let it through on their own" };
     const git = async (args: string[]): Promise<string> =>
       (await this.exec('git', ['-C', live.folder ?? '', ...args]).catch(() => null))?.stdout ?? '';
@@ -667,13 +675,16 @@ export class Runner {
       recent: [...live.recent],
       changes: `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`,
     });
-    if (must === null && verdict.call === 'allow' && verdict.local) {
-      const at = this.now();
-      this.store.approvalAsked({ ...approval, jobId, step: job.step ?? 'unknown', askedAt: at });
-      this.store.approvalAnswered(approval.id, at, `${RAN_WITHOUT_ASKING}, because ${verdict.why}`);
-      return { behavior: 'allow' };
-    }
+    if (must === null && verdict.call === 'allow' && verdict.local) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
     return { ...approval, reason: must ?? checkReason(verdict), verdict };
+  }
+
+  /** Allows a prompt with no card, and logs it on the job with why. */
+  private ranWithoutAsking(jobId: string, job: Job, approval: PendingApproval, why: string): Decision {
+    const at = this.now();
+    this.store.approvalAsked({ ...approval, jobId, step: job.step ?? 'unknown', askedAt: at });
+    this.store.approvalAnswered(approval.id, at, `${RAN_WITHOUT_ASKING}, because ${why}`);
+    return { behavior: 'allow' };
   }
 
   private tools(job: Job): WorktreeTools {

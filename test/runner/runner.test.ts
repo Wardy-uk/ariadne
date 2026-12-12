@@ -695,6 +695,23 @@ describe('approvals', () => {
     expect(asked).toContain(`The step's folder: ${workspaceOf()?.worktree}`);
   });
 
+  it("runs one of the repo's own commands with variables set before it with no card and no check", async () => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { commands: { testFile: 'node backend/scripts/run-tests.js' } } }));
+    const command = 'WALL_REPORT=1 node backend/scripts/run-tests.js backend/services/floor-plan.test.js';
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ permission: { tool: 'Bash', input: { command } }, write: { 'greet.txt': 'hello' } }],
+      review: [{ write: findings(0) }],
+    });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect((stores[0] as Store).approvalsFor('job-1')).toMatchObject([
+      { summary: `Bash: ${command}`, answer: 'ran without asking, because a repo command with variables set before it' },
+    ]);
+    expect(existsSync(join(state, 'verdicts.log'))).toBe(false);
+  });
+
   it('still shows a card for a push, a PR merge, a Jira write, the internet and another machine, whatever the check says', async () => {
     const commands = ['git push origin main', 'gh pr merge 1', 'twg jira workitem update ND-1 --summary x', 'curl https://example.com', 'ssh pi5 echo hi'];
     const runner = await startRunner(
