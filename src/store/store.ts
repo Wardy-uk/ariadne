@@ -226,5 +226,5 @@ export class Store {
 
 /** A saved job, with fields added since it was saved filled in. */
 function parseJob(json: string): Job {
-  return { closed: null, jiraWrites: [], prOpenedAt: null, cleared: null, title: null, summary: null, project: null, planning: null, ...(JSON.parse(json) as Partial<Job>) } as Job;
+  return { closed: null, jiraWrites: [], prOpenedAt: null, cleared: null, title: null, summary: null, project: null, planning: null, prMerge: null, ...(JSON.parse(json) as Partial<Job>) } as Job;
 }

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { type CreateRemoteWait, type JiraWrite, type Job, type Wait, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
+import { type CreateRemoteWait, type JiraWrite, type Job, type Wait, conflictOf, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
 import type { DraftWrite } from '../../src/core/jira.js';
-import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, describeWait, transition } from '../../src/core/machine.js';
+import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, describeWait, transition, updateMessage } from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
 
 const T0 = '2026-12-11T09:00:00.000Z';
@@ -949,6 +949,149 @@ describe('the claim before the build', () => {
     const build = drive(newJob({ kind: 'build', ticketKey: null }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }));
     expect(build.job.running).toBe(true);
     expect(build.job.step).toBe('build');
+  });
+});
+
+describe('a PR that conflicts with its trunk', () => {
+  const opened = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 }), { type: 'OpenPrApproved' },
+    finished('open-pr', { prUrl: 'https://x/pr/1' })] as JobEvent[];
+  /** A build job (no Jira writes) at an open PR, as the read last found it. */
+  const atPr = (state: 'mergeable' | 'conflicts' | 'unknown' | null, files: string[] = state === 'conflicts' ? ['a.txt'] : []): Job => {
+    const job = drive(newJob({ kind: 'build', ticketKey: null }), ...opened).job;
+    return state === null ? job : drive(job, { type: 'PrMergeRead', state, files }).job;
+  };
+  const updateFinished = (check: object): JobEvent => finished('update', check);
+
+  it('keeps what the read found, with when, at an open PR with no step on it', () => {
+    const job = atPr('conflicts', ['a.txt', 'b.ts']);
+    expect(job.prMerge).toEqual({ state: 'conflicts', files: ['a.txt', 'b.ts'], at: T1 });
+    expect(conflictOf(job)).toEqual({ trunk: 'main', files: ['a.txt', 'b.ts'] });
+    // It is not a wait: the card and the job screen show it, Waiting on you doesn't.
+    expect(waitsOnYou(job)).toBe(false);
+    expect(conflictOf(atPr('unknown'))).toBeNull();
+    expect(conflictOf(atPr('mergeable'))).toBeNull();
+  });
+
+  it('refuses a read before the PR is open, or while a step is on the job', () => {
+    const read: JobEvent = { type: 'PrMergeRead', state: 'conflicts', files: [] };
+    expect(transition(newJob(), read, T1).rejected).toBe('no PR is open with no step on it');
+    const updating = drive(atPr('conflicts'), { type: 'BringUpToDate' }).job;
+    const t = transition(updating, { type: 'PrMergeRead', state: 'mergeable', files: [] }, T1);
+    expect(t.rejected).toBe('no PR is open with no step on it');
+    expect(t.job).toBe(updating);
+  });
+
+  it('refuses "It is merged" while the PR conflicts, and leaves the job as it was', () => {
+    const job = atPr('conflicts');
+    const t = transition(job, { type: 'PrMerged' }, T1);
+    expect(t.rejected).toBe('the PR conflicts with main: Bring up to date first');
+    expect(t.job).toBe(job);
+    expect(t.effects).toEqual([]);
+    for (const state of ['mergeable', 'unknown', null] as const) {
+      const merged = drive(atPr(state), { type: 'PrMerged' }).job;
+      expect(merged).toMatchObject({ stage: 'done', prMerge: null });
+    }
+  });
+
+  it('an UNKNOWN read after a conflict shows nothing new: the conflict stands and "It is merged" is still refused', () => {
+    const job = drive(atPr('conflicts', ['a.txt']), { type: 'PrMergeRead', state: 'unknown', files: [] }).job;
+    expect(conflictOf(job)).toEqual({ trunk: 'main', files: ['a.txt'] });
+    expect(transition(job, { type: 'PrMerged' }, T1).rejected).toBe('the PR conflicts with main: Bring up to date first');
+  });
+
+  it('Bring up to date runs the update as a fresh Claude session at the PR, told the app has started the merge', () => {
+    const { job, effects } = drive(atPr('conflicts'), { type: 'BringUpToDate' });
+    expect(job).toMatchObject({ stage: 'pr', step: 'update', running: true, stepSessionId: null });
+    expect(effects).toEqual([{ type: 'RunStep', step: 'update', session: { mode: 'new' }, message: updateMessage('main') }]);
+    expect(updateMessage('main')).toContain('started merging origin/main into this branch');
+    // While it runs, "It is merged" is refused too.
+    expect(transition(job, { type: 'PrMerged' }, T1).rejected).toBe('update is on the job: wait for it to end');
+    // Its session is its own: the builder's is kept for the PR.
+    const s = drive(job, started('update', 'U')).job;
+    expect(s.stepSessionId).toBe('U');
+    expect(s.sessions).toEqual({ author: 'A', builder: 'B' });
+  });
+
+  it('refuses Bring up to date with no PR, off the PR, while a step runs, or when the PR does not conflict', () => {
+    const bring: JobEvent = { type: 'BringUpToDate' };
+    expect(transition(newJob(), bring, T1).rejected).toBe('no PR is open');
+    expect(transition(drive(newJob(), ...built).job, bring, T1).rejected).toBe('no PR is open');
+    const running = drive(atPr('conflicts'), bring).job;
+    expect(transition(running, bring, T1).rejected).toBe('update is on the job: wait for it to end');
+    expect(transition(atPr('mergeable'), bring, T1).rejected).toBe("the PR doesn't conflict with main, by the last read");
+    expect(transition(atPr('unknown'), bring, T1).rejected).toBe("the PR doesn't conflict with main, by the last read");
+    expect(transition(atPr(null), bring, T1).rejected).toBe("the PR doesn't conflict with main, by the last read");
+  });
+
+  it('a finished, pushed update goes back to the open PR with no step, and reads it again', () => {
+    const { job, effects } = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U'), updateFinished({ mergeDone: true, pushed: true }));
+    expect(job).toMatchObject({ stage: 'pr', step: null, running: false, stepSessionId: null, prMerge: null, waiting: null, stopped: null });
+    expect(effects).toContainEqual({ type: 'ReadPrMerge' });
+    expect(waitsOnYou(job)).toBe(false);
+    // Back at the PR, it can be read again and marked merged.
+    expect(drive(job, { type: 'PrMergeRead', state: 'mergeable', files: [] }, { type: 'PrMerged' }).job.stage).toBe('done');
+  });
+
+  it('an update that ends without a finished merge, or without the push, stops and says nothing was pushed', () => {
+    const updating = [{ type: 'BringUpToDate' }, started('update', 'U')] as JobEvent[];
+    const unmerged = drive(atPr('conflicts'), ...updating, updateFinished({ mergeDone: false })).job;
+    expect(unmerged.stopped?.reason).toBe('the update ended without finishing the merge with main: nothing was pushed');
+    expect(unmerged).toMatchObject({ stage: 'pr', step: 'update', running: false });
+    const unpushed = drive(atPr('conflicts'), ...updating, updateFinished({ mergeDone: true })).job;
+    expect(unpushed.stopped?.reason).toBe('the merge with main is committed but was not pushed');
+  });
+
+  it("a question waits on Nick, and the answer resumes the update's own session", () => {
+    const asked = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U'),
+      { type: 'StepEnded', step: 'update', outcome: { kind: 'question', text: 'Which greeting wins?' } }).job;
+    expect(asked).toMatchObject({ stage: 'pr', step: 'update', running: false, waiting: { kind: 'question', text: 'Which greeting wins?' } });
+    expect(waitsOnYou(asked)).toBe(true);
+    const { job, effects } = drive(asked, { type: 'QuestionAnswered', answer: "the job's" });
+    expect(job.running).toBe(true);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'update', session: { mode: 'resume', sessionId: 'U' }, message: "the job's" }]);
+  });
+
+  it('Resume, AppRestarted, Interrupted and Cancel treat the update as they treat fix', () => {
+    const running = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U')).job;
+    const restarted = drive(running, { type: 'AppRestarted' });
+    expect(restarted.effects).toEqual([
+      { type: 'RunStep', step: 'update', session: { mode: 'resume', sessionId: 'U' }, message: 'The app restarted while this step was running. Carry on and finish the step.' },
+    ]);
+    const interrupted = drive(running, { type: 'Interrupted' }).job;
+    expect(interrupted.stopped?.reason).toBe('Interrupted while update was running');
+    const resumed = drive(interrupted, { type: 'Resume' });
+    expect(resumed.effects[0]).toMatchObject({ type: 'RunStep', step: 'update', session: { mode: 'resume', sessionId: 'U' } });
+    const failed = drive(running, { type: 'StepEnded', step: 'update', outcome: { kind: 'failed', reason: 'boom' } }).job;
+    expect(failed.stopped?.reason).toBe('update failed: boom');
+    const cancelled = drive(running, { type: 'Cancel' });
+    expect(cancelled.job).toMatchObject({ stage: 'done', closed: { reason: 'cancelled by Nick' }, prMerge: null });
+    expect(cancelled.effects[0]).toEqual({ type: 'CloseJob', approvals: [] });
+  });
+
+  it('Leave it as it was undoes the merge in the worktree, goes back to the PR still conflicting, and reads it again', () => {
+    const asked = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U'),
+      { type: 'StepEnded', step: 'update', outcome: { kind: 'question', text: 'Which?' } }).job;
+    // The app undoes it as its own step: the job is back at the PR only once the branch is back where it was.
+    const leaving = drive(asked, { type: 'LeaveUpdate' });
+    expect(leaving.job).toMatchObject({ stage: 'pr', step: 'leave-update', running: true, waiting: null, stopped: null });
+    expect(leaving.effects).toEqual([{ type: 'AbortMerge' }]);
+    expect(transition(leaving.job, { type: 'BringUpToDate' }, T1).rejected).toBe('leave-update is on the job: wait for it to end');
+    expect(transition(leaving.job, { type: 'PrMerged' }, T1).rejected).toBe('leave-update is on the job: wait for it to end');
+    const { job, effects } = drive(leaving.job, finished('leave-update'));
+    expect(job).toMatchObject({ stage: 'pr', step: null, running: false, waiting: null, stopped: null, prMerge: { state: 'conflicts' } });
+    expect(effects).toContainEqual({ type: 'ReadPrMerge' });
+    expect(effects.some((e) => e.type === 'RunStep')).toBe(false);
+    // An undo the app stopped during runs again on a restart, or on Resume once it failed.
+    expect(drive(leaving.job, { type: 'AppRestarted' }).effects).toEqual([{ type: 'AbortMerge' }]);
+    const failed = drive(leaving.job, { type: 'StepEnded', step: 'leave-update', outcome: { kind: 'failed', reason: 'moved' } }).job;
+    expect(failed.stopped?.reason).toBe('leave-update failed: moved');
+    expect(drive(failed, { type: 'Resume' }).effects).toEqual([{ type: 'AbortMerge' }]);
+    const stopped = drive(atPr('conflicts'), { type: 'BringUpToDate' }, started('update', 'U'), updateFinished({ mergeDone: false })).job;
+    expect(drive(stopped, { type: 'LeaveUpdate' }, finished('leave-update')).job.step).toBeNull();
+    // Not while it runs, and not on any other step.
+    const running = drive(atPr('conflicts'), { type: 'BringUpToDate' }).job;
+    expect(transition(running, { type: 'LeaveUpdate' }, T1).rejected).toBe('no Bring up to date is waiting');
+    expect(transition(drive(newJob(), ...reviewedWithFindings).job, { type: 'LeaveUpdate' }, T1).rejected).toBe('no Bring up to date is waiting');
   });
 });
 

@@ -9,11 +9,14 @@ import {
   type PendingApproval,
   type Stage,
   type StepName,
+  conflictOf,
   nextJiraWrite,
   prStillOpen,
   waitsOnYou,
 } from '../core/job.js';
 import { displayTitle } from '../core/title.js';
+
+export { conflictOf };
 import type { StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
 
@@ -99,6 +102,8 @@ export const STEP_NAMES: Record<StepName, string> = {
   recheck: 'Review again',
   'open-pr': 'Open the PR',
   'check-pr': 'Check the PR',
+  update: 'Bring up to date',
+  'leave-update': 'Leave it as it was',
   'plan-phase': 'Plan the phase',
 };
 
@@ -126,6 +131,8 @@ export interface CardView {
   state: CardState;
   /** A done card whose PR the app's record says is still open: Clear asks first. */
   prOpen: boolean;
+  /** The files a PR card conflicts on with its trunk, by the last read, or null when it doesn't conflict. */
+  conflicts: string[] | null;
 }
 
 export interface BoardView {
@@ -173,6 +180,7 @@ function cardOf(job: Job, now: number): CardView {
     wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,
     state: cardState(job),
     prOpen: prStillOpen(job),
+    conflicts: job.step === null ? (conflictOf(job)?.files ?? null) : null,
   };
 }
 
@@ -192,7 +200,8 @@ export function cardState(job: Job): CardState {
   return 'idle';
 }
 
-function nowLine(job: Job): string {
+/** What is happening now, in a few words: a card's middle line, and a banner chip's tooltip. */
+export function nowLine(job: Job): string {
   if (job.stage === 'done') return job.closed ? 'Ended' : 'Done';
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
     return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
@@ -200,12 +209,39 @@ function nowLine(job: Job): string {
   if (job.stage === 'queued' && job.waiting?.kind === 'question') return 'Asks you first';
   if (job.stage === 'queued') return 'Waiting for a free slot';
   if (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding') return 'Adding the phase to the project';
-  if (job.stage === 'pr' && job.step === null) return job.prUrl ? 'PR open' : 'At the PR';
+  if (job.stage === 'pr' && job.step === null) {
+    const conflict = conflictOf(job);
+    if (conflict) return `Conflicts with ${conflict.trunk}`;
+    return job.prUrl ? 'PR open' : 'At the PR';
+  }
   if (job.step === null) return '';
   const step = STEP_NAMES[job.step];
   if (job.running) return job.approvals.length > 0 ? `${step}: paused on an approval` : `${step}: running`;
   if (job.stopped) return `${step}: stopped`;
   return `${step}: waiting on you`;
+}
+
+/** What the job screen offers beside the PR link. */
+export interface PrView {
+  /** The PR conflicts with its trunk, with no step on the job: "Conflicts with <trunk>" and the files. */
+  conflict: { trunk: string; files: string[] } | null;
+  /** "It is merged": never while the PR conflicts, or while a step is on the job. */
+  merged: boolean;
+  /** "Bring up to date": on a conflicting PR with no step on the job. */
+  bringUpToDate: boolean;
+  /** "Leave it as it was": a Bring up to date that asked or stopped can be undone, with nothing pushed. */
+  leaveUpdate: boolean;
+}
+
+export function prViewOf(job: Job): PrView {
+  const atOpenPr = job.stage === 'pr' && job.prUrl !== null && job.step === null && !job.running;
+  const conflict = atOpenPr ? conflictOf(job) : null;
+  return {
+    conflict,
+    merged: atOpenPr && conflict === null,
+    bringUpToDate: conflict !== null,
+    leaveUpdate: job.step === 'update' && !job.running && (job.waiting?.kind === 'question' || job.stopped !== null),
+  };
 }
 
 export type StepState = 'done' | 'running' | 'waiting' | 'stopped' | 'later';
@@ -229,18 +265,21 @@ const SESSION: Record<StepName, string> = {
   recheck: 'fresh session',
   'open-pr': 'the app',
   'check-pr': 'the app',
+  update: 'fresh session',
+  'leave-update': 'the app',
   'plan-phase': 'Session A',
 };
 
 /** The job's steps in order, with each one's state, time and cost so far. Optional steps show once reached. */
 export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
   // A planning job has one step; its gate is that step's wait.
-  const order: StepName[] = job.kind === 'plan-phase' ? ['plan-phase'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr'];
+  const order: StepName[] =
+    job.kind === 'plan-phase' ? ['plan-phase'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr', 'update'];
   const reached = (s: StepName): boolean => job.step === s || runs.some((r) => r.step === s);
   return order
     .filter((s) => {
       if (s === 'plan') return job.visibleChange !== false;
-      if (s === 'fix' || s === 'recheck') return reached(s);
+      if (s === 'fix' || s === 'recheck' || s === 'update') return reached(s);
       return true;
     })
     .map((s) => {

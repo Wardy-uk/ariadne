@@ -20,6 +20,7 @@ What the app reads back is fixed, and every skill must keep it:
 | `findings.md` | review, recheck | a last line `Open findings: N`; for the PR, the headings `## N. <what> (open\|cleared)` and a `Tests: <command> <result>` line |
 | `question.md` | any step | the question for the engineer; the step ends at once. The app clears it when it passes the answer on |
 | `stop.md` | understand | that it exists, and its text as the reason: the request doesn't belong in this repo, or the engineer said stop. The app ends the job |
+| `update.md` | update (Bring up to date) | shown on the job screen: each conflicted file and how it was resolved, and the checks run. The app pushes only once the merge is committed (no `MERGE_HEAD`, the trunk in `HEAD`, nothing uncommitted) |
 
 Every skill tells its step to read files with the Read, Grep and Glob tools, never shell loops or `cat` chains: a
 loop isn't matched by any allow rule, so it raises a card for the engineer.

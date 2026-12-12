@@ -9,6 +9,7 @@ import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
+import { PrLine } from './PrLine.js';
 import { WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
 
@@ -105,19 +106,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               </li>
             ))}
           </ol>
-          {job.prUrl && (
-            <p>
-              PR:{' '}
-              <button type="button" className="link" onClick={() => void window.workLoop.openPr(job.prUrl ?? '')}>
-                {job.prUrl}
-              </button>
-              {job.stage === 'pr' && (
-                <button type="button" onClick={() => void window.workLoop.answer(job.id, { type: 'PrMerged' })}>
-                  It is merged
-                </button>
-              )}
-            </p>
-          )}
+          {job.prUrl && <PrLine job={job} />}
 
           {(details?.approvals.length ?? 0) > 0 && (
             <>
@@ -221,7 +210,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
 function MessageBox({ job }: { job: Job }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<string | null>(null);
-  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr';
+  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr' && job.step !== 'leave-update';
 
   const send = async (): Promise<void> => {
     const why = await window.workLoop.tell(job.id, text);
