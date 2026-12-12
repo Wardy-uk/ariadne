@@ -8,7 +8,40 @@ function c(key: string, over: Partial<Candidate> = {}): Candidate {
   return { key, summary: `Summary of ${key}`, status: 'To Do', priority: 'Normal', created: '2026-12-02T10:00:00Z', tier: 'unassigned', order: 0, overdueNt: null, ...over };
 }
 
-const pick = (cs: Candidate[], ds: Dismissal[] = [], busy: string[] = []) => pickNext(cs, ds, new Set(busy), NOW)?.candidate.key ?? null;
+/** The ranking tests give the yes to others, so every tier can be suggested. */
+const pick = (cs: Candidate[], ds: Dismissal[] = [], busy: string[] = []) => pickNext(cs, ds, new Set(busy), NOW, true).suggestion?.candidate.key ?? null;
+
+describe('Up next asks before suggesting tickets not assigned to Nick', () => {
+  it('suggests his own over a higher-priority unassigned or chapter ticket, and asks nothing', () => {
+    const cs = [c('ND-3', { tier: 'chapter', priority: 'Blocker' }), c('ND-2', { priority: 'Blocker' }), c('ND-1', { tier: 'mine', priority: 'Normal' })];
+    for (const allowed of [false, true]) {
+      const p = pickNext(cs, [], new Set(), NOW, allowed);
+      expect(p.suggestion?.candidate.key).toBe('ND-1');
+      expect(p.othersWaiting).toBe(0);
+    }
+  });
+
+  it('with none of his open and no yes, suggests nothing and says how many others wait', () => {
+    const cs = [c('ND-1', { tier: 'mine' }), c('ND-2'), c('ND-3', { tier: 'chapter' })];
+    expect(pickNext(cs.slice(1), [], new Set(), NOW, false)).toEqual({ suggestion: null, othersWaiting: 2 });
+    expect(pickNext(cs, [{ key: 'ND-1', kind: 'skip', until: '2026-12-13T09:00:00Z' }], new Set(), NOW, false)).toEqual({ suggestion: null, othersWaiting: 2 });
+    expect(pickNext(cs, [{ key: 'ND-1', kind: 'not-mine', until: null }], new Set(), NOW, false)).toEqual({ suggestion: null, othersWaiting: 2 });
+    expect(pickNext(cs, [], new Set(['ND-1']), NOW, false)).toEqual({ suggestion: null, othersWaiting: 2 });
+  });
+
+  it('after the yes, suggests the best other, unassigned before chapter', () => {
+    const p = pickNext([c('ND-3', { tier: 'chapter', priority: 'Blocker' }), c('ND-2', { priority: 'Minor' })], [], new Set(), NOW, true);
+    expect(p.suggestion?.candidate.key).toBe('ND-2');
+    expect(p.othersWaiting).toBe(0);
+  });
+
+  it('with nothing open in any tier, suggests nothing and asks nothing, with or without the yes', () => {
+    for (const allowed of [false, true]) {
+      expect(pickNext([], [], new Set(), NOW, allowed)).toEqual({ suggestion: null, othersWaiting: 0 });
+      expect(pickNext([c('ND-1')], [{ key: 'ND-1', kind: 'not-mine', until: null }], new Set(), NOW, allowed)).toEqual({ suggestion: null, othersWaiting: 0 });
+    }
+  });
+});
 
 describe('Up next picks', () => {
   it('Nick\'s own first, then unassigned, then his Chapter\'s, whatever their priority', () => {
@@ -37,7 +70,7 @@ describe('Up next picks', () => {
   });
 
   it('takes a ticket found in two tiers at its better one', () => {
-    expect(pickNext([c('ND-1', { tier: 'mine' }), c('ND-1', { tier: 'chapter' })], [], new Set(), NOW)?.candidate.tier).toBe('mine');
+    expect(pickNext([c('ND-1', { tier: 'mine' }), c('ND-1', { tier: 'chapter' })], [], new Set(), NOW, false).suggestion?.candidate.tier).toBe('mine');
   });
 
   it('counts a ticket as busy while its job is short of Done', () => {
@@ -46,9 +79,9 @@ describe('Up next picks', () => {
   });
 
   it('gives its reason', () => {
-    const s = pickNext([c('ND-1', { tier: 'mine', priority: 'Major', overdueNt: 'NT-9' })], [], new Set(), NOW);
+    const s = pickNext([c('ND-1', { tier: 'mine', priority: 'Major', overdueNt: 'NT-9' })], [], new Set(), NOW, false).suggestion;
     expect(s?.reason).toBe('Yours · Major · To Do · NT-9 is overdue an update · open 10 days');
-    expect(pickNext([c('ND-2', { priority: null, created: '2026-12-12T08:00:00Z' })], [], new Set(), NOW)?.reason).toBe(
+    expect(pickNext([c('ND-2', { priority: null, created: '2026-12-12T08:00:00Z' })], [], new Set(), NOW, true).suggestion?.reason).toBe(
       'Unassigned · no priority set · To Do · opened today',
     );
   });

@@ -1,4 +1,5 @@
 // Up next: one suggestion from the ND queue, with its reason, and Start / Skip / Not mine. It only suggests.
+// Once none of Nick's own is left, it asks before suggesting tickets not assigned to him.
 // Below it, Add a repo clones one, or adds one already cloned.
 
 import { useState } from 'react';
@@ -7,7 +8,7 @@ import { INVESTIGATE } from '../board.js';
 import { AddRepo } from './AddRepo.js';
 
 export function UpNextColumn({ state }: { state: AppState }) {
-  const { suggestion, readAt, reading, error, product } = state.upNext;
+  const { suggestion, askOthers, readAt, reading, error, product } = state.upNext;
   const [picked, setPicked] = useState('');
   const [remember, setRemember] = useState(true);
   const [why, setWhy] = useState<string | null>(null);
@@ -72,6 +73,21 @@ export function UpNextColumn({ state }: { state: AppState }) {
             </button>
             <button type="button" disabled={busy} onClick={() => void act(() => window.workLoop.upNextNotMine(key))}>
               Not mine
+            </button>
+          </div>
+        </div>
+      ) : askOthers > 0 ? (
+        <div className="card">
+          <span className="card-title">
+            <strong>None of yours left.</strong>
+          </span>
+          <span className="card-now">
+            {askOthers} other{askOthers === 1 ? '' : 's'} in BAU / Chapter C {askOthers === 1 ? 'is' : 'are'} waiting (unassigned or someone
+            else&apos;s). Suggest them?
+          </span>
+          <div className="buttons">
+            <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.workLoop.upNextAllowOthers())}>
+              Yes, suggest them
             </button>
           </div>
         </div>

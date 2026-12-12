@@ -248,6 +248,7 @@ function handle(): void {
   ipcMain.handle(CHANNELS.upNextRefresh, () => upNext.refresh());
   ipcMain.handle(CHANNELS.upNextSkip, (_e, key: unknown) => upNext.skip(text(key)));
   ipcMain.handle(CHANNELS.upNextNotMine, (_e, key: unknown) => upNext.notMine(text(key)));
+  ipcMain.handle(CHANNELS.upNextAllowOthers, () => upNext.allowOthers());
   ipcMain.handle(CHANNELS.upNextStart, async (_e, key: unknown, repoPath: unknown, remember: unknown): Promise<string | null> => {
     const ticket = upNext.find(text(key));
     if (!ticket) return 'That ticket is no longer in Up next: refresh it.';

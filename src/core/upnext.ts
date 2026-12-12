@@ -41,11 +41,31 @@ const priorityRank = (p: string | null): number => PRIORITY_RANK[p ?? 'Normal'] 
 
 const TIER_TEXT: Record<Tier, string> = { mine: 'Yours', unassigned: 'Unassigned', chapter: "In your Chapter, someone else's" };
 
+export interface UpNextPick {
+  suggestion: Suggestion | null;
+  /**
+   * How many open tickets not assigned to Nick are held back until he says yes to them: more than 0 only when none
+   * of his own is open and he hasn't said yes. Then Up next asks instead of suggesting.
+   */
+  othersWaiting: number;
+}
+
 /**
  * The next ticket to suggest: by tier, then priority, then a linked NT overdue an update, then ND's own order.
  * Leaves out what Nick skipped (for 24 hours) or said isn't his, and tickets a job is already on.
+ * Nick's own always come first. With none of his open, a ticket not assigned to him is suggested only once he has
+ * said yes to them (`othersAllowed`); until then the pick says how many are waiting, so Up next can ask.
  */
-export function pickNext(candidates: Candidate[], dismissals: Dismissal[], busyKeys: Set<string>, now: Date): Suggestion | null {
+export function pickNext(candidates: Candidate[], dismissals: Dismissal[], busyKeys: Set<string>, now: Date, othersAllowed: boolean): UpNextPick {
+  const ranked = rank(candidates, dismissals, busyKeys, now);
+  const best = ranked[0];
+  if (!best) return { suggestion: null, othersWaiting: 0 };
+  if (best.tier !== 'mine' && !othersAllowed) return { suggestion: null, othersWaiting: ranked.length };
+  return { suggestion: { candidate: best, reason: reasonFor(best, now) }, othersWaiting: 0 };
+}
+
+/** The open tickets, best first. */
+function rank(candidates: Candidate[], dismissals: Dismissal[], busyKeys: Set<string>, now: Date): Candidate[] {
   const hidden = new Set(
     dismissals.filter((d) => d.kind === 'not-mine' || (d.until !== null && Date.parse(d.until) > now.getTime())).map((d) => d.key),
   );
@@ -55,14 +75,13 @@ export function pickNext(candidates: Candidate[], dismissals: Dismissal[], busyK
     seen.add(c.key);
     return true;
   });
-  const best = open.sort(
+  return open.sort(
     (a, b) =>
       TIERS.indexOf(a.tier) - TIERS.indexOf(b.tier) ||
       priorityRank(a.priority) - priorityRank(b.priority) ||
       Number(b.overdueNt !== null) - Number(a.overdueNt !== null) ||
       a.order - b.order,
-  )[0];
-  return best ? { candidate: best, reason: reasonFor(best, now) } : null;
+  );
 }
 
 function reasonFor(c: Candidate, now: Date): string {
