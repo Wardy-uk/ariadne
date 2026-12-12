@@ -586,6 +586,39 @@ describe("What's happening", () => {
     await until('the build ending', () => !jobOf().running);
     expect(runner.activity()['job-1']).toBeUndefined();
   });
+
+  it("keeps only the latest usage reading from the steps' own streams, with when it came in, and tells the window", async () => {
+    const info = (session: number, week: number) => ({
+      status: 'allowed',
+      unifiedWindows: { five_hour: { utilization: session, resetsAt: 1797096000, status: 'allowed' }, seven_day: { utilization: week, resetsAt: 1797454800 } },
+    });
+    const heard: string[] = [];
+    const runner = await startRunner(
+      {
+        understand: [{ rateLimit: info(0.1, 0.2), sleepMs: 1500, write: BRIEF_NO }],
+        // A later reading replaces the first; one with no readable window after it changes nothing.
+        build: [{ rateLimit: [info(0.89, 0.48), { status: 'allowed', unifiedWindows: {} }], sleepMs: 1500 }],
+      },
+      { onActivity: (id) => heard.push(id) },
+    );
+    expect(runner.usage()).toBeNull();
+    const from = new Date().toISOString();
+    await addJob(runner);
+
+    await until('the first reading', () => runner.usage() !== null);
+    expect(runner.usage()?.windows).toEqual([
+      { key: 'five_hour', utilization: 0.1, resetsAt: 1797096000 },
+      { key: 'seven_day', utilization: 0.2, resetsAt: 1797454800 },
+    ]);
+    await until('the build ending', () => runsOf('build').length === 1 && !jobOf().running);
+    const reading = runner.usage();
+    expect(reading?.windows.map((w) => w.utilization)).toEqual([0.89, 0.48]);
+    expect(reading !== null && reading.at >= from && reading.at <= new Date().toISOString()).toBe(true);
+    expect(heard).toContain('job-1');
+    // A copy: changing it doesn't change the runner's.
+    reading?.windows.splice(0);
+    expect(runner.usage()?.windows).toHaveLength(2);
+  });
 });
 
 describe('carrying a session on by hand', () => {

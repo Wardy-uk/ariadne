@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { NOTHING_RUNNING, NO_ACTIVITY_SEEN, dashboardOf, localMidnight } from '../../src/app/dashboard.js';
+import { NOTHING_RUNNING, NO_ACTIVITY_SEEN, QUIET_AFTER_MS, dashboardOf, localMidnight } from '../../src/app/dashboard.js';
 import { type Job, createJob } from '../../src/core/job.js';
 import type { StepActivity } from '../../src/runner/runner.js';
 import type { StepRun } from '../../src/store/store.js';
@@ -78,15 +78,18 @@ describe('Running now', () => {
     expect(fewer?.calls.map((c) => c.agoMs)).toEqual([30_000, 2 * MIN, 5 * MIN]);
   });
 
-  it('marks a step silent for 10 min or more as quiet, with the minutes', () => {
-    const quiet = view([building('b')], [], { b: silentFor(12 * MIN) }).running[0];
-    expect(quiet?.quietMs).toBe(12 * MIN);
-    expect(quiet?.life).toBe('Quiet for 12 min');
-    expect(view([building('b')], [], { b: silentFor(10 * MIN) }).running[0]?.quietMs).toBe(10 * MIN);
+  it("marks a step silent for more than 5 min as quiet, with the minutes: the banner's light uses the same limit", () => {
+    expect(QUIET_AFTER_MS).toBe(5 * MIN);
+    const quiet = view([building('b')], [], { b: silentFor(6 * MIN) }).running[0];
+    expect(quiet?.quietMs).toBe(6 * MIN);
+    expect(quiet?.life).toBe('Quiet for 6 min');
+    expect(view([building('b')], [], { b: silentFor(12 * MIN) }).running[0]?.life).toBe('Quiet for 12 min');
 
-    const busy = view([building('b')], [], { b: silentFor(9 * MIN) }).running[0];
+    const exactly = view([building('b')], [], { b: silentFor(5 * MIN) }).running[0];
+    expect(exactly?.quietMs).toBeNull();
+    const busy = view([building('b')], [], { b: silentFor(4 * MIN) }).running[0];
     expect(busy?.quietMs).toBeNull();
-    expect(busy?.life).toBe('Last activity 9 min ago');
+    expect(busy?.life).toBe('Last activity 4 min ago');
   });
 
   it("doesn't call a step paused on an approval quiet: it waits on Nick", () => {

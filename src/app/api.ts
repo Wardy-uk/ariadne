@@ -5,7 +5,7 @@ import type { Job, NewRepoSpec } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { ProjectsView } from '../runner/projects.js';
-import type { SessionPlace, StepActivity } from '../runner/runner.js';
+import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.js';
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
@@ -23,6 +23,17 @@ export interface AppState {
   upNext: UpNextView;
   /** The projects in <data>/projects/, each with its planned jobs' states, and the files that can't be read. */
   projects: ProjectsView;
+  /** What the banner needs beyond the jobs. Memory and the existing runs table only: nothing new is stored. */
+  banner: BannerData;
+}
+
+export interface BannerData {
+  /** The step runs of every job neither in Done nor cleared. */
+  runs: StepRun[];
+  /** Each running step's signs of life (`runner.activity()`). */
+  activity: Record<string, StepActivity>;
+  /** The latest usage reading a step's stream gave (`runner.usage()`), or null since the app started. */
+  usage: UsageReading | null;
 }
 
 export interface JobDetails {

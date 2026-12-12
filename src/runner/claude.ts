@@ -153,6 +153,18 @@ export interface StartOptions {
   onTool?: (call: string) => void;
   /** Any stream-json event came in: a sign of life, whatever the event. Called before onInit and onTool. */
   onEvent?: () => void;
+  /** A `rate_limit_event` came in with at least one readable usage window. */
+  onRateLimit?: (windows: UsageWindow[]) => void;
+}
+
+/**
+ * One usage limit window from a `rate_limit_event` (docs/claude-cli.md): its key as the event names it (`five_hour`,
+ * `seven_day`, or another such as a model's own), how much of it is used (0 to 1), and when it resets (Unix seconds).
+ */
+export interface UsageWindow {
+  key: string;
+  utilization: number;
+  resetsAt: number;
 }
 
 /** How long a run waits for a new turn after a result, when a sent message hasn't been replayed yet. */
@@ -194,6 +206,8 @@ export function startClaude(cmd: ClaudeCommand, args: string[], o: StartOptions)
       }
     } else if (event?.type === 'tools') {
       for (const call of event.calls) o.onTool?.(call);
+    } else if (event?.type === 'rate-limit') {
+      o.onRateLimit?.(event.windows);
     } else if (event?.type === 'replay') {
       replayed++;
       if (replayed > 1) o.onMessageTaken?.();
@@ -238,6 +252,8 @@ type ParsedEvent =
   | { type: 'replay' }
   /** The tools the step called in one message, a line each, for the safety check on a card. */
   | { type: 'tools'; calls: string[] }
+  /** The usage limits as the step's stream last gave them: only the windows that read whole. */
+  | { type: 'rate-limit'; windows: UsageWindow[] }
   | { type: 'result'; result: NonNullable<RunResult['result']> };
 
 /** Reads one line of `--output-format stream-json`. Only the events the runner acts on; the rest are null. */
@@ -268,6 +284,10 @@ export function parseEvent(line: string): ParsedEvent | null {
       .map((c) => summarise(String(c.name), (c.input as Record<string, unknown> | undefined) ?? {}));
     return calls.length > 0 ? { type: 'tools', calls } : null;
   }
+  if (e.type === 'rate_limit_event') {
+    const windows = usageWindows(e);
+    return windows.length > 0 ? { type: 'rate-limit', windows } : null;
+  }
   if (e.type === 'result') {
     const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
     return {
@@ -283,4 +303,23 @@ export function parseEvent(line: string): ParsedEvent | null {
     };
   }
   return null;
+}
+
+/**
+ * The windows in a `rate_limit_event`: `rate_limit_info.unifiedWindows`, keyed by window, each with `utilization`
+ * (0 to 1) and `resetsAt` (Unix seconds). A window missing either, as a finite number, is left out; any other field
+ * (status, thresholds, overage) is ignored.
+ */
+function usageWindows(e: Record<string, unknown>): UsageWindow[] {
+  const info = e.rate_limit_info;
+  const all = info !== null && typeof info === 'object' ? (info as Record<string, unknown>).unifiedWindows : undefined;
+  if (all === null || typeof all !== 'object' || Array.isArray(all)) return [];
+  const finite = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
+  const windows: UsageWindow[] = [];
+  for (const [key, w] of Object.entries(all as Record<string, unknown>)) {
+    if (w === null || typeof w !== 'object') continue;
+    const { utilization, resetsAt } = w as Record<string, unknown>;
+    if (finite(utilization) && finite(resetsAt)) windows.push({ key, utilization, resetsAt });
+  }
+  return windows;
 }

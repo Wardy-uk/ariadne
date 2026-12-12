@@ -26,7 +26,7 @@ import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
-import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
+import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
@@ -78,6 +78,15 @@ export interface StepActivity {
   lastEventAt: string | null;
   /** Its last tool calls, oldest first, each a line as a card shows it, with when it came in. */
   calls: { at: string; text: string }[];
+}
+
+/**
+ * The usage limits as a step's stream last gave them (a `rate_limit_event`), with when it came in. In memory only, the
+ * latest replacing the last; null until a step has sent one since the app started. No call is ever made to read it.
+ */
+export interface UsageReading {
+  at: string;
+  windows: UsageWindow[];
 }
 
 /** At most one read of a PR's merge state per job in this time, unless forced. */
@@ -202,6 +211,8 @@ export class Runner {
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
   private jiraUser: Promise<{ accountId: string; name: string }> | null = null;
+  /** The latest usage reading from any step's stream. */
+  private usageReading: UsageReading | null = null;
   private port = 0;
   private depth = 0;
   private scheduling = false;
@@ -488,6 +499,12 @@ export class Runner {
       all[jobId] = { lastEventAt: live.activity.lastEventAt, calls: live.activity.calls.map((c) => ({ ...c })) };
     }
     return all;
+  }
+
+  /** The latest usage reading a step's stream gave, a copy; null when none has since the app started. */
+  usage(): UsageReading | null {
+    const r = this.usageReading;
+    return r === null ? null : { at: r.at, windows: r.windows.map((w) => ({ ...w })) };
   }
 
   /** Nick's answer to an approval card, found by its id across jobs. */
@@ -1029,6 +1046,10 @@ export class Runner {
             live.activity.lastEventAt = at;
             live.activity.calls.push({ at, text: call });
             if (live.activity.calls.length > RECENT_CALLS) live.activity.calls.shift();
+            this.opts.onActivity?.(jobId);
+          },
+          onRateLimit: (windows) => {
+            this.usageReading = { at: this.now(), windows: windows.map((w) => ({ ...w })) };
             this.opts.onActivity?.(jobId);
           },
           onInit: (init) => {

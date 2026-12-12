@@ -40,9 +40,43 @@ input, select { height: 40px; box-sizing: border-box; }
 .brand { border: 0; background: none; font-weight: 700; font-size: 16px; padding: 0; }
 .nav { border: 0; background: none; padding: 0; color: var(--muted); }
 .brand[aria-current='page'], .nav[aria-current='page'] { color: var(--accent); }
-/* The banner: one line high on every screen; more chips than fit scroll sideways, it never grows taller. */
-.banner { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 24px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; background: var(--panel); border-bottom: 1px solid var(--line); }
-.banner-note { color: var(--muted); font-size: 12px; }
+/*
+ * The banner: one line high on every screen. The health light at the left and usage at the right stay put; more
+ * chips than fit scroll sideways between them, and it never grows taller.
+ */
+.banner {
+  --green: #1f8a4c; --amber: #d08a00; --red: #c62828; --grey: #9aa3ad;
+  display: flex; align-items: center; gap: 12px; height: 34px; padding: 0 24px; overflow: hidden; white-space: nowrap;
+  background: var(--panel); border-bottom: 1px solid var(--line); font-size: 12px;
+}
+.health { flex: none; display: inline-flex; align-items: center; gap: 6px; height: 24px; min-height: 0; padding: 0 10px; border-radius: 999px; font-size: 12px; font-weight: 600; }
+.health:hover { border-color: var(--accent); }
+.health.amber { background: var(--wait-bg); border-color: var(--wait-line); color: var(--wait-text); }
+.health.red { background: var(--stop-bg); border-color: var(--stop-line); color: var(--stop-text); }
+.health.grey { color: var(--muted); }
+.light { width: 10px; height: 10px; border-radius: 50%; background: var(--grey); }
+.light.green { background: var(--green); }
+.light.amber { background: var(--amber); }
+.light.red { background: var(--red); }
+.banner-chips { flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; height: 100%; overflow-x: auto; overflow-y: hidden; }
+.chip-step { color: var(--muted); }
+.live-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; box-sizing: border-box; background: var(--grey); }
+.live-dot.live, .live-dot.steady { background: var(--green); }
+.live-dot.live { animation: live-pulse 1.6s ease-in-out infinite; }
+.live-dot.quiet { background: var(--amber); }
+.live-dot.stopped { background: var(--red); }
+.live-dot.waiting { background: transparent; border: 2px solid var(--amber); }
+@keyframes live-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .live-dot.live { animation: none; } }
+.usage { flex: none; display: inline-flex; align-items: center; gap: 12px; color: var(--muted); }
+.usage-bar { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
+.usage-bar .bar { display: inline-block; width: 48px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
+.usage-bar .bar > span { display: block; height: 100%; background: var(--green); }
+.usage-bar.amber .bar > span { background: var(--amber); }
+.usage-bar.red .bar > span { background: var(--red); }
+.usage-bar.amber { color: var(--wait-text); }
+.usage-bar.red { color: var(--stop-text); font-weight: 600; }
+.usage-note { color: var(--muted); }
 .chip {
   --edge: var(--line);
   flex: none; display: inline-flex; align-items: center; gap: 8px;
@@ -56,16 +90,6 @@ input, select { height: 40px; box-sizing: border-box; }
 .chip.failed { --edge: var(--stop-text); background: var(--stop-bg); }
 .chip.idle { --edge: var(--line); }
 .chip-title { display: inline-block; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
-.dots { display: inline-flex; align-items: center; gap: 3px; }
-.dot { width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--edge); }
-.dot.passed { background: var(--edge); }
-.dot.current { width: 9px; height: 9px; background: var(--edge); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--edge); }
-.chip.idle .dot { border-color: var(--muted); }
-.chip.idle .dot.passed, .chip.idle .dot.current { background: var(--muted); }
-.chip.idle .dot.current { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--muted); }
-.chip.running .dot.current { animation: chip-pulse 1.6s ease-in-out infinite; }
-@keyframes chip-pulse { 50% { opacity: 0.35; } }
-@media (prefers-reduced-motion: reduce) { .chip.running .dot.current { animation: none; } }
 
 .page { max-width: 1600px; margin: 0 auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 18px; }
 
