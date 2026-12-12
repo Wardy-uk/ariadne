@@ -1,10 +1,11 @@
 // Clear takes a done job off the board: its worktrees are removed and its record stays. A job whose PR the app's record
-// says is still open asks first; the machine refuses it with the same question unless the answer was yes.
+// says is still open asks first; the machine refuses it with the same question unless the answer was yes. Cleared jobs
+// stay reachable from the list at the foot of the Done column.
 
 import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import { PR_OPEN_QUESTION } from '../../core/machine.js';
-import { jobTitle } from '../board.js';
+import { type ClearedView, jobTitle } from '../board.js';
 
 /** Clear under one Done card. */
 export function ClearButton({ jobId, prOpen }: { jobId: string; prOpen: boolean }) {
@@ -39,6 +40,29 @@ export function ClearButton({ jobId, prOpen }: { jobId: string; prOpen: boolean 
       </button>
       {why && <span className="error small">{why}</span>}
     </>
+  );
+}
+
+/** At the foot of the Done column: the jobs cleared from the board, hidden until asked for, each opening its screen. */
+export function ClearedList({ cleared, open }: { cleared: ClearedView[]; open: (jobId: string) => void }) {
+  const [shown, setShown] = useState(false);
+  if (cleared.length === 0) return null;
+  return (
+    <div className="cleared">
+      <button type="button" className="link small" aria-expanded={shown} onClick={() => setShown(!shown)}>
+        {shown ? 'Hide cleared' : `Cleared (${cleared.length})`}
+      </button>
+      {shown &&
+        cleared.map((c) => (
+          <button key={c.id} type="button" className="link small cleared-item" onClick={() => open(c.id)}>
+            <strong>{c.key}</strong> {c.title}{' '}
+            <span className="meta">
+              cleared {new Date(c.at).toLocaleDateString()}
+              {c.auto ? ', after 7 days' : ''}
+            </span>
+          </button>
+        ))}
+    </div>
   );
 }
 

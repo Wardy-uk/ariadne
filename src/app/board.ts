@@ -102,6 +102,17 @@ export interface BoardView {
   waiting: { job: Job; items: WaitItem[] }[];
   running: number;
   waitingOnYou: number;
+  /** Jobs cleared from the board, most recently cleared first: the way back to their job screens. */
+  cleared: ClearedView[];
+}
+
+export interface ClearedView {
+  id: string;
+  key: string;
+  title: string;
+  /** When it was cleared, and whether by the 7-day rule. */
+  at: string;
+  auto: boolean;
 }
 
 export function boardOf(jobs: Job[], now: number): BoardView {
@@ -113,6 +124,9 @@ export function boardOf(jobs: Job[], now: number): BoardView {
     waiting,
     running: jobs.filter((j) => j.running).length,
     waitingOnYou: waiting.length,
+    cleared: jobs
+      .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: j.request, at: j.cleared.at, auto: j.cleared.auto }]))
+      .sort((a, b) => b.at.localeCompare(a.at)),
   };
 }
 

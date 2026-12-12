@@ -91,6 +91,8 @@ input, select { height: 40px; box-sizing: border-box; }
 .clear-ask button { font-size: 12px; padding: 0 8px; min-height: 0; }
 .clear-all { display: flex; flex-direction: column; gap: 8px; }
 .clear-all > button { align-self: flex-start; font-size: 12px; padding: 2px 8px; min-height: 0; }
+.cleared { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
+.cleared > button { align-self: flex-start; text-align: left; }
 
 .job-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
 .job-body { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }

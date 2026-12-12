@@ -41,6 +41,17 @@ describe('cleared jobs', () => {
     expect(doneCol([cleared, kept])).toEqual(['kept']);
   });
 
+  it('lists the cleared jobs, most recently cleared first, so their job screens can still be opened', () => {
+    const early = job({ id: 'early', ticketKey: null, stage: 'done', cleared: { at: '2026-12-01T10:00:00.000Z', auto: true } });
+    const late = job({ id: 'late', stage: 'done', cleared: { at: '2026-12-11T10:00:00.000Z', auto: false } });
+    const kept = job({ id: 'kept', stage: 'done' });
+    expect(boardOf([early, kept, late], Date.parse(AT)).cleared).toEqual([
+      { id: 'late', key: 'ND-1', title: 'Fix the export', at: '2026-12-11T10:00:00.000Z', auto: false },
+      { id: 'early', key: 'neuro', title: 'Fix the export', at: '2026-12-01T10:00:00.000Z', auto: true },
+    ]);
+    expect(boardOf([kept], Date.parse(AT)).cleared).toEqual([]);
+  });
+
   it('a done card says whether its PR is still open, for Clear to ask first', () => {
     const open = job({ id: 'open', stage: 'done', closed: { reason: 'cancelled by Nick' }, prUrl: 'https://x/pr/1' });
     const merged = job({ id: 'merged', stage: 'done', prUrl: 'https://x/pr/2' });

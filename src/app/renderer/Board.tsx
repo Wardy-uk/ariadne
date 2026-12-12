@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration, jobTitle } from '../board.js';
-import { ClearAllDone, ClearButton } from './ClearButton.js';
+import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -67,6 +67,7 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
                 {c.stage === 'done' && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
               </div>
             ))}
+            {c.stage === 'done' && <ClearedList cleared={board.cleared} open={open} />}
           </div>
         ))}
       </section>
