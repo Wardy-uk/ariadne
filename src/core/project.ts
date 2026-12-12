@@ -499,12 +499,16 @@ export function unmovable(project: ResolvedProject, planned: ResolvedPlanned, jo
   return null;
 }
 
-/** `needer` needs `needed` first, and sits before it in this working order. Won'ts are set aside: never broken. */
-function breaks(order: ResolvedPlanned[], needer: string, needed: string): boolean {
+/**
+ * `needer` needs `needed` first, and sits before it in this working order. Won'ts are set aside (never broken), except
+ * the one named `counted`.
+ */
+function breaks(order: ResolvedPlanned[], needer: string, needed: string, counted: string | null = null): boolean {
   const a = order.findIndex((j) => j.id === needer);
   const b = order.findIndex((j) => j.id === needed);
   if (a === -1 || b === -1) return false;
-  if (moscowOf(order[a] ?? {}) === 'wont' || moscowOf(order[b] ?? {}) === 'wont') return false;
+  const apart = (j: ResolvedPlanned | undefined): boolean => j !== undefined && j.id !== counted && moscowOf(j) === 'wont';
+  if (apart(order[a]) || apart(order[b])) return false;
   return a < b;
 }
 
@@ -547,7 +551,11 @@ export function moveOf(project: ResolvedProject, jobs: Job[], plannedId: string,
   const before = inWorkingOrder(project.phases);
   const after = inWorkingOrder(phases);
   const merged = (id: string): boolean => isMerged(project, id, jobs);
-  const newlyBroken = (needer: string, needed: string): boolean => !merged(needed) && breaks(after, needer, needed) && !breaks(before, needer, needed);
+  // A Won't sits last, so every job that needs it is above it already: taking it out of Won't (a confirmed Won't put
+  // back) leaves those as they stood, while placing it above one of its own dependencies is still refused.
+  const wasWont = moscowOf(planned) === 'wont' ? plannedId : null;
+  const newlyBroken = (needer: string, needed: string): boolean =>
+    !merged(needed) && breaks(after, needer, needed) && !breaks(before, needer, needed, wasWont);
   for (const dep of dependenciesOf(project, planned)) {
     if (newlyBroken(plannedId, dep)) return { refused: `${plannedId} needs ${dep} first` };
   }
@@ -567,9 +575,9 @@ export function moveOf(project: ResolvedProject, jobs: Job[], plannedId: string,
   return { ok: { phases, from: { phase: fromPhase, index: fromIndex }, to: { phase: toPhase, index }, moscow: target.moscow } };
 }
 
-/** What `stepTarget` and `rateTarget` read of a project: its phases and each job's id and band. Views fit it too. */
+/** What `stepTarget` and `rateTarget` read of a project: its phases and each job's id, band and needs. Views fit it too. */
 export interface PlanShape {
-  phases: { name: string; jobs: { id: string; moscow?: Moscow | undefined }[] }[];
+  phases: { name: string; jobs: { id: string; moscow?: Moscow | undefined; dependsOn?: string[] }[] }[];
 }
 
 /**
@@ -600,12 +608,17 @@ export function stepTarget(plan: PlanShape, plannedId: string, dir: 'up' | 'down
   return places[dir === 'up' ? here - 1 : here + 1] ?? null;
 }
 
-/** The drop a new rating means: the end of that band, in the job's own phase. Null for the rating it already has. */
+/**
+ * The drop a new rating means, in the job's own phase: just before the first job of that band that needs it, so the
+ * band keeps its dependants' order, else the band's end. A tag click names no place, so it takes the one the order
+ * allows. Null for the rating it already has.
+ */
 export function rateTarget(plan: PlanShape, plannedId: string, moscow: Moscow): MoveTarget | null {
   const phase = plan.phases.find((p) => p.jobs.some((j) => j.id === plannedId));
   const job = phase?.jobs.find((j) => j.id === plannedId);
   if (!phase || !job || moscowOf(job) === moscow) return null;
-  return { phase: phase.name, moscow, before: null };
+  const dependant = phase.jobs.find((j) => j.id !== plannedId && moscowOf(j) === moscow && (j.dependsOn ?? []).includes(plannedId));
+  return { phase: phase.name, moscow, before: dependant?.id ?? null };
 }
 
 /** A move sent by the window, checked: one of the three shapes with the right types, or null. */

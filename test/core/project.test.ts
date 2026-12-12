@@ -601,6 +601,31 @@ describe('moving planned jobs', () => {
     expect(rateTarget(plan(), 'E1', 'should')).toBeNull();
   });
 
+  it('a rating change goes just before the first job of the new band that needs it, so a click can be undone (finding 1)', () => {
+    // D9 (Should) needs D2. D2 to Must, then back to Should: it goes before D9, not to the band's end.
+    const up = okOf(moveOf(plan(), [], 'D2', rateTarget(plan(), 'D2', 'must')!, false));
+    const raised: ResolvedProject = { ...plan(), phases: up.phases };
+    expect(rateTarget(raised, 'D2', 'should')).toEqual({ phase: 'One', moscow: 'should', before: 'D9' });
+    const back = okOf(moveOf(raised, [], 'D2', rateTarget(raised, 'D2', 'should')!, false));
+    // Back where it started in the list.
+    expect(shape(back.phases)[0]).toBe('One: D2:should D9:should D10:must D11:must C1:could F:should');
+  });
+
+  it("a confirmed Won't can come back out of Won't past the jobs that need it, but never above its own dependency (finding 1)", () => {
+    // D10 (Must) is needed by D11 (Must) and C1 (Could). Made Won't, confirmed, then back to Should: allowed, though
+    // D11 sits above it, as it did while D10 was Won't.
+    const wont = okOf(moveOf(plan(), [], 'D10', rateTarget(plan(), 'D10', 'wont')!, true));
+    const out: ResolvedProject = { ...plan(), phases: wont.phases };
+    expect(okOf(moveOf(out, [], 'D10', rateTarget(out, 'D10', 'should')!, false)).moscow).toBe('should');
+    // ▲ from the top of Won't (to Could's end) is allowed the same way.
+    expect('ok' in moveOf(out, [], 'D10', stepTarget(out, 'D10', 'up')!, false)).toBe(true);
+    // D9 (needs D2) made Won't, then dragged out above D2: still refused.
+    const d9 = okOf(moveOf(plan(), [], 'D9', rateTarget(plan(), 'D9', 'wont')!, false));
+    const d9Out: ResolvedProject = { ...plan(), phases: d9.phases };
+    expect(moveOf(d9Out, [], 'D9', { phase: 'One', moscow: 'should', before: 'D2' }, false)).toEqual({ refused: 'D9 needs D2 first' });
+    expect(moveOf(d9Out, [], 'D9', rateTarget(d9Out, 'D9', 'must')!, false)).toEqual({ refused: 'D9 needs D2 first' });
+  });
+
   it('checks what the window sends', () => {
     expect(parseMove({ step: 'up' })).toEqual({ step: 'up' });
     expect(parseMove({ rate: 'wont' })).toEqual({ rate: 'wont' });

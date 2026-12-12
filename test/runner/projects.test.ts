@@ -758,4 +758,23 @@ describe('MoSCoW ratings and moves, saved to the project file', () => {
     // And a step that breaks a dependency is refused as the drag is.
     expect(p.move('Ranked', 'D9', { step: 'up' }, false)).toBe('D9 needs D2 first');
   });
+
+  it("a rating change from the tag can be put back with the tag: should -> must -> should, with a Should needing it", () => {
+    writeProject('ranked.json', ranked());
+    const p = projects(fakeAdd().add);
+    // D9, a Should, needs D2. D2 goes up to Must, then back to Should, where it started.
+    expect(p.move('Ranked', 'D2', { rate: 'must' }, false)).toBeNull();
+    expect(p.move('Ranked', 'D2', { rate: 'should' }, false)).toBeNull();
+    expect(raw().phases[0]!.jobs.find((j) => j.id === 'D2')!.moscow).toBe('should');
+    expect(deps()).toEqual(DEPS);
+  });
+
+  it("a confirmed Won't can be put back with the tag: B (M needs it) to wont, then back to should", () => {
+    writeProject('ranked.json', ranked());
+    const p = projects(fakeAdd().add);
+    expect(p.move('Ranked', 'B', { rate: 'wont' }, true)).toBeNull();
+    expect(p.move('Ranked', 'B', { rate: 'should' }, false)).toBeNull();
+    expect(raw().phases[0]!.jobs.find((j) => j.id === 'B')!.moscow).toBe('should');
+    expect(deps()).toEqual(DEPS);
+  });
 });
