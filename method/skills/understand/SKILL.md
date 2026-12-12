@@ -15,7 +15,8 @@ the repo's commands, and any answer or message.
   and no `cat` chains. They raise a card for the engineer.
 - You start in the repo's root. Run every command from there, without `cd`: a `cd` raises a card too.
 - If you need something only the engineer can answer, write the question to `.work-loop/question.md` and end your
-  turn at once. Don't guess at anything that changes the outcome.
+  turn at once. Don't guess at anything that changes the outcome. The app clears the question once you have the
+  answer: never delete it yourself.
 - Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
 
 ## This step
@@ -24,6 +25,9 @@ the repo's commands, and any answer or message.
 several files, or with real risk, gets more. Never a spec longer than the change.
 
 1. Read what you need to understand the request: the code, its tests, any logs it names. Don't change any code.
+   **If the request doesn't belong in this repo**, or the engineer tells you to stop or cancel, write one or two lines
+   to `.work-loop/stop.md` saying why, write nothing else, and end your turn. The app ends the job. If you aren't
+   sure it doesn't belong, ask instead.
 2. Write `.work-loop/brief.md`: what's wrong or wanted, where in the code, and why you think so.
    End it with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
    message, an email), or `Visible change: no`.

@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { control, controlRoute } from './control.js';
+import { childEnv, resolveClaude } from './runner/claude.js';
 import { Runner } from './runner/runner.js';
 import { Store } from './store/store.js';
 
@@ -27,10 +28,14 @@ const token = randomBytes(16).toString('hex');
 const store = new Store(join(dataDir, 'jobs.sqlite'));
 const say = (text: string): void => console.log(`${new Date().toLocaleTimeString()}  ${text}`);
 
+// The one claude every step and resume uses, found once now.
+const claude = resolveClaude(childEnv(process.env));
+say(`claude ${claude.version ?? '(version unknown)'} at ${claude.file}`);
+
 const runner: Runner = new Runner({
   store,
   dataDir,
-  claude: { file: 'claude', args: [] },
+  claude,
   hookScript: fileURLToPath(new URL('../hook/permission-request.mjs', import.meta.url)),
   safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
   approvalTimeoutMs: approvalMinutes * 60_000,

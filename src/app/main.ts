@@ -4,12 +4,13 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, ipcMain, nativeImage, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { control, controlRoute } from '../control.js';
+import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { knownRepos } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
@@ -17,10 +18,20 @@ import { Store } from '../store/store.js';
 import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
 import { type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
 import { jobFromBox } from './request.js';
+import { resumeTabArgs } from './terminal.js';
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
   process.exit(0);
+}
+
+// The one claude every step, sign-in check and resume uses, found once now: a resume must meet the same install.
+let claude: ClaudeCommand;
+try {
+  claude = resolveClaude(childEnv(process.env));
+} catch (err) {
+  dialog.showErrorBox('Work Loop', err instanceof Error ? err.message : String(err));
+  process.exit(1);
 }
 
 const root = app.getAppPath();
@@ -29,7 +40,7 @@ const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'shar
 mkdirSync(dataDir, { recursive: true });
 const store = new Store(join(dataDir, 'jobs.sqlite'));
 const token = randomBytes(16).toString('hex');
-const HANDOVER: HandoverFile[] = ['question.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md'];
+const HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md'];
 
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -41,7 +52,7 @@ const lastWaits = new Map<string, string[]>();
 const runner: Runner = new Runner({
   store,
   dataDir,
-  claude: { file: 'claude', args: [] },
+  claude,
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),
   safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
@@ -169,6 +180,27 @@ function openFolderInCode(folder: string): void {
   spawn(`code -n "${folder}"`, { shell: true, detached: true, stdio: 'ignore', windowsHide: true }).unref();
 }
 
+/** Opens the job's session in a Windows Terminal tab, on the app's own claude. Returns what it did. */
+function openSession(jobId: string): string {
+  const place = runner.sessionPlace(jobId);
+  if (typeof place === 'string') return `The session can't be opened: ${place}.`;
+  const job = store.getJob(jobId);
+  const title = job?.ticketKey ?? jobId;
+  const tab = spawn('wt.exe', resumeTabArgs(claude, place, title), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+  tab.on('error', () => {});
+  tab.unref();
+  return `Opening the session in a Windows Terminal tab, in ${place.folder}, with ${claude.file} --resume ${place.sessionId}`;
+}
+
+/** Opens the step's folder (or the job's worktree) in VS Code, without its session. */
+function openFolder(jobId: string): string {
+  const place = runner.sessionPlace(jobId);
+  const folder = typeof place === 'string' ? runner.worktreeOf(jobId) : place.folder;
+  if (!folder || !existsSync(folder)) return 'The job has no folder to open.';
+  openFolderInCode(folder);
+  return `Opened ${folder} in VS Code.`;
+}
+
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 function handle(): void {
@@ -205,26 +237,22 @@ function handle(): void {
           return t === null ? [] : [{ file, text: t }];
         })
       : [];
-    return { runs: store.runsFor(id), handover, worktree, session: runner.sessionPlace(id), activity: activity.get(id) ?? [] };
+    return {
+      runs: store.runsFor(id),
+      approvals: store.approvalsFor(id),
+      handover,
+      worktree,
+      session: runner.sessionPlace(id),
+      activity: activity.get(id) ?? [],
+      claude: { file: claude.file, version: claude.version ?? null },
+    };
   });
 
-  ipcMain.handle(CHANNELS.openInVsCode, (_e, jobId: unknown): string => {
-    const id = text(jobId);
-    const place = runner.sessionPlace(id);
-    if (typeof place === 'string') {
-      const worktree = runner.worktreeOf(id);
-      if (!worktree) return `Nothing to open: ${place}.`;
-      openFolderInCode(worktree);
-      return `Opened the job's worktree in VS Code. Its session isn't opened: ${place}.`;
-    }
-    openFolderInCode(place.folder);
-    // The link goes to the VS Code window that last had focus: give the new one time to open first.
-    setTimeout(() => void shell.openExternal(`vscode://anthropic.claude-code/open?session=${place.sessionId}`), 5000);
-    return (
-      `Opening ${place.folder} in a new VS Code window, then the step's session in a Claude Code tab. ` +
-      `If no tab comes up, run this in that window's terminal: claude --resume ${place.sessionId}`
-    );
-  });
+  ipcMain.handle(CHANNELS.openSession, (_e, jobId: unknown): string => openSession(text(jobId)));
+
+  ipcMain.handle(CHANNELS.openFolder, (_e, jobId: unknown): string => openFolder(text(jobId)));
+
+  ipcMain.handle(CHANNELS.cancel, (_e, jobId: unknown): string | null => runner.dispatch(text(jobId), { type: 'Cancel' }));
 
   ipcMain.handle(CHANNELS.openPr, (_e, url: unknown) => {
     if (/^https:\/\//.test(text(url))) void shell.openExternal(text(url));

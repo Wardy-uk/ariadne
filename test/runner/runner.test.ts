@@ -424,7 +424,7 @@ describe("the card's message box", () => {
   });
 });
 
-describe('carrying a session on in VS Code', () => {
+describe('carrying a session on by hand', () => {
   it("gives the step's folder and session once no step runs, and the reviewer's own folder for a review", async () => {
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ ask: 'Is greet.txt meant to be empty?' }] });
     expect(runner.sessionPlace('job-1')).toContain('no job');
@@ -432,6 +432,51 @@ describe('carrying a session on in VS Code', () => {
     await until('the review question', () => jobOf().waiting?.kind === 'question');
     const place = runner.sessionPlace('job-1');
     expect(place).toEqual({ folder: `${workspaceOf()?.worktree}-review`, sessionId: runsOf('review')[0]?.sessionId });
+  });
+
+  it("gives the builder's session at the PR, not the reviewer's", async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId });
+  });
+
+  it('records the claude each run used, found once when the app started', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ write: findings(0) }] }, {
+      claude: { file: process.execPath, args: [FAKE], version: '9.9.9' },
+    });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    const runs = (stores[0] as Store).runsFor('job-1');
+    expect(runs.map((r) => [r.claudePath, r.claudeVersion])).toEqual(runs.map(() => [process.execPath, '9.9.9']));
+  });
+});
+
+describe('ending a job early', () => {
+  const removes = (): string[][] =>
+    existsSync(join(state, 'removes.log')) ? readFileSync(join(state, 'removes.log'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as string[]) : [];
+
+  it('Cancel stops the running step, removes the worktree through safe-remove, and keeps the record', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ sleepMs: 60_000 }] });
+    await addJob(runner);
+    await until('the build running', () => jobOf().step === 'build' && runsOf('build').length === 1);
+    const jobDir = resolve(workspaceOf()?.worktree ?? '');
+
+    expect(runner.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+    await until('the worktree removed', () => !existsSync(jobDir));
+    expect(removes()).toEqual([[jobDir, '--worktree', '--force']]);
+    expect(jobOf()).toMatchObject({ stage: 'done', running: false, closed: { reason: 'cancelled by Nick' } });
+    await until('the run recorded as cancelled', () => (stores[0] as Store).runsFor('job-1').some((r) => r.outcome === 'cancelled'));
+    expect(runner.sessionPlace('job-1')).toContain('the job ended (cancelled by Nick)');
+  });
+
+  it('understand ends the job through stop.md, and nothing is built', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'ND-905 is about the members hub, not this repo.\n' } }] });
+    await addJob(runner);
+    await until('the job to end', () => jobOf().closed !== null);
+    expect(jobOf().closed?.reason).toBe('understand stopped it: ND-905 is about the members hub, not this repo.');
+    await until('the worktree removed', () => removes().length === 1);
+    expect(runsOf('build')).toEqual([]);
   });
 });
 
@@ -453,6 +498,19 @@ describe('approvals', () => {
     expect(runner.dispatch('job-1', { type: 'QuestionAnswered', answer: 'go ahead' })).toBeNull();
     await until('the resumed build', () => runsOf('build').length === 2);
     expect(runsOf('build')[1]?.prompt).toContain("Nick's answer:\ngo ahead");
+  });
+
+  it('keeps every card after it is answered: the step, the command and the answer', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ permission: { tool: 'Bash', input: { command: 'npm test' } }, write: { 'greet.txt': 'hello' } }],
+      review: [{ write: findings(0) }],
+    });
+    await addJob(runner);
+    await until('the approval', () => jobOf().approvals.length === 1);
+    expect(runner.answerApproval(jobOf().approvals[0]?.id ?? '', true)).toBeNull();
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect((stores[0] as Store).approvalsFor('job-1')).toMatchObject([{ step: 'build', tool: 'Bash', summary: 'Bash: npm test', answer: 'allowed' }]);
   });
 
   it('denies a prompt from a job with no step running', async () => {

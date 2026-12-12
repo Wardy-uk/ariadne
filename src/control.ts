@@ -36,7 +36,10 @@ export function control(runner: Runner, store: Store, quit: () => void): (line: 
         case 'runs':
           return store
             .runsFor(arg(0))
-            .map((r) => `${r.step} ${r.sessionId} ${r.outcome ?? 'running'} apiKeySource=${r.apiKeySource} turns=${r.numTurns} ms=${r.durationMs} ~$${r.costUsd}`)
+            .map(
+              (r) =>
+                `${r.step} ${r.sessionId} ${r.outcome ?? 'running'} apiKeySource=${r.apiKeySource} turns=${r.numTurns} ms=${r.durationMs} ~$${r.costUsd} claude=${r.claudeVersion ?? '?'} ${r.claudePath ?? ''}`,
+            )
             .join('\n');
         case 'approve':
         case 'deny':
@@ -57,6 +60,17 @@ export function control(runner: Runner, store: Store, quit: () => void): (line: 
           return send({ type: 'PrFoundDecision', choice: arg(1) as 'carry-on' | 'start-again' });
         case 'resume':
           return send({ type: 'Resume' });
+        case 'cancel': {
+          const refused = runner.dispatch(arg(0), { type: 'Cancel' });
+          return refused ?? `cancelled ${arg(0)}: its step is stopped and its worktrees are being removed; the record stays`;
+        }
+        case 'approvals':
+          return (
+            store
+              .approvalsFor(arg(0))
+              .map((a) => `${a.askedAt} ${a.step} ${a.summary} -> ${a.answer ?? 'no answer'}`)
+              .join('\n') || 'no approval cards'
+          );
         case 'base':
           return send({ type: 'BaseChanged', branch: arg(1) });
         // Dev only, for checks: hold a job before a step, change its branch, then release it.
@@ -70,7 +84,7 @@ export function control(runner: Runner, store: Store, quit: () => void): (line: 
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, runs, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, resume, merged, hold, release, quit';
+          return 'commands: new, ticket, base, jobs, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, resume, cancel, merged, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -86,6 +100,7 @@ function describe(job: Job): string {
   if (job.waiting) lines.push(`    waiting: ${describeWait(job.waiting)}`);
   for (const a of job.approvals) lines.push(`    approval ${a.id}: ${a.summary}`);
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
+  if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   return lines.join('\n');
 }

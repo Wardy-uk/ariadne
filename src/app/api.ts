@@ -5,7 +5,7 @@ import type { Job } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { SessionPlace } from '../runner/runner.js';
-import type { StepRun } from '../store/store.js';
+import type { ApprovalRecord, StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
 
 export interface AppState {
@@ -15,12 +15,16 @@ export interface AppState {
 
 export interface JobDetails {
   runs: StepRun[];
+  /** Every approval card the job has raised, answered or not. */
+  approvals: ApprovalRecord[];
   handover: { file: HandoverFile; text: string }[];
   worktree: string | null;
   /** Where to carry the session on by hand, or why not now. */
   session: SessionPlace | string;
   /** What the app said about this job since it started, newest last. */
   activity: { at: string; text: string }[];
+  /** The claude the app found at startup, which runs every step and every resume. */
+  claude: { file: string; version: string | null };
 }
 
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
@@ -46,8 +50,12 @@ export interface WorkLoopApi {
   /** The message box: a message to the job's running step. */
   tell(jobId: string, text: string): Promise<string | null>;
   details(jobId: string): Promise<JobDetails | null>;
-  /** Opens the job's folder in VS Code and its session in a Claude Code tab. Returns what it did. */
-  openInVsCode(jobId: string): Promise<string>;
+  /** Opens the job's session in a Windows Terminal tab, on the app's own claude. Returns what it did. */
+  openSession(jobId: string): Promise<string>;
+  /** Opens the job's folder in VS Code. Returns what it did. */
+  openFolder(jobId: string): Promise<string>;
+  /** Ends the job: stops its step, removes its worktrees, keeps its record. Returns why not, or null. */
+  cancel(jobId: string): Promise<string | null>;
   openPr(url: string): Promise<void>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
@@ -61,7 +69,9 @@ export const CHANNELS = {
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',
   details: 'work-loop:details',
-  openInVsCode: 'work-loop:open-in-vscode',
+  openSession: 'work-loop:open-session',
+  openFolder: 'work-loop:open-folder',
+  cancel: 'work-loop:cancel',
   openPr: 'work-loop:open-pr',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',

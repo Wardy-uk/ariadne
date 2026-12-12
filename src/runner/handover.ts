@@ -9,7 +9,7 @@ import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
 import { HANDOVER_DIR, hasChanges } from './worktree.js';
 
-export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'summary.md' | 'findings.md' | 'question.md';
+export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'summary.md' | 'findings.md' | 'question.md' | 'stop.md';
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);
@@ -53,7 +53,9 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
   switch (step) {
     case 'understand': {
       const brief = readHandover(w.worktree, 'brief.md');
+      const stop = readHandover(w.worktree, 'stop.md');
       return {
+        stopReason: stop === null ? null : stop.trim().replace(/\s+/g, ' ').slice(0, 300) || 'no reason given',
         briefExists: brief !== null,
         doneWhenExists: readHandover(w.worktree, 'done-when.md') !== null,
         visibleChange: brief === null ? null : parseVisibleChange(brief),

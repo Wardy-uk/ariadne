@@ -13,6 +13,8 @@ const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
   jobId: 'j1',
   step,
   sessionId: 's',
+  claudePath: null,
+  claudeVersion: null,
   pid: null,
   startedAt: AT,
   endedAt: AT,

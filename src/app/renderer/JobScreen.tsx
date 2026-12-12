@@ -1,4 +1,5 @@
-// One job: its steps, what it waits on, the handover files and findings, the message box, and Open in VS Code.
+// One job: its steps, what it waits on, the handover files and findings, the message box, opening its session or
+// folder, and Cancel.
 
 import { useEffect, useState } from 'react';
 import type { Job } from '../../core/job.js';
@@ -40,11 +41,21 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
           </p>
         </div>
-        <button type="button" onClick={() => void window.workLoop.openInVsCode(job.id).then(setOpened)}>
-          Open in VS Code
+        <button type="button" onClick={() => void window.workLoop.openSession(job.id).then(setOpened)}>
+          Open session in terminal
         </button>
+        <button type="button" onClick={() => void window.workLoop.openFolder(job.id).then(setOpened)}>
+          Open folder in VS Code
+        </button>
+        {job.stage !== 'done' && <CancelButton job={job} done={setOpened} />}
       </header>
       {opened && <p className="notice">{opened}</p>}
+      {job.closed && <p className="notice">Ended: {job.closed.reason}. Its worktrees were removed; the record stays.</p>}
+      {details && (
+        <p className="meta">
+          Steps run with claude {details.claude.version ?? '(version unknown)'} at {details.claude.file}
+        </p>
+      )}
 
       <div className="job-body">
         <section aria-labelledby="steps-h" className="steps">
@@ -75,6 +86,19 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
                 </button>
               )}
             </p>
+          )}
+
+          {(details?.approvals.length ?? 0) > 0 && (
+            <>
+              <h2>Approval cards</h2>
+              <ul className="activity">
+                {details?.approvals.map((a) => (
+                  <li key={a.id}>
+                    <time>{new Date(a.askedAt).toLocaleTimeString()}</time> {a.step}: {a.summary} · {a.answer ?? 'no answer'}
+                  </li>
+                ))}
+              </ul>
+            </>
           )}
 
           <h2>Activity</h2>
@@ -120,6 +144,36 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
         </aside>
       </div>
     </main>
+  );
+}
+
+/** Cancel asks once more, since it stops the step and removes the worktrees. */
+function CancelButton({ job, done }: { job: Job; done: (text: string) => void }) {
+  const [asking, setAsking] = useState(false);
+  if (!asking) {
+    return (
+      <button type="button" onClick={() => setAsking(true)}>
+        Cancel job
+      </button>
+    );
+  }
+  return (
+    <span className="row">
+      <span className="meta">Stop it and remove its worktrees? The record stays.</span>
+      <button
+        type="button"
+        className="primary"
+        onClick={() => {
+          setAsking(false);
+          void window.workLoop.cancel(job.id).then((why) => done(why ?? 'Cancelled. Its worktrees are being removed.'));
+        }}
+      >
+        Yes, cancel
+      </button>
+      <button type="button" onClick={() => setAsking(false)}>
+        No
+      </button>
+    </span>
   );
 }
 

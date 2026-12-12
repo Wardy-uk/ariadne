@@ -33,6 +33,11 @@ export type Effect =
   | { type: 'MoveBase'; branch: string }
   /** Pass Nick's answer back to the session's permission prompt. */
   | { type: 'AnswerApproval'; id: string; allow: boolean }
+  /**
+   * The job has ended without a merge: deny its open approvals, stop its running step and wait for it to exit, then
+   * remove its worktrees through safe-remove. The branch and the job's record stay.
+   */
+  | { type: 'CloseJob'; approvals: string[] }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -42,6 +47,8 @@ export interface StepCheck {
   doneWhenExists?: boolean;
   /** Parsed from brief.md. */
   visibleChange?: boolean | null;
+  /** From stop.md: understand found the request doesn't belong in this repo, or Nick told it to stop. */
+  stopReason?: string | null;
   planExists?: boolean;
   /** Whether the worktree differs from the job's base. */
   hasChanges?: boolean;
@@ -74,6 +81,8 @@ export type JobEvent =
   | { type: 'PrMerged' }
   | { type: 'BaseChanged'; branch: string }
   | { type: 'Resume' }
+  /** Nick ends the job from its card or `ctl cancel`. */
+  | { type: 'Cancel' }
   | { type: 'AppRestarted' };
 
 export interface Transition {
@@ -176,6 +185,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         at,
       );
 
+    case 'Cancel':
+      if (job.stage === 'done') return reject(job, 'the job has already ended');
+      // Killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
+      if (job.running && job.step === 'open-pr') return reject(job, 'the PR is being opened: cancel once that ends');
+      return close(job, 'cancelled by Nick', at);
+
     case 'AppRestarted':
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
@@ -202,6 +217,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
   const check = outcome.check;
   switch (step) {
     case 'understand':
+      if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
       if (check.briefExists !== true) return stop(job, 'understand ended without writing brief.md');
       if (check.doneWhenExists !== true) return stop(job, 'understand ended without writing done-when.md');
       if (check.visibleChange === undefined || check.visibleChange === null) {
@@ -288,6 +304,19 @@ function stop(job: Job, reason: string): Transition {
   return ok({ ...job, running: false, approvals: [], waiting: null, stopped: { reason } }, [
     notify(job, `stopped: ${reason}`),
   ]);
+}
+
+function close(job: Job, reason: string, at: string): Transition {
+  const closed: Job = {
+    ...moveStage(job, 'done', at),
+    step: null,
+    running: false,
+    waiting: null,
+    approvals: [],
+    stopped: null,
+    closed: { reason },
+  };
+  return ok(closed, [{ type: 'CloseJob', approvals: job.approvals.map((a) => a.id) }, notify(job, `ended: ${reason}`)]);
 }
 
 function moveStage(job: Job, stage: Stage, at: string): Job {

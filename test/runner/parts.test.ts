@@ -46,6 +46,7 @@ describe('claude runs', () => {
       ANTHROPIC_AUTH_TOKEN: 't',
       CLAUDE_CODE_OAUTH_TOKEN: 'o',
       CLAUDE_CODE_USE_BEDROCK: '1',
+      CLAUDE_CODE_CHILD_SESSION: '1',
       CLAUDE_CODE_ENTRYPOINT: 'cli',
     });
     expect(env).toEqual({ PATH: 'x', CLAUDE_CODE_ENTRYPOINT: 'cli' });
@@ -203,6 +204,22 @@ describe('permissions and repo settings', () => {
     expect(review.allow.filter((r) => r.startsWith('Bash(') && !r.includes('git ')).every((r) => !r.includes('node'))).toBe(true);
     expect(review.deny).toEqual(['Read(//c/w/job-1/**)', 'Edit(//c/w/job-1/**)']);
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
+  });
+
+  it('asks before any twg command where a step may run any Bash, and lets understand and plan read a ticket', async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    const input = { jobWorktree: 'C:/w/job-1', commands: {} };
+    for (const step of ['build', 'fix', 'review', 'recheck'] as const) {
+      expect(stepPermissions(step, input).ask).toContain('Bash(twg *)');
+      expect(stepPermissions(step, input).allow.some((r) => r.startsWith('Bash(twg'))).toBe(false);
+    }
+    for (const step of ['understand', 'plan'] as const) {
+      const p = stepPermissions(step, input);
+      expect(p.allow).toEqual(expect.arrayContaining(['Bash(twg jira workitem get *)', 'Bash(twg help *)']));
+      // Ask beats allow, so the reads would still raise a card with it. Other twg commands match no allow rule.
+      expect(p.ask).not.toContain('Bash(twg *)');
+      expect(p.allow).not.toContain('Bash');
+    }
   });
 
   it("fills in the job's base commit, and lets reviewers run one test file with testFile", async () => {

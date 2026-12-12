@@ -33,6 +33,18 @@ describe('the one box', () => {
     expect(jobFromBox('neuroscience notes', repos, null, id)).toBe('The request names no repo: pick the repo.');
   });
 
+  it('takes a ticket key typed in lower case, and keeps it upper case', () => {
+    expect(jobFromBox('read nd-905, find the problem and fix it', repos, 'C:/r/nuero', id)).toMatchObject({
+      kind: 'ticket',
+      ticketKey: 'ND-905',
+    });
+    expect(jobFromBox('make the neuro output utf-8', repos, null, id)).toMatchObject({ kind: 'build', ticketKey: null });
+  });
+
+  it('asks for the repo of a ticket job that names none, never picking one itself', () => {
+    expect(jobFromBox('read nd-905, find the problem and fix it', repos, null, id)).toBe('The request names no repo: pick the repo.');
+  });
+
   it('refuses an empty box', () => {
     expect(jobFromBox('   ', repos, null, id)).toContain('Type what you want done');
   });

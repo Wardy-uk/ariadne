@@ -12,3 +12,6 @@
 - 2026-12-11: a Python heredoc edit turned a \n in a JS template literal into a real newline, again → for any edit whose text holds a backslash, use the Edit tool even inside a larger scripted change.
 - 2026-12-11: the Electron main (ESM) did `await app.whenReady()` at top level and hung with no window: Electron emits ready only after the main module finishes → start up in `app.whenReady().then(...)`, never a top-level await before ready.
 - 2026-12-11: after stopping a background `npx electron .`, the electron.exe it started lived on and held the single-instance lock, so the next start quit silently → stop the app with `npm run ctl -- quit`, or kill the work-loop electron.exe by its path, before starting again.
+- 2026-12-12: I shipped Open in VS Code as a vscode:// link after reading the extension's code, without seeing it open a -p session; it opened a blank tab → don't build on a UI path until it has been seen working once, even a quick hand test.
+- 2026-12-12: my trust probe passed wt its tab options before new-tab, so wt ran "new-tab -d ..." as the tab's command (error 0x80070002) → wt's own options go before the subcommand, the tab's (--title, -d) after new-tab.
+- 2026-12-12: removeWorktree ran safe-remove with process.execPath, which in Electron is electron.exe → any node script the app runs takes the nodePath option, never process.execPath.

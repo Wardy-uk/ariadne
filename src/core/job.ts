@@ -63,6 +63,11 @@ export interface Job {
   waiting: Wait | null;
   approvals: PendingApproval[];
   stopped: { reason: string } | null;
+  /**
+   * Set when the job ended without a merge: Nick cancelled it, or understand found it doesn't belong in the repo. The
+   * card is in Done and its worktrees are removed; the record stays.
+   */
+  closed: { reason: string } | null;
 
   prUrl: string | null;
 }
@@ -97,6 +102,7 @@ export function createJob(input: NewJob, at: string): Job {
     waiting: null,
     approvals: [],
     stopped: null,
+    closed: null,
     prUrl: null,
   };
 }

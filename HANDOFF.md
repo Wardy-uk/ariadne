@@ -6,7 +6,7 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 136 tests (`npm test`, about 60 s), type check clean.
+- Branch `nick/phase-1`, local only; nothing pushed. 153 tests (`npm test`, about 60 s), type check clean.
 - Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
   every probed CLI fact; `method/README.md` holds the method's contract with the app.
 - **Slice 4's check is not done yet:** Nick starts a job from the box and answers a question on the card (below).
@@ -90,6 +90,31 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - **Gotchas found:** a top-level `await app.whenReady()` hangs an ESM Electron main; and `process.execPath` is
   electron.exe, so the approvals hook runs on the `node` from PATH (`nodePath`).
 
+## After Nick's slice 4 checks (12 Dec)
+
+- **Open in VS Code is gone.** The Claude Code extension won't open a `-p` session: the link gave a blank tab. Now
+  there are two buttons. **Open session in terminal** opens a Windows Terminal tab in the step's folder running the
+  app's own claude with `--resume <id>`. **Open folder in VS Code** opens the folder only. At the PR, the session is
+  the builder's, not the reviewer's.
+- **One claude.** The app and the host find claude once at startup (`where.exe claude.exe`): its full path and
+  version. Every step, sign-in check and resume uses that file, and each step run records it (`ctl runs <job>`, and the
+  job screen).
+- **Cancel** is on the job screen (it asks first), and `ctl cancel <job>` does the same. It denies open approvals,
+  stops the running step and waits for it to exit, then removes the job's worktrees through safe-remove. The card goes
+  to Done with `closed.reason`; the branch, the record and the runs stay. It is refused while the PR is being opened.
+- **Understand can end a job:** if the request doesn't belong in the repo, or Nick says stop, it writes
+  `.work-loop/stop.md` and the app closes the job as Cancel does.
+- **Ticket jobs never default a repo.** The box reads `nd-905` as `ND-905`, and the repo picked in the box resets after
+  each start. Job-330a44 ran in work-loop-scratch because its lower-case key wasn't seen and a repo was picked.
+- **Approval cards are kept** (table `approvals`; `ctl approvals <job>`; the job screen). Before this, nothing kept them.
+  The transcripts of jobs 5975ce and 330a44 show 5 cards, all in 330a44's understand step: 4 `twg` Jira reads, which
+  understand and plan now allow, and an `rm .work-loop/question.md`. The skills now say the app clears the question.
+  Build steps allowed every Bash command, so a `twg` Jira write would have gone through with no card. `Bash(twg *)` is
+  now on the never-trust list.
+- **One work root:** new worktrees go under `%LOCALAPPDATA%\work-loop\work\jobs\`, clones later under `work\repos\`.
+  Trust tested (`docs/claude-cli.md`, "Folder trust"): a worktree already takes its repo's trust, and a clone asks once.
+- `removeWorktree` ran safe-remove with `process.execPath`, which in the app is electron.exe. It now uses `nodePath`.
+
 ## The slice 4 check (Nick)
 
 1. `npm run app` in `C:/Users/NickW/Claude/work-loop`.
@@ -97,8 +122,9 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
    Start job.
 3. When the card shows **Waiting on you: question**, answer it on the card (the strip or the job screen).
 4. While a step runs, try the message box on the job screen.
-5. Once no step runs, press Open in VS Code: does a Claude Code tab open on that step's session in the new window?
-   Record the answer in `docs/claude-cli.md` ("Not yet seen with eyes").
+5. Once no step runs, press Open session in terminal: does a tab open in the step's folder, carrying on the session
+   with its history? Record the answer in `docs/claude-cli.md` ("Still to test").
+6. Cancel a job from its screen: it moves to Done, and its worktree folder is gone.
 
 ## Next: slice 5, Jira and Up next
 
@@ -106,9 +132,14 @@ From the vault's phase 1 handoff: ND and NT reads under the t2 cost rules, Up ne
 Not mine), approval cards for writes, read-back of internal notes. Check: one real ND ticket goes through, with Nick
 approving each write. The Up next column goes first on the board, as in the mock-up.
 
+Also in slice 5: **clone the repo a ticket points to**, into `<data>/work/repos/<name>` (`workRoot` in
+`src/runner/runner.ts`), and add it to `repos.json`. A ticket job then takes its repo from the ticket, or asks Nick,
+never a default. A new clone needs folder trust once: open it in a terminal tab the first time, so Nick accepts the
+dialog. Don't write `~/.claude.json`: every running session writes to that file.
+
 ## Still to test
 
-- The Claude Code tab from Open in VS Code, seen on screen (slice 4 check).
+- The resume tab from Open session in terminal, on a real step's session, seen on screen.
 - neuro's `npm ci` setup and its commands through the app (its first real job). Set on 11 Dec:
   - `test`: `bash scripts/pidev/quick-test.sh <base>..HEAD`. It tests what the job's whole branch changed: neuro
     `0809c451` added the range form. The app fills in `<base>` with the job's base commit, in the prompt and in the

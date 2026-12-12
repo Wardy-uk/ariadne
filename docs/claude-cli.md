@@ -74,6 +74,12 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
   `echo hi && git push …`, `rm -f x` and `for f in a b; do rm -f $f.tmp; done` each raised the PermissionRequest hook.
 - **Tested:** a reviewer with read-only rules, a deny on the job's worktree and `blockReadsOutsideWorkingDirectories`
   was refused Read, `cat`, `grep -r` and `ls` on that worktree, without a prompt.
+- `twg` (the Atlassian CLI) writes to Jira as well as reading it, so `Bash(twg *)` is on the never-trust list: a build
+  step allows any Bash and would otherwise run a Jira write without a card. Understand and plan instead allow only
+  `Bash(twg jira workitem get *)` and `Bash(twg help *)`, and leave `twg *` out of their ask list, since ask beats
+  allow. **Tested** (2.1.332, `-p`, no hook): `twg help describe "jira workitem get" 2>&1 | head -3` ran with no
+  prompt; `twg jira workitem list 2>&1 | head -3` was refused. Every card the two checked jobs raised was one of
+  these reads, or a step deleting `question.md`, which the app already clears.
 
 ## The method plugin
 
@@ -127,20 +133,44 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
 - Init's `capabilities` lists `interrupt_*` and `msg_lifecycle_v1` protocol features, but the docs only describe them
   through the Agent SDK, which the app doesn't use. Not relied on.
 
-## Open in VS Code
+## Carrying a session on by hand
 
-- The Claude Code extension handles `vscode://anthropic.claude-code/open?session=<id>`: it opens a Claude Code tab
-  resuming that session "from the folder open in VS Code" (docs: vs-code-settings, URI handler). **Read in the
-  extension (2.1.337):** the handler calls the panel's `createPanel(session)`, which starts `claude --resume <id>`.
-- Sessions from `claude -p` aren't listed in the pickers, but `--resume <id>` finds them from any folder (docs:
-  sessions). **Tested:** `claude -p --resume <id>` on a `-p` session, from its own folder and from another, carried on
-  with its history.
-- A `vscode://` link goes to the VS Code window that last had focus. So the app first opens the step's folder with
-  `code -n <folder>` (the new window takes focus), then opens the link.
-- **Not yet seen with eyes:** the panel tab opening on the step's session. Nick checks it in the slice 4 check. The
-  job screen also shows `claude --resume <id>` to paste into that window's terminal if the tab doesn't come up.
-- The app offers this only while no step of the job is running: two processes on one session would both write to it.
+- **Seen in Nick's slice 4 check:** `vscode://anthropic.claude-code/open?session=<id>` opens a blank Claude Code tab
+  for a session made with `-p`, even with the folder trusted. The extension won't open `-p` sessions, so the app
+  doesn't use the link. The extension's code had been read, but the approach went in before anyone saw it work.
+- `claude --resume <id>` in a terminal carries a `-p` session on with its history, but only with the claude the step
+  ran with. With three installs on the laptop, an older one that VS Code's terminal found opened the session blank.
+  So the app finds claude once at startup (`where.exe claude.exe`: spawning without a shell runs only an `.exe`) and
+  keeps its full path and `--version`. Every step, the sign-in check and every resume use that file, and each step
+  run records the path and version.
+- **Open session in terminal** runs `wt.exe -w 0 new-tab --title <key> -d <step folder> <claude path> --resume <id>`,
+  with an argument array and no shell. wt's own options go before `new-tab` and the tab's options after it. Given
+  first, `--title` and `-d` are taken as wt's, and the tab tries to run `new-tab -d …` as its command line ("error
+  2147942402 … The system cannot find the file specified"). **Tested:** in that order, the tab started in a folder
+  with a space in its path and got its arguments whole.
+- **Open folder in VS Code** opens the step's folder with `code -n <folder>`, without the session.
+- At the PR, the session offered is the builder's: the reviewer's session is left on the job after the review, but
+  the code is the builder's. The app offers either only while no step of the job is running, since two processes on
+  one session would both write to it.
+- `CLAUDE_CODE_CHILD_SESSION` is dropped from every claude the app starts. It is set inside a Claude Code session, and
+  a claude started under it may not save its session.
+
+## Folder trust
+
+**Tested** on 2.1.332, interactive in Windows Terminal. Trust is kept in `~/.claude.json` as
+`projects[<path>].hasTrustDialogAccepted`. `-p` runs skip the dialog, so it only matters when a session is opened
+by hand.
+- A plain folder under a trusted folder is trusted: trust passes down from a parent.
+- A git repo under a trusted folder still asks. The walk up stops at a git root.
+- A worktree of a trusted repo is trusted wherever it is: it takes the main checkout's trust.
+
+So every worktree is already covered by its repo's trust, wherever it lives. A clone is its own git root, so each
+new clone asks once, even under one trusted root. The app keeps every worktree under `<data>/work/jobs/` and will clone
+into `<data>/work/repos/` (slice 5). To make a clone's trust a one-off, the app should open the clone in a terminal
+tab once, the first time it is cloned, so Nick accepts the dialog. Writing `hasTrustDialogAccepted` into
+`~/.claude.json` would work too, but every running session writes to that file, so the app could lose an edit or
+damage the file. Don't do it.
 
 ## Still to test
 
-- The panel tab from `vscode://anthropic.claude-code/open?session=<id>`, seen on screen (slice 4 check).
+- The resume tab on a real step's session, seen on screen (Nick's next check).

@@ -52,7 +52,15 @@ export const NEVER_TRUST = [
   'Bash(rsync *)',
   'Bash(curl *)',
   'Bash(wget *)',
+  // The Atlassian CLI writes to Jira as well as reading it. A build step may run any Bash, so this must be asked.
+  'Bash(twg *)',
 ];
+
+/**
+ * Reading a ticket in the steps that read one: the Jira reads understand made in job-330a44 each raised a card.
+ * Read-only commands only; every other twg command still raises one.
+ */
+export const TICKET_READS = ['Bash(twg jira workitem get *)', 'Bash(twg help *)'];
 
 /** POSIX form of an absolute path for a rule: C:\a\b becomes //c/a/b (docs: Windows paths are normalised). */
 export function absoluteRulePath(path: string): string {
@@ -79,7 +87,9 @@ export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): P
   switch (step) {
     case 'understand':
     case 'plan':
-      return { allow: READ_ONLY, ask: NEVER_TRUST, deny: [] };
+      // Ask beats allow, so the never-trust twg rule would hide the ticket reads. Nothing else is allowed here, so
+      // every other twg command still raises a card without it.
+      return { allow: [...READ_ONLY, ...TICKET_READS], ask: NEVER_TRUST.filter((r) => r !== 'Bash(twg *)'), deny: [] };
     case 'build':
     case 'fix':
       return { allow: [...READ_ONLY, 'Bash'], ask: NEVER_TRUST, deny: [] };

@@ -17,7 +17,8 @@ What the app reads back is fixed, and every skill must keep it:
 | `plan.md` | plan | that it exists |
 | `summary.md` | build, fix | for the PR: a first line `# <title under 70 characters>`, then what changed |
 | `findings.md` | review, recheck | a last line `Open findings: N`; for the PR, the headings `## N. <what> (open\|cleared)` and a `Tests: <command> <result>` line |
-| `question.md` | any step | the question for the engineer; the step ends at once |
+| `question.md` | any step | the question for the engineer; the step ends at once. The app clears it when it passes the answer on |
+| `stop.md` | understand | that it exists, and its text as the reason: the request doesn't belong in this repo, or the engineer said stop. The app ends the job |
 
 Every skill tells its step to read files with the Read, Grep and Glob tools, never shell loops or `cat` chains: a
 loop isn't matched by any allow rule, so it raises a card for the engineer.

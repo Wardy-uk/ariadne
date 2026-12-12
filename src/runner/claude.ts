@@ -1,24 +1,55 @@
 // One headless `claude -p` run per step, on Nick's own login. See docs/claude-cli.md for what each flag and
 // event field is based on (docs or tested).
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import type { Exec } from './exec.js';
 import { killTree } from './processes.js';
 
-/** How to start `claude`: the real one is `{ file: 'claude', args: [] }`. Tests put a fake here. */
+/** How to start `claude`: the real one comes from resolveClaude(). Tests put a fake here. */
 export interface ClaudeCommand {
   file: string;
   args: string[];
+  /** As `claude --version` gave it at startup, for the record of each run. */
+  version?: string | null;
+}
+
+/**
+ * Finds the claude on PATH once, when the app starts: its full path and version. Every run, the sign-in check and
+ * every resume use that one file, so a resume never meets a different install than the step ran with. Spawning
+ * without a shell finds only an .exe on Windows, so that is what is looked for.
+ */
+export function resolveClaude(env: NodeJS.ProcessEnv): ClaudeCommand {
+  const [finder, name] = process.platform === 'win32' ? ['where.exe', 'claude.exe'] : ['which', 'claude'];
+  let file: string | undefined;
+  try {
+    file = execFileSync(finder, [name], { env, encoding: 'utf8', windowsHide: true })
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .find((l) => l !== '');
+  } catch {
+    file = undefined;
+  }
+  if (file === undefined) throw new Error(`no ${name} on PATH: install Claude Code, then start the app again`);
+  let version: string | null = null;
+  try {
+    version = execFileSync(file, ['--version'], { env, encoding: 'utf8', windowsHide: true }).trim().split(/\s+/)[0] ?? null;
+  } catch {
+    version = null;
+  }
+  return { file, args: [], version };
 }
 
 /** Variables that would make `claude` use a key or another provider instead of the login. Never passed on. */
 const AUTH_VARS = ['ANTHROPIC_API_KEY', 'ANTHROPIC_AUTH_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'];
+/** Set inside a Claude Code session. A claude started under it may not save its session, which a resume needs. */
+const SESSION_VARS = ['CLAUDE_CODE_CHILD_SESSION'];
 
 export function childEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const clean: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(env)) {
-    if (AUTH_VARS.includes(k.toUpperCase()) || k.toUpperCase().startsWith('CLAUDE_CODE_USE_')) continue;
+    const key = k.toUpperCase();
+    if (AUTH_VARS.includes(key) || SESSION_VARS.includes(key) || key.startsWith('CLAUDE_CODE_USE_')) continue;
     clean[k] = v;
   }
   return clean;

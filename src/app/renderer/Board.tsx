@@ -68,8 +68,13 @@ function StartBox({ state }: { state: AppState }) {
     setError(null);
     const why = await window.workLoop.start(text, repo || null);
     setBusy(false);
-    if (why) setError(why);
-    else setText('');
+    if (why) {
+      setError(why);
+      return;
+    }
+    // A repo picked for one job must not carry over to the next.
+    setText('');
+    setRepo('');
   };
 
   return (

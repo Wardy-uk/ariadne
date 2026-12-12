@@ -32,6 +32,22 @@ export interface StepRun {
   numTurns: number | null;
   /** A list-price estimate from the result event, not billing. A rough measure of seat usage. */
   costUsd: number | null;
+  /** The claude it ran with, resolved when the app started: a resume must use the same one. */
+  claudePath: string | null;
+  claudeVersion: string | null;
+}
+
+/** An approval card, kept after it is answered: what asked, and what Nick said. */
+export interface ApprovalRecord {
+  id: string;
+  jobId: string;
+  step: string;
+  tool: string;
+  summary: string;
+  askedAt: string;
+  answeredAt: string | null;
+  /** allowed, denied, timed out, or denied because the job was closed. Null while it waits. */
+  answer: string | null;
 }
 
 export class Store {
@@ -48,7 +64,13 @@ export class Store {
         id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, step TEXT NOT NULL, session_id TEXT NOT NULL,
         pid INTEGER, started_at TEXT NOT NULL, ended_at TEXT, api_key_source TEXT, outcome TEXT,
         duration_ms INTEGER, num_turns INTEGER, cost_usd REAL);
+      CREATE TABLE IF NOT EXISTS approvals (
+        id TEXT PRIMARY KEY, job_id TEXT NOT NULL, step TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL,
+        asked_at TEXT NOT NULL, answered_at TEXT, answer TEXT);
     `);
+    const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
+    if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
+    if (!columns.includes('claude_version')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_version TEXT');
   }
 
   close(): void {
@@ -61,12 +83,12 @@ export class Store {
 
   getJob(id: string): Job | null {
     const row = this.db.prepare('SELECT json FROM jobs WHERE id = ?').get(id) as { json: string } | undefined;
-    return row ? (JSON.parse(row.json) as Job) : null;
+    return row ? parseJob(row.json) : null;
   }
 
   allJobs(): Job[] {
     const rows = this.db.prepare('SELECT json FROM jobs').all() as { json: string }[];
-    return rows.map((r) => JSON.parse(r.json) as Job);
+    return rows.map((r) => parseJob(r.json));
   }
 
   saveWorkspace(w: Workspace): void {
@@ -96,6 +118,35 @@ export class Store {
 
   setRunApiKeySource(id: number, source: string): void {
     this.db.prepare('UPDATE step_runs SET api_key_source = ? WHERE id = ?').run(source, id);
+  }
+
+  setRunClaude(id: number, path: string, version: string | null): void {
+    this.db.prepare('UPDATE step_runs SET claude_path = ?, claude_version = ? WHERE id = ?').run(path, version, id);
+  }
+
+  approvalAsked(a: Omit<ApprovalRecord, 'answeredAt' | 'answer'>): void {
+    this.db
+      .prepare('INSERT OR IGNORE INTO approvals (id, job_id, step, tool, summary, asked_at) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(a.id, a.jobId, a.step, a.tool, a.summary, a.askedAt);
+  }
+
+  /** Records the answer, unless the card already has one. */
+  approvalAnswered(id: string, answeredAt: string, answer: string): void {
+    this.db.prepare('UPDATE approvals SET answered_at = ?, answer = ? WHERE id = ? AND answer IS NULL').run(answeredAt, answer, id);
+  }
+
+  approvalsFor(jobId: string): ApprovalRecord[] {
+    const rows = this.db.prepare('SELECT * FROM approvals WHERE job_id = ? ORDER BY asked_at').all(jobId) as Record<string, string | null>[];
+    return rows.map((r) => ({
+      id: r.id as string,
+      jobId: r.job_id as string,
+      step: r.step as string,
+      tool: r.tool as string,
+      summary: r.summary as string,
+      askedAt: r.asked_at as string,
+      answeredAt: r.answered_at ?? null,
+      answer: r.answer ?? null,
+    }));
   }
 
   endRun(
@@ -136,6 +187,13 @@ export class Store {
       durationMs: r.duration_ms as number | null,
       numTurns: r.num_turns as number | null,
       costUsd: r.cost_usd as number | null,
+      claudePath: (r.claude_path as string | null) ?? null,
+      claudeVersion: (r.claude_version as string | null) ?? null,
     }));
   }
+}
+
+/** A saved job, with fields added since it was saved filled in. */
+function parseJob(json: string): Job {
+  return { closed: null, ...(JSON.parse(json) as Partial<Job>) } as Job;
 }

@@ -345,6 +345,56 @@ describe('stopped and resume', () => {
   });
 });
 
+describe('ending a job early', () => {
+  it('Cancel ends a running job in Done, keeps the record, and has the runner stop it and remove its worktrees', () => {
+    const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'), { type: 'Cancel' });
+    expect(job.stage).toBe('done');
+    expect(job.closed).toEqual({ reason: 'cancelled by Nick' });
+    expect(job.running).toBe(false);
+    expect(job.step).toBeNull();
+    expect(job.sessions.builder).toBe('B');
+    expect(waitsOnYou(job)).toBe(false);
+    expect(effects[0]).toEqual({ type: 'CloseJob', approvals: [] });
+  });
+
+  it('Cancel denies the approvals still open', () => {
+    const approval = { id: 'p1', tool: 'Bash', summary: 'rm x' };
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval }, { type: 'Cancel' });
+    expect(job.approvals).toEqual([]);
+    expect(effects[0]).toEqual({ type: 'CloseJob', approvals: ['p1'] });
+  });
+
+  it('Cancel works on a waiting, a stopped or a queued job', () => {
+    const waiting = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'q' } }).job;
+    const stopped = drive(newJob(), { type: 'SlotGranted' },
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'x' } }).job;
+    for (const before of [waiting, stopped, newJob()]) {
+      const { job } = drive(before, { type: 'Cancel' });
+      expect(job.closed).not.toBeNull();
+      expect(job.waiting).toBeNull();
+      expect(job.stopped).toBeNull();
+    }
+  });
+
+  it('refuses Cancel while the PR is being opened, and once the job has ended', () => {
+    const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+    const opening = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }).job;
+    expect(transition(opening, { type: 'Cancel' }, T1).rejected).toBe('the PR is being opened: cancel once that ends');
+    const cancelled = drive(newJob(), { type: 'Cancel' }).job;
+    expect(transition(cancelled, { type: 'Cancel' }, T1).rejected).toBe('the job has already ended');
+  });
+
+  it('understand ends the job when it finds the request does not belong here', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'),
+      finished('understand', { stopReason: 'ND-123 is about the members hub, not this repo', briefExists: false }));
+    expect(job.stage).toBe('done');
+    expect(job.closed).toEqual({ reason: 'understand stopped it: ND-123 is about the members hub, not this repo' });
+    expect(effects.some((e) => e.type === 'RunStep')).toBe(false);
+    expect(effects[0]).toEqual({ type: 'CloseJob', approvals: [] });
+  });
+});
+
 describe('app restart', () => {
   it('a step that was running resumes its session', () => {
     const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'), { type: 'AppRestarted' });

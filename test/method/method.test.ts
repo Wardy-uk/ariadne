@@ -22,7 +22,13 @@ describe('the method plugin', () => {
       expect(skill(step)).toContain("Don't push");
       expect(skill(step)).toContain('Read files with the Read, Grep and Glob tools. Never read through the shell');
       expect(skill(step)).toContain('Run every command from there, without `cd`');
+      expect(skill(step)).toContain('never delete it yourself');
     }
+  });
+
+  it('lets understand end a job that does not belong, through stop.md', () => {
+    expect(skill('understand')).toContain('`.work-loop/stop.md`');
+    expect(skill('understand')).toContain("**If the request doesn't belong in this repo**");
   });
 
   it('sizes the brief, done-when.md and the plan to the change', () => {

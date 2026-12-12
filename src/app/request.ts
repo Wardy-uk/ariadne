@@ -18,13 +18,20 @@ export interface JobInput {
   repoPath: string;
 }
 
-const TICKET_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d+)\b/;
+/**
+ * A ticket key as people type it: ND-905, or nd-905. Kept upper case. In lower case the project is letters only and
+ * the number has two digits or more, so utf-8 isn't taken for a ticket.
+ */
+const TICKET_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d+|[a-z]{2,10}-\d{2,})\b/;
 
-/** `repoPath` is the repo picked in the box, or null to find it in the text. Returns the job, or what is missing. */
+/**
+ * `repoPath` is the repo picked in the box, or null to find it in the text. Returns the job, or what is missing. A
+ * ticket job never falls back to a repo: until the app reads it from the ticket, Nick names it or picks it.
+ */
 export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | null, id = newJobId): JobInput | string {
   const request = text.trim();
   if (!request) return 'Type what you want done: a ticket key, or plain words.';
-  const ticketKey = TICKET_KEY.exec(request)?.[1] ?? null;
+  const ticketKey = TICKET_KEY.exec(request)?.[1]?.toUpperCase() ?? null;
   let repo = repoPath;
   if (repo === null) {
     const named = repos.filter((r) => new RegExp(`(^|[^\\w-])${escape(r.name)}($|[^\\w-])`, 'i').test(request));

@@ -13,6 +13,23 @@ describe('the store', () => {
     expect(store.getJob('nope')).toBeNull();
   });
 
+  it('reads a job saved before it could be closed as not closed', () => {
+    const store = new Store(':memory:');
+    const { closed: _closed, ...old } = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
+    store.saveJob(old as never);
+    expect(store.getJob('j')?.closed).toBeNull();
+  });
+
+  it('keeps each approval card and its answer, once', () => {
+    const store = new Store(':memory:');
+    store.approvalAsked({ id: 'p1', jobId: 'j', step: 'understand', tool: 'Bash', summary: 'Bash: twg jira workitem get ND-1', askedAt: 'T0' });
+    store.approvalAnswered('p1', 'T1', 'allowed');
+    store.approvalAnswered('p1', 'T2', 'denied: the job was closed');
+    expect(store.approvalsFor('j')).toEqual([
+      { id: 'p1', jobId: 'j', step: 'understand', tool: 'Bash', summary: 'Bash: twg jira workitem get ND-1', askedAt: 'T0', answeredAt: 'T1', answer: 'allowed' },
+    ]);
+  });
+
   it('keeps each step run, and lists the ones a crash left unfinished', () => {
     const store = new Store(':memory:');
     const a = store.startRun('j', 'understand', 'S1', 'T0');

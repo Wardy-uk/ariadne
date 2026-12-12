@@ -18,7 +18,7 @@ import { type RepoCommands, loadRepoConfig, resolveTrunk, withBase } from './rep
 import { checkPr, openPr } from './pr.js';
 import { killIfStill } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
-import { type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree } from './worktree.js';
+import { type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
 
 export interface RunnerOptions {
   store: Store;
@@ -58,6 +58,8 @@ interface Live {
   approvalTimedOut: string | null;
   /** Set when the run must not go on, e.g. it is not on the claude.ai login. */
   refused: string | null;
+  /** Set when the job was closed: the step must not start its session, or must end it. */
+  cancelled: boolean;
 }
 
 export class Runner {
@@ -72,6 +74,8 @@ export class Runner {
   private readonly holds = new Map<string, { step: ClaudeStep; release: () => void; released: Promise<void> }>();
   /** A MoveBase in progress per job: a step waits for it before it starts. */
   private readonly moving = new Map<string, Promise<void>>();
+  /** The step each job is carrying out, Claude's or the app's: closing a job waits for it to end. */
+  private readonly stepping = new Map<string, Promise<void>>();
   private port = 0;
   private depth = 0;
   private scheduling = false;
@@ -87,9 +91,13 @@ export class Runner {
       {
         requested: (jobId, approval) => {
           if (!this.live.has(jobId)) return 'No step of this job is running in the work-loop app.';
-          return this.dispatch(jobId, { type: 'ApprovalRequested', approval });
+          const step = this.store.getJob(jobId)?.step ?? 'unknown';
+          const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval });
+          if (refused === null) this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
+          return refused;
         },
         timedOut: (jobId, approval) => {
+          this.store.approvalAnswered(approval.id, this.now(), 'timed out');
           const live = this.live.get(jobId);
           if (!live) return;
           live.approvalTimedOut = approval.summary;
@@ -202,18 +210,24 @@ export class Runner {
   }
 
   /**
-   * The folder and session of the job's current step, or its last one, to carry on in VS Code. Otherwise why not:
-   * while a step runs (two processes on one session would both write to it), or before any session has started.
+   * The folder and session to carry the job on by hand: the step's own, or from the PR on, the builder's. Otherwise
+   * why not: while a step runs (two processes on one session would both write to it), before any session has
+   * started, or once the job is closed and its worktrees are gone.
    */
   sessionPlace(jobId: string): SessionPlace | string {
     const job = this.store.getJob(jobId);
     if (!job) return `no job ${jobId}`;
+    if (job.closed) return `the job ended (${job.closed.reason}) and its worktrees were removed`;
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
-    const sessionId = job.stepSessionId ?? job.sessions.builder ?? job.sessions.author;
+    // At the PR, the step left on the job is the reviewer's, but the code is the builder's.
+    const atPr = job.stage === 'pr' || job.stage === 'done';
+    const sessionId = atPr ? (job.sessions.builder ?? job.sessions.author) : (job.stepSessionId ?? job.sessions.builder ?? job.sessions.author);
     if (!w || sessionId === null) return 'no session has started yet';
-    const isReview = sessionId === job.stepSessionId && (job.step === 'review' || job.step === 'recheck');
-    return { folder: isReview ? this.reviewDir(jobId) : w.worktree, sessionId };
+    const isReview = !atPr && sessionId === job.stepSessionId && (job.step === 'review' || job.step === 'recheck');
+    const folder = isReview ? reviewDirOf(w) : w.worktree;
+    if (!existsSync(folder)) return `the session's folder is gone: ${folder}`;
+    return { folder, sessionId };
   }
 
   /** The job's worktree, where its handover files are. Null before it is made. */
@@ -225,7 +239,9 @@ export class Runner {
   answerApproval(approvalId: string, allow: boolean): string | null {
     const job = this.store.allJobs().find((j) => j.approvals.some((a) => a.id === approvalId));
     if (!job) return `no approval ${approvalId} is pending`;
-    return this.dispatch(job.id, { type: 'ApprovalAnswered', id: approvalId, allow });
+    const refused = this.dispatch(job.id, { type: 'ApprovalAnswered', id: approvalId, allow });
+    if (refused === null) this.store.approvalAnswered(approvalId, this.now(), allow ? 'allowed' : 'denied');
+    return refused;
   }
 
   private schedule(): void {
@@ -249,19 +265,61 @@ export class Runner {
         this.server.answer(effect.id, effect.allow);
         return;
       case 'RunStep':
-        void this.runStep(after.id, effect, before.waiting?.kind === 'question');
+        this.track(after.id, this.runStep(after.id, effect, before.waiting?.kind === 'question'));
         return;
       case 'OpenPr':
-        void this.appStep(after.id, 'open-pr', async (w, job) => ({
-          prUrl: await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings),
-        }));
+        this.track(
+          after.id,
+          this.appStep(after.id, 'open-pr', async (w, job) => ({
+            prUrl: await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings),
+          })),
+        );
         return;
       case 'CheckPr':
-        void this.appStep(after.id, 'check-pr', (w) => checkPr(this.exec, w));
+        this.track(after.id, this.appStep(after.id, 'check-pr', (w) => checkPr(this.exec, w)));
+        return;
+      case 'CloseJob':
+        void this.closeJob(after, effect.approvals);
         return;
       case 'MoveBase':
         this.moving.set(after.id, this.moveBase(after, effect.branch));
         return;
+    }
+  }
+
+  private track(jobId: string, step: Promise<void>): void {
+    const tracked = step.finally(() => {
+      if (this.stepping.get(jobId) === tracked) this.stepping.delete(jobId);
+    });
+    this.stepping.set(jobId, tracked);
+  }
+
+  /**
+   * Ends a closed job's work: denies its open approvals, stops its running step and waits for it to end, then removes
+   * its worktrees through safe-remove. The branch, the record and the step runs stay.
+   */
+  private async closeJob(job: Job, approvals: string[]): Promise<void> {
+    for (const id of approvals) {
+      this.server.answer(id, false);
+      this.store.approvalAnswered(id, this.now(), 'denied: the job was closed');
+    }
+    const live = this.live.get(job.id);
+    if (live) {
+      live.cancelled = true;
+      live.claude?.kill();
+    }
+    await this.stepping.get(job.id);
+    await this.moving.get(job.id);
+    const w = this.store.getWorkspace(job.id);
+    if (!w) return;
+    for (const path of [reviewDirOf(w), w.worktree]) {
+      if (!existsSync(path)) continue;
+      try {
+        await removeWorktree(this.tools(job), path);
+        this.opts.notify?.(job.id, `removed ${path}`);
+      } catch (err) {
+        this.opts.notify?.(job.id, `couldn't remove ${path}: ${err instanceof Error ? err.message : String(err)}`);
+      }
     }
   }
 
@@ -279,7 +337,7 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null };
+    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -307,7 +365,7 @@ export class Runner {
 
       // Reviewers work in their own clean worktree of the job's branch, which holds no brief or plan.
       const isReview = e.step === 'review' || e.step === 'recheck';
-      const dir = isReview ? this.reviewDir(jobId) : w.worktree;
+      const dir = isReview ? reviewDirOf(w) : w.worktree;
       if (isReview) {
         await prepareReviewWorktree(this.tools(job), w, dir, !resume);
         copyHandover(w.worktree, dir, 'done-when.md');
@@ -331,7 +389,9 @@ export class Runner {
       const settingsFile = this.writeSettings(job.id, e.step, w, commands);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
+        if (live.cancelled) throw new Error('the job was closed before its session started');
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
+        this.store.setRunClaude(id, this.opts.claude.file, this.opts.claude.version ?? null);
         const claude = startClaude(this.opts.claude, stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }), {
           cwd: dir,
           env: this.env,
@@ -361,7 +421,7 @@ export class Runner {
       runId = attempt.id;
       result = await attempt.done;
       if (this.halted) return;
-      if (resume && result.init === null && /no conversation found/i.test(result.stderrTail)) {
+      if (resume && !live.cancelled && result.init === null && /no conversation found/i.test(result.stderrTail)) {
         // The app stopped before the session was first written. Start it under the same id.
         this.store.endRun(attempt.id, this.now(), 'no-session');
         resume = false;
@@ -380,7 +440,7 @@ export class Runner {
     }
     if (runId !== null) {
       const r = result?.result;
-      this.store.endRun(runId, this.now(), outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd });
+      this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd });
     }
     this.dispatch(jobId, { type: 'StepEnded', step: e.step, outcome });
   }
@@ -433,7 +493,7 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
-    const w = await createWorktree(this.tools(job), job.repoPath, join(this.opts.dataDir, 'worktrees', job.id), job.id, job.baseBranch);
+    const w = await createWorktree(this.tools(job), job.repoPath, join(workRoot(this.opts.dataDir), 'jobs', job.id), job.id, job.baseBranch);
     this.store.saveWorkspace(w);
     return w;
   }
@@ -452,13 +512,9 @@ export class Runner {
     return file;
   }
 
-  private reviewDir(jobId: string): string {
-    return join(this.opts.dataDir, 'worktrees', `${jobId}-review`);
-  }
-
   private tools(job: Job): WorktreeTools {
     const setup = loadRepoConfig(this.opts.dataDir, job.repoPath).setup;
-    return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, env: this.env };
+    return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, node: this.opts.nodePath ?? process.execPath, env: this.env };
   }
 
   private mustGetJob(id: string): Job {
@@ -466,4 +522,17 @@ export class Runner {
     if (!job) throw new Error(`no job ${id}`);
     return job;
   }
+}
+
+/**
+ * The one folder every job's worktrees go under (jobs/), and later the repos the app clones (repos/). Jobs made
+ * before it keep the worktree paths they were saved with.
+ */
+export function workRoot(dataDir: string): string {
+  return join(dataDir, 'work');
+}
+
+/** The reviewer's worktree sits beside the job's. */
+function reviewDirOf(w: Workspace): string {
+  return `${w.worktree}-review`;
 }
