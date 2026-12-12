@@ -35,6 +35,10 @@ export interface UpNextView {
   reading: boolean;
   /** Why the last read failed, or null. */
   error: string | null;
+  /** The suggestion's Nurtur Product, once read; null if none or not read yet. */
+  product: string | null;
+  /** The repo that serves that product, when exactly one does: Start offers it first. */
+  repoPath: string | null;
 }
 
 export interface UpNextOptions {
@@ -45,6 +49,10 @@ export interface UpNextOptions {
   busyKeys: () => Set<string>;
   onChange: () => void;
   now?: () => Date;
+  /** Reads a ticket's Nurtur Product. Read once per suggestion, only for the one shown. */
+  productOf?: (key: string) => Promise<string | null>;
+  /** The repos that serve a product (repos.json `products`). */
+  reposFor?: (product: string) => { path: string }[];
 }
 
 export class UpNext {
@@ -52,6 +60,8 @@ export class UpNext {
   private readAt: string | null = null;
   private reading: Promise<void> | null = null;
   private error: string | null = null;
+  private readonly products = new Map<string, string | null>();
+  private readonly productReads = new Set<string>();
 
   constructor(private readonly opts: UpNextOptions) {}
 
@@ -60,7 +70,32 @@ export class UpNext {
   }
 
   view(): UpNextView {
-    return { suggestion: this.pick(), readAt: this.readAt, reading: this.reading !== null, error: this.error };
+    const suggestion = this.pick();
+    const key = suggestion?.candidate.key ?? null;
+    if (key !== null) this.readProduct(key);
+    const product = key === null ? null : (this.products.get(key) ?? null);
+    const repos = product && this.opts.reposFor ? this.opts.reposFor(product) : [];
+    return {
+      suggestion,
+      readAt: this.readAt,
+      reading: this.reading !== null,
+      error: this.error,
+      product,
+      repoPath: repos.length === 1 ? (repos[0]?.path ?? null) : null,
+    };
+  }
+
+  /** The product of the ticket shown, read once. Without it Nick still picks the repo himself. */
+  private readProduct(key: string): void {
+    const productOf = this.opts.productOf;
+    if (!productOf || this.products.has(key) || this.productReads.has(key)) return;
+    this.productReads.add(key);
+    void productOf(key)
+      .then((p) => this.products.set(key, p), () => this.products.set(key, null))
+      .finally(() => {
+        this.productReads.delete(key);
+        this.opts.onChange();
+      });
   }
 
   private pick(): Suggestion | null {
@@ -99,6 +134,11 @@ export class UpNext {
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
     }
+  }
+
+  /** A ticket's Nurtur Product, if it has been read. */
+  productOf(key: string): string | null {
+    return this.products.get(key) ?? null;
   }
 
   /** A ticket as last read, or null if the last read didn't find it. */

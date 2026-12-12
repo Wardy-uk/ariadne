@@ -43,6 +43,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
 .field .fixed { height: 40px; display: flex; align-items: center; }
+.check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; min-width: 0; }
 

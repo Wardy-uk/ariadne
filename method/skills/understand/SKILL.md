@@ -25,6 +25,16 @@ the repo's commands, and any answer or message.
 several files, or with real risk, gets more. Never a spec longer than the change.
 
 1. Read what you need to understand the request: the code, its tests, any logs it names. Don't change any code.
+   **If there is a ticket**, read it with `twg` under these rules (Jira reads cost, so read once and narrowly):
+   - The ticket, by named fields, once:
+     `twg jira workitem get <KEY> --fields summary,status,priority,assignee,issuelinks,description -o json --output-summary none`.
+     Always take `issuelinks`: the linked tickets are where the customer's side is.
+   - A linked NT ticket, by named fields and never its `description`:
+     `twg jira workitem get <NT-KEY> --fields summary,status,priority,customfield_13183,issuelinks -o json --output-summary none`.
+   - Comments: at most the 8 most recent, one call per ticket:
+     `twg jira workitem comment query --issue-id <KEY> --first 8 --order-by=-created -o json --output-summary none`.
+     Skip the comments NOVA posts, except the first AI internal note: it summarises the customer's problem.
+   - Never fetch the same ticket twice. Never write to Jira (no `comment create`, no transitions): that is the app's.
    **If the request doesn't belong in this repo**, or the engineer tells you to stop or cancel, write one or two lines
    to `.work-loop/stop.md` saying why, write nothing else, and end your turn. The app ends the job. If you aren't
    sure it doesn't belong, ask instead.

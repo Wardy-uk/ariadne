@@ -16,7 +16,7 @@ import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { stepPermissions } from './permissions.js';
-import { type RepoCommands, guardrailsOf, loadRepoConfig, resolveTrunk, withBase } from './repos.js';
+import { type RepoCommands, guardrailsOf, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
@@ -605,14 +605,6 @@ export class Runner {
     if (!job) throw new Error(`no job ${id}`);
     return job;
   }
-}
-
-/**
- * The one folder every job's worktrees go under (jobs/), and later the repos the app clones (repos/). Jobs made
- * before it keep the worktree paths they were saved with.
- */
-export function workRoot(dataDir: string): string {
-  return join(dataDir, 'work');
 }
 
 /** The reviewer's worktree sits beside the job's. */

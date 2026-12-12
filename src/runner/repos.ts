@@ -3,7 +3,7 @@
 //     "commands": { "test": "bash scripts/pidev/quick-test.sh <base>..HEAD", "testFile": "node backend/scripts/run-tests.js" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type Exec, run } from './exec.js';
 
@@ -26,6 +26,19 @@ export interface RepoConfig {
   protectTrunk?: boolean;
   /** After a restart, a step that was running waits for Nick (Resume or Cancel) rather than resuming. Missing means on. */
   askOnStartup?: boolean;
+  /**
+   * The Nurtur Products this repo serves, as an NT ticket names them (its Nurtur Product field). A ticket job for one
+   * of them starts here without asking. Phase 1's stand-in for NOVA's repo registry; learnt as Nick picks repos.
+   */
+  products?: string[];
+}
+
+/**
+ * The one folder every job's worktrees go under (jobs/), and the repos the app clones (repos/). Jobs made before it
+ * keep the worktree paths they were saved with.
+ */
+export function workRoot(dataDir: string): string {
+  return join(dataDir, 'work');
 }
 
 /** The one question the app asks when it adds or clones a repo. */
@@ -78,6 +91,60 @@ export function repoKey(path: string): string {
 function loadAll(dataDir: string): Record<string, RepoConfig> {
   const file = join(dataDir, 'repos.json');
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoConfig>) : {};
+}
+
+function saveAll(dataDir: string, all: Record<string, RepoConfig>): void {
+  writeFileSync(join(dataDir, 'repos.json'), `${JSON.stringify(all, null, 2)}\n`);
+}
+
+function entryKey(all: Record<string, RepoConfig>, repoPath: string): string | null {
+  return Object.keys(all).find((path) => repoKey(path) === repoKey(repoPath)) ?? null;
+}
+
+/** The repos that serve a Nurtur Product. */
+export function reposForProduct(dataDir: string, product: string): { name: string; path: string }[] {
+  const all = loadAll(dataDir);
+  return knownRepos(dataDir).filter((r) => (all[r.path]?.products ?? []).some((p) => p.toLowerCase() === product.toLowerCase()));
+}
+
+/** Notes that a repo serves a product, so its next ticket starts there without asking. */
+export function rememberProduct(dataDir: string, repoPath: string, product: string): void {
+  const all = loadAll(dataDir);
+  const key = entryKey(all, repoPath);
+  const entry = key === null ? null : all[key];
+  if (!entry || (entry.products ?? []).some((p) => p.toLowerCase() === product.toLowerCase())) return;
+  entry.products = [...(entry.products ?? []), product];
+  saveAll(dataDir, all);
+}
+
+/** Adds a repo to repos.json. Refused if it is already there: an entry is changed by hand, not replaced. */
+export function addRepoEntry(dataDir: string, repoPath: string, entry: RepoConfig): void {
+  const all = loadAll(dataDir);
+  if (entryKey(all, repoPath) !== null) throw new Error(`${repoPath} is already in repos.json`);
+  all[repoPath.replace(/\\/g, '/')] = entry;
+  saveAll(dataDir, all);
+}
+
+/** The folder a clone gets: its name from the URL (`.../_git/<name>`, `.../<name>.git`), under the work root. */
+export function cloneTarget(dataDir: string, url: string): { name: string; path: string } {
+  const name = url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop()?.replace(/\.git$/, '') ?? '';
+  if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) throw new Error(`can't tell the repo's name from ${url}`);
+  return { name, path: join(workRoot(dataDir), 'repos', name).replace(/\\/g, '/') };
+}
+
+/**
+ * Clones a repo under the work root and adds it to repos.json with the guardrails for its kind. git uses Nick's own
+ * credentials (its credential manager); the app holds none. Returns the clone's path.
+ */
+export async function cloneRepo(exec: Exec, dataDir: string, url: string, kind: RepoKind): Promise<{ name: string; path: string }> {
+  if (!/^(https:\/\/|git@|ssh:\/\/)\S+$/.test(url)) throw new Error("give the repo's https or ssh clone URL");
+  const target = cloneTarget(dataDir, url);
+  if (existsSync(target.path)) throw new Error(`${target.path} is already there`);
+  if (entryKey(loadAll(dataDir), target.path) !== null) throw new Error(`${target.path} is already in repos.json`);
+  // `--` so a URL can never be read as an option.
+  await run(exec, 'git', ['clone', '--', url, target.path]);
+  addRepoEntry(dataDir, target.path, { name: target.name, ...guardrailsFor(kind) });
+  return target;
 }
 
 /** The repos in repos.json, by the name Nick uses for each. */

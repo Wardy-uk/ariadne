@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { jobFromBox } from '../../src/app/request.js';
+import { jobFromBox, ticketKeyIn } from '../../src/app/request.js';
 
 const repos = [
   { name: 'neuro', path: 'C:/r/nuero' },
@@ -52,5 +52,12 @@ describe('the one box', () => {
   it('makes ids that fit a branch name', () => {
     const made = jobFromBox('Fix ND-12 in neuro', repos, null);
     expect(typeof made !== 'string' && made.id).toMatch(/^nd-12-[0-9a-f]{6}$/);
+  });
+});
+
+describe('a ticket key in the text', () => {
+  it('is found as people type it, upper-cased, and utf-8 is not one', () => {
+    expect(ticketKeyIn('please look at nd-905 today')).toBe('ND-905');
+    expect(ticketKeyIn('the file is utf-8')).toBeNull();
   });
 });

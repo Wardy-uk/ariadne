@@ -22,9 +22,10 @@ const api: WorkLoopApi = {
   cancel: (jobId) => ipcRenderer.invoke(CHANNELS.cancel, jobId),
   openPr: (url) => ipcRenderer.invoke(CHANNELS.openPr, url),
   upNextRefresh: () => ipcRenderer.invoke(CHANNELS.upNextRefresh),
-  upNextStart: (key, repoPath) => ipcRenderer.invoke(CHANNELS.upNextStart, key, repoPath),
+  upNextStart: (key, repoPath, remember) => ipcRenderer.invoke(CHANNELS.upNextStart, key, repoPath, remember),
   upNextSkip: (key) => ipcRenderer.invoke(CHANNELS.upNextSkip, key),
   upNextNotMine: (key) => ipcRenderer.invoke(CHANNELS.upNextNotMine, key),
+  addRepo: (url, kind) => ipcRenderer.invoke(CHANNELS.addRepo, url, kind),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
 };

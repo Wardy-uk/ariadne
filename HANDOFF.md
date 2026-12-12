@@ -1,4 +1,4 @@
-# Handoff: DevOps Work Loop, phase 1: slice 4 (desktop app) done and checked, guardrails per repo; slice 5 next
+# Handoff: DevOps Work Loop, phase 1: slice 5 (Jira and Up next) built, waiting on Nick's check
 
 Written 11 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is the
 vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —
@@ -6,7 +6,7 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 162 tests (`npm test`, about 100 s), type check clean.
+- Branch `nick/phase-1`, local only; nothing pushed. 216 tests (`npm test`, about 90 s), type check clean.
 - Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
   every probed CLI fact; `method/README.md` holds the method's contract with the app.
 - **Slice 4's check passed (11–12 Dec):** Nick started a job from the box, answered its question on the card,
@@ -156,7 +156,35 @@ An entry without them counts as business. neuro is business; work-loop-scratch i
    with its history? Record the answer in `docs/claude-cli.md` ("Still to test").
 6. Cancel a job from its screen: it moves to Done, and its worktree folder is gone.
 
-## Next: slice 5, Jira and Up next
+## Slice 5, built (12 Dec): Jira and Up next
+
+Nick's decisions: **the app runs `twg` itself** (not claude -p with the connector), so it holds no Jira credentials;
+the **Up next pool is his own ND tickets, then unassigned, then the rest of his Chapter's** (Chapter C (DevOps)).
+
+- Part 1 (`eb12209`): Up next, the board's first column. One suggestion with its reason; Start / Skip (24 h) /
+  Not mine (for good). It never starts anything itself. Read at start, on Refresh and every 30 minutes.
+- Part 2 (`a7094f0`): Jira writes as cards. On claim, PR and merge the app drafts the t2 writes, and Nick approves
+  each, in order, on the job's card; each is read back. An internal note must read back `jsdPublic: false`.
+- Part 3: the repo from the ticket. A ticket's Nurtur Product (an ND's from its linked NT) picks the repo when one
+  repo serves it; otherwise Nick picks, and Up next offers "Remember: <product> is in this repo". Add a repo (under
+  Up next) clones a URL into `<data>/work/repos/<name>`, asks "Business repo or personal?", and opens a terminal tab
+  there once for folder trust.
+- Part 4: understand reads tickets under the t2 cost rules: named fields, never an NT's description, at most the 8
+  most recent comments, links always, each ticket once.
+
+**Not yet tried for real:** any Jira write (each needs Nick's approval), a clone, the trust tab.
+**Gap to settle:** a step's plain `twg jira workitem get` is let through with no card (`isTicketRead` in
+`approvals.ts`, another session's change), but understand's comment read (`twg jira workitem comment query`) is not,
+so it raises a card each time until that rule covers it.
+**twg** is 1.3.3 and warns that 1.4.4 is the minimum: Nick to run `twg upgrade`.
+
+### The slice 5 check (Nick)
+
+One real ND ticket goes through, with Nick approving each write: Start it from Up next (or the box), approve the
+claim writes, let it reach a PR and approve the PR write, then the merge writes. Check each NT note shows as
+internal in Jira.
+
+## Slice 5's brief (as it was)
 
 From the vault's phase 1 handoff: ND and NT reads under the t2 cost rules, Up next (one suggestion, Start / Skip /
 Not mine), approval cards for writes, read-back of internal notes. Check: one real ND ticket goes through, with Nick

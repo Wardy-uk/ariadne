@@ -72,3 +72,15 @@ describe('the method plugin', () => {
     }
   });
 });
+
+describe('reading a ticket in understand', () => {
+  it('reads by named fields, never an NT description, at most 8 comments, and the links', () => {
+    const text = skill('understand');
+    const gets = text.match(/`twg jira workitem get [^`]+`/g) ?? [];
+    expect(gets).toHaveLength(2);
+    for (const g of gets) expect(g).toMatch(/--fields \S*issuelinks/);
+    expect(gets.find((g) => g.includes('<NT-KEY>'))).not.toContain('description');
+    expect(text).toContain('--first 8 --order-by=-created');
+    expect(text).toContain('Never fetch the same ticket twice.');
+  });
+});

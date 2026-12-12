@@ -31,7 +31,7 @@ const TICKET_KEY = /\b([A-Z][A-Z0-9]{1,9}-\d+|[a-z]{2,10}-\d{2,})\b/;
 export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | null, id = newJobId): JobInput | string {
   const request = text.trim();
   if (!request) return 'Type what you want done: a ticket key, or plain words.';
-  const ticketKey = TICKET_KEY.exec(request)?.[1]?.toUpperCase() ?? null;
+  const ticketKey = ticketKeyIn(request);
   let repo = repoPath;
   if (repo === null) {
     const named = repos.filter((r) => new RegExp(`(^|[^\\w-])${escape(r.name)}($|[^\\w-])`, 'i').test(request));
@@ -44,6 +44,11 @@ export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | 
   }
   if (repo === null) return 'Pick the repo.';
   return { id: id(ticketKey), request, kind: ticketKey ? 'ticket' : 'build', ticketKey, repoPath: repo };
+}
+
+/** The ticket key the text names, upper-cased, or null. */
+export function ticketKeyIn(text: string): string | null {
+  return TICKET_KEY.exec(text)?.[1]?.toUpperCase() ?? null;
 }
 
 /** Letters, digits and - only: the id goes into a branch name, a URL and a hook command. */

@@ -101,6 +101,32 @@ export async function readFacts(exec: Exec, job: Job, me: JiraFacts['me']): Prom
   };
 }
 
+/** Nurtur Product, on NT tickets: which product a customer's ticket is about. */
+export const PRODUCT_FIELD = 'customfield_13183';
+
+/**
+ * The Nurtur Product a ticket is about: its own, or for an ND ticket the first its linked NTs name. Null when none
+ * says. "Not A Nurtur Product" counts as none.
+ */
+export async function ticketProduct(exec: Exec, key: string): Promise<string | null> {
+  if (!/^(ND|NT)-\d+$/.test(key)) return null;
+  const read = async (k: string, fields: string): Promise<IssueBody & { fields: { [PRODUCT_FIELD]?: { value?: string } | null } }> =>
+    (await jiraApi(exec, 'GET', `/issue/${k}?fields=${fields}`)).body as IssueBody & { fields: { [PRODUCT_FIELD]?: { value?: string } | null } };
+  const productOf = (i: { fields: { [PRODUCT_FIELD]?: { value?: string } | null } }): string | null => {
+    const v = i.fields[PRODUCT_FIELD]?.value ?? null;
+    return v && v !== 'Not A Nurtur Product' ? v : null;
+  };
+  const issue = await read(key, key.startsWith('ND-') ? `${PRODUCT_FIELD},issuelinks` : PRODUCT_FIELD);
+  const own = productOf(issue);
+  if (own || key.startsWith('NT-')) return own;
+  const nts = (issue.fields.issuelinks ?? []).map((l) => (l.inwardIssue ?? l.outwardIssue)?.key ?? '').filter((k) => /^NT-\d+$/.test(k));
+  for (const nt of [...new Set(nts)].slice(0, 3)) {
+    const p = productOf(await read(nt, PRODUCT_FIELD));
+    if (p) return p;
+  }
+  return null;
+}
+
 /** Makes one approved write and reads it back. Returns what happened; throws with why it failed. */
 export async function writeJira(exec: Exec, w: JiraWrite): Promise<string> {
   switch (w.kind) {

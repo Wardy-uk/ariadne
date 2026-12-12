@@ -14,14 +14,15 @@ import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
 import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
-import { knownRepos } from '../runner/repos.js';
+import { ticketProduct } from '../runner/jira.js';
+import { cloneRepo, knownRepos, rememberProduct, reposForProduct } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
 import { type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
-import { jobFromBox } from './request.js';
-import { resumeTabArgs } from './terminal.js';
+import { jobFromBox, ticketKeyIn } from './request.js';
+import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -75,7 +76,15 @@ const runner: Runner = new Runner({
   },
   extraRoute: controlRoute(token, (line) => command(line)),
 });
-const upNext = new UpNext({ exec, store, dataDir, busyKeys: () => busyKeys(store.allJobs()), onChange: () => changed() });
+const upNext = new UpNext({
+  exec,
+  store,
+  dataDir,
+  busyKeys: () => busyKeys(store.allJobs()),
+  onChange: () => changed(),
+  productOf: (key) => ticketProduct(exec, key),
+  reposFor: (product) => reposForProduct(dataDir, product),
+});
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
 const command = control(runner, store, quit, upNext);
@@ -217,7 +226,15 @@ function handle(): void {
   ipcMain.handle(CHANNELS.state, (): AppState => ({ jobs: store.allJobs(), repos: knownRepos(dataDir), upNext: upNext.view() }));
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
-    const input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
+    let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
+    const key = ticketKeyIn(text(box));
+    if (typeof input === 'string' && !text(repoPath) && key !== null) {
+      // A ticket job takes its repo from the ticket's product when exactly one repo serves it; else Nick picks.
+      const product = await ticketProduct(exec, key).catch(() => null);
+      const repos = product ? reposForProduct(dataDir, product) : [];
+      if (repos.length === 1 && repos[0]) input = jobFromBox(text(box), knownRepos(dataDir), repos[0].path);
+      else if (product) input = `${key} is about ${product}, and ${repos.length === 0 ? 'no repo serves it yet' : 'more than one repo serves it'}: pick the repo.`;
+    }
     if (typeof input === 'string') return input;
     try {
       await runner.add(input);
@@ -230,18 +247,37 @@ function handle(): void {
   ipcMain.handle(CHANNELS.upNextRefresh, () => upNext.refresh());
   ipcMain.handle(CHANNELS.upNextSkip, (_e, key: unknown) => upNext.skip(text(key)));
   ipcMain.handle(CHANNELS.upNextNotMine, (_e, key: unknown) => upNext.notMine(text(key)));
-  ipcMain.handle(CHANNELS.upNextStart, async (_e, key: unknown, repoPath: unknown): Promise<string | null> => {
+  ipcMain.handle(CHANNELS.upNextStart, async (_e, key: unknown, repoPath: unknown, remember: unknown): Promise<string | null> => {
     const ticket = upNext.find(text(key));
     if (!ticket) return 'That ticket is no longer in Up next: refresh it.';
-    // A ticket job never falls back to a repo: Nick picks it until the app reads it from the ticket.
+    // A ticket job never falls back to a repo: the ticket's product names it, or Nick picks it.
     if (!text(repoPath)) return 'Pick the repo this ticket is about.';
     const input = jobFromBox(ticketRequest(ticket), knownRepos(dataDir), text(repoPath));
     if (typeof input === 'string') return input;
     try {
       await runner.add(input);
+      const product = upNext.productOf(ticket.key);
+      if (remember === true && product) rememberProduct(dataDir, text(repoPath), product);
       return null;
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (kind !== 'business' && kind !== 'personal') return { ok: false, text: 'Say whether it is a business repo or a personal one.' };
+    try {
+      const repo = await cloneRepo(exec, dataDir, text(url).trim(), kind);
+      changed();
+      const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+      tab.on('error', () => {});
+      tab.unref();
+      return {
+        ok: true,
+        text: `Cloned ${repo.name} into ${repo.path} as a ${kind} repo. A terminal tab has opened there: accept Claude Code's folder trust, then close it.`,
+      };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
   });
 

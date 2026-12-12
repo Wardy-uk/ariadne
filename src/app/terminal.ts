@@ -13,3 +13,11 @@ import type { SessionPlace } from '../runner/runner.js';
 export function resumeTabArgs(claude: ClaudeCommand, place: SessionPlace, title: string): string[] {
   return ['-w', '0', 'new-tab', '--title', title, '-d', place.folder, claude.file, ...claude.args, '--resume', place.sessionId];
 }
+
+/**
+ * A new clone needs Claude Code's folder trust once, and only Nick may give it: a tab in the clone running the app's
+ * claude, which asks. The app never writes ~/.claude.json itself (docs/claude-cli.md, "Folder trust").
+ */
+export function trustTabArgs(claude: ClaudeCommand, folder: string, title: string): string[] {
+  return ['-w', '0', 'new-tab', '--title', title, '-d', folder, claude.file, ...claude.args];
+}

@@ -129,3 +129,57 @@ describe('Up next reading Jira', () => {
     expect(calls.map((c) => c[c.indexOf('--jql') + 1])).toContain('project = ND AND cf[15391] = "BAU"');
   });
 });
+
+describe('Up next and the repo', () => {
+  it('reads the product of the ticket shown once, then offers the one repo that serves it', async () => {
+    const { exec } = fakeTwg([{ when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1')] }]);
+    const asked: string[] = [];
+    let changed = 0;
+    const u = new UpNext({
+      exec,
+      store,
+      dataDir: dir,
+      busyKeys: () => new Set(),
+      onChange: () => (changed += 1),
+      now: () => new Date('2026-12-12T10:00:00Z'),
+      productOf: async (key) => {
+        asked.push(key);
+        return 'Members Hub';
+      },
+      reposFor: (product) => (product === 'Members Hub' ? [{ path: 'C:/r/hub' }] : []),
+    });
+    await u.refresh();
+    expect(u.view().product).toBeNull();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(changed).toBeGreaterThan(1);
+    expect(u.view()).toMatchObject({ product: 'Members Hub', repoPath: 'C:/r/hub' });
+    expect(u.productOf('ND-1')).toBe('Members Hub');
+    expect(asked).toEqual(['ND-1']);
+  });
+
+  it('offers no repo when more than one serves the product, or the product cannot be read', async () => {
+    const { exec } = fakeTwg([{ when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1'), issue('ND-2')] }]);
+    const u = new UpNext({
+      exec,
+      store,
+      dataDir: dir,
+      busyKeys: () => new Set(),
+      onChange: () => {},
+      now: () => new Date('2026-12-12T10:00:00Z'),
+      productOf: async (key) => {
+        if (key === 'ND-2') throw new Error('not signed in');
+        return 'Yomdel';
+      },
+      reposFor: () => [{ path: 'C:/r/a' }, { path: 'C:/r/b' }],
+    });
+    await u.refresh();
+    const first = u.view().suggestion?.candidate.key ?? '';
+    await new Promise((r) => setTimeout(r, 0));
+    expect(u.view().repoPath).toBeNull();
+    u.skip(first);
+    u.view();
+    await new Promise((r) => setTimeout(r, 0));
+    expect(u.view().product).toBe(first === 'ND-1' ? null : 'Yomdel');
+    expect(u.view().repoPath).toBeNull();
+  });
+});

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import type { JiraWrite } from '../../src/core/job.js';
 import type { Exec } from '../../src/runner/exec.js';
-import { JIRA_CLOUD_ID, LABS_FIELD, LABS_YES, adf, readFacts, writeJira } from '../../src/runner/jira.js';
+import { JIRA_CLOUD_ID, LABS_FIELD, LABS_YES, PRODUCT_FIELD, adf, readFacts, ticketProduct, writeJira } from '../../src/runner/jira.js';
 import { createJob } from '../../src/core/job.js';
 
 interface Call {
@@ -151,5 +151,29 @@ describe('the document format', () => {
         { type: 'paragraph', content: [{ type: 'text', text: 'Three' }] },
       ],
     });
+  });
+});
+
+describe('the product a ticket is about', () => {
+  const product = (value: string | null, links: object[] = []) => ({
+    status: 200,
+    body: { fields: { [PRODUCT_FIELD]: value === null ? null : { value }, issuelinks: links } },
+  });
+
+  it('takes an ND ticket\'s product from its first linked NT that names one, reading only that field', async () => {
+    const { exec, calls } = fakeJira({
+      [`GET /issue/ND-7?fields=${PRODUCT_FIELD},issuelinks`]: () => product(null, [{ inwardIssue: { key: 'NT-1' } }, { outwardIssue: { key: 'NT-2' } }, { inwardIssue: { key: 'ND-3' } }]),
+      [`GET /issue/NT-1?fields=${PRODUCT_FIELD}`]: () => product('Not A Nurtur Product'),
+      [`GET /issue/NT-2?fields=${PRODUCT_FIELD}`]: () => product('Members Hub'),
+    });
+    expect(await ticketProduct(exec, 'ND-7')).toBe('Members Hub');
+    expect(calls.map((c) => c.path)).toEqual([`/issue/ND-7?fields=${PRODUCT_FIELD},issuelinks`, `/issue/NT-1?fields=${PRODUCT_FIELD}`, `/issue/NT-2?fields=${PRODUCT_FIELD}`]);
+  });
+
+  it('takes an NT ticket\'s own product, and reads nothing for a key that is neither ND nor NT', async () => {
+    const { exec, calls } = fakeJira({ [`GET /issue/NT-4?fields=${PRODUCT_FIELD}`]: () => product('Yomdel') });
+    expect(await ticketProduct(exec, 'NT-4')).toBe('Yomdel');
+    expect(await ticketProduct(exec, 'ABC-1')).toBeNull();
+    expect(calls).toHaveLength(1);
   });
 });
