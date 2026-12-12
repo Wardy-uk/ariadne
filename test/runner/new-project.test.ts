@@ -91,6 +91,7 @@ describe("New project's Plan the first phase (check 5)", () => {
 describe('a duplicate name (check 6)', () => {
   it('refuses a name a project already has, in any case, and writes nothing and adds no job', async () => {
     writeProject('ariadne.json', ARIADNE);
+    store.setKeepGoing('ARIADNE', true, '2026-12-01T10:00:00.000Z');
     const before = snapshot();
     const { add, calls } = fakeAdd();
     for (const name of ['ariadne', 'ARIADNE', ' Ariadne ']) {
@@ -99,6 +100,8 @@ describe('a duplicate name (check 6)', () => {
     expect(takenName('ARIADNE')).toBe("There's already a project called ARIADNE: open it from Open project.");
     expect(snapshot()).toEqual(before);
     expect(calls).toEqual([]);
+    // The existing project's keep going is left as it was.
+    expect(store.keepGoing('ARIADNE')).toBe(true);
   });
 
   it("refuses while a project file doesn't load: it may be that project", async () => {

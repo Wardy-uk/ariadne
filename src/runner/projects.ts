@@ -523,7 +523,8 @@ export class Projects {
 
   /**
    * New project's Plan the first phase: checks the brief (`isFile`) before writing anything, then writes the project
-   * file with no phases (keep going stays off: it has no switch row), then adds the planning job. If the add fails the
+   * file with no phases and sets its keep going off (an old project of that name may have left it on), then adds the
+   * planning job. If the add fails the
    * project stays, to be planned from Open project, and why is returned. Returns why not, or null.
    */
   async createAndPlan(name: string, goal: string, brief: string, note: string, isFile: (path: string) => boolean): Promise<string | null> {
@@ -542,6 +543,9 @@ export class Projects {
     } catch (err) {
       return message(err);
     }
+    // The switch is kept by name and outlives a removed project file: a new project with an old name starts off all
+    // the same. Only once the file is written, so a refused name never turns off an existing project's switch.
+    this.opts.store.setKeepGoing(input.planning.project, false, this.now().toISOString());
     this.opts.onChange?.();
     try {
       await this.opts.add(input);
