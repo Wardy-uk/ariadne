@@ -179,7 +179,8 @@ export function cardState(job: Job): CardState {
   return 'idle';
 }
 
-function nowLine(job: Job): string {
+/** What is happening now, in a few words: a card's middle line, and a banner chip's tooltip. */
+export function nowLine(job: Job): string {
   if (job.stage === 'done') return job.closed ? 'Ended' : 'Done';
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
     return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
