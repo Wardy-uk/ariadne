@@ -62,6 +62,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .wait.stopped h3 { color: var(--stop-text); }
 .wait textarea { width: 100%; box-sizing: border-box; resize: vertical; }
 .quote { background: rgba(255, 255, 255, 0.7); border-radius: 6px; padding: 8px 10px; }
+.wait .quote { max-height: 40vh; overflow: auto; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
 .board { display: grid; grid-template-columns: repeat(8, minmax(180px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
