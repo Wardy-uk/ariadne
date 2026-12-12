@@ -1,6 +1,7 @@
 // My agents: the one box, a line per project, the Waiting on you strip, and the board by stage.
 
 import { useState } from 'react';
+import type { Job } from '../../core/job.js';
 import { displayTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration } from '../board.js';
@@ -8,6 +9,7 @@ import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, l
 import type { TicketAsk } from '../request.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
+import { MergeControl } from './MergeControl.js';
 import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { NewProject } from './NewProject.js';
@@ -93,6 +95,7 @@ Job ${k.id}`} onClick={() => open(k.id)}>
                   )}
                 </button>
                 {c.stage === 'done' && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
+                {k.merge && <CardMerge jobs={state.jobs} id={k.id} />}
               </div>
             ))}
             {c.stage === 'done' && <ClearedList cleared={board.cleared} open={open} />}
@@ -101,6 +104,12 @@ Job ${k.id}`} onClick={() => open(k.id)}>
       </section>
     </main>
   );
+}
+
+/** A PR card's Merge, under its three lines, beside the card button (as Clear sits on a Done card). */
+export function CardMerge({ jobs, id }: { jobs: Job[]; id: string }) {
+  const job = jobs.find((j) => j.id === id);
+  return job ? <MergeControl job={job} bringUpToDate compact /> : null;
 }
 
 /** The window's own storage, where the box's last mode is kept. Reaching it may throw; loadMode and saveMode catch that. */

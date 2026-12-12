@@ -38,6 +38,35 @@ export interface PrMerge {
   state: 'mergeable' | 'conflicts' | 'unknown';
   files: string[];
   at: string;
+  /** The PR itself, as the same read found it. Missing in a read made before Merge came (read it `?? null`). */
+  pr?: PrState | null;
+  /**
+   * The PR's required checks (GitHub), as the same read found them; null when they couldn't be read, and missing in a
+   * read made before Merge came. A PR with no required checks reads as 0 of 0: passed.
+   */
+  checks?: PrChecks | null;
+}
+
+/** Whether the PR is open, a draft, closed unmerged, or merged, by the host. */
+export type PrState = 'open' | 'draft' | 'closed' | 'merged';
+
+/** A PR's required checks: how many, how many passed (or were skipped), and the names of those still running or failed. */
+export interface PrChecks {
+  total: number;
+  passed: number;
+  pending: string[];
+  failed: string[];
+}
+
+/** A PR on GitHub, the only host ARIADNE merges on. Anything else (Azure DevOps, TFS) is opened in its browser page. */
+export function isGitHubPr(url: string): boolean {
+  return /github\.com[/:]/i.test(url);
+}
+
+/** The PR's number from its link (`/pull/<n>` on GitHub, `/pullrequest/<n>` on Azure DevOps), or null. */
+export function prNumberOf(url: string): number | null {
+  const m = /\/(?:pull|pullrequest)\/(\d+)(?:[/?#]|$)/i.exec(url);
+  return m?.[1] ? Number(m[1]) : null;
 }
 
 /**
@@ -224,6 +253,17 @@ export interface Job {
    * the merge, for a repo set to `off`, and in jobs saved before deploys: read `?? null`.
    */
   deploy?: Deploy | null;
+
+  /**
+   * Merge when checks pass: Nick armed it (with when), and the app merges the PR by itself once the next read finds
+   * its required checks passed and no conflict. A failed check, a conflict or a closed PR disarms it. Null otherwise,
+   * and in jobs saved before Merge: read `?? null`. Only Nick's answer sets it.
+   */
+  mergeWhenReady?: { at: string } | null;
+  /** The app is merging the PR (`gh pr merge`), since when. Null otherwise: read `?? null`. */
+  merging?: { at: string } | null;
+  /** Why the last merge failed (gh's reason), until the next Merge or the PR leaves. Null otherwise: read `?? null`. */
+  mergeError?: string | null;
 }
 
 /** When a merged PR deploys: at once, once Nick says yes on the card, or never. */
@@ -381,6 +421,9 @@ export function createJob(input: NewJob, at: string): Job {
     planning: input.planning ?? null,
     cleared: null,
     deploy: null,
+    mergeWhenReady: null,
+    merging: null,
+    mergeError: null,
   };
 }
 

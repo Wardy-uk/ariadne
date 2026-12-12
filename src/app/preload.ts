@@ -26,6 +26,7 @@ const api: WorkLoopApi = {
   openFolder: (jobId) => ipcRenderer.invoke(CHANNELS.openFolder, jobId),
   cancel: (jobId) => ipcRenderer.invoke(CHANNELS.cancel, jobId),
   openPr: (url) => ipcRenderer.invoke(CHANNELS.openPr, url),
+  mergeQuestion: (jobId, whenChecksPass) => ipcRenderer.invoke(CHANNELS.mergeQuestion, jobId, whenChecksPass),
   openDeployLog: (jobId) => ipcRenderer.invoke(CHANNELS.openDeployLog, jobId),
   upNextRefresh: () => ipcRenderer.invoke(CHANNELS.upNextRefresh),
   upNextStart: (key, repoPath, remember) => ipcRenderer.invoke(CHANNELS.upNextStart, key, repoPath, remember),

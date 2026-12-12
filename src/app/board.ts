@@ -13,11 +13,13 @@ import {
   deployQuestion,
   deployWaits,
   conflictOf,
+  isGitHubPr,
   nextJiraWrite,
   prStillOpen,
   shortSha,
   waitsOnYou,
 } from '../core/job.js';
+import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { displayTitle } from '../core/title.js';
 
 export { conflictOf };
@@ -203,6 +205,8 @@ export interface CardView {
   prOpen: boolean;
   /** The files a PR card conflicts on with its trunk, by the last read, or null when it doesn't conflict. */
   conflicts: string[] | null;
+  /** The card carries the Merge control: the job is at its open PR with nothing on it (`mergeViewOf`). */
+  merge: boolean;
 }
 
 export interface BoardView {
@@ -257,6 +261,7 @@ function cardOf(job: Job, now: number): CardView {
     state: cardState(job),
     prOpen: prStillOpen(job),
     conflicts: job.step === null ? (conflictOf(job)?.files ?? null) : null,
+    merge: mergeViewOf(job) !== null,
   };
 }
 
@@ -290,8 +295,10 @@ export function nowLine(job: Job): string {
   if (job.stage === 'queued') return 'Waiting for a free slot';
   if (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding') return 'Adding the phase to the project';
   if (job.stage === 'pr' && job.step === null) {
+    if ((job.merging ?? null) !== null) return 'Merging the PR…';
     const conflict = conflictOf(job);
     if (conflict) return `Conflicts with ${conflict.trunk}`;
+    if ((job.mergeWhenReady ?? null) !== null) return 'Merges when checks pass';
     return job.prUrl ? 'PR open' : 'At the PR';
   }
   if (job.step === null) return '';
@@ -312,16 +319,59 @@ export interface PrView {
   bringUpToDate: boolean;
   /** "Leave it as it was": a Bring up to date that asked or stopped can be undone, with nothing pushed. */
   leaveUpdate: boolean;
+  /** The Merge control, at an open PR with nothing on it; null otherwise. */
+  merge: MergeView | null;
 }
 
 export function prViewOf(job: Job): PrView {
-  const atOpenPr = job.stage === 'pr' && job.prUrl !== null && job.step === null && !job.running;
-  const conflict = atOpenPr ? conflictOf(job) : null;
+  const atOpen = job.stage === 'pr' && job.prUrl !== null && job.step === null && !job.running;
+  const conflict = atOpen ? conflictOf(job) : null;
   return {
     conflict,
-    merged: atOpenPr && conflict === null,
+    merged: atOpen && conflict === null,
     bringUpToDate: conflict !== null,
     leaveUpdate: job.step === 'update' && !job.running && (job.waiting?.kind === 'question' || job.stopped !== null),
+    merge: mergeViewOf(job),
+  };
+}
+
+/**
+ * What the Merge control shows (the PR opened panel, the PR card, the job screen's PR line):
+ * - merge: a GitHub PR. `block` null enables Merge, else it is why not, in words, beside the greyed button;
+ *   `offerWhenPass` while only running checks hold it back; `armed` once Nick chose Merge when checks pass, with
+ *   `armedLine`; `merging` while the app merges; `conflict` to put Bring up to date beside it; `error` gh's last refusal.
+ * - open-in: any other PR (Azure DevOps, TFS) is merged on its own page, never from ARIADNE.
+ */
+export type MergeView =
+  | {
+      kind: 'merge';
+      block: string | null;
+      offerWhenPass: boolean;
+      armed: boolean;
+      armedLine: string | null;
+      merging: boolean;
+      conflict: boolean;
+      error: string | null;
+    }
+  | { kind: 'open-in'; label: string; url: string };
+
+export function mergeViewOf(job: Job): MergeView | null {
+  if (!atOpenPr(job) || job.prUrl === null) return null;
+  if (!isGitHubPr(job.prUrl)) {
+    const where = /dev\.azure\.com|\.visualstudio\.com/i.test(job.prUrl) ? 'Azure DevOps' : 'TFS';
+    return { kind: 'open-in', label: `Open the PR in ${where}`, url: job.prUrl };
+  }
+  const armed = (job.mergeWhenReady ?? null) !== null;
+  const checks = job.prMerge?.checks ?? null;
+  return {
+    kind: 'merge',
+    block: mergeBlock(job),
+    offerWhenPass: !armed && checksPending(job),
+    armed,
+    armedLine: armed ? `Merges when checks pass${checks && checks.total > 0 ? ` (${checks.total - checks.pending.length} of ${checks.total})` : ''}` : null,
+    merging: (job.merging ?? null) !== null,
+    conflict: conflictOf(job) !== null,
+    error: job.mergeError ?? null,
   };
 }
 

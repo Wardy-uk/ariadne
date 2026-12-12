@@ -139,10 +139,16 @@ export interface Permissions {
   blockReadsOutsideWorkingDirectories?: boolean;
 }
 
+/**
+ * Denied to every step in every repo, personal ones too: merging a PR is Nick's, done by the app's own code only for his
+ * Merge (or his Merge when checks pass), never by a session.
+ */
+export const NEVER_A_STEP = ['Bash(gh pr merge *)', 'Bash(gh pr merge)'];
+
 export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): Permissions {
   const base = baseRules(step, input);
-  const p = { ...base, allow: [...base.allow, ...linkRules(input.request)] };
-  return input.protectedTrunks === null ? p : { ...p, deny: [...p.deny, ...trunkGuard(input.protectedTrunks)] };
+  const guard = input.protectedTrunks === null ? [] : trunkGuard(input.protectedTrunks);
+  return { ...base, allow: [...base.allow, ...linkRules(input.request)], deny: [...new Set([...base.deny, ...NEVER_A_STEP, ...guard])] };
 }
 
 function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
