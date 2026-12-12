@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { type Job, type Wait, createJob, waitsOnYou } from '../../src/core/job.js';
+import { deployStatus, waitItems } from '../../src/app/board.js';
+import { type Deploy, type Job, type Wait, createJob, deployQuestion, waitsOnYou } from '../../src/core/job.js';
 import { describeWait } from '../../src/core/machine.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { processImage } from '../../src/runner/processes.js';
@@ -998,5 +999,248 @@ describe('a new repo', () => {
     expect(runner.dispatch('job-1', { type: 'CreateRemoteAnswered', yes: true })).toBeNull();
     await until('understand to start', () => runsOf('understand').length === 1);
     expect(existsSync(reposJsonFile())).toBe(true);
+  });
+});
+
+describe('after the merge', () => {
+  const SHA = 'abcdef1234567890abcdef1234567890abcdef12';
+  const PR = 'https://github.com/example/repo/pull/7';
+  /** What the fake `gh pr view <url> --json state,mergeCommit` says, by PR link; a missing one fails. */
+  let prs: Record<string, { state: string; sha?: string } | 'fails'>;
+  /** Every PR link gh was asked about. */
+  let asked: string[];
+
+  beforeEach(() => {
+    prs = {};
+    asked = [];
+    // Untracked scripts in the repo's checkout, for the recipes' run steps: one records what ran, one fails.
+    writeFileSync(join(repo, 'record.cjs'), "require('fs').appendFileSync('ran.txt', process.argv[2] + ' ' + process.cwd() + '\\n');\n");
+    writeFileSync(join(repo, 'fail.cjs'), "console.error('boom: the deploy broke'); process.exit(4);\n");
+  });
+
+  const ran = (): string[] => (existsSync(join(repo, 'ran.txt')) ? readFileSync(join(repo, 'ran.txt'), 'utf8').trim().split(/\r?\n/) : []);
+
+  /** gh is faked; twg always fails, so no test reads or writes the real Jira; git and the recipes are real. */
+  const mergeExec: Exec = async (file, args, opts) => {
+    if (file === 'gh' && args[0] === 'pr' && args[1] === 'view') {
+      const url = args[args.length - 1] ?? '';
+      asked.push(url);
+      const pr = prs[url];
+      if (pr === undefined || pr === 'fails') return { code: 1, stdout: '', stderr: 'gh: could not reach GitHub' };
+      return { code: 0, stdout: JSON.stringify({ state: pr.state, mergeCommit: pr.sha ? { oid: pr.sha } : null }), stderr: '' };
+    }
+    if (file === 'twg' || file === 'gh') return { code: 1, stdout: '', stderr: `${file} is not faked here` };
+    return realExec(file, args, opts);
+  };
+
+  /** A job sitting at its open PR, saved before the runner starts. */
+  function seedAtPr(id: string, extra: Partial<Job> = {}): void {
+    const seed = new Store(join(root, 'jobs.sqlite'));
+    seed.saveJob({
+      ...createJob({ id, request: `Change ${id}`, kind: 'build', repoPath: repo, baseBranch: 'main' }, '2026-12-12T09:00:00.000Z'),
+      stage: 'pr',
+      prUrl: PR,
+      prOpenedAt: '2026-12-12T10:00:00.000Z',
+      ...extra,
+    });
+    seed.close();
+  }
+
+  const start = (extra: Partial<RunnerOptions> = {}, script: Script = {}): Promise<Runner> => startRunner(script, { exec: mergeExec, ...extra });
+  const job = (id = 'job-1'): Job => (stores[stores.length - 1] as Store).getJob(id) as Job;
+  const RECORD = { type: 'run', command: 'node record.cjs <sha>' };
+
+  it('a watch round marks a merged PR merged, as ctl merged does; open, closed or unreadable PRs stay as they are', async () => {
+    repoSettings({ deployAfterMerge: 'off' });
+    seedAtPr('job-1', { kind: 'ticket', ticketKey: 'ND-7' });
+    seedAtPr('open', { prUrl: `${PR}0` });
+    seedAtPr('closed', { prUrl: `${PR}1` });
+    seedAtPr('unreadable', { prUrl: `${PR}2` });
+    seedAtPr('queued', { stage: 'queued', prUrl: `${PR}3` });
+    seedAtPr('cleared', { stage: 'pr', prUrl: `${PR}4`, cleared: { at: '2026-12-12T11:00:00.000Z', auto: false } });
+    prs = { [PR]: { state: 'MERGED', sha: SHA }, [`${PR}0`]: { state: 'OPEN' }, [`${PR}1`]: { state: 'CLOSED' }, [`${PR}2`]: 'fails', [`${PR}3`]: { state: 'MERGED', sha: SHA }, [`${PR}4`]: { state: 'MERGED', sha: SHA } };
+    const runner = await start();
+
+    await runner.watchPrs();
+    expect(job()).toMatchObject({ stage: 'done', closed: null, step: null });
+    // The merged Jira read is on the job, as after ctl merged (twg fails here, so it waits to be retried).
+    expect(job().jiraWrites.map((w) => w.id)).toEqual(['read-merged']);
+    for (const id of ['open', 'closed', 'unreadable']) {
+      expect(job(id)).toMatchObject({ stage: 'pr', closed: null, deploy: null });
+      expect(waitsOnYou(job(id))).toBe(false);
+    }
+    // A job not at its PR, or cleared, is never asked about.
+    expect(asked).not.toContain(`${PR}3`);
+    expect(asked).not.toContain(`${PR}4`);
+    // (The queued one is started by the scheduler as usual: it is simply not taken for merged.)
+    expect(job('queued').stage).not.toBe('done');
+    expect(job('cleared').stage).toBe('pr');
+  });
+
+  it('asks again by itself every few minutes (the interval set short here)', async () => {
+    repoSettings({ deployAfterMerge: 'off' });
+    seedAtPr('job-1');
+    prs = { [PR]: { state: 'OPEN' } };
+    await start({ prWatchEveryMs: 50 });
+    await until('a first round', () => asked.length > 0);
+    expect(job().stage).toBe('pr');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    await until('the merge seen', () => job().stage === 'done');
+  });
+
+  it('auto: deploys the merge commit at once, in the checkout, and records each step as done', async () => {
+    repoSettings({ deployAfterMerge: 'auto', deploy: [RECORD] });
+    seedAtPr('job-1');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const runner = await start();
+    await runner.watchPrs();
+    await until('the deploy to finish', () => job().deploy?.state === 'done');
+    expect(job().deploy?.steps).toEqual([{ line: `run node record.cjs ${SHA}`, state: 'ok', output: null }]);
+    expect(ran()).toHaveLength(1);
+    expect(ran()[0]?.startsWith(`${SHA} `)).toBe(true);
+    expect(ran()[0]?.toLowerCase().replace(/\\/g, '/')).toContain(resolve(repo).toLowerCase().replace(/\\/g, '/'));
+    expect(waitsOnYou(job())).toBe(false);
+  });
+
+  it('card: runs nothing and asks "Deploy <7> of <repo>?"; Not now stops the wait; Yes later runs it', async () => {
+    repoSettings({ name: 'scratch', deployAfterMerge: 'card', deploy: [RECORD] });
+    seedAtPr('job-1');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const runner = await start();
+    await runner.watchPrs();
+    expect(job().deploy?.state).toBe('asking');
+    expect(waitsOnYou(job())).toBe(true);
+    expect(deployQuestion(job().deploy as Deploy)).toBe('Deploy abcdef1 of scratch?');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(ran()).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'DeployAnswered', choice: 'not-now' })).toBeNull();
+    expect(waitsOnYou(job())).toBe(false);
+    expect(ran()).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+    await until('the deploy to finish', () => job().deploy?.state === 'done');
+    expect(ran()).toHaveLength(1);
+  });
+
+  it('off, or a personal repo with no setting: nothing runs, no card, nothing waits', async () => {
+    for (const config of [{ deployAfterMerge: 'off', deploy: [RECORD] }, { protectTrunk: false, askOnStartup: false, deploy: [RECORD] }]) {
+      repoSettings(config);
+      seedAtPr(`job-${config.deployAfterMerge ?? 'personal'}`);
+    }
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const runner = await start();
+    // The settings are read when each merge is seen: the first job under off, the second as a personal repo.
+    repoSettings({ deployAfterMerge: 'off', deploy: [RECORD] });
+    runner.dispatch('job-off', { type: 'PrMerged', sha: SHA });
+    repoSettings({ protectTrunk: false, askOnStartup: false, deploy: [RECORD] });
+    runner.dispatch('job-personal', { type: 'PrMerged', sha: SHA });
+    await new Promise((r) => setTimeout(r, 300));
+    for (const id of ['job-off', 'job-personal']) {
+      expect(job(id)).toMatchObject({ stage: 'done', deploy: null });
+      expect(waitsOnYou(job(id))).toBe(false);
+    }
+    expect(ran()).toEqual([]);
+  });
+
+  it('no recipe: nothing runs, no card, and the job says no recipe is set for the repo', async () => {
+    repoSettings({ name: 'scratch', deployAfterMerge: 'auto' });
+    seedAtPr('job-1');
+    const runner = await start();
+    // Marked by hand: with no recipe, the merge commit isn't even read.
+    expect(runner.dispatch('job-1', { type: 'PrMerged' })).toBeNull();
+    expect(job().deploy).toMatchObject({ state: 'none', steps: [] });
+    expect(deployStatus(job())).toBe('No deploy recipe for scratch: nothing deployed.');
+    expect(waitsOnYou(job())).toBe(false);
+    expect(asked).toEqual([]);
+  });
+
+  it('a failing step stops the recipe, shows its output, keeps the log and waits; Retry runs from the top and passes', async () => {
+    repoSettings({ deployAfterMerge: 'auto', deploy: [RECORD, { type: 'run', command: 'node fail.cjs' }, { type: 'run', command: 'node record.cjs third' }] });
+    seedAtPr('job-1');
+    const runner = await start();
+    expect(runner.dispatch('job-1', { type: 'PrMerged', sha: SHA })).toBeNull();
+    await until('the deploy to fail', () => job().deploy?.state === 'failed');
+    const d = job().deploy as Deploy;
+    expect(d.steps.map((s) => s.state)).toEqual(['ok', 'failed', 'pending']);
+    expect(d.steps[1]).toMatchObject({ line: 'run node fail.cjs', output: expect.stringContaining('boom: the deploy broke') });
+    expect(ran()).toHaveLength(1);
+    expect(d.log).not.toBeNull();
+    expect(readFileSync(d.log as string, 'utf8')).toContain('boom: the deploy broke');
+    expect(waitsOnYou(job())).toBe(true);
+    expect(waitItems(job()).map((i) => i.kind)).toEqual(['deploy']);
+
+    // Nick fixes it; Retry runs every step again, from the first.
+    writeFileSync(join(repo, 'fail.cjs'), 'process.exit(0);\n');
+    expect(runner.dispatch('job-1', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+    await until('the retry to pass', () => job().deploy?.state === 'done');
+    expect(ran()).toHaveLength(3);
+    expect(job().deploy?.log).not.toBe(d.log);
+    expect(waitsOnYou(job())).toBe(false);
+  });
+
+  it('a merge marked by hand reads the merge commit from the PR and deploys it; if it cannot, the deploy fails with why and waits', async () => {
+    repoSettings({ deployAfterMerge: 'auto', deploy: [RECORD] });
+    seedAtPr('job-1');
+    seedAtPr('job-2', { prUrl: `${PR}9` });
+    prs = { [PR]: { state: 'MERGED', sha: SHA }, [`${PR}9`]: 'fails' };
+    const runner = await start();
+    expect(runner.dispatch('job-1', { type: 'PrMerged' })).toBeNull();
+    await until('the deploy to finish', () => job().deploy?.state === 'done');
+    expect(job().deploy?.sha).toBe(SHA);
+    expect(ran()[0]?.startsWith(`${SHA} `)).toBe(true);
+
+    expect(runner.dispatch('job-2', { type: 'PrMerged' })).toBeNull();
+    await until('the deploy to fail', () => job('job-2').deploy?.state === 'failed');
+    expect(job('job-2').deploy?.error).toContain("couldn't read the merge commit from the PR");
+    expect(job('job-2').deploy?.error).toContain('could not reach GitHub');
+    expect(waitsOnYou(job('job-2'))).toBe(true);
+    expect(ran()).toHaveLength(1);
+  });
+
+  it('restart-self waits while a step is running, starting no queued job, then restarts once, with the deploy already done', async () => {
+    repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: [{ type: 'restart-self' }] });
+    seedAtPr('merged');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const restarts: { checkout: string; deploy: string | undefined }[] = [];
+    const runner = await start(
+      {
+        restartPollMs: 50,
+        restartApp: (checkout) => restarts.push({ checkout, deploy: job('merged').deploy?.state }),
+      },
+      { understand: [{ sleepMs: 60_000 }] },
+    );
+    await addJob(runner);
+    await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+
+    await runner.watchPrs();
+    expect(deployQuestion(job('merged').deploy as Deploy)).toBe('Restart ARIADNE with abcdef1?');
+    expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+    await until('the restart to wait on the running step', () => job('merged').deploy?.waitingFor === 1);
+    expect(deployStatus(job('merged'))).toContain('Waiting for 1 running step to finish before restarting');
+
+    // Meanwhile a new job is queued, not started.
+    await runner.add({ id: 'job-3', request: 'Another change', kind: 'build', repoPath: repo });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(restarts).toEqual([]);
+    expect(job('job-3').stage).toBe('queued');
+
+    // Once no step is running, it restarts, once, from the repo's checkout, with the deploy recorded as done first.
+    expect(runner.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+    await until('the restart', () => restarts.length > 0);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(restarts).toEqual([{ checkout: repo, deploy: 'done' }]);
+    expect(job('merged').deploy?.steps).toEqual([{ line: 'restart-self: restart ARIADNE with abcdef1', state: 'ok', output: null }]);
+    expect(job('job-3').stage).toBe('queued');
+  });
+
+  it('restart-self in the dev host (no restartApp) fails with why and waits', async () => {
+    repoSettings({ deployAfterMerge: 'auto', deploy: [{ type: 'restart-self' }] });
+    seedAtPr('job-1');
+    const runner = await start();
+    expect(runner.dispatch('job-1', { type: 'PrMerged', sha: SHA })).toBeNull();
+    await until('the deploy to fail', () => job().deploy?.state === 'failed');
+    expect(job().deploy?.steps[0]?.output).toContain('restart-self runs only in the app');
+    expect(waitsOnYou(job())).toBe(true);
   });
 });

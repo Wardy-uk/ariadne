@@ -51,6 +51,43 @@ function ctl() {
   return { projects, run: control({} as Runner, store, () => {}, undefined, projects) };
 }
 
+describe('ctl deploy', () => {
+  it('sends the deploy answers (retry is yes), and jobs shows the deploy with its steps and log', async () => {
+    const sent: { id: string; event: unknown }[] = [];
+    const runner = { dispatch: (id: string, event: unknown) => (sent.push({ id, event }), null) } as unknown as Runner;
+    const run = control(runner, store, () => {});
+    expect(await run('deploy job-1 yes')).toBe('ok');
+    expect(await run('deploy job-1 retry')).toBe('ok');
+    expect(await run('deploy job-1 not-now')).toBe('ok');
+    expect(await run('deploy job-1 sometime')).toBe('usage: deploy <job> yes|retry|not-now');
+    expect(sent.map((s) => s.event)).toEqual([
+      { type: 'DeployAnswered', choice: 'yes' },
+      { type: 'DeployAnswered', choice: 'yes' },
+      { type: 'DeployAnswered', choice: 'not-now' },
+    ]);
+
+    store.saveJob({
+      ...createJob({ id: 'job-1', request: 'r', kind: 'build', repoPath: 'C:/r/neuro', baseBranch: 'main' }, '2026-12-12T10:00:00.000Z'),
+      stage: 'done',
+      deploy: {
+        sha: '1a2b3c4d5e',
+        repo: 'neuro',
+        restart: false,
+        state: 'failed',
+        steps: [{ line: 'run bash scripts/deploy.sh 1a2b3c4d5e', state: 'failed', output: 'boom' }],
+        log: 'C:/data/logs/deploy-job-1-1.log',
+        error: 'run bash scripts/deploy.sh 1a2b3c4d5e failed',
+        waitingFor: null,
+      },
+    });
+    const out = await run('jobs');
+    expect(out).toContain('WAITS ON YOU');
+    expect(out).toContain('deploy failed: Deploy of 1a2b3c4 failed at run bash scripts/deploy.sh 1a2b3c4d5e');
+    expect(out).toContain('(log C:/data/logs/deploy-job-1-1.log)');
+    expect(out).toContain('failed run bash scripts/deploy.sh 1a2b3c4d5e');
+  });
+});
+
 describe('ctl project', () => {
   it("lists a project's planned jobs by phase with state and job id, the progress and the switch; the name may have spaces", async () => {
     const { projects, run } = ctl();

@@ -7,7 +7,10 @@ import {
   addRepoEntry,
   cloneRepo,
   cloneTarget,
+  deployModeOf,
   isRepoCommandWithEnv,
+  recipeOf,
+  repoNameOf,
   readKnownRepos,
   registerRepo,
   rememberProduct,
@@ -35,6 +38,34 @@ afterEach(() => {
 
 const reposJson = (): Record<string, { products?: string[]; protectTrunk?: boolean; askOnStartup?: boolean; name?: string }> =>
   JSON.parse(readFileSync(join(dir, 'repos.json'), 'utf8')) as Record<string, { products?: string[] }>;
+
+describe('deploying after a merge', () => {
+  it('a missing deployAfterMerge is card for a business repo (guardrails on, or not set) and off for a personal one', () => {
+    expect(deployModeOf({})).toBe('card');
+    expect(deployModeOf({ protectTrunk: true, askOnStartup: true })).toBe('card');
+    expect(deployModeOf({ protectTrunk: false, askOnStartup: false })).toBe('off');
+    expect(deployModeOf({ protectTrunk: false, deployAfterMerge: 'auto' })).toBe('auto');
+    expect(deployModeOf({ deployAfterMerge: 'off' })).toBe('off');
+    expect(() => deployModeOf({ deployAfterMerge: 'sometimes' as never })).toThrow('deployAfterMerge in repos.json is "sometimes"');
+  });
+
+  it('reads the recipe in order, and refuses a step it does not know rather than skipping it', () => {
+    expect(recipeOf({})).toEqual([]);
+    expect(recipeOf({ deploy: [{ type: 'ff-trunk' }, { type: 'run', command: 'bash scripts/deploy.sh <sha>' }, { type: 'restart-self' }] })).toEqual([
+      { type: 'ff-trunk' },
+      { type: 'run', command: 'bash scripts/deploy.sh <sha>' },
+      { type: 'restart-self' },
+    ]);
+    expect(() => recipeOf({ deploy: [{ type: 'ff-trunk' }, { type: 'reboot' }] as never })).toThrow('deploy step 2 in repos.json has type "reboot"');
+    expect(() => recipeOf({ deploy: [{ type: 'run' }] as never })).toThrow('deploy step 1 in repos.json is run, with no command');
+    expect(() => recipeOf({ deploy: [{ type: 'restart-self' }, { type: 'ff-trunk' }] })).toThrow('it must be the last step');
+  });
+
+  it('names a repo by its name in repos.json, or its folder', () => {
+    expect(repoNameOf('C:/Users/NickW/Claude/work-loop', { name: 'ariadne' })).toBe('ariadne');
+    expect(repoNameOf('C:/Users/NickW/Claude/nuero/', {})).toBe('nuero');
+  });
+});
 
 describe('repos by product', () => {
   it('finds the repos that serve a product, and remembers a new one once', () => {
