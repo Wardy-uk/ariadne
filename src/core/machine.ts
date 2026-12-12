@@ -10,6 +10,7 @@ import {
   type PendingApproval,
   type Stage,
   type StepName,
+  type Verdict,
   type Wait,
   hasGap,
   nextJiraWrite,
@@ -88,6 +89,8 @@ export type JobEvent =
   | { type: 'StepEnded'; step: StepName; outcome: StepOutcome }
   | { type: 'ApprovalRequested'; approval: PendingApproval }
   | { type: 'ApprovalAnswered'; id: string; allow: boolean }
+  /** The safety check's advice on a card that is still waiting. */
+  | { type: 'ApprovalAssessed'; id: string; verdict: Verdict }
   | { type: 'QuestionAnswered'; answer: string }
   | { type: 'PlanApproved' }
   | { type: 'PlanRejected'; feedback: string }
@@ -147,6 +150,11 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return ok({ ...job, approvals: job.approvals.filter((a) => a.id !== event.id) }, [
         { type: 'AnswerApproval', id: event.id, allow: event.allow },
       ]);
+    }
+
+    case 'ApprovalAssessed': {
+      if (!job.approvals.some((a) => a.id === event.id)) return reject(job, `no approval ${event.id} is pending`);
+      return ok({ ...job, approvals: job.approvals.map((a) => (a.id === event.id ? { ...a, verdict: event.verdict } : a)) });
     }
 
     case 'QuestionAnswered':

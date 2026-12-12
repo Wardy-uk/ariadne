@@ -80,6 +80,21 @@ describe('claude runs', () => {
     expect(summarise('Write', { file_path: 'a.ts', content: '...' })).toBe('Write: a.ts');
   });
 
+  it("reads the step's tool calls from its event stream, one line each, for the safety check", () => {
+    const line = JSON.stringify({
+      type: 'assistant',
+      message: {
+        content: [
+          { type: 'text', text: 'Reverting.' },
+          { type: 'tool_use', name: 'Edit', input: { file_path: 'vesta/vite.config.js', old_string: 'a', new_string: 'b' } },
+          { type: 'tool_use', name: 'Bash', input: { command: 'cp vesta/vite.config.js C:/tmp/b.js', description: 'Back up' } },
+        ],
+      },
+    });
+    expect(parseEvent(line)).toEqual({ type: 'tools', calls: ['Edit: vesta/vite.config.js', 'Bash: cp vesta/vite.config.js C:/tmp/b.js'] });
+    expect(parseEvent(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }))).toBeNull();
+  });
+
   it("puts the step's own words and why it had to ask on the card", async () => {
     const { cardFor } = await import('../../src/runner/approvals.js');
     // job-c2a323's cards showed a bare command; Nick had to ask what each one was and why it asked.

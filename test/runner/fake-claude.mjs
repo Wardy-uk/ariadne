@@ -6,6 +6,7 @@
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
 //                   An action: { permission?: {tool, input}, sleepMs?, write?: {path: text}, ask?: text, fail?: text }
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
+//   FAKE_VERDICT    the answer to a safety check on a card (default "ALLOW: fake"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
 //   FAKE_NO_PLUGIN  if set, init reports the --plugin-dir plugin as failing to load
@@ -27,6 +28,13 @@ const arg = (name) => {
   const i = argv.indexOf(name);
   return i === -1 ? null : argv[i + 1];
 };
+
+// A safety check on an approval card (src/runner/verdict.ts): one JSON result, its text from FAKE_VERDICT. Logged.
+if (argv.includes('--no-session-persistence')) {
+  appendFileSync(join(process.env.FAKE_STATE, 'verdicts.log'), `${arg('-p')}\n`);
+  out({ type: 'result', subtype: 'success', is_error: false, result: process.env.FAKE_VERDICT ?? 'ALLOW: fake' });
+  process.exit(0);
+}
 
 // --input-format stream-json: the prompt is the first stdin message; later ones are messages from the card. Each is
 // replayed when taken in. One sent while the run is busy joins it; one sent after the result starts a new turn.

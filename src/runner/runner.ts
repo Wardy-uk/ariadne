@@ -6,7 +6,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { draftWrites } from '../core/jira.js';
-import { type JiraMoment, type JiraWrite, type Job, type NewJob, type StepName, createJob } from '../core/job.js';
+import { type JiraMoment, type JiraWrite, type Job, type NewJob, type PendingApproval, type StepName, createJob } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
@@ -20,7 +20,11 @@ import { type RepoCommands, guardrailsOf, loadRepoConfig, resolveTrunk, withBase
 import { checkPr, openPr } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
+import { assess } from './verdict.js';
 import { type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
+
+/** How many of a step's last tool calls the safety check on a card sees. */
+const RECENT_CALLS = 12;
 
 export interface RunnerOptions {
   store: Store;
@@ -45,6 +49,8 @@ export interface RunnerOptions {
   extraRoute?: ExtraRoute;
   /** The node that runs the approvals hook. Default: this process's, which in Electron is not node. */
   nodePath?: string;
+  /** Put a safety check's advice on each approval card: a quick claude call per card (verdict.ts). The app turns it on. */
+  assessApprovals?: boolean;
 }
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
@@ -62,6 +68,8 @@ interface Live {
   refused: string | null;
   /** Set when the job was closed: the step must not start its session, or must end it. */
   cancelled: boolean;
+  /** The step's last tool calls, oldest first, for the safety check on a card. */
+  recent: string[];
 }
 
 export class Runner {
@@ -96,10 +104,17 @@ export class Runner {
     this.server = new ApprovalServer(
       {
         requested: (jobId, approval) => {
-          if (!this.live.has(jobId)) return 'No step of this job is running in the work-loop app.';
-          const step = this.store.getJob(jobId)?.step ?? 'unknown';
-          const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval });
-          if (refused === null) this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
+          const live = this.live.get(jobId);
+          if (!live) return 'No step of this job is running in the work-loop app.';
+          const job = this.store.getJob(jobId);
+          const step = job?.step ?? 'unknown';
+          // The card shows at once; the safety check's advice follows when it comes back.
+          const card = this.opts.assessApprovals ? { ...approval, verdict: { call: 'checking' as const, why: '' } } : approval;
+          const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval: card });
+          if (refused === null) {
+            this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
+            if (this.opts.assessApprovals && job) void this.assessCard(job, step, card, [...live.recent]);
+          }
           return refused;
         },
         timedOut: (jobId, approval) => {
@@ -413,7 +428,7 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false };
+    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [] };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -475,6 +490,10 @@ export class Runner {
           env: this.env,
           prompt,
           onMessageTaken: () => this.opts.notify?.(jobId, 'the running step took your message in'),
+          onTool: (call) => {
+            live.recent.push(call);
+            if (live.recent.length > RECENT_CALLS) live.recent.shift();
+          },
           onInit: (init) => {
             if (this.halted) return;
             this.store.setRunApiKeySource(id, init.apiKeySource);
@@ -593,6 +612,23 @@ export class Runner {
     const file = join(dir, `${job.id}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
+  }
+
+  /** Runs the safety check on a card and puts its advice on it, if the card is still waiting by then. */
+  private async assessCard(job: Job, step: string, card: PendingApproval, recent: string[]): Promise<void> {
+    const w = this.store.getWorkspace(job.id);
+    const git = async (args: string[]): Promise<string> =>
+      w ? ((await this.exec('git', ['-C', w.worktree, ...args]).catch(() => null))?.stdout ?? '') : '';
+    const changes = `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`;
+    const verdict = await assess(this.exec, this.opts.claude, this.env, this.opts.dataDir, {
+      step,
+      request: job.request,
+      summary: card.summary,
+      ...(card.description ? { description: card.description } : {}),
+      recent,
+      changes,
+    });
+    if (!this.halted) this.dispatch(job.id, { type: 'ApprovalAssessed', id: card.id, verdict });
   }
 
   private tools(job: Job): WorktreeTools {

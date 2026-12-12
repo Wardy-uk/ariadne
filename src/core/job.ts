@@ -34,6 +34,17 @@ export interface PendingApproval {
   description?: string;
   /** Why it needed Nick: the always-ask commands it runs, or that the step's rules don't cover it. Older cards lack it. */
   reason?: string;
+  /** The safety check's advice, when the app checks cards. Advice only: Nick still answers. */
+  verdict?: Verdict;
+}
+
+/**
+ * A quick claude call's advice on a card: allow, deny, or ask (it depends on something only Nick knows). `checking`
+ * while it runs; `none` when the check failed or gave no clear answer, with why.
+ */
+export interface Verdict {
+  call: 'checking' | 'allow' | 'deny' | 'ask' | 'none';
+  why: string;
 }
 
 export interface Job {

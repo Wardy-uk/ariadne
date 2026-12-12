@@ -661,6 +661,25 @@ describe('approvals', () => {
     expect((stores[0] as Store).approvalsFor('job-1')).toMatchObject([{ step: 'build', tool: 'Bash', summary: 'Bash: npm test', answer: 'allowed' }]);
   });
 
+  it('shows a card at once as being checked, then puts the safety check on it, given the command and the step’s words', async () => {
+    const runner = await startRunner(
+      {
+        understand: [{ write: BRIEF_NO }],
+        build: [{ permission: { tool: 'Bash', input: { command: 'rm -rf build', description: 'Clear the old build' } }, write: { 'greet.txt': 'hello' } }],
+        review: [{ write: findings(0) }],
+      },
+      { assessApprovals: true, env: { FAKE_VERDICT: 'DENY: it deletes the build folder the tests read.' } },
+    );
+    await addJob(runner);
+    await until('the advice on the card', () => jobOf().approvals[0]?.verdict?.call === 'deny');
+    expect(jobOf().approvals[0]?.verdict?.why).toBe('it deletes the build folder the tests read.');
+    const asked = readFileSync(join(state, 'verdicts.log'), 'utf8');
+    expect(asked).toContain('Bash: rm -rf build');
+    expect(asked).toContain('Clear the old build');
+    expect(runner.answerApproval(jobOf().approvals[0]?.id ?? '', true)).toBeNull();
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+  });
+
   it('denies a prompt from a job with no step running', async () => {
     const runner = await startRunner({});
     const res = await fetch(`http://127.0.0.1:${runner.serverPort}/permission/nobody`, {

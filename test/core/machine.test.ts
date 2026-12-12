@@ -305,6 +305,18 @@ describe('approvals', () => {
     expect(transition(newJob(), { type: 'ApprovalAnswered', id: 'nope', allow: true }, T1).rejected).toBe('no approval nope is pending');
   });
 
+  it("puts the safety check's advice on its card, with no effect, and ignores advice for a card already answered", () => {
+    const checking = { ...approval, verdict: { call: 'checking' as const, why: '' } };
+    const verdict = { call: 'deny' as const, why: 'It would throw away the uncommitted fix.' };
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval: checking },
+      { type: 'ApprovalAssessed', id: 'p1', verdict });
+    expect(job.approvals).toEqual([{ ...approval, verdict }]);
+    expect(effects).toEqual([]);
+    const answered = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval: checking },
+      { type: 'ApprovalAnswered', id: 'p1', allow: false }).job;
+    expect(transition(answered, { type: 'ApprovalAssessed', id: 'p1', verdict }, T1).rejected).toBe('no approval p1 is pending');
+  });
+
   it('prompts left when the session ends are cleared', () => {
     const { job } = drive(newJob(), { type: 'SlotGranted' }, { type: 'ApprovalRequested', approval },
       { type: 'StepEnded', step: 'understand', outcome: { kind: 'failed', reason: 'crashed' } });

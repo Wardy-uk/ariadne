@@ -3,6 +3,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
+import { summarise } from './approvals.js';
 import type { Exec } from './exec.js';
 import { killTree } from './processes.js';
 
@@ -148,6 +149,8 @@ export interface StartOptions {
   onInit: (init: RunInit) => void;
   /** A message sent with send() was taken into a turn. */
   onMessageTaken?: () => void;
+  /** The step called a tool: one line, as a card would show it. */
+  onTool?: (call: string) => void;
 }
 
 /** How long a run waits for a new turn after a result, when a sent message hasn't been replayed yet. */
@@ -186,6 +189,8 @@ export function startClaude(cmd: ClaudeCommand, args: string[], o: StartOptions)
         init = event.init;
         o.onInit(init);
       }
+    } else if (event?.type === 'tools') {
+      for (const call of event.calls) o.onTool?.(call);
     } else if (event?.type === 'replay') {
       replayed++;
       if (replayed > 1) o.onMessageTaken?.();
@@ -219,6 +224,8 @@ type ParsedEvent =
   | { type: 'init'; init: RunInit }
   /** A stdin message taken into a turn (`--replay-user-messages`). */
   | { type: 'replay' }
+  /** The tools the step called in one message, a line each, for the safety check on a card. */
+  | { type: 'tools'; calls: string[] }
   | { type: 'result'; result: NonNullable<RunResult['result']> };
 
 /** Reads one line of `--output-format stream-json`. Only the events the runner acts on; the rest are null. */
@@ -242,6 +249,13 @@ export function parseEvent(line: string): ParsedEvent | null {
     };
   }
   if (e.type === 'user' && e.isReplay === true) return { type: 'replay' };
+  if (e.type === 'assistant') {
+    const content = (e.message as { content?: unknown } | undefined)?.content;
+    const calls = (Array.isArray(content) ? (content as Record<string, unknown>[]) : [])
+      .filter((c) => c.type === 'tool_use')
+      .map((c) => summarise(String(c.name), (c.input as Record<string, unknown> | undefined) ?? {}));
+    return calls.length > 0 ? { type: 'tools', calls } : null;
+  }
   if (e.type === 'result') {
     const num = (v: unknown): number | null => (typeof v === 'number' ? v : null);
     return {

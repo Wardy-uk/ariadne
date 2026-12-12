@@ -2,7 +2,7 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
-import type { Job } from '../../core/job.js';
+import type { Job, Verdict } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { type WaitItem, waitLabel } from '../board.js';
 import { CancelButton } from './CancelButton.js';
@@ -33,6 +33,7 @@ export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onO
     case 'approval':
       body = (
         <>
+          {item.approval.verdict && <VerdictLine verdict={item.approval.verdict} />}
           {item.approval.description ? (
             <p>
               The running step wants to: <strong>{item.approval.description}</strong>
@@ -130,5 +131,17 @@ export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onO
       {body}
       {error && <p className="error">{error}</p>}
     </section>
+  );
+}
+
+/** The safety check's advice, first on the card: what to click and why, in one line. Nick still decides. */
+function VerdictLine({ verdict }: { verdict: Verdict }) {
+  const lead = { checking: 'Checking whether this is safe…', allow: 'Looks safe: allow.', deny: 'Deny.', ask: 'Your call.', none: 'No advice.' }[
+    verdict.call
+  ];
+  return (
+    <p className={`verdict ${verdict.call}`}>
+      <strong>{lead}</strong> {verdict.why}
+    </p>
   );
 }

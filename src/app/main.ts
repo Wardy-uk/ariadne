@@ -61,6 +61,7 @@ const runner: Runner = new Runner({
   methodDir: join(root, 'method'),
   safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
   approvalTimeoutMs: 30 * 60_000,
+  assessApprovals: true,
   // In Electron, process.execPath is the app itself, not node: the approvals hook needs a real node.
   nodePath: findNode(),
   notify: (jobId, text) => {
