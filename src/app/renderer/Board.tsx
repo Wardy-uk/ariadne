@@ -9,6 +9,7 @@ import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
 import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
+import { EMPTY_PLAN, type PlanPhaseDraft, PlanPhaseFields } from './PlanPhaseFields.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
@@ -80,13 +81,17 @@ Job ${k.id}`} onClick={() => open(k.id)}>
   );
 }
 
-/** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
+/** What the Repo list sends for "New repo…" and "Plan a phase…". A repo's path always has a slash, so it can't be these. */
 const NEW_REPO = 'new-repo';
+const PLAN_PHASE = 'plan-phase';
 
 function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
   const [text, setText] = useState('');
   const [repo, setRepo] = useState('');
   const [draft, setDraft] = useState<NewRepoDraft>(EMPTY_DRAFT);
+  const [plan, setPlan] = useState<PlanPhaseDraft>(EMPTY_PLAN);
+  const planPhase = repo === PLAN_PHASE;
+  const planReady = plan.project.trim() !== '' && plan.brief.trim() !== '';
   const [error, setError] = useState<string | null>(null);
   const [ask, setAsk] = useState<TicketAsk | null>(null);
   // Nick's answer to the ask, kept until the text changes: if the start then needs a repo, it doesn't ask again.
@@ -101,11 +106,13 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
     setBusy(true);
     setError(null);
     setAsk(null);
-    const result = newRepo
-      ? spec
-        ? await window.workLoop.startNewRepo(text, spec)
-        : 'Fill in the new repo first.'
-      : await window.workLoop.start(text, repo || null, ticket);
+    const result = planPhase
+      ? await window.workLoop.startPlanPhase(plan.project, plan.brief, text)
+      : newRepo
+        ? spec
+          ? await window.workLoop.startNewRepo(text, spec)
+          : 'Fill in the new repo first.'
+        : await window.workLoop.start(text, repo || null, ticket);
     setBusy(false);
     if (typeof result === 'string') {
       setError(result);
@@ -120,6 +127,7 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
     setRepo('');
     setAnswered(undefined);
     setDraft(EMPTY_DRAFT);
+    setPlan(EMPTY_PLAN);
   };
 
   return (
@@ -158,14 +166,16 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
             </option>
           ))}
           <option value={NEW_REPO}>New repo…</option>
+          <option value={PLAN_PHASE}>Plan a phase…</option>
         </select>
       </div>
       <div className="field">
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
-      <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
-        Start job
+      {/* Planning needs a project and a brief; the box's text is only a note to it. */}
+      <button type="submit" className="primary" disabled={busy || (planPhase ? !planReady : !text.trim() || (newRepo && spec === null))}>
+        {planPhase ? 'Plan the phase' : 'Start job'}
       </button>
       {ask && (
         <div className="ask wide" role="group" aria-label={ask.ask}>
@@ -179,6 +189,7 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
         </div>
       )}
       {newRepo && <NewRepoFields draft={draft} set={setDraft} />}
+      {planPhase && <PlanPhaseFields draft={plan} set={setPlan} projects={state.projects.projects.map((p) => p.name)} />}
       {error && <p className="error wide">{error}</p>}
       {state.reposError && <p className="error wide">{state.reposError}</p>}
     </form>

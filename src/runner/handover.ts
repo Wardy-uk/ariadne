@@ -103,6 +103,8 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
       };
     }
     case 'plan':
+    case 'plan-phase':
+      // plan-phase's plan.md is also checked against its project: the runner does that, as it needs the data folder.
       return { planExists: readHandover(w.worktree, 'plan.md') !== null };
     case 'build':
     case 'fix':

@@ -1,6 +1,16 @@
 import { describe, expect, it } from 'vitest';
 import { isCloneUrl, matchRepo } from '../../src/app/board.js';
-import { investigationOf, isTicketAsk, jobFromBox, leadingTicketKey, newRepoJobOf, ticketKeyIn, ticketOfBox, withTicketTitle } from '../../src/app/request.js';
+import {
+  investigationOf,
+  isTicketAsk,
+  jobFromBox,
+  leadingTicketKey,
+  newRepoJobOf,
+  planPhaseJobOf,
+  ticketKeyIn,
+  ticketOfBox,
+  withTicketTitle,
+} from '../../src/app/request.js';
 import { ticketRequest } from '../../src/core/upnext.js';
 
 describe('the box with New repo…', () => {
@@ -9,6 +19,36 @@ describe('the box with New repo…', () => {
     expect(newRepoJobOf('Build a thing', () => 'job-1')).toEqual({ id: 'job-1', request: 'Build a thing', title: null, summary: null, kind: 'build', ticketKey: null });
     expect(newRepoJobOf('ND-905: start it fresh', () => 'nd-905-1')).toMatchObject({ kind: 'ticket', ticketKey: 'ND-905' });
     expect(newRepoJobOf('Read ND-905 and start it fresh', () => 'job-2')).toMatchObject({ kind: 'build', ticketKey: null });
+  });
+});
+
+describe('the box with Plan a phase…', () => {
+  const BRIEF = String.raw`C:\Users\N\vault\Projects\ARIADNE — build jobs.md`;
+
+  it('makes a planning job: no repo, no ticket, no base, with its project and brief', () => {
+    expect(planPhaseJobOf('ARIADNE', BRIEF, '', () => 'job-1')).toEqual({
+      id: 'job-1',
+      request: `Plan a phase of ARIADNE from ${BRIEF}`,
+      title: 'Plan ARIADNE: ARIADNE — build jobs',
+      summary: null,
+      kind: 'plan-phase',
+      ticketKey: null,
+      repoPath: '',
+      baseBranch: '',
+      planning: { project: 'ARIADNE', brief: BRIEF },
+    });
+  });
+
+  it("takes Explorer's quoted path, and the box's text as a note to the planner", () => {
+    const job = planPhaseJobOf(' New thing ', `"${BRIEF}"`, 'One phase per lane', () => 'job-1');
+    expect(job).toMatchObject({ planning: { project: 'New thing', brief: BRIEF }, request: `Plan a phase of New thing from ${BRIEF}\n\nNick's note: One phase per lane` });
+  });
+
+  it('refuses an empty project, an empty brief or a path that is not full, with the reason', () => {
+    expect(planPhaseJobOf('  ', BRIEF, '')).toBe('Name the project: one of yours, or a new name.');
+    expect(planPhaseJobOf('ARIADNE', ' ', '')).toBe("Give the brief's full path: the note or file the phase is planned from.");
+    expect(planPhaseJobOf('ARIADNE', 'Projects/brief.md', '')).toMatch(/Give the brief's full path, from the drive/);
+    expect(planPhaseJobOf('ARIADNE', '//server/share/brief.md', '')).toMatchObject({ kind: 'plan-phase' });
   });
 });
 

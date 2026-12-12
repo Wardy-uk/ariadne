@@ -53,7 +53,10 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
           <JobId id={job.id} />
           <p className="meta">
-            {job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo {repoName(job.repoPath) || 'not known yet'} · base {job.baseBranch} · started{' '}
+            {job.kind === 'plan-phase'
+              ? `Planning · plans ${job.planning?.project ?? 'a project'} from ${job.planning?.brief ?? 'its brief'} · changes no repo`
+              : `${job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo ${repoName(job.repoPath) || 'not known yet'} · base ${job.baseBranch}`}{' '}
+            · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
             {job.project ? ` · project ${job.project.project}, planned job ${job.project.plannedId}` : ''}
           </p>
@@ -161,7 +164,13 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               onOpen={() => setShowFile('plan.md')}
             />
           ))}
-          {/* Not a wait on Nick: the app is at work, so it isn't in waitItems. */}
+          {/* Not waits on Nick: the app is at work, so they aren't in waitItems. */}
+          {job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding' && (
+            <section className="wait">
+              <h3>Adding the phase…</h3>
+              <p>Adding the approved phase to {job.planning?.project ?? 'the project'}'s file. The job is done once it's there.</p>
+            </section>
+          )}
           {job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating' && (
             <section className="wait">
               <h3>Creating the remote…</h3>

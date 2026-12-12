@@ -138,6 +138,29 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
       );
       break;
     }
+    case 'approve-phase': {
+      // The plan gate's two answers. Only asking or failed reach here: while the app adds the phase, nothing waits on Nick.
+      const project = job.planning?.project ?? 'the project';
+      body = (
+        <>
+          <p>
+            The phase plan is written: its jobs, each with its repo, what it depends on, its done-when and any questions. Nothing is added to{' '}
+            {project} until you approve it.
+          </p>
+          {item.state === 'failed' && <pre className="quote">Adding it failed: {item.error}</pre>}
+          {onOpen && button('Read the plan', onOpen)}
+          <label className="field">
+            <span>Or send it back with what to change</span>
+            <textarea rows={2} value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <div className="actions">
+            {button(item.state === 'failed' ? 'Approve: try again' : 'Approve the plan', () => answer({ type: 'PlanApproved' }), true)}
+            {button('Send it back', () => answer({ type: 'PlanRejected', feedback: text }), false, !text.trim())}
+          </div>
+        </>
+      );
+      break;
+    }
     case 'stopped':
       body = (
         <>

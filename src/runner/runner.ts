@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { draftWrites } from '../core/jira.js';
 import {
   type JiraMoment,
@@ -18,6 +18,7 @@ import {
   createJob,
 } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
+import { plannedState } from '../core/project.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
@@ -28,10 +29,11 @@ import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover }
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
+import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr, readPrMerge } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
-import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
+import { METHOD_DIR, type PlanningContext, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import {
   HANDOVER_DIR,
@@ -219,7 +221,8 @@ export class Runner {
     for (const job of this.store.allJobs()) {
       // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
       const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
-      if (job.running || makingRemote || job.jiraWrites.some((w) => w.state === 'writing')) {
+      const addingPhase = job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding';
+      if (job.running || makingRemote || addingPhase || job.jiraWrites.some((w) => w.state === 'writing')) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -296,8 +299,10 @@ export class Runner {
   async add(input: Omit<NewJob, 'baseBranch'> & { baseBranch?: string }): Promise<Job> {
     // The id goes into a branch name, a URL and a hook command: letters, digits, - and _ only.
     if (!/^[\w-]+$/.test(input.id)) throw new Error(`job id "${input.id}" may only use letters, digits, - and _`);
+    // A job with no repo (an investigation, a planning job) has no trunk either.
     const baseBranch =
-      input.baseBranch ?? (await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
+      input.baseBranch ??
+      (input.repoPath === '' ? '' : await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
     if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
@@ -491,7 +496,30 @@ export class Runner {
       case 'CreateRemote':
         void this.createRemote(after.id);
         return;
+      case 'AddPhase':
+        // After this dispatch has saved the job as adding: PhaseAdded comes back as its own dispatch.
+        setImmediate(() => this.addPhase(after.id));
+        return;
     }
+  }
+
+  /** Adds a planning job's approved phase to its project's file, from plan.md as it is now. */
+  private addPhase(jobId: string): void {
+    if (this.halted) return;
+    const job = this.store.getJob(jobId);
+    if (job?.waiting?.kind !== 'approve-phase' || job.waiting.state !== 'adding') return;
+    const w = this.store.getWorkspace(jobId);
+    try {
+      if (!job.planning) throw new Error('the job has no project to add the phase to');
+      const planMd = w ? readHandover(w.worktree, 'plan.md') : null;
+      if (planMd === null) throw new Error("the job's plan.md is gone");
+      const { file, added } = addPhase(this.opts.dataDir, job.planning.project, planMd, knownRepos(this.opts.dataDir));
+      this.opts.notify?.(jobId, added ? `added the phase to ${file}` : `${file} already had the phase: nothing written`);
+    } catch (err) {
+      this.dispatch(jobId, { type: 'PhaseAdded', ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    this.dispatch(jobId, { type: 'PhaseAdded', ok: true });
   }
 
   /**
@@ -600,8 +628,8 @@ export class Runner {
       await this.stepping.get(job.id);
       await this.moving.get(job.id);
       const w = this.store.getWorkspace(job.id);
-      // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
-      if (!w || job.kind === 'investigate') return;
+      // An investigation's or planning job's folder is not a worktree: it holds only its handover files, kept as its record.
+      if (!w || job.kind === 'investigate' || job.kind === 'plan-phase') return;
       for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
     })();
     const tracked = removal.finally(() => {
@@ -703,7 +731,10 @@ export class Runner {
         throw new Error(`the method plugin has no skill for ${e.step}: ${skillFile(this.methodDir, e.step)}`);
       }
       const investigating = job.kind === 'investigate';
-      const repo = investigating ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const planning = job.kind === 'plan-phase' ? this.planningContext(job) : null;
+      // No repo of its own: no repo config, commands or trunk to guard.
+      const plain = investigating || planning !== null;
+      const repo = plain ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
       const searchRepos = investigating ? knownRepos(this.opts.dataDir) : null;
@@ -711,13 +742,15 @@ export class Runner {
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
-        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands, investigate: searchRepos ? { repos: searchRepos } : null },
+        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands, investigate: searchRepos ? { repos: searchRepos } : null, planning },
         e.message,
         answering ? question : null,
       );
       // The trunk from repos.json, and the job's own base if it differs.
-      const protectedTrunks = !investigating && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
-      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, searchRepos?.map((r) => r.path));
+      const protectedTrunks = !plain && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
+      // What it may read beyond its own folder: the known repos, and for planning the brief's folder (it links notes).
+      const readable = planning ? [...planning.repos.map((r) => r.path), dirname(planning.brief)] : searchRepos?.map((r) => r.path);
+      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, readable);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
@@ -776,6 +809,9 @@ export class Runner {
         if (this.halted) return;
       }
       outcome = await this.outcomeOf(e.step, result, live, stepDir);
+      if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
+        outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
+      }
       if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled) {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
@@ -827,6 +863,44 @@ export class Runner {
     return { kind: 'finished', check: await gatherCheck(this.exec, step, w) };
   }
 
+  /** A planning job's context: its project as it stands now (or null for a new one), its brief, and the known repos. */
+  private planningContext(job: Job): PlanningContext {
+    if (!job.planning) throw new Error('the planning job has no project or brief');
+    const repos = knownRepos(this.opts.dataDir);
+    const project = this.projectNamed(job.planning.project, repos);
+    const jobs = this.store.allJobs();
+    return {
+      project: project?.name ?? job.planning.project,
+      brief: job.planning.brief,
+      existing: project
+        ? {
+            goal: project.goal,
+            phases: project.phases.map((p) => ({
+              name: p.name,
+              jobs: p.jobs.map((j) => ({ id: j.id, repo: j.repo, state: plannedState(project, j, jobs, new Set()) })),
+            })),
+          }
+        : null,
+      repos,
+    };
+  }
+
+  private projectNamed(name: string, repos: { name: string; path: string }[]) {
+    return readProjects(this.opts.dataDir, repos).projects.find((p) => p.name.toLowerCase() === name.trim().toLowerCase()) ?? null;
+  }
+
+  /** Why a planning job's plan.md can't be added to its project as it stands now, or null when it can. */
+  private phasePlanError(job: Job, w: Workspace): string | null {
+    const planMd = readHandover(w.worktree, 'plan.md');
+    if (planMd === null) return 'plan.md is missing';
+    if (!job.planning) return 'the job has no project';
+    const repos = knownRepos(this.opts.dataDir);
+    const project = projectForPlan(this.opts.dataDir, job.planning.project, repos);
+    if (typeof project === 'string') return project;
+    const checked = parsePhasePlan(planMd, project, repos);
+    return typeof checked === 'string' ? checked : null;
+  }
+
   private async appStep(
     jobId: string,
     step: 'open-pr' | 'check-pr' | 'leave-update',
@@ -851,9 +925,9 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
-    if (job.kind === 'investigate') {
-      // No repo yet, so no worktree: a plain folder for the handover files, under the work root.
-      const folder = join(workRoot(this.opts.dataDir), 'investigate', job.id);
+    if (job.kind === 'investigate' || job.kind === 'plan-phase') {
+      // No repo (yet), so no worktree: a plain folder for the handover files, under the work root.
+      const folder = join(workRoot(this.opts.dataDir), job.kind === 'investigate' ? 'investigate' : 'plan', job.id);
       mkdirSync(join(folder, HANDOVER_DIR), { recursive: true });
       const plain: Workspace = { jobId: job.id, worktree: folder, branch: '', baseBranch: '', baseCommit: '' };
       this.store.saveWorkspace(plain);
