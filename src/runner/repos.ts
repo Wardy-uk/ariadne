@@ -19,6 +19,28 @@ export interface RepoConfig {
   setup?: string;
   /** The repo's own commands, run from the repo's root. Reviewers may run these and nothing else beyond reading. */
   commands?: RepoCommands;
+  /**
+   * Steps are refused, with no card, anything that merges, approves, abandons or auto-completes a PR, bypasses a branch
+   * policy, or pushes to the trunk. Off, those raise a card like the rest of the never-trust list. Missing means on.
+   */
+  protectTrunk?: boolean;
+  /** After a restart, a step that was running waits for Nick (Resume or Cancel) rather than resuming. Missing means on. */
+  askOnStartup?: boolean;
+}
+
+/** The one question the app asks when it adds or clones a repo. */
+export const REPO_KIND_QUESTION = 'Business repo or personal?';
+export type RepoKind = 'business' | 'personal';
+
+/** The guardrails a new repo's entry starts with. Each can be changed later on its own. */
+export function guardrailsFor(kind: RepoKind): Required<Pick<RepoConfig, 'protectTrunk' | 'askOnStartup'>> {
+  const on = kind === 'business';
+  return { protectTrunk: on, askOnStartup: on };
+}
+
+/** A repo's guardrails as they apply: an entry without them is treated as a business repo. */
+export function guardrailsOf(config: RepoConfig): { protectTrunk: boolean; askOnStartup: boolean } {
+  return { protectTrunk: config.protectTrunk ?? true, askOnStartup: config.askOnStartup ?? true };
 }
 
 /**

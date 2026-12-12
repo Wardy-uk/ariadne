@@ -83,7 +83,9 @@ export type JobEvent =
   | { type: 'Resume' }
   /** Nick ends the job from its card or `ctl cancel`. */
   | { type: 'Cancel' }
-  | { type: 'AppRestarted' };
+  | { type: 'AppRestarted' }
+  /** The app restarted, and the job's repo asks before anything carries on (repos.json `askOnStartup`). */
+  | { type: 'Interrupted' };
 
 export interface Transition {
   job: Job;
@@ -190,6 +192,11 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // Killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
       if (job.running && job.step === 'open-pr') return reject(job, 'the PR is being opened: cancel once that ends');
       return close(job, 'cancelled by Nick', at);
+
+    case 'Interrupted':
+      // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
+      if (!job.running || job.step === null) return ok(job);
+      return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
       if (!job.running || job.step === null) return ok(job);

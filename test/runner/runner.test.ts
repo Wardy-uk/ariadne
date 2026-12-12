@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from '../../src/core/job.js';
+import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { processImage } from '../../src/runner/processes.js';
 import { METHOD_DIR } from '../../src/runner/prompts.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
@@ -245,8 +246,15 @@ describe('the base branch', () => {
   });
 });
 
+/** Writes this test repo's entry in repos.json. */
+function repoSettings(config: object): void {
+  mkdirSync(join(root, 'data'), { recursive: true });
+  writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: config }));
+}
+
 describe('restarting the app', () => {
   it('ends the step it left running, and resumes its session with the restart message', async () => {
+    repoSettings({ askOnStartup: false });
     const script = {
       understand: [{ write: BRIEF_NO }],
       build: [{ sleepMs: 60_000 }, { write: { 'greet.txt': 'hello' } }],
@@ -273,6 +281,7 @@ describe('restarting the app', () => {
   });
 
   it('starts the session under the same id when it was never written', async () => {
+    repoSettings({ askOnStartup: false });
     const script = { understand: [{ sleepMs: 60_000 }, { write: BRIEF_NO }] };
     const first = await startRunner(script);
     await addJob(first);
@@ -286,6 +295,91 @@ describe('restarting the app', () => {
     expect(failedResume?.resume).toBe(true);
     expect(fresh).toMatchObject({ resume: false, sessionId: failedResume?.sessionId });
   });
+
+  describe('in a repo that asks first', () => {
+    const script = {
+      understand: [{ write: BRIEF_NO }],
+      build: [{ sleepMs: 60_000 }, { write: { 'greet.txt': 'hello' } }],
+      review: [{ write: findings(0) }],
+    };
+
+    /** Crashes the app mid-build, then starts it again. Returns the build process the crash left running. */
+    async function crashMidBuild(): Promise<{ second: Runner; orphan: number }> {
+      repoSettings({ askOnStartup: true });
+      const first = await startRunner(script);
+      await addJob(first);
+      await until('the build step running', () => (stores[0] as Store).runsFor('job-1').some((r) => r.step === 'build' && r.pid !== null));
+      const orphan = (stores[0] as Store).runsFor('job-1').find((r) => r.step === 'build')?.pid as number;
+      first.halt();
+      const second = await startRunner(script);
+      return { second, orphan };
+    }
+
+    it('waits with Resume and Cancel: no new run, no clean-up, and the worktree kept', async () => {
+      const { second, orphan } = await crashMidBuild();
+      expect(jobOf().stopped?.reason).toBe('Interrupted while build was running');
+      expect(jobOf().running).toBe(false);
+      await new Promise((r) => setTimeout(r, 500));
+      expect(runsOf('build')).toHaveLength(1);
+      expect(processImage(orphan)).not.toBeNull();
+      expect(existsSync(workspaceOf()?.worktree ?? '')).toBe(true);
+      expect((stores[1] as Store).runsFor('job-1').filter((r) => r.step === 'build').map((r) => r.outcome)).toEqual(['interrupted']);
+
+      // Resume ends what the crash left running, then carries the same session on.
+      expect(second.dispatch('job-1', { type: 'Resume' })).toBeNull();
+      await until('the left-behind build process to end', () => processImage(orphan) === null, 5000);
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+      const [crashed, resumed] = runsOf('build');
+      expect(resumed).toMatchObject({ resume: true, sessionId: crashed?.sessionId });
+    });
+
+    it('Cancel ends the job, the left-behind process and the worktree', async () => {
+      const { second, orphan } = await crashMidBuild();
+      const worktree = resolve(workspaceOf()?.worktree ?? '');
+      expect(second.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+      await until('the left-behind build process to end', () => processImage(orphan) === null, 5000);
+      expect(jobOf().stage).toBe('done');
+      expect(runsOf('build')).toHaveLength(1);
+      await until('the worktree removed', () => !existsSync(worktree));
+    });
+  });
+});
+
+describe('the trunk guard', () => {
+  /** Real git against the local bare origin, which is called a GitHub remote; gh is faked. */
+  const githubExec: Exec = async (file, args, opts) => {
+    if (file === 'git' && args.join(' ') === 'remote get-url origin') return { code: 0, stdout: 'https://github.com/example/repo.git\n', stderr: '' };
+    if (file === 'gh' && args[0] === 'pr' && args[1] === 'create') return { code: 0, stdout: 'https://github.com/example/repo/pull/1\n', stderr: '' };
+    if (file === 'gh') return { code: 0, stdout: '[]', stderr: '' };
+    return realExec(file, args, opts);
+  };
+
+  for (const protectTrunk of [true, false]) {
+    it(`${protectTrunk ? 'denies' : 'asks for'} a PR merge and a trunk push in the steps, and the app still pushes its job branch, when protectTrunk is ${protectTrunk}`, async () => {
+      repoSettings({ protectTrunk, askOnStartup: false });
+      const runner = await startRunner(
+        { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] },
+        { exec: githubExec },
+      );
+      await addJob(runner);
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+
+      const rules = settingsOf(runsOf('build')[0]).permissions;
+      for (const rule of ['Bash(gh pr merge *)', 'Bash(git push * main)']) {
+        expect(rules.deny.includes(rule)).toBe(protectTrunk);
+      }
+      // Unprotected, both still raise a card: `gh pr merge` through `Bash(gh *)`, the push through `Bash(git push *)`.
+      expect(rules.ask).toContain('Bash(gh *)');
+      expect(rules.ask).toContain('Bash(git push *)');
+
+      expect(runner.dispatch('job-1', { type: 'OpenPrApproved' })).toBeNull();
+      await until('the PR', () => jobOf().prUrl !== null);
+      expect(jobOf().prUrl).toBe('https://github.com/example/repo/pull/1');
+      const branch = workspaceOf()?.branch ?? '';
+      const heads = execFileSync('git', ['ls-remote', '--heads', join(root, 'origin.git'), branch]).toString();
+      expect(heads).toContain(`refs/heads/${branch}`);
+    });
+  }
 });
 
 describe('only on the claude.ai login', () => {

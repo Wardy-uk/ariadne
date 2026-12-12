@@ -1,4 +1,4 @@
-# Handoff: DevOps Work Loop, phase 1: slice 4 (desktop app) done and checked; slice 5 next
+# Handoff: DevOps Work Loop, phase 1: slice 4 (desktop app) done and checked, guardrails per repo; slice 5 next
 
 Written 11 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is the
 vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —
@@ -6,7 +6,7 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 154 tests (`npm test`, about 60 s), type check clean.
+- Branch `nick/phase-1`, local only; nothing pushed. 162 tests (`npm test`, about 100 s), type check clean.
 - Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
   every probed CLI fact; `method/README.md` holds the method's contract with the app.
 - **Slice 4's check passed (11–12 Dec):** Nick started a job from the box, answered its question on the card,
@@ -66,6 +66,10 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
   review finds something. Consider it if small fixes keep costing around $2 or more across the 5 real jobs. The
   planted-bug job was a one-file change at about $2.69, partly from approval waits and the plant itself. Measure
   first; don't build it on one data point.
+- **Candidate per-repo option: one heavy test run at a time.** Theseus's test-lock guard made a session wait for a
+  machine-wide lock before running a heavy suite. For a repo whose tests share one stack (a database, containers, a
+  fixed port), two jobs' reviewers testing at once can collide. Not built; add it as a `repos.json` option if that
+  happens.
 - **Later, not before a probe proves it:** whether Claude Code's shell sandbox works on Windows and can block reads
   outside the reviewer's copy. If it does, reviewers could get a general shell.
 
@@ -120,10 +124,26 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 - `removeWorktree` ran safe-remove with `process.execPath`, which in the app is electron.exe. It now uses `nodePath`.
 - **The reviewer's copy is thrown away after each finished review or recheck**, as the skills tell the reviewer. Before
   this, only a new review replaced it, so the last one stayed for good. A review that asks or stops keeps its copy to
-  carry on in. Once it's gone, Open session in terminal gives the builder's session. The copies left before the fix
-  (`worktrees\job-18bfd6-review` and `job-5975ce-review` under `%LOCALAPPDATA%\work-loop`) wait on Nick's say-so.
+  carry on in. Once it's gone, Open session in terminal gives the builder's session. The two copies left before the
+  fix (job-18bfd6 and job-5975ce) were removed through safe-remove on Nick's say-so.
 - After a cancel, the job screen drops Open session and Open folder, the handover files and the Cancel notice, and the
   Ended line says whether the worktrees are still being removed.
+
+## Guardrails per repo (12 Dec)
+
+Carried over from Theseus, and chosen per repo in `repos.json`. A business repo has both; a personal one neither.
+An entry without them counts as business. neuro is business; work-loop-scratch is personal.
+- **`protectTrunk`:** every step in the repo is denied, with no card, merging, approving, closing or auto-completing a
+  PR, bypassing a branch policy, and pushing to the trunk (`trunk` and the job's base). The list is in
+  `docs/claude-cli.md`. Without it, those raise a card as before. Deleting a branch and force-pushing raise a card
+  either way, and the app's own push of the job branch and its PR are untouched.
+- **`askOnStartup`:** if the app starts with a job in the repo that was mid-step, nothing is resumed, rerun or cleaned
+  up, and the claude it left running is not killed. The card is stopped "Interrupted while <step> was running", with
+  Resume and Cancel, so the tray goes amber. Either choice first ends the left-behind claude, if it is still the same
+  process (image and start time, so a reused pid is never killed). Without it, the app resumes the step itself, as
+  before. The left-behind process is remembered in memory only: a second restart before Nick chooses forgets it.
+- Slice 5's clone step, and any later "add repo", must ask `REPO_KIND_QUESTION` ("Business repo or personal?") and
+  write `guardrailsFor(kind)` into the new entry (`src/runner/repos.ts`).
 
 ## The slice 4 check (Nick)
 
@@ -144,7 +164,8 @@ approving each write. The Up next column goes first on the board, as in the mock
 
 Also in slice 5: **clone the repo a ticket points to**, into `<data>/work/repos/<name>` (`workRoot` in
 `src/runner/runner.ts`), and add it to `repos.json`. A ticket job then takes its repo from the ticket, or asks Nick,
-never a default. A new clone needs folder trust once: open it in a terminal tab the first time, so Nick accepts the
+never a default. The clone asks "Business repo or personal?" and sets the guardrails from the answer (see
+"Guardrails per repo"). A new clone needs folder trust once: open it in a terminal tab the first time, so Nick accepts the
 dialog. Don't write `~/.claude.json`: every running session writes to that file.
 
 ## Still to test

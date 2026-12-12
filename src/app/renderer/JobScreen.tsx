@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import type { Job } from '../../core/job.js';
 import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
+import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { WaitPanel } from './WaitPanel.js';
 
@@ -164,36 +165,6 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
         </aside>
       </div>
     </main>
-  );
-}
-
-/** Cancel asks once more, since it stops the step and removes the worktrees. */
-function CancelButton({ job, done }: { job: Job; done: (text: string) => void }) {
-  const [asking, setAsking] = useState(false);
-  if (!asking) {
-    return (
-      <button type="button" onClick={() => setAsking(true)}>
-        Cancel job
-      </button>
-    );
-  }
-  return (
-    <span className="row">
-      <span className="meta">Stop it and remove its worktrees? The record stays.</span>
-      <button
-        type="button"
-        className="primary"
-        onClick={() => {
-          setAsking(false);
-          void window.workLoop.cancel(job.id).then((why) => done(why ?? 'Cancelled. Its worktrees are being removed.'));
-        }}
-      >
-        Yes, cancel
-      </button>
-      <button type="button" onClick={() => setAsking(false)}>
-        No
-      </button>
-    </span>
   );
 }
 

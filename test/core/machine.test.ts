@@ -395,6 +395,23 @@ describe('ending a job early', () => {
   });
 });
 
+describe('a restart in a repo that asks first', () => {
+  it('stops a job that was mid-step with no new run, so Nick chooses Resume or Cancel', () => {
+    const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'), { type: 'Interrupted' });
+    expect(job.stopped).toEqual({ reason: 'Interrupted while build was running' });
+    expect(job.running).toBe(false);
+    expect(waitsOnYou(job)).toBe(true);
+    expect(effects.some((e) => e.type === 'RunStep' || e.type === 'CloseJob')).toBe(false);
+    expect(drive(job, { type: 'Resume' }).effects[0]).toMatchObject({ type: 'RunStep', step: 'build', session: { mode: 'resume', sessionId: 'B' } });
+    expect(drive(job, { type: 'Cancel' }).job.closed).not.toBeNull();
+  });
+
+  it('leaves a job that was not mid-step as it was', () => {
+    const queued = newJob();
+    expect(transition(queued, { type: 'Interrupted' }, T1).job).toBe(queued);
+  });
+});
+
 describe('app restart', () => {
   it('a step that was running resumes its session', () => {
     const { job, effects } = drive(newJob(), ...understoodInvisible, started('build', 'B'), { type: 'AppRestarted' });

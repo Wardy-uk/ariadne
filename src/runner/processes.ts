@@ -36,6 +36,36 @@ export function processImage(pid: number): string | null {
 }
 
 /**
+ * The process's image and start time, which together tell it from a later process given the same pid. Null if no
+ * such process.
+ */
+export function processIdentity(pid: number): string | null {
+  const image = processImage(pid);
+  if (image === null) return null;
+  let started = '';
+  try {
+    started =
+      process.platform === 'win32'
+        ? execFileSync(
+            'powershell.exe',
+            ['-NoProfile', '-NonInteractive', '-Command', `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToFileTimeUtc()`],
+            { encoding: 'utf8', windowsHide: true },
+          ).trim()
+        : execFileSync('ps', ['-o', 'lstart=', '-p', String(pid)], { encoding: 'utf8' }).trim();
+  } catch {
+    return null;
+  }
+  return started === '' ? null : `${image.toLowerCase()}|${started}`;
+}
+
+/** Kills `pid` only if it is still the very process `identity` names (from processIdentity). */
+export function killIfSame(pid: number, identity: string): boolean {
+  if (processIdentity(pid) !== identity) return false;
+  killTree(pid);
+  return true;
+}
+
+/**
  * Kills `pid` only if it is still running the program the app started (`file`, e.g. "claude"), so a reused
  * pid is never killed. Returns whether it killed something.
  */

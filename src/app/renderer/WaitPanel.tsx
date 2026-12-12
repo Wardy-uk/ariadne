@@ -5,6 +5,7 @@ import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { type WaitItem, waitLabel } from '../board.js';
+import { CancelButton } from './CancelButton.js';
 
 export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onOpen?: () => void }) {
   const [text, setText] = useState('');
@@ -102,7 +103,10 @@ export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onO
       body = (
         <>
           <pre className="quote">{item.reason}</pre>
-          <div className="actions">{button('Resume', () => answer({ type: 'Resume' }), true)}</div>
+          <div className="actions">
+            {button('Resume', () => answer({ type: 'Resume' }), true)}
+            <CancelButton job={job} done={(said, cancelled) => setError(cancelled ? null : said)} />
+          </div>
         </>
       );
       break;

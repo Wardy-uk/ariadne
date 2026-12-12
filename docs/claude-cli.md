@@ -80,6 +80,17 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
   allow. **Tested** (2.1.332, `-p`, no hook): `twg help describe "jira workitem get" 2>&1 | head -3` ran with no
   prompt; `twg jira workitem list 2>&1 | head -3` was refused. Every card the two checked jobs raised was one of
   these reads, or a step deleting `question.md`, which the app already clears.
+- **The trunk guard** (`repos.json` `protectTrunk`, `trunkGuard` in `src/runner/permissions.ts`) adds deny rules to
+  every step in a protected repo: merging, approving or closing a PR (`gh pr merge`, `gh pr review`, `gh pr close`,
+  `gh api` calls on merges, reviews or branch protection), `az repos pr update` / `set-vote`, `az repos policy`,
+  `az devops invoke`, `az rest`, `curl`/`wget` on pull-request URLs, MCP tools named for merging, approving, voting,
+  bypassing, abandoning or auto-completing (`mcp__*merge*` and so on), and pushes to the trunk in every spelling
+  (`git push * main`, `*:main`, `refs/heads/main`, `+main`, each with or without more after it). An unprotected repo
+  keeps them on the never-trust list, so they raise a card. The app's own push of the job branch is its own `git`, not
+  a step's, so no rule touches it. **Tested** (2.1.341, `-p`, a throwaway repo with a local origin, a hook that logs
+  and denies): with the protected settings, `gh pr merge 1` and `git push origin main` were each refused with
+  "Permission to use Bash with command … has been denied." and the hook was never called; with the unprotected
+  settings, the hook was called for both. Origin's `main` was untouched.
 
 ## The method plugin
 

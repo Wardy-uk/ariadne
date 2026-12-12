@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { type Job, type NewJob, type StepName, createJob } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
@@ -14,9 +14,9 @@ import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscripti
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { stepPermissions } from './permissions.js';
-import { type RepoCommands, loadRepoConfig, resolveTrunk, withBase } from './repos.js';
+import { type RepoCommands, guardrailsOf, loadRepoConfig, resolveTrunk, withBase } from './repos.js';
 import { checkPr, openPr } from './pr.js';
-import { killIfStill } from './processes.js';
+import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
 
@@ -76,6 +76,8 @@ export class Runner {
   private readonly moving = new Map<string, Promise<void>>();
   /** The step each job is carrying out, Claude's or the app's: closing a job waits for it to end. */
   private readonly stepping = new Map<string, Promise<void>>();
+  /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
+  private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   private port = 0;
   private depth = 0;
   private scheduling = false;
@@ -113,17 +115,42 @@ export class Runner {
     return this.port;
   }
 
-  /** Starts the app's side: the approval server, then picks up whatever was running when it last stopped. */
+  /**
+   * Starts the app's side: the approval server, then picks up whatever was running when it last stopped. In a repo
+   * that asks on startup, a job that was mid-step waits for Nick instead, and nothing of it is touched: a `claude` it
+   * left running is only noted, to be ended when he chooses Resume or Cancel.
+   */
   async start(): Promise<void> {
     this.port = await this.server.listen();
+    const asks = (jobId: string): boolean => {
+      const job = this.store.getJob(jobId);
+      return job !== null && guardrailsOf(loadRepoConfig(this.opts.dataDir, job.repoPath)).askOnStartup;
+    };
     for (const run of this.store.unfinishedRuns()) {
-      if (run.pid !== null) killIfStill(run.pid, this.opts.claude.file);
+      if (run.pid !== null) {
+        if (!asks(run.jobId)) killIfStill(run.pid, this.opts.claude.file);
+        else this.noteLeftover(run.jobId, run.pid);
+      }
       this.store.endRun(run.id, this.now(), 'interrupted');
     }
     for (const job of this.store.allJobs()) {
-      if (job.running) this.dispatch(job.id, { type: 'AppRestarted' });
+      if (job.running) this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
     }
     this.schedule();
+  }
+
+  /** A `claude` an interrupted job left running, if it is still the one the app started. */
+  private noteLeftover(jobId: string, pid: number): void {
+    const want = basename(this.opts.claude.file).toLowerCase().replace(/\.exe$/, '');
+    const identity = processIdentity(pid);
+    if (identity === null || identity.split('|')[0]?.replace(/\.exe$/, '') !== want) return;
+    this.leftovers.set(jobId, [...(this.leftovers.get(jobId) ?? []), { pid, identity }]);
+  }
+
+  /** Ends what an interrupted job left running, before anything of the job carries on or is removed. */
+  private endLeftovers(jobId: string): void {
+    for (const p of this.leftovers.get(jobId) ?? []) killIfSame(p.pid, p.identity);
+    this.leftovers.delete(jobId);
   }
 
   /** Quits: ends running steps. They carry on from their sessions when the app starts again. */
@@ -263,6 +290,9 @@ export class Runner {
   }
 
   private carryOut(before: Job, after: Job, effect: Effect): void {
+    if (effect.type === 'RunStep' || effect.type === 'OpenPr' || effect.type === 'CheckPr' || effect.type === 'CloseJob') {
+      this.endLeftovers(after.id);
+    }
     switch (effect.type) {
       case 'Notify':
         this.opts.notify?.(after.id, effect.text);
@@ -395,7 +425,9 @@ export class Runner {
         e.message,
         answering ? question : null,
       );
-      const settingsFile = this.writeSettings(job.id, e.step, w, commands);
+      // The trunk from repos.json, and the job's own base if it differs.
+      const protectedTrunks = guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
+      const settingsFile = this.writeSettings(job.id, e.step, w, commands, protectedTrunks);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
@@ -513,13 +545,13 @@ export class Runner {
   }
 
   /** The step's settings: the PermissionRequest hook, pointed at this run of the app. */
-  private writeSettings(jobId: string, step: ClaudeStep, w: Workspace, commands: RepoCommands): string {
+  private writeSettings(jobId: string, step: ClaudeStep, w: Workspace, commands: RepoCommands, protectedTrunks: string[] | null): string {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
     const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${jobId}`;
     const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
-    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands });
+    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks });
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
     const file = join(dir, `${jobId}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));

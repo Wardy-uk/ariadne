@@ -69,11 +69,43 @@ export function absoluteRulePath(path: string): string {
   return drive ? `//${drive[1]?.toLowerCase()}${drive[2] ?? ''}` : `/${p}`;
 }
 
+/**
+ * A protected repo's deny rules: a step is refused these outright, with no card. Merging, approving, abandoning or
+ * auto-completing a PR, through the CLIs, their REST calls or an MCP tool; bypassing or changing a branch policy; and
+ * pushing or force-pushing to the trunk. `*` may stand anywhere in a rule, and a deny rule catches any part of a
+ * compound command (docs: permissions). The app's own branch push and PR creation are app code, not step commands,
+ * so these never touch them.
+ */
+export function trunkGuard(trunks: string[]): string[] {
+  const pushes = trunks.flatMap((t) =>
+    [` ${t}`, `:${t}`, `:refs/heads/${t}`, ` refs/heads/${t}`, ` +${t}`].flatMap((end) => [`Bash(git push *${end})`, `Bash(git push *${end} *)`]),
+  );
+  return [
+    'Bash(gh pr merge *)',
+    // A step never needs to review a PR on GitHub, and an approval can hide in any of review's flags.
+    'Bash(gh pr review *)',
+    'Bash(gh pr close *)',
+    'Bash(gh api *merge*)',
+    'Bash(gh api *reviews*)',
+    'Bash(gh api *protection*)',
+    'Bash(az repos pr update *)',
+    'Bash(az repos pr set-vote *)',
+    'Bash(az repos policy *)',
+    'Bash(az devops invoke *)',
+    'Bash(az rest *)',
+    ...['curl', 'wget'].flatMap((c) => [`Bash(${c} *pullrequests*)`, `Bash(${c} *pulls*)`]),
+    ...['merge', 'approve', 'vote', 'bypass', 'abandon', 'auto_complete', 'autocomplete'].map((w) => `mcp__*${w}*`),
+    ...pushes,
+  ];
+}
+
 export interface StepPermissionInput {
   /** The job's own worktree, with the brief and plan. The reviewer may not reach it. */
   jobWorktree: string;
   /** The repo's commands from repos.json: the only commands a reviewer may run beyond reading. */
   commands: RepoCommands;
+  /** The trunks to guard when the repo protects its trunk (repos.json `protectTrunk`), or null when it doesn't. */
+  protectedTrunks: string[] | null;
 }
 
 export interface Permissions {
@@ -84,6 +116,11 @@ export interface Permissions {
 }
 
 export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): Permissions {
+  const p = baseRules(step, input);
+  return input.protectedTrunks === null ? p : { ...p, deny: [...p.deny, ...trunkGuard(input.protectedTrunks)] };
+}
+
+function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
   switch (step) {
     case 'understand':
     case 'plan':

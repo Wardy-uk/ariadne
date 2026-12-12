@@ -190,7 +190,7 @@ describe('permissions and repo settings', () => {
 
   it('asks before anything on the never-trust list in every step, and lets only builders run any command', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
-    const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' } };
+    const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' }, protectedTrunks: null };
     for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
       const p = stepPermissions(step, input);
       expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(az *)']));
@@ -208,7 +208,7 @@ describe('permissions and repo settings', () => {
 
   it('asks before any twg command where a step may run any Bash, and lets understand and plan read a ticket', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
-    const input = { jobWorktree: 'C:/w/job-1', commands: {} };
+    const input = { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null };
     for (const step of ['build', 'fix', 'review', 'recheck'] as const) {
       expect(stepPermissions(step, input).ask).toContain('Bash(twg *)');
       expect(stepPermissions(step, input).allow.some((r) => r.startsWith('Bash(twg'))).toBe(false);
@@ -220,6 +220,40 @@ describe('permissions and repo settings', () => {
       expect(p.ask).not.toContain('Bash(twg *)');
       expect(p.allow).not.toContain('Bash');
     }
+  });
+
+  it('refuses PR merges and approvals, policy bypasses and trunk pushes in a protected repo; asks for them otherwise', async () => {
+    const { stepPermissions, NEVER_TRUST } = await import('../../src/runner/permissions.js');
+    const steps = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const;
+    const guarded = [
+      'Bash(gh pr merge *)',
+      'Bash(gh pr review *)',
+      'Bash(az repos pr update *)',
+      'Bash(az repos pr set-vote *)',
+      'Bash(az repos policy *)',
+      'Bash(git push * live)',
+      'Bash(git push *:live)',
+      'Bash(git push * +live *)',
+      'mcp__*merge*',
+    ];
+    for (const step of steps) {
+      const p = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: ['live'] });
+      expect(p.deny).toEqual(expect.arrayContaining(guarded));
+      // Deleting a branch and a force-push to any other branch still raise a card.
+      expect(p.deny.some((r) => r.includes('branch -D') || r === 'Bash(git push *)')).toBe(false);
+      const open = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null });
+      expect(open.deny.some((r) => r.includes('gh ') || r.includes('git push') || r.startsWith('mcp__'))).toBe(false);
+      expect(open.ask).toEqual(expect.arrayContaining(['Bash(gh *)', 'Bash(az *)', 'Bash(git push *)']));
+    }
+    expect(NEVER_TRUST).toEqual(expect.arrayContaining(['Bash(gh *)', 'Bash(az *)', 'Bash(git push *)', 'Bash(git branch -D *)']));
+  });
+
+  it("gives a business repo both guardrails and a personal one neither, and treats an entry without them as business", async () => {
+    const { guardrailsFor, guardrailsOf } = await import('../../src/runner/repos.js');
+    expect(guardrailsFor('business')).toEqual({ protectTrunk: true, askOnStartup: true });
+    expect(guardrailsFor('personal')).toEqual({ protectTrunk: false, askOnStartup: false });
+    expect(guardrailsOf({})).toEqual({ protectTrunk: true, askOnStartup: true });
+    expect(guardrailsOf({ protectTrunk: false })).toEqual({ protectTrunk: false, askOnStartup: true });
   });
 
   it("fills in the job's base commit, and lets reviewers run one test file with testFile", async () => {
