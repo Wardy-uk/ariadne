@@ -191,6 +191,7 @@ describe('PRs', () => {
     expect(body).toContain('1. A hyphen starts a new word');
     expect(body).toContain('## Tests\n\n`npm test` 12 passed, 0 failed');
     expect(body).not.toMatch(/^# Done when/m);
+    expect(body.endsWith('\n\nOpened by ARIADNE.')).toBe(true);
   });
 
   it('says so when there were no findings, and still opens when handover files are missing', () => {

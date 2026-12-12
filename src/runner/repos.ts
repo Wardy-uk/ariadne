@@ -3,7 +3,7 @@
 //     "commands": { "test": "bash scripts/pidev/quick-test.sh <base>..HEAD", "testFile": "node backend/scripts/run-tests.js" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type Exec, run } from './exec.js';
 
@@ -202,10 +202,88 @@ export async function registerRepo(exec: Exec, dataDir: string, folder: string, 
 
 /** The repos in repos.json, by the name Nick uses for each. */
 export function knownRepos(dataDir: string): { name: string; path: string }[] {
-  return Object.entries(loadAll(dataDir)).map(([path, config]) => ({
+  return namesOf(loadAll(dataDir));
+}
+
+function namesOf(all: Record<string, RepoConfig>): { name: string; path: string }[] {
+  return Object.entries(all).map(([path, config]) => ({
     name: config.name ?? (path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path),
     path,
   }));
+}
+
+/**
+ * `knownRepos` for the window, which must not break on a repos.json that is half-saved or hand-broken: a file that
+ * can't be read or doesn't parse comes back as `{ error }` instead of throwing. A job's own config read
+ * (`loadRepoConfig`) still throws on it.
+ */
+export function readKnownRepos(dataDir: string): { repos: { name: string; path: string }[] } | { error: string } {
+  const file = join(dataDir, 'repos.json');
+  if (!existsSync(file)) return { repos: [] };
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    return { error: `repos.json can't be read: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  let all: unknown;
+  try {
+    all = JSON.parse(text);
+  } catch (err) {
+    return { error: `repos.json doesn't parse: ${err instanceof Error ? err.message : String(err)}` };
+  }
+  const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
+  if (!isObject(all)) {
+    return { error: "repos.json doesn't parse: it should be an object, keyed by each repo's path" };
+  }
+  // Each entry too: a hand-edit can leave `"C:/r/tally": null`, which parses but has no settings to read.
+  for (const [path, entry] of Object.entries(all)) {
+    if (!isObject(entry) || (entry.name !== undefined && typeof entry.name !== 'string')) {
+      return { error: `repos.json doesn't parse: the entry for ${path} should be an object, with a name in quotes if it has one` };
+    }
+  }
+  return { repos: namesOf(all as Record<string, RepoConfig>) };
+}
+
+/**
+ * The window's repo list: repos.json as it is now, or, while it doesn't parse, the last list that did, with the
+ * reason. The next good save clears the reason.
+ */
+export function repoList(dataDir: string): () => { repos: { name: string; path: string }[]; error: string | null } {
+  let last: { name: string; path: string }[] = [];
+  return () => {
+    const read = readKnownRepos(dataDir);
+    if ('error' in read) return { repos: last, error: read.error };
+    last = read.repos;
+    return { repos: last, error: null };
+  };
+}
+
+/**
+ * Calls `onChange` whenever repos.json in the data folder is written, created, deleted or replaced, so the window
+ * shows a repo added by hand or by another tool with no restart. It watches the folder, not the file: an editor that
+ * saves by renaming a new file over the old one would end a watch on the file, and the file may not exist yet.
+ * Other files in the folder (jobs.sqlite, control.json) are ignored. If the watch can't start or fails later, it
+ * stops quietly: the app also rereads on window focus. Returns a function that closes the watch.
+ */
+export function watchRepos(dataDir: string, onChange: () => void): () => void {
+  const isRepos = (name: string): boolean => (process.platform === 'win32' ? name.toLowerCase() : name) === 'repos.json';
+  let closed = false;
+  let watcher: ReturnType<typeof watch>;
+  try {
+    watcher = watch(dataDir, { persistent: true }, (_event, filename) => {
+      if (!closed && filename !== null && isRepos(String(filename))) onChange();
+    });
+  } catch {
+    return () => {};
+  }
+  const close = (): void => {
+    if (closed) return;
+    closed = true;
+    watcher.close();
+  };
+  watcher.on('error', close);
+  return close;
 }
 
 export function loadRepoConfig(dataDir: string, repoPath: string): RepoConfig {

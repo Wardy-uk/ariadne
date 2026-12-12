@@ -1,15 +1,17 @@
-// The window: My agents, or one job. All state comes from the main process; this only draws it.
+// The window: My agents, What's happening, one job, or About. All state comes from the main process; this only draws it.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
+import { APP_NAME } from '../about.js';
 import type { AppState, WorkLoopApi } from '../api.js';
 import { boardOf } from '../board.js';
+import { About } from './About.js';
 import { Board } from './Board.js';
 import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
 
-/** My agents (the board), or What's happening. A job's screen opens over either, and Back returns to it. */
-type View = 'agents' | 'happening';
+/** My agents (the board), What's happening, or About. A job's screen opens over the first two, and Back returns to it. */
+type View = 'agents' | 'happening' | 'about';
 
 declare global {
   interface Window {
@@ -24,24 +26,31 @@ function App() {
   const [view, setView] = useState<View>('agents');
   const [now, setNow] = useState(Date.now());
 
+  // Rereads the whole state, repos.json included: on the app's changed signal, and from the box's refresh link.
+  const load = useCallback((): void => {
+    void window.workLoop.state().then((s) => {
+      setState(s);
+      setVersion((v) => v + 1);
+      setNow(Date.now());
+    });
+  }, []);
+
   useEffect(() => {
-    const load = (): void => {
-      void window.workLoop.state().then((s) => {
-        setState(s);
-        setVersion((v) => v + 1);
-        setNow(Date.now());
-      });
-    };
     load();
     const offChanged = window.workLoop.onChanged(load);
-    const offShow = window.workLoop.onShowJob((id) => setJobId(id));
+    const offShow = window.workLoop.onShowJob(setJobId);
+    const offAbout = window.workLoop.onShowAbout(() => {
+      setJobId(null);
+      setView('about');
+    });
     const tick = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       offChanged();
       offShow();
+      offAbout();
       clearInterval(tick);
     };
-  }, []);
+  }, [load]);
 
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
@@ -55,7 +64,7 @@ function App() {
     <>
       <header className="top">
         <button type="button" className="brand" aria-current={!job && view === 'agents' ? 'page' : undefined} onClick={() => show('agents')}>
-          Work Loop
+          {APP_NAME}
         </button>
         <button type="button" className="nav" aria-current={!job && view === 'happening' ? 'page' : undefined} onClick={() => show('happening')}>
           What's happening
@@ -64,13 +73,18 @@ function App() {
         <span>
           {board.running} running · <span className={board.waitingOnYou > 0 ? 'hot' : ''}>{board.waitingOnYou} waiting on you</span>
         </span>
+        <button type="button" onClick={() => show('about')}>
+          About
+        </button>
       </header>
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
+      ) : view === 'about' ? (
+        <About back={() => show('agents')} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : (
-        <Board state={state} now={now} open={setJobId} />
+        <Board state={state} now={now} open={setJobId} reload={load} />
       )}
     </>
   );

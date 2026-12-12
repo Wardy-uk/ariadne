@@ -42,6 +42,13 @@ input, select { height: 40px; box-sizing: border-box; }
 .brand[aria-current='page'], .nav[aria-current='page'] { color: var(--accent); }
 .page { max-width: 1600px; margin: 0 auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 18px; }
 
+.about { max-width: 720px; }
+.about h1 { font-size: 20px; margin: 0; }
+.about dl { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.about dt { font-weight: 700; }
+.about dd { margin: 2px 0 0; }
+.about .story { font-style: italic; }
+
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
 .field .fixed { height: 40px; display: flex; align-items: center; }
@@ -88,6 +95,13 @@ input, select { height: 40px; box-sizing: border-box; }
 .card-now { font-size: 12px; color: var(--muted); }
 .badge { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--wait-text); background: var(--wait-bg); border: 1px solid var(--wait-line); border-radius: 999px; padding: 2px 8px; }
 .badge.stopped { color: var(--stop-text); background: var(--stop-bg); border-color: var(--stop-line); }
+.card .clear { align-self: flex-start; font-size: 12px; padding: 0 8px; min-height: 0; }
+.clear-ask { display: flex; flex-wrap: wrap; flex-direction: column; gap: 4px; }
+.clear-ask button { font-size: 12px; padding: 0 8px; min-height: 0; }
+.clear-all { display: flex; flex-direction: column; gap: 8px; }
+.clear-all > button { align-self: flex-start; font-size: 12px; padding: 2px 8px; min-height: 0; }
+.cleared { display: flex; flex-direction: column; gap: 4px; border-top: 1px solid var(--line); padding-top: 8px; }
+.cleared > button { align-self: flex-start; text-align: left; }
 
 .job-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
 .job-body { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }

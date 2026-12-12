@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { type Job, ranWithoutAsking } from '../../core/job.js';
+import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
@@ -31,7 +32,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
     if (ended) setOpened(null);
   }, [ended]);
   // Only while the job's worktree is there is there a session or a folder to open.
-  const hasFolder = !ended && Boolean(details?.worktree);
+  const hasFolder = !ended && job.cleared === null && Boolean(details?.worktree);
 
   const runs = details?.runs ?? [];
   const steps = stepsOf(job, runs);
@@ -71,10 +72,14 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           Ended: {job.closed.reason}. {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
         </p>
       )}
-      {details && (
-        <p className="meta">
-          Steps run with claude {details.claude.version ?? '(version unknown)'} at {details.claude.file}
+      {job.cleared && (
+        <p className="notice">
+          Cleared from the board{job.cleared.auto ? ' automatically, after 7 days in Done,' : ''} on {new Date(job.cleared.at).toLocaleString()}.{' '}
+          {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
         </p>
+      )}
+      {details && (
+        <p className="meta">{claudeLine(details.claude)}</p>
       )}
 
       <div className="job-body">

@@ -20,6 +20,24 @@ describe('the store', () => {
     expect(store.getJob('j')?.closed).toBeNull();
   });
 
+  it('reads a job saved before it could be cleared as not cleared', () => {
+    const store = new Store(':memory:');
+    const { cleared: _cleared, ...old } = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
+    store.saveJob(old as never);
+    expect(store.getJob('j')?.cleared).toBeNull();
+    expect(store.allJobs()[0]?.cleared).toBeNull();
+  });
+
+  it('keeps a cleared job, with its stage and PR link, among all its jobs', () => {
+    const store = new Store(':memory:');
+    const done = { ...createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0'), stage: 'done' as const, prUrl: 'https://x/pr/1' };
+    const cleared = transition(done, { type: 'Clear' }, 'T1').job;
+    store.saveJob(cleared);
+    expect(store.getJob('j')).toEqual(cleared);
+    expect(store.getJob('j')).toMatchObject({ stage: 'done', prUrl: 'https://x/pr/1', cleared: { at: 'T1', auto: false } });
+    expect(store.allJobs().map((j) => j.id)).toEqual(['j']);
+  });
+
   it('keeps each approval card and its answer, once', () => {
     const store = new Store(':memory:');
     store.approvalAsked({ id: 'p1', jobId: 'j', step: 'understand', tool: 'Bash', summary: 'Bash: twg jira workitem get ND-1', askedAt: 'T0' });

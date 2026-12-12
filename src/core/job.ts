@@ -113,6 +113,20 @@ export interface Job {
 
   /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
   jiraWrites: JiraWrite[];
+
+  /**
+   * Set when a done job is cleared from the board: by Nick (`auto` false), or after 7 days in Done (`auto` true). The
+   * board and Waiting on you leave it out, its worktrees are removed, and its record stays.
+   */
+  cleared: { at: string; auto: boolean } | null;
+}
+
+/**
+ * The app's record says the job's PR is still open: it ended at the PR by being cancelled, not merged (a merge is the
+ * only other way to Done with a PR link). It isn't read live, so it may ask about a PR closed by hand; never the reverse.
+ */
+export function prStillOpen(job: Job): boolean {
+  return job.stage === 'done' && job.closed !== null && job.prUrl !== null;
 }
 
 /** When the app proposes Jira writes: the job starts, its PR opens, its PR is merged. */
@@ -183,6 +197,7 @@ export function createJob(input: NewJob, at: string): Job {
     prUrl: null,
     prOpenedAt: null,
     jiraWrites: [],
+    cleared: null,
   };
 }
 
@@ -193,6 +208,8 @@ export function createJob(input: NewJob, at: string): Job {
  * Phase 2: when "waiting on a colleague" arrives, it must not be a `Wait` counted here. Split it out then.
  */
 export function waitsOnYou(job: Job): boolean {
+  // A cleared job is off the board: the machine won't clear one that waits, and this keeps it so.
+  if (job.cleared !== null) return false;
   const write = nextJiraWrite(job);
   return (
     job.waiting !== null ||
