@@ -339,6 +339,74 @@ export function progressLine(p: PhaseProgress): string {
   return `${p.planned} planned · ${p.running} running · ${p.merged} merged`;
 }
 
+/** The phase a project is on: numbered from 1, with its merged count of its planned jobs. */
+export interface CurrentPhase {
+  number: number;
+  name: string;
+  merged: number;
+  total: number;
+}
+
+/** What the phase helpers read of a project's view: each phase's name and progress. */
+export interface PhasesOf {
+  phases: { name: string; progress: PhaseProgress }[];
+}
+
+/** The first phase with a planned job not merged, or the last phase once all are merged; null with no phases. */
+export function currentPhase(view: PhasesOf): CurrentPhase | null {
+  const at = (i: number): CurrentPhase | null => {
+    const phase = view.phases[i];
+    if (!phase) return null;
+    const p = phase.progress;
+    return { number: i + 1, name: phase.name, merged: p.merged, total: p.planned + p.running + p.merged };
+  };
+  for (let i = 0; i < view.phases.length; i++) {
+    const phase = at(i);
+    if (phase && phase.merged < phase.total) return phase;
+  }
+  return at(view.phases.length - 1);
+}
+
+export const NO_PHASE_YET = 'No phase planned yet';
+
+/** What New project says for a name a project already has. */
+export function takenName(name: string): string {
+  return `There's already a project called ${name}: open it from Open project.`;
+}
+
+/** The project already called `name` (case ignored, trimmed), as it is named, or null. */
+export function projectNamed(name: string, names: string[]): string | null {
+  const want = name.trim().toLowerCase();
+  if (!want) return null;
+  return names.find((n) => n.trim().toLowerCase() === want) ?? null;
+}
+
+/** Open project's line for a project: "Phase 2 · 4 of 9 merged", or "No phase planned yet". */
+export function phaseLine(view: PhasesOf): string {
+  const phase = currentPhase(view);
+  return phase ? `Phase ${phase.number} · ${phase.merged} of ${phase.total} merged` : NO_PHASE_YET;
+}
+
+/**
+ * What the project screen says before planning another phase: the current phase's jobs not merged yet, and each
+ * planning job for this project (case ignored) not in Done. Empty: plan on the first click.
+ */
+export function beforePlanning(view: PhasesOf & { name: string }, jobs: Job[], titleOf: (job: Job) => string): string[] {
+  const lines: string[] = [];
+  const phase = currentPhase(view);
+  if (phase && phase.merged < phase.total) {
+    const left = phase.total - phase.merged;
+    lines.push(`Phase ${phase.number} (${phase.name}) has ${left} ${left === 1 ? 'job' : 'jobs'} not merged yet.`);
+  }
+  const name = view.name.trim().toLowerCase();
+  for (const job of jobs) {
+    if (job.kind !== 'plan-phase' || job.stage === 'done') continue;
+    if (job.planning?.project.trim().toLowerCase() !== name) continue;
+    lines.push(`A planning job for this project is still open: ${titleOf(job)}.`);
+  }
+  return lines;
+}
+
 /** `ctl project <name>`: the planned jobs by phase, each with its state and job id, then the progress and the switch. */
 export function describeProject(view: ProjectView): string {
   const lines = [`${view.name}: ${view.goal}`];

@@ -26,7 +26,8 @@ import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
-import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, planPhaseJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { briefsDir } from './briefs.js';
+import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -375,16 +376,24 @@ function handle(): void {
     }
   });
 
-  ipcMain.handle(CHANNELS.startPlanPhase, async (_e, project: unknown, brief: unknown, note: unknown): Promise<string | null> => {
-    const input = planPhaseJobOf(text(project), text(brief), text(note));
-    if (typeof input === 'string') return input;
-    if (!isFile(input.planning.brief)) return `There's no file at ${input.planning.brief}.`;
-    try {
-      await runner.add(input);
-      return null;
-    } catch (err) {
-      return err instanceof Error ? err.message : String(err);
-    }
+  ipcMain.handle(CHANNELS.createProject, (_e, name: unknown, goal: unknown, brief: unknown, note: unknown): Promise<string | null> =>
+    projects.createAndPlan(text(name), text(goal), text(brief), text(note), isFile),
+  );
+  ipcMain.handle(CHANNELS.planNextPhase, (_e, project: unknown, brief: unknown, note: unknown): Promise<string | null> =>
+    projects.planNext(text(project), text(brief), text(note), isFile),
+  );
+  ipcMain.handle(CHANNELS.pickBrief, async (): Promise<string | null> => {
+    const start = briefsDir(homedir(), existsSync);
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openFile'],
+      filters: [
+        { name: 'Markdown', extensions: ['md'] },
+        { name: 'All files', extensions: ['*'] },
+      ],
+      ...(start ? { defaultPath: start } : {}),
+    };
+    const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+    return picked.canceled ? null : (picked.filePaths[0] ?? null);
   });
 
   ipcMain.handle(CHANNELS.upNextRefresh, () => upNext.refresh());

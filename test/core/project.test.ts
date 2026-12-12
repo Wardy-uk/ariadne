@@ -3,13 +3,17 @@ import { type Job, createJob } from '../../src/core/job.js';
 import {
   type ResolvedPlanned,
   type ResolvedProject,
+  beforePlanning,
   canStart,
+  currentPhase,
   describeProject,
   offersOf,
+  phaseLine,
   plannedQuestion,
   plannedRequest,
   plannedState,
   progressOf,
+  projectNamed,
   skipKey,
   skippedKeys,
   toAutoStart,
@@ -265,5 +269,65 @@ describe("what planning adds: questions, Add a repo steps and jobs done elsewher
     const text = describeProject(view);
     expect(text).toMatch(/A {2}merged {2}no job {2}r1 {2}done: merged by hand/);
     expect(text).toMatch(/N0 {2}offered {2}no job {2}n {2}add-repo/);
+  });
+});
+
+describe("a project's current phase, for Open project and the project screen", () => {
+  /** A view whose phases have these merged and total counts (the rest planned). */
+  const counted = (...phases: [merged: number, total: number][]) => ({
+    name: 'ARIADNE',
+    phases: phases.map(([merged, total], i) => ({ name: `P${i + 1}`, progress: { name: `P${i + 1}`, planned: total - merged, running: 0, merged } })),
+  });
+  const titled = (job: Job): string => job.title ?? job.id;
+  const planJob = (project: string, over: Partial<Job> = {}): Job => ({
+    ...createJob({ id: `job-p${++n}`, request: 'Plan', title: `Plan ${project}`, kind: 'plan-phase', repoPath: '', baseBranch: '', planning: { project, brief: 'C:/v/b.md' } }, T0),
+    ...over,
+  });
+
+  it('phase 1 all merged and phase 2 with 4 of 9 merged reads "Phase 2 · 4 of 9 merged"', () => {
+    expect(currentPhase(counted([3, 3], [4, 9]))).toEqual({ number: 2, name: 'P2', merged: 4, total: 9 });
+    expect(phaseLine(counted([3, 3], [4, 9]))).toBe('Phase 2 · 4 of 9 merged');
+    // Running jobs count in the total, not as merged.
+    expect(phaseLine({ phases: [{ name: 'X', progress: { name: 'X', planned: 1, running: 2, merged: 3 } }] })).toBe('Phase 1 · 3 of 6 merged');
+  });
+
+  it('is the first phase not all merged, the last once all are, and none with no phases', () => {
+    expect(phaseLine(counted([1, 3], [0, 2]))).toBe('Phase 1 · 1 of 3 merged');
+    expect(phaseLine(counted([3, 3], [2, 2]))).toBe('Phase 2 · 2 of 2 merged');
+    expect(currentPhase(counted())).toBeNull();
+    expect(phaseLine(counted())).toBe('No phase planned yet');
+  });
+
+  it('from a real view: the test project with nothing merged is on phase 1', () => {
+    expect(phaseLine(viewOf(project(), [], none, false))).toBe('Phase 1 · 0 of 2 merged');
+    expect(phaseLine(viewOf(project(), [jobFor('A', merged), jobFor('C', merged)], none, false))).toBe('Phase 2 · 0 of 1 merged');
+  });
+
+  it('before planning another: says what the current phase has not merged (check 12)', () => {
+    expect(beforePlanning(counted([3, 3], [4, 9]), [], titled)).toEqual(['Phase 2 (P2) has 5 jobs not merged yet.']);
+    expect(beforePlanning(counted([0, 1]), [], titled)).toEqual(['Phase 1 (P1) has 1 job not merged yet.']);
+  });
+
+  it("before planning another: names a planning job for this project that isn't in Done, case ignored", () => {
+    const open = planJob('ariadne', { stage: 'plan', step: 'plan-phase' });
+    expect(beforePlanning(counted([2, 2]), [open], titled)).toEqual(['A planning job for this project is still open: Plan ariadne.']);
+    // Queued counts as open too.
+    expect(beforePlanning(counted([2, 2]), [planJob('ARIADNE')], titled)).toHaveLength(1);
+  });
+
+  it('before planning another: nothing with every phase merged and no planning job open', () => {
+    const done = planJob('ARIADNE', { stage: 'done', closed: null });
+    const ended = planJob('ARIADNE', { stage: 'done', closed: { reason: 'Nick cancelled it' } });
+    const other = planJob('Tally', { stage: 'plan' });
+    const build = jobFor('A', { stage: 'building' });
+    expect(beforePlanning(counted([2, 2], [1, 1]), [done, ended, other, build], titled)).toEqual([]);
+    expect(beforePlanning(counted(), [], titled)).toEqual([]);
+  });
+
+  it('knows a name already taken, case and spaces ignored', () => {
+    expect(projectNamed('ariadne', ['Tally', 'ARIADNE'])).toBe('ARIADNE');
+    expect(projectNamed(' Ariadne ', ['ARIADNE'])).toBe('ARIADNE');
+    expect(projectNamed('Ariadne2', ['ARIADNE'])).toBeNull();
+    expect(projectNamed('  ', ['ARIADNE'])).toBeNull();
   });
 });

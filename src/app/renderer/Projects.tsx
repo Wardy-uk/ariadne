@@ -4,7 +4,7 @@
 
 import { useState } from 'react';
 import type { PlannedView, ProjectView } from '../../core/project.js';
-import { progressLine } from '../../core/project.js';
+import { NO_PHASE_YET, phaseLine, progressLine } from '../../core/project.js';
 import type { AppState } from '../api.js';
 import { COLUMNS } from '../board.js';
 import { AddRepo } from './AddRepo.js';
@@ -27,7 +27,8 @@ export function Projects({ state, open }: { state: AppState; open: (jobId: strin
   );
 }
 
-function ProjectBlock({ project, open }: { project: ProjectView; open: (jobId: string) => void }) {
+/** One project: the board's Projects section, and full size (`full`, its name as the heading) on its project screen. */
+export function ProjectBlock({ project, open, full = false }: { project: ProjectView; open: (jobId: string) => void; full?: boolean }) {
   const [why, setWhy] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
@@ -40,11 +41,12 @@ function ProjectBlock({ project, open }: { project: ProjectView; open: (jobId: s
   };
 
   return (
-    <div className="project panel">
+    <div className={full ? 'project panel full' : 'project panel'}>
       <div className="project-head">
         <div className="grow">
-          <h3>{project.name}</h3>
+          {full ? <h1>{project.name}</h1> : <h3>{project.name}</h3>}
           <p className="muted">{project.goal}</p>
+          {full && <p>{phaseLine(project)}</p>}
         </div>
         <label className="check" title="Start offered jobs by themselves, one per repo. Plan approval, PRs, merges, Jira writes and cards stay yours.">
           <input
@@ -56,6 +58,7 @@ function ProjectBlock({ project, open }: { project: ProjectView; open: (jobId: s
           Keep going: start offered jobs by themselves, one per repo
         </label>
       </div>
+      {project.phases.length === 0 && !full && <p className="muted">{NO_PHASE_YET}</p>}
       {project.phases.map((phase) => (
         <div key={phase.name} className="phase">
           <p className="phase-head">

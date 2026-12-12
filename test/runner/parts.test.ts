@@ -827,6 +827,12 @@ describe('the method plugin', () => {
     expect(more).toContain('The project: ARIADNE, which exists. Its goal: Build the rest of itself');
     expect(more).toContain("new ids mustn't reuse these");
     expect(more).toContain('- One: B1 (ariadne, merged); A1 (neuro, offered)');
+
+    // A project New project made: it exists, with its goal, and this is its first phase.
+    const first = stepPrompt('plan-phase', { ...c, planning: { project: 'Tally', brief: 'C:/vault/brief.md', existing: { goal: 'Track the money', phases: [] }, repos } }, null, null);
+    expect(first).toContain('The project: Tally, which exists. Its goal: Track the money');
+    expect(first).toContain('It has no phase yet: this is its first. Its goal is set, so plan.md needs none.');
+    expect(first).not.toContain("new ids mustn't reuse these");
   });
 
   it('counts as loaded only from its own folder', async () => {

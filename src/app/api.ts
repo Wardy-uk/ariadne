@@ -102,10 +102,15 @@ export interface WorkLoopApi {
    */
   startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
   /**
-   * "Plan a phase": a planning job for a project (one of the projects, or a new name) from a brief file's full path,
-   * with `note` (the box's text, may be empty) for the planner. Returns why not, or null once added.
+   * New project's Plan the first phase: refuses a name a project already has (case ignored), checks the brief is a
+   * file, writes the project with no phases (keep going off), then adds the planning job with `note` (may be empty).
+   * Returns why not, or null once added.
    */
-  startPlanPhase(project: string, brief: string, note: string): Promise<string | null>;
+  createProject(name: string, goal: string, brief: string, note: string): Promise<string | null>;
+  /** The project screen's Plan the next phase: a planning job for that project. Returns why not, or null once added. */
+  planNextPhase(project: string, brief: string, note: string): Promise<string | null>;
+  /** A brief file Nick picks, starting in the vault's Projects folder when it exists; null if he cancels. */
+  pickBrief(): Promise<string | null>;
   /** Returns why the answer doesn't apply, or null. */
   answer(jobId: string, answer: Answer): Promise<string | null>;
   approve(approvalId: string, allow: boolean): Promise<string | null>;
@@ -163,7 +168,9 @@ export const CHANNELS = {
   state: 'work-loop:state',
   start: 'work-loop:start',
   startNewRepo: 'work-loop:start-new-repo',
-  startPlanPhase: 'work-loop:start-plan-phase',
+  createProject: 'work-loop:create-project',
+  planNextPhase: 'work-loop:plan-next-phase',
+  pickBrief: 'work-loop:pick-brief',
   answer: 'work-loop:answer',
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',
