@@ -427,7 +427,7 @@ export class Runner {
       );
       // The trunk from repos.json, and the job's own base if it differs.
       const protectedTrunks = guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
-      const settingsFile = this.writeSettings(job.id, e.step, w, commands, protectedTrunks);
+      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
@@ -545,15 +545,15 @@ export class Runner {
   }
 
   /** The step's settings: the PermissionRequest hook, pointed at this run of the app. */
-  private writeSettings(jobId: string, step: ClaudeStep, w: Workspace, commands: RepoCommands, protectedTrunks: string[] | null): string {
+  private writeSettings(job: Job, step: ClaudeStep, w: Workspace, commands: RepoCommands, protectedTrunks: string[] | null): string {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
-    const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${jobId}`;
+    const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${job.id}`;
     const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
-    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks });
+    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request });
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
-    const file = join(dir, `${jobId}-${step}.json`);
+    const file = join(dir, `${job.id}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
   }

@@ -62,6 +62,26 @@ export const NEVER_TRUST = [
  */
 export const TICKET_READS = ['Bash(twg jira workitem get *)', 'Bash(twg help *)'];
 
+/**
+ * Fetching the sites Nick linked in the request: pasting a link is his approval to read it, in every step of that job.
+ * Any other site still raises a card. A domain rule matches that host only (docs: permissions), and a link often
+ * redirects between the bare host and www (job-c2a323 fetched both at once), so each host gets its www twin.
+ */
+export function linkRules(request: string): string[] {
+  const hosts = new Set<string>();
+  for (const [link] of request.matchAll(/https?:\/\/[^\s<>"'()[\]]+/gi)) {
+    let host: string;
+    try {
+      host = new URL(link).hostname.toLowerCase();
+    } catch {
+      continue;
+    }
+    const bare = host.replace(/^www\./, '');
+    hosts.add(bare).add(`www.${bare}`);
+  }
+  return [...hosts].map((h) => `WebFetch(domain:${h})`);
+}
+
 /** POSIX form of an absolute path for a rule: C:\a\b becomes //c/a/b (docs: Windows paths are normalised). */
 export function absoluteRulePath(path: string): string {
   const p = path.replace(/\\/g, '/').replace(/\/$/, '');
@@ -106,6 +126,8 @@ export interface StepPermissionInput {
   commands: RepoCommands;
   /** The trunks to guard when the repo protects its trunk (repos.json `protectTrunk`), or null when it doesn't. */
   protectedTrunks: string[] | null;
+  /** The job's request: the sites it links to may be fetched without a card. */
+  request: string;
 }
 
 export interface Permissions {
@@ -116,7 +138,8 @@ export interface Permissions {
 }
 
 export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): Permissions {
-  const p = baseRules(step, input);
+  const base = baseRules(step, input);
+  const p = { ...base, allow: [...base.allow, ...linkRules(input.request)] };
   return input.protectedTrunks === null ? p : { ...p, deny: [...p.deny, ...trunkGuard(input.protectedTrunks)] };
 }
 

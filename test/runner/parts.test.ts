@@ -190,7 +190,7 @@ describe('permissions and repo settings', () => {
 
   it('asks before anything on the never-trust list in every step, and lets only builders run any command', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
-    const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' }, protectedTrunks: null };
+    const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' }, protectedTrunks: null, request: '' };
     for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
       const p = stepPermissions(step, input);
       expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(az *)']));
@@ -208,7 +208,7 @@ describe('permissions and repo settings', () => {
 
   it('asks before any twg command where a step may run any Bash, and lets understand and plan read a ticket', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
-    const input = { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null };
+    const input = { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request: '' };
     for (const step of ['build', 'fix', 'review', 'recheck'] as const) {
       expect(stepPermissions(step, input).ask).toContain('Bash(twg *)');
       expect(stepPermissions(step, input).allow.some((r) => r.startsWith('Bash(twg'))).toBe(false);
@@ -220,6 +220,26 @@ describe('permissions and repo settings', () => {
       expect(p.ask).not.toContain('Bash(twg *)');
       expect(p.allow).not.toContain('Bash');
     }
+  });
+
+  it('lets every step fetch the sites linked in the request, with or without www, and no other site', async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    // job-c2a323's request: the model fetched the link and its https://www form at once, and each raised a card.
+    const request =
+      'floor plans here: http://rightmove.co.uk/house-prices/details/64b6cf7e?v=floorplan these are not my house; see also (https://Docs.Example.org/a/b).';
+    for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
+      const p = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request });
+      expect(p.allow.filter((r) => r.startsWith('WebFetch')).sort()).toEqual([
+        'WebFetch(domain:docs.example.org)',
+        'WebFetch(domain:rightmove.co.uk)',
+        'WebFetch(domain:www.docs.example.org)',
+        'WebFetch(domain:www.rightmove.co.uk)',
+      ]);
+      const none = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request: 'Fix nd-905, rightmove.co.uk is down' });
+      expect(none.allow.some((r) => r.startsWith('WebFetch') || r.startsWith('WebSearch'))).toBe(false);
+    }
+    const www = stepPermissions('understand', { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request: 'https://www.example.com/x' });
+    expect(www.allow.filter((r) => r.startsWith('WebFetch')).sort()).toEqual(['WebFetch(domain:example.com)', 'WebFetch(domain:www.example.com)']);
   });
 
   it('refuses PR merges and approvals, policy bypasses and trunk pushes in a protected repo; asks for them otherwise', async () => {
@@ -237,11 +257,11 @@ describe('permissions and repo settings', () => {
       'mcp__*merge*',
     ];
     for (const step of steps) {
-      const p = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: ['live'] });
+      const p = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: ['live'], request: '' });
       expect(p.deny).toEqual(expect.arrayContaining(guarded));
       // Deleting a branch and a force-push to any other branch still raise a card.
       expect(p.deny.some((r) => r.includes('branch -D') || r === 'Bash(git push *)')).toBe(false);
-      const open = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null });
+      const open = stepPermissions(step, { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request: '' });
       expect(open.deny.some((r) => r.includes('gh ') || r.includes('git push') || r.startsWith('mcp__'))).toBe(false);
       expect(open.ask).toEqual(expect.arrayContaining(['Bash(gh *)', 'Bash(az *)', 'Bash(git push *)']));
     }
