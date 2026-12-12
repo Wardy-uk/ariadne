@@ -34,9 +34,33 @@ export interface PlannedJob {
   questions?: string[];
   /** Done outside the project (by hand, before it was planned), and why the planner says so: counts as merged. */
   done?: string;
+  /** Its MoSCoW band. Missing reads as should (`moscowOf`), and a load never writes it back. */
+  moscow?: Moscow;
 }
 
 export const isAddRepo = (p: Pick<PlannedJob, 'kind'>): boolean => p.kind === 'add-repo';
+
+/**
+ * A planned job's MoSCoW band. The project's working order is phase, then band (Must, Should, Could, Won't), then the
+ * job's place in its phase's list. Keep going never starts a Won't; Nick still may, by hand.
+ */
+export type Moscow = 'must' | 'should' | 'could' | 'wont';
+export const MOSCOW_ORDER: readonly Moscow[] = ['must', 'should', 'could', 'wont'];
+export const MOSCOW_LABEL: Record<Moscow, string> = { must: 'Must', should: 'Should', could: 'Could', wont: "Won't" };
+
+export const isMoscow = (v: unknown): v is Moscow => typeof v === 'string' && (MOSCOW_ORDER as readonly string[]).includes(v);
+
+/** A planned job's band: should when the file gives none. */
+export function moscowOf(p: { moscow?: Moscow | undefined }): Moscow {
+  return p.moscow ?? 'should';
+}
+
+const rankOf = (p: { moscow?: Moscow | undefined }): number => MOSCOW_ORDER.indexOf(moscowOf(p));
+
+/** The jobs in working order: phase by phase, each phase by band, then by its list's order (a stable sort). */
+export function inWorkingOrder<T extends { moscow?: Moscow | undefined }>(phases: { jobs: T[] }[]): T[] {
+  return phases.flatMap((p) => [...p.jobs].sort((a, b) => rankOf(a) - rankOf(b)));
+}
 
 export interface Phase {
   name: string;
@@ -79,6 +103,8 @@ export interface PhaseProgress {
   planned: number;
   running: number;
   merged: number;
+  /** Won'ts neither running nor merged: counted apart from planned, and a phase is finished without them. */
+  wont: number;
 }
 
 /** The key a project Skip is saved under in `dismissals`. Can't clash with a ticket key. */
@@ -154,19 +180,26 @@ export function plannedState(project: ResolvedProject, planned: ResolvedPlanned,
   return skipped.has(skipKey(project.name, planned.id)) ? 'planned' : 'offered';
 }
 
-/** Per phase: running and merged as they are; everything else (offered, waiting, skipped, ended) counts as planned. */
+/**
+ * Per phase: running and merged as they are; a Won't that is neither counts as won't; everything else (offered,
+ * waiting, skipped, ended) counts as planned.
+ */
 export function progressOf(project: ResolvedProject, jobs: Job[]): PhaseProgress[] {
   return project.phases.map((phase) => {
-    const states = phase.jobs.map((j) => plannedState(project, j, jobs, new Set()));
-    const running = states.filter((s) => s === 'running').length;
-    const merged = states.filter((s) => s === 'merged').length;
-    return { name: phase.name, planned: states.length - running - merged, running, merged };
+    const states = phase.jobs.map((j) => ({ state: plannedState(project, j, jobs, new Set()), wont: moscowOf(j) === 'wont' }));
+    const running = states.filter((s) => s.state === 'running').length;
+    const merged = states.filter((s) => s.state === 'merged').length;
+    const wont = states.filter((s) => s.wont && s.state !== 'running' && s.state !== 'merged').length;
+    return { name: phase.name, planned: states.length - running - merged - wont, running, merged, wont };
   });
 }
 
-/** The planned jobs offered now, phase by phase. */
+/**
+ * The planned jobs keep going and the main screen offer now, in working order: phase, then band, then list position.
+ * A Won't is never among them; it is still `offered` by its state, so Nick can start it by hand.
+ */
 export function offersOf(project: ResolvedProject, jobs: Job[], skipped: Set<string>): ResolvedPlanned[] {
-  return allPlanned(project).filter((j) => plannedState(project, j, jobs, skipped) === 'offered');
+  return inWorkingOrder(project.phases).filter((j) => moscowOf(j) !== 'wont' && plannedState(project, j, jobs, skipped) === 'offered');
 }
 
 /**
@@ -220,8 +253,8 @@ export interface InFlight {
 }
 
 /**
- * What keep going starts now: the offered jobs of projects with keep going on, oldest phase first, at most one per
- * repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
+ * What keep going starts now: the offered jobs of projects with keep going on, in working order (oldest phase first,
+ * then Must, Should, Could, then list position; never a Won't), at most one per repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
  * `failed` holds planned jobs whose start failed since the app started: they wait for Nick.
  */
 export function toAutoStart(
@@ -281,6 +314,10 @@ export interface PlannedView {
   jobStage: Stage | null;
   /** Why its job ended, when it did. */
   endedReason: string | null;
+  /** Its band; should when the file gives none. */
+  moscow: Moscow;
+  /** Whether it may be dragged or re-rated: not running, merged or done elsewhere (`unmovable`). */
+  movable: boolean;
 }
 
 export interface ProjectView {
@@ -306,8 +343,8 @@ export function viewOf(
     keepGoing,
     phases: project.phases.map((phase, i) => ({
       name: phase.name,
-      progress: progress[i] ?? { name: phase.name, planned: 0, running: 0, merged: 0 },
-      jobs: phase.jobs.map((planned) => {
+      progress: progress[i] ?? { name: phase.name, planned: 0, running: 0, merged: 0, wont: 0 },
+      jobs: phase.jobs.map((planned): PlannedView => {
         const job = jobFor(project.name, planned.id, jobs);
         const key = skipKey(project.name, planned.id);
         return {
@@ -328,41 +365,55 @@ export function viewOf(
           jobId: job?.id ?? null,
           jobStage: job?.stage ?? null,
           endedReason: job?.closed?.reason ?? null,
+          moscow: moscowOf(planned),
+          movable: unmovable(project, planned, jobs) === null,
         };
       }),
     })),
   };
 }
 
-/** "0 planned · 1 running · 1 merged". */
+/** "0 planned · 1 running · 1 merged", then " · 2 won't" when the phase has Won'ts not started. */
 export function progressLine(p: PhaseProgress): string {
-  return `${p.planned} planned · ${p.running} running · ${p.merged} merged`;
+  return `${p.planned} planned · ${p.running} running · ${p.merged} merged${p.wont > 0 ? ` · ${p.wont} won't` : ''}`;
 }
 
-/** The phase a project is on: numbered from 1, with its merged count of its planned jobs. */
+/** The phase a project is on: numbered from 1, with its merged count of its planned jobs and its Won'ts not started. */
 export interface CurrentPhase {
   number: number;
   name: string;
   merged: number;
   total: number;
+  wont: number;
 }
+
+/** "4 of 9 merged", or "8 of 10 merged, 2 won't". */
+export function mergedOf(phase: Pick<CurrentPhase, 'merged' | 'total' | 'wont'>): string {
+  return `${phase.merged} of ${phase.total} merged${phase.wont > 0 ? `, ${phase.wont} won't` : ''}`;
+}
+
+/** Whether a phase is finished: everything but its Won'ts not started has merged. */
+const finished = (phase: CurrentPhase): boolean => phase.merged + phase.wont >= phase.total;
 
 /** What the phase helpers read of a project's view: each phase's name and progress. */
 export interface PhasesOf {
   phases: { name: string; progress: PhaseProgress }[];
 }
 
-/** The first phase with a planned job not merged, or the last phase once all are merged; null with no phases. */
+/**
+ * The first phase with a planned job not merged (Won'ts not started set aside, or a phase with one would stay current
+ * for ever), or the last phase once all are merged; null with no phases.
+ */
 export function currentPhase(view: PhasesOf): CurrentPhase | null {
   const at = (i: number): CurrentPhase | null => {
     const phase = view.phases[i];
     if (!phase) return null;
     const p = phase.progress;
-    return { number: i + 1, name: phase.name, merged: p.merged, total: p.planned + p.running + p.merged };
+    return { number: i + 1, name: phase.name, merged: p.merged, total: p.planned + p.running + p.merged + p.wont, wont: p.wont };
   };
   for (let i = 0; i < view.phases.length; i++) {
     const phase = at(i);
-    if (phase && phase.merged < phase.total) return phase;
+    if (phase && !finished(phase)) return phase;
   }
   return at(view.phases.length - 1);
 }
@@ -381,10 +432,10 @@ export function projectNamed(name: string, names: string[]): string | null {
   return names.find((n) => n.trim().toLowerCase() === want) ?? null;
 }
 
-/** Open project's line for a project: "Phase 2 · 4 of 9 merged", or "No phase planned yet". */
+/** Open project's line for a project: "Phase 2 · 4 of 9 merged" (", 2 won't" when it has any), or "No phase planned yet". */
 export function phaseLine(view: PhasesOf): string {
   const phase = currentPhase(view);
-  return phase ? `Phase ${phase.number} · ${phase.merged} of ${phase.total} merged` : NO_PHASE_YET;
+  return phase ? `Phase ${phase.number} · ${mergedOf(phase)}` : NO_PHASE_YET;
 }
 
 /**
@@ -394,8 +445,8 @@ export function phaseLine(view: PhasesOf): string {
 export function beforePlanning(view: PhasesOf & { name: string }, jobs: Job[], titleOf: (job: Job) => string): string[] {
   const lines: string[] = [];
   const phase = currentPhase(view);
-  if (phase && phase.merged < phase.total) {
-    const left = phase.total - phase.merged;
+  if (phase && !finished(phase)) {
+    const left = phase.total - phase.merged - phase.wont;
     lines.push(`Phase ${phase.number} (${phase.name}) has ${left} ${left === 1 ? 'job' : 'jobs'} not merged yet.`);
   }
   const name = view.name.trim().toLowerCase();
@@ -405,6 +456,169 @@ export function beforePlanning(view: PhasesOf & { name: string }, jobs: Job[], t
     lines.push(`A planning job for this project is still open: ${titleOf(job)}.`);
   }
   return lines;
+}
+
+// Moving planned jobs: a drag, Up or Down, or a new rating from the tag. All three go through `moveOf`, so they share
+// one set of rules. A move changes only the job's place in the lists and its band: never `dependsOn`, never a start.
+
+/** Where a moved job goes: a phase (by name), a band, and the job of that band it goes before, or null for the band's end. */
+export interface MoveTarget {
+  phase: string;
+  moscow: Moscow;
+  before: string | null;
+}
+
+/** What the window sends: a drop, one step of Up or Down, or a new rating from the tag. */
+export type ProjectMove = { to: MoveTarget } | { step: 'up' | 'down' } | { rate: Moscow };
+
+/** A place in the project file: the phase's index and the job's index in that phase's list. */
+export interface Place {
+  phase: number;
+  index: number;
+}
+
+export interface Moved {
+  /** The phases after the move: the job taken out, put at `to`, with its band set. Nothing else changes. */
+  phases: { name: string; jobs: ResolvedPlanned[] }[];
+  /** Where the job was. */
+  from: Place;
+  /** Where it goes, as an index into the target phase's list once the job is taken out of its old place. */
+  to: Place;
+  moscow: Moscow;
+}
+
+/** A move done (`ok`), refused with why (shown on the row), or a question to ask first (Yes sends it `confirmed`). */
+export type MoveOutcome = { ok: Moved } | { refused: string } | { ask: string };
+
+/** Why a planned job can't be moved or re-rated (running, merged, done elsewhere or a repo already added), or null. */
+export function unmovable(project: ResolvedProject, planned: ResolvedPlanned, jobs: Job[]): string | null {
+  if (planned.done !== undefined) return `${planned.id} was done outside the project`;
+  const state = plannedState(project, planned, jobs, new Set());
+  if (state === 'running') return `${planned.id} is running`;
+  if (state === 'merged') return isAddRepo(planned) ? `${planned.repo} is already added` : `${planned.id} has merged`;
+  return null;
+}
+
+/** `needer` needs `needed` first, and sits before it in this working order. Won'ts are set aside: never broken. */
+function breaks(order: ResolvedPlanned[], needer: string, needed: string): boolean {
+  const a = order.findIndex((j) => j.id === needer);
+  const b = order.findIndex((j) => j.id === needed);
+  if (a === -1 || b === -1) return false;
+  if (moscowOf(order[a] ?? {}) === 'wont' || moscowOf(order[b] ?? {}) === 'wont') return false;
+  return a < b;
+}
+
+/**
+ * The move of `plannedId` to `target`, or why not, or what to ask first. Refused: an unknown job, phase or place, a job
+ * that can't move (`unmovable`), or a place that newly puts it before a job it depends on ("D9 needs D2 first") or after
+ * one that depends on it ("D11 needs D10 first"), by the working order. A dependency already merged doesn't count, and
+ * nor does an order already broken before the move. Won'ts sit apart from the order rule: making a job Won't while a
+ * Must or Should depends on it asks first, naming them, and goes ahead only `confirmed`.
+ */
+export function moveOf(project: ResolvedProject, jobs: Job[], plannedId: string, target: MoveTarget, confirmed: boolean): MoveOutcome {
+  const fromPhase = project.phases.findIndex((p) => p.jobs.some((j) => j.id === plannedId));
+  const fromList = project.phases[fromPhase]?.jobs ?? [];
+  const fromIndex = fromList.findIndex((j) => j.id === plannedId);
+  const planned = fromList[fromIndex];
+  if (!planned) return { refused: `${project.name} has no planned job ${plannedId}` };
+  const why = unmovable(project, planned, jobs);
+  if (why !== null) return { refused: why };
+  if (!isMoscow(target.moscow)) return { refused: `${String(target.moscow)} isn't a rating: must, should, could or wont` };
+  const toPhase = project.phases.findIndex((p) => p.name === target.phase);
+  if (toPhase === -1) return { refused: `${project.name} has no phase called ${target.phase}` };
+  if (target.before === plannedId) return { refused: `${plannedId} can't go before itself` };
+
+  const phases = project.phases.map((p) => ({ name: p.name, jobs: p.jobs.filter((j) => j.id !== plannedId) }));
+  const list = phases[toPhase]?.jobs ?? [];
+  let index: number;
+  if (target.before !== null) {
+    index = list.findIndex((j) => j.id === target.before);
+    const at = list[index];
+    if (!at || moscowOf(at) !== target.moscow) {
+      return { refused: `${target.before} isn't a ${MOSCOW_LABEL[target.moscow]} in ${target.phase}: the plan has changed, try again` };
+    }
+  } else {
+    // The band's end: after the last job of this band or an earlier one, so the file reads in working order.
+    const rank = MOSCOW_ORDER.indexOf(target.moscow);
+    index = list.reduce((last, j, i) => (rankOf(j) <= rank ? i + 1 : last), 0);
+  }
+  list.splice(index, 0, { ...planned, moscow: target.moscow });
+
+  const before = inWorkingOrder(project.phases);
+  const after = inWorkingOrder(phases);
+  const merged = (id: string): boolean => isMerged(project, id, jobs);
+  const newlyBroken = (needer: string, needed: string): boolean => !merged(needed) && breaks(after, needer, needed) && !breaks(before, needer, needed);
+  for (const dep of dependenciesOf(project, planned)) {
+    if (newlyBroken(plannedId, dep)) return { refused: `${plannedId} needs ${dep} first` };
+  }
+  const dependants = allPlanned(project).filter((j) => j.id !== plannedId && dependenciesOf(project, j).includes(plannedId));
+  for (const d of dependants) {
+    if (newlyBroken(d.id, plannedId)) return { refused: `${d.id} needs ${plannedId} first` };
+  }
+
+  if (target.moscow === 'wont' && moscowOf(planned) !== 'wont' && !confirmed) {
+    const needing = dependants.filter((d) => ['must', 'should'].includes(moscowOf(d)) && !merged(d.id));
+    if (needing.length > 0) {
+      const names = needing.map((d) => `${d.id} (${MOSCOW_LABEL[moscowOf(d)]})`);
+      const named = names.length === 1 ? names[0] : `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+      return { ask: `${named} ${needing.length === 1 ? 'depends' : 'depend'} on ${plannedId}. Make ${plannedId} Won't anyway?` };
+    }
+  }
+  return { ok: { phases, from: { phase: fromPhase, index: fromIndex }, to: { phase: toPhase, index }, moscow: target.moscow } };
+}
+
+/** What `stepTarget` and `rateTarget` read of a project: its phases and each job's id and band. Views fit it too. */
+export interface PlanShape {
+  phases: { name: string; jobs: { id: string; moscow?: Moscow | undefined }[] }[];
+}
+
+/**
+ * The drop that Up or Down means: one place along the plan, as a drag there would. The places are, phase by phase and
+ * band by band, before each of the band's jobs and at its end, so at a band's edge a step crosses into the next band
+ * (changing the rating), and at a phase's edge into the next phase. The Won't band counts only for a job already Won't:
+ * making a job Won't is the tag's or a drag's, never a step past it. Null at the very top or bottom.
+ */
+export function stepTarget(plan: PlanShape, plannedId: string, dir: 'up' | 'down'): MoveTarget | null {
+  const phase = plan.phases.find((p) => p.jobs.some((j) => j.id === plannedId));
+  const job = phase?.jobs.find((j) => j.id === plannedId);
+  if (!phase || !job) return null;
+  const mine = moscowOf(job);
+  const places: MoveTarget[] = [];
+  let here = -1;
+  for (const p of plan.phases) {
+    for (const band of MOSCOW_ORDER) {
+      if (band === 'wont' && mine !== 'wont') continue;
+      const inBand = p.jobs.filter((j) => moscowOf(j) === band);
+      const at = inBand.findIndex((j) => j.id === plannedId);
+      const rows = inBand.filter((j) => j.id !== plannedId);
+      // The job's own place: before the job after it in its band, or the band's end.
+      if (at !== -1) here = places.length + at;
+      for (const r of rows) places.push({ phase: p.name, moscow: band, before: r.id });
+      places.push({ phase: p.name, moscow: band, before: null });
+    }
+  }
+  return places[dir === 'up' ? here - 1 : here + 1] ?? null;
+}
+
+/** The drop a new rating means: the end of that band, in the job's own phase. Null for the rating it already has. */
+export function rateTarget(plan: PlanShape, plannedId: string, moscow: Moscow): MoveTarget | null {
+  const phase = plan.phases.find((p) => p.jobs.some((j) => j.id === plannedId));
+  const job = phase?.jobs.find((j) => j.id === plannedId);
+  if (!phase || !job || moscowOf(job) === moscow) return null;
+  return { phase: phase.name, moscow, before: null };
+}
+
+/** A move sent by the window, checked: one of the three shapes with the right types, or null. */
+export function parseMove(v: unknown): ProjectMove | null {
+  if (typeof v !== 'object' || v === null) return null;
+  const m = v as Record<string, unknown>;
+  if (m.step === 'up' || m.step === 'down') return { step: m.step };
+  if (isMoscow(m.rate)) return { rate: m.rate };
+  const to = m.to;
+  if (typeof to !== 'object' || to === null) return null;
+  const t = to as Record<string, unknown>;
+  if (typeof t.phase !== 'string' || !isMoscow(t.moscow) || (t.before !== null && typeof t.before !== 'string')) return null;
+  return { to: { phase: t.phase, moscow: t.moscow, before: t.before } };
 }
 
 /** `ctl project <name>`: the planned jobs by phase, each with its state and job id, then the progress and the switch. */
@@ -424,6 +638,7 @@ export function describeProject(view: ProjectView): string {
         ...(j.problem ? [`problem: ${j.problem}`] : []),
         ...(j.endedReason ? [`ended: ${j.endedReason}`] : []),
         ...(j.error ? [`start failed: ${j.error}`] : []),
+        MOSCOW_LABEL[j.moscow],
       ];
       lines.push(`  ${j.id}  ${j.state}  ${notes.join('  ')}  ${j.request.slice(0, 60)}`);
     }

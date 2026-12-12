@@ -75,6 +75,8 @@ const planned = (id: string, over: Partial<PlannedView> = {}): PlannedView => ({
   jobId: null,
   jobStage: null,
   endedReason: null,
+  moscow: 'should',
+  movable: true,
   ...over,
 });
 
@@ -88,12 +90,12 @@ function ariadne(over: Partial<ProjectView> = {}): ProjectView {
     phases: [
       {
         name: 'Engine',
-        progress: { name: 'Engine', planned: 0, running: 0, merged: 3 },
+        progress: { name: 'Engine', planned: 0, running: 0, merged: 3, wont: 0 },
         jobs: ['A1', 'A2', 'A3'].map((id) => planned(id, { state: 'merged', jobId: `job-${id}`, jobStage: 'done' })),
       },
       {
         name: 'Projects',
-        progress: { name: 'Projects', planned: 4, running: 1, merged: 4 },
+        progress: { name: 'Projects', planned: 4, running: 1, merged: 4, wont: 0 },
         jobs: [
           planned('B1', { state: 'offered' }),
           planned('B2', { state: 'waiting', dependsOn: ['B1'], waitsOn: ['B1'] }),

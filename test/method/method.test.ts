@@ -121,6 +121,31 @@ describe('planning a phase', () => {
   it("is in the README's contract, with the json block it must hold", () => {
     const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8');
     expect(readme).toMatch(/\| `plan\.md` \| plan-phase \| exactly one .*json.* block/);
+    expect(readme).toContain('`moscow` (must, should, could or wont');
+  });
+
+  it('writes dependsOn only for a real need, a moscow rating for every job, and its preferred order as list position (check 12)', async () => {
+    const flat = text().replace(/\s+/g, ' ');
+    // A real need only, never a lane's order.
+    expect(flat).toContain("**`dependsOn` is for a real need only**: the job can't be built, or would be wrong, before the other merges");
+    expect(flat).toContain('Never use `dependsOn` only to keep jobs one after another: that is what list position is for');
+    expect(flat).not.toMatch(/turn a lane's order into `dependsOn`/);
+    expect(flat).toContain("put a lane's order in list position");
+    expect(flat).toContain('A lane\'s order is not a dependency');
+    // A rating for every job, from the brief.
+    expect(flat).toContain("**Give every job a `moscow` rating**: `must`, `should`, `could` or `wont`, from the brief's own priorities");
+    expect(flat).toContain('rate it `should`');
+    // The preferred order is the list's order.
+    expect(flat).toContain('List them in your preferred order: list position is the order');
+    // The example rates every job, and the app reads the ratings from it.
+    const { parsePhasePlan } = await import('../../src/runner/projects.js');
+    const example = (/```json\r?\n[\s\S]*?\r?\n\s*```/.exec(text())?.[0] ?? '').replace(/^ {3}/gm, '');
+    const jobs = [...example.matchAll(/^\s*\{ "id"/gm)];
+    expect(jobs.length).toBeGreaterThan(0);
+    expect([...example.matchAll(/"moscow": "(must|should|could|wont)"/g)]).toHaveLength(jobs.length);
+    const plan = parsePhasePlan(example, null, [{ name: 'neuro', path: 'C:/r/neuro' }]);
+    if (typeof plan === 'string') throw new Error(plan);
+    expect(plan.phase.jobs.map((j) => j.moscow)).toEqual(['must', 'should', 'must', 'could', 'should']);
   });
 });
 

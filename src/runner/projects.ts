@@ -17,20 +17,28 @@ import { join } from 'node:path';
 import type { Job, NewJob } from '../core/job.js';
 import {
   type InFlight,
+  type MoveTarget,
   type Phase,
   type PlannedJob,
+  type ProjectMove,
   type ProjectView,
   type ResolvedPlanned,
   type ResolvedProject,
   canStart,
   findPlanned,
   isAddRepo,
+  isMoscow,
+  moscowOf,
+  moveOf,
   plannedQuestion,
   plannedRequest,
   skipKey,
+  rateTarget,
   skippedKeys,
+  stepTarget,
   takenName,
   toAutoStart,
+  unmovable,
   viewOf,
 } from '../core/project.js';
 import { skipUntil } from '../core/upnext.js';
@@ -153,6 +161,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (job.done !== undefined && !isText(job.done)) return `${at}: "done" should say why it is done, as text`;
   if (job.cloneUrl !== undefined && !isText(job.cloneUrl)) return `${at}: "cloneUrl" should be a clone URL, as text`;
   if (job.cloneUrl !== undefined && !addRepo) return `${at}: only an add-repo step has a "cloneUrl"`;
+  if (job.moscow !== undefined && !isMoscow(job.moscow)) return `${at}: "moscow" is must, should, could or wont`;
   const repo = String(job.repo).trim();
   const planned: PlannedJob = {
     id: String(job.id).trim(),
@@ -166,6 +175,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (isText(job.cloneUrl)) planned.cloneUrl = job.cloneUrl.trim();
   if (questions.length > 0) planned.questions = questions.map((q) => String(q).trim());
   if (isText(job.done)) planned.done = job.done.trim();
+  if (isMoscow(job.moscow)) planned.moscow = job.moscow;
   return planned;
 }
 
@@ -351,6 +361,54 @@ export function createProject(dataDir: string, name: string, goal: string, repos
   return file;
 }
 
+/** What a move says back to the window: null once saved (or with nothing to do), why not, or a question to ask first. */
+export type MoveAnswer = string | { ask: string } | null;
+
+/**
+ * A drag, Up or Down, or a rating change, saved to the project's file at once. The file is read afresh and the move
+ * checked by `moveOf` against it and `jobs`; on a refusal or a question nothing is written. Once allowed, only the
+ * moved job's object changes place in the raw JSON, and only its `moscow` is set, and only when its band changes, so
+ * every other job, `dependsOn` and any field the app doesn't know stay as they were. Written whole, as addPhase writes.
+ * Never starts a job.
+ */
+export function movePlanned(
+  dataDir: string,
+  project: string,
+  plannedId: string,
+  move: ProjectMove,
+  jobs: Job[],
+  confirmed: boolean,
+  repos: KnownRepoName[],
+): MoveAnswer {
+  const dir = projectsDir(dataDir);
+  const found = existsSync(dir) ? findProjectFile(dir, project) : null;
+  if (!found) return `no project called ${project}`;
+  const parsed = parseProject(found.text, found.file, repos);
+  if (typeof parsed === 'string') return `${found.file} doesn't load (${parsed}): fix it first`;
+  const planned = findPlanned(parsed, plannedId);
+  if (!planned) return `${parsed.name} has no planned job ${plannedId}`;
+  const why = unmovable(parsed, planned, jobs);
+  if (why !== null) return why;
+  const target: MoveTarget | null =
+    'to' in move ? move.to : 'rate' in move ? rateTarget(parsed, plannedId, move.rate) : stepTarget(parsed, plannedId, move.step);
+  // The rating it already has is nothing to do; a step past the very top or bottom says so.
+  if (target === null) return 'step' in move ? `${plannedId} can't go further ${move.step}` : null;
+  const outcome = moveOf(parsed, jobs, plannedId, target, confirmed);
+  if ('refused' in outcome) return outcome.refused;
+  if ('ask' in outcome) return { ask: outcome.ask };
+  const { from, to, moscow } = outcome.ok;
+  const phases = (found.raw.phases as Record<string, unknown>[]).map((p) => ({ ...p, jobs: [...(p.jobs as unknown[])] }));
+  const [job] = phases[from.phase]?.jobs.splice(from.index, 1) ?? [];
+  const changed = moscowOf(planned) !== moscow;
+  phases[to.phase]?.jobs.splice(to.index, 0, changed ? { ...(job as object), moscow } : job);
+  try {
+    writeWhole(dir, found.file, { ...found.raw, phases }, repos);
+  } catch (err) {
+    return message(err);
+  }
+  return null;
+}
+
 function sameIds(a: PlannedJob[], b: PlannedJob[]): boolean {
   const ids = (l: PlannedJob[]): string => l.map((j) => j.id).sort().join('\n');
   return ids(a) === ids(b);
@@ -453,14 +511,17 @@ export class Projects {
     return this.opts.now?.() ?? new Date();
   }
 
-  private read(): ProjectsRead {
-    let repos: KnownRepoName[];
+  /** The repos in repos.json, or none while it doesn't parse. */
+  private repos(): KnownRepoName[] {
     try {
-      repos = this.opts.repos?.() ?? knownRepos(this.opts.dataDir);
+      return this.opts.repos?.() ?? knownRepos(this.opts.dataDir);
     } catch {
-      repos = [];
+      return [];
     }
-    return readProjects(this.opts.dataDir, repos);
+  }
+
+  private read(): ProjectsRead {
+    return readProjects(this.opts.dataDir, this.repos());
   }
 
   private skipped(): Set<string> {
@@ -511,6 +572,24 @@ export class Projects {
     return null;
   }
 
+  /**
+   * A drag, Up or Down, or a rating change on the project screen, saved to the file at once (`movePlanned`). Returns
+   * null once saved, why not, or `{ ask }` for Nick's yes, sent again `confirmed`. It never adds a job itself: keep
+   * going's usual pass after a change may start what the new order offers, as after any edit of the file.
+   */
+  move(name: string, plannedId: string, move: ProjectMove, confirmed: boolean): MoveAnswer {
+    const project = this.find(name);
+    if (!project) return `no project called ${name}`;
+    let said: MoveAnswer;
+    try {
+      said = movePlanned(this.opts.dataDir, project.name, plannedId, move, this.opts.store.allJobs(), confirmed, this.repos());
+    } catch (err) {
+      return message(err);
+    }
+    if (said === null) this.opts.onChange?.();
+    return said;
+  }
+
   /** Nick's keep going switch, from the window only. Turning it on starts what is offered at once. */
   setKeepGoing(name: string, on: boolean): string | null {
     const project = this.find(name);
@@ -532,14 +611,8 @@ export class Projects {
     if (typeof input === 'string') return input;
     if (!goal.trim()) return 'Give the project its goal, in one line.';
     if (!isFile(input.planning.brief)) return noBrief(input.planning.brief);
-    let repos: KnownRepoName[];
     try {
-      repos = this.opts.repos?.() ?? knownRepos(this.opts.dataDir);
-    } catch {
-      repos = [];
-    }
-    try {
-      createProject(this.opts.dataDir, input.planning.project, goal, repos);
+      createProject(this.opts.dataDir, input.planning.project, goal, this.repos());
     } catch (err) {
       return message(err);
     }

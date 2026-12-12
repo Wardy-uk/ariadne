@@ -539,7 +539,7 @@ describe('a planned job done outside the project', () => {
       ['B', 'offered'],
     ]);
     expect(jobs[0]!.done).toBe('merged by hand before the plan');
-    expect(view.phases[0]!.progress).toEqual({ name: 'One', planned: 1, running: 0, merged: 1 });
+    expect(view.phases[0]!.progress).toEqual({ name: 'One', planned: 1, running: 0, merged: 1, wont: 0 });
     p.setKeepGoing('Test', true);
     await p.tick();
     expect(started(calls)).toEqual(['C', 'B']);
@@ -614,5 +614,148 @@ describe('importing the ARIADNE build-jobs note', () => {
     expect(Object.entries(state).filter(([, s]) => s === 'offered').map(([id]) => id).sort()).toEqual(['A1', 'A2', 'add-nova']);
     expect([state.B1, state.B2, state.C0, state.C4]).toEqual(['merged', 'merged', 'waiting', 'waiting']);
     expect(view.phases[0]!.jobs.find((j) => j.id === 'C0')?.waitsOn).toEqual(['add-nova']);
+  });
+});
+
+describe('MoSCoW ratings and moves, saved to the project file', () => {
+  /**
+   * One: D2 (r1), D9 (r1, needs D2), B (r2, with a field the app doesn't know), M (r2, Must, needs B), Z (r2, Could).
+   * Two: E (r1, needs D2). The file and its first phase carry fields the app doesn't know too.
+   */
+  const ranked = () => ({
+    name: 'Ranked',
+    goal: 'Prove ratings',
+    owner: 'Nick',
+    phases: [
+      {
+        name: 'One',
+        note: 'keep me',
+        jobs: [
+          { id: 'D2', request: 'Do D2', repo: 'r1', dependsOn: [], doneWhen: 'x' },
+          { id: 'D9', request: 'Do D9', repo: 'r1', dependsOn: ['D2'], doneWhen: 'x' },
+          { id: 'B', request: 'Do B', repo: 'r2', dependsOn: [], doneWhen: 'x', reviewer: 'Nick' },
+          { id: 'M', request: 'Do M', repo: 'r2', dependsOn: ['B'], doneWhen: 'x', moscow: 'must' },
+          { id: 'Z', request: 'Do Z', repo: 'r2', dependsOn: [], doneWhen: 'x', moscow: 'could' },
+        ],
+      },
+      { name: 'Two', jobs: [{ id: 'E', request: 'Do E', repo: 'r1', dependsOn: ['D2'], doneWhen: 'x' }] },
+    ],
+  });
+  const FILE = (): string => join(dir, 'projects', 'ranked.json');
+  const text = (): string => readFileSync(FILE(), 'utf8');
+  type RawJob = { id: string; dependsOn: string[]; moscow?: string; reviewer?: string };
+  const raw = (): { owner?: string; phases: { name: string; note?: string; jobs: RawJob[] }[] } => JSON.parse(text());
+  const order = (): string[] => raw().phases.map((p) => `${p.name}: ${p.jobs.map((j) => (j.moscow ? `${j.id}:${j.moscow}` : j.id)).join(' ')}`);
+  const deps = (): Record<string, string[]> => Object.fromEntries(raw().phases.flatMap((p) => p.jobs).map((j) => [j.id, j.dependsOn]));
+  const DEPS = { D2: [], D9: ['D2'], B: [], M: ['B'], Z: [], E: ['D2'] };
+
+  it("a file with no rating loads as before, every job reading as should; a rating that isn't one of the four is an error (check 1)", () => {
+    writeProject('test.json', testProject());
+    const view = projects(fakeAdd().add).view('Test')!;
+    expect(view.phases.flatMap((p) => p.jobs).map((j) => j.moscow)).toEqual(['should', 'should', 'should']);
+    expect(readProjects(dir, REPOS).projects[0]!.phases[0]!.jobs.every((j) => !('moscow' in j))).toBe(true);
+    const bad = testProject();
+    (bad.phases[0]!.jobs[0] as Record<string, unknown>).moscow = 'soon';
+    writeProject('test.json', bad);
+    const { projects: list, errors } = readProjects(dir, REPOS);
+    expect(list).toEqual([]);
+    expect(errors[0]!.reason).toBe('phase 1 (One), job 1: "moscow" is must, should, could or wont');
+  });
+
+  it('a rating change is saved straight away, on that job only, and survives a restart; nothing starts (check 2)', () => {
+    writeProject('ranked.json', ranked());
+    const { add, calls } = fakeAdd();
+    store.setKeepGoing('Ranked', true, 'now');
+    expect(projects(add).move('Ranked', 'B', { rate: 'must' }, false)).toBeNull();
+    const after = raw();
+    const b = after.phases[0]!.jobs.find((j) => j.id === 'B')!;
+    expect(b.moscow).toBe('must');
+    expect(b.reviewer).toBe('Nick');
+    expect(after.owner).toBe('Nick');
+    expect(after.phases[0]!.note).toBe('keep me');
+    for (const id of ['D2', 'D9', 'E']) expect(after.phases.flatMap((p) => p.jobs).find((j) => j.id === id)).not.toHaveProperty('moscow');
+    expect(deps()).toEqual(DEPS);
+    // A fresh read, and a new Projects as after a restart, show it.
+    expect(readProjects(dir, REPOS).projects[0]!.phases[0]!.jobs.find((j) => j.id === 'B')!.moscow).toBe('must');
+    expect(projects(add).view('Ranked')!.phases[0]!.jobs.find((j) => j.id === 'B')!.moscow).toBe('must');
+    expect(calls).toEqual([]);
+  });
+
+  it('a drag to another phase, band and place is saved straight away; dependsOn is unchanged and nothing starts (check 3)', () => {
+    writeProject('ranked.json', ranked());
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    expect(p.move('Ranked', 'E', { to: { phase: 'One', moscow: 'could', before: 'Z' } }, false)).toBeNull();
+    expect(order()).toEqual(['One: D2 D9 B M:must E:could Z:could', 'Two: ']);
+    expect(p.move('Ranked', 'D9', { to: { phase: 'Two', moscow: 'must', before: null } }, false)).toBeNull();
+    expect(order()).toEqual(['One: D2 B M:must E:could Z:could', 'Two: D9:must']);
+    const fresh = readProjects(dir, REPOS).projects[0]!;
+    expect(fresh.phases.map((ph) => ph.jobs.map((j) => j.id))).toEqual([['D2', 'B', 'M', 'E', 'Z'], ['D9']]);
+    expect(deps()).toEqual(DEPS);
+    expect(calls).toEqual([]);
+  });
+
+  it('a drop that breaks a dependency is refused with its reason, and the file is unchanged byte for byte (check 7)', () => {
+    writeProject('ranked.json', ranked());
+    const before = text();
+    const p = projects(fakeAdd().add);
+    expect(p.move('Ranked', 'D9', { to: { phase: 'One', moscow: 'should', before: 'D2' } }, false)).toBe('D9 needs D2 first');
+    expect(p.move('Ranked', 'D2', { to: { phase: 'Two', moscow: 'should', before: null } }, false)).toBe('D9 needs D2 first');
+    expect(p.move('Ranked', 'D2', { rate: 'could' }, false)).toBe('D9 needs D2 first');
+    expect(text()).toBe(before);
+  });
+
+  it("making a depended-on job Won't asks first, naming the Must, and changes nothing; confirmed, it saves (check 8)", () => {
+    writeProject('ranked.json', ranked());
+    const before = text();
+    const p = projects(fakeAdd().add);
+    expect(p.move('Ranked', 'B', { rate: 'wont' }, false)).toEqual({ ask: "M (Must) depends on B. Make B Won't anyway?" });
+    expect(text()).toBe(before);
+    expect(p.move('Ranked', 'B', { rate: 'wont' }, true)).toBeNull();
+    expect(order()[0]).toBe('One: D2 D9 M:must Z:could B:wont');
+    // Z has no dependants: no question.
+    expect(p.move('Ranked', 'Z', { rate: 'wont' }, false)).toBeNull();
+  });
+
+  it('a running job, a merged one and one done elsewhere are refused, and the file is unchanged (check 9)', async () => {
+    const body = ranked();
+    (body.phases[1]!.jobs as object[]).push({ id: 'X', request: 'Do X', repo: 'r2', dependsOn: [], doneWhen: 'x', done: 'merged by hand' });
+    writeProject('ranked.json', body);
+    const { add } = fakeAdd();
+    const p = projects(add);
+    expect(await p.start('Ranked', 'Z', false)).toBeNull();
+    const before = text();
+    expect(p.move('Ranked', 'Z', { step: 'up' }, false)).toBe('Z is running');
+    expect(p.move('Ranked', 'Z', { rate: 'must' }, false)).toBe('Z is running');
+    markMerged('Z');
+    expect(p.move('Ranked', 'Z', { to: { phase: 'Two', moscow: 'should', before: null } }, false)).toBe('Z has merged');
+    expect(p.move('Ranked', 'X', { rate: 'must' }, false)).toBe('X was done outside the project');
+    expect(text()).toBe(before);
+  });
+
+  it('Up and Down write the same file as the matching drag, within a band, into the next band and into the next phase (check 10)', () => {
+    const cases: [id: string, dir: 'up' | 'down', drop: { phase: string; moscow: 'must' | 'should' | 'could' | 'wont'; before: string | null }][] = [
+      ['D9', 'down', { phase: 'One', moscow: 'should', before: null }],
+      ['B', 'up', { phase: 'One', moscow: 'should', before: 'D9' }],
+      ['B', 'down', { phase: 'One', moscow: 'could', before: 'Z' }],
+      ['D2', 'up', { phase: 'One', moscow: 'must', before: null }],
+      ['Z', 'down', { phase: 'Two', moscow: 'must', before: null }],
+    ];
+    for (const [id, step, drop] of cases) {
+      writeProject('ranked.json', ranked());
+      expect(projects(fakeAdd().add).move('Ranked', id, { step }, false), `${id} ${step}`).toBeNull();
+      const stepped = text();
+      writeProject('ranked.json', ranked());
+      expect(projects(fakeAdd().add).move('Ranked', id, { to: drop }, false)).toBeNull();
+      expect(text(), `${id} ${step}`).toBe(stepped);
+    }
+    // Into the next band changes the rating; at the very top there is nowhere to go.
+    writeProject('ranked.json', ranked());
+    const p = projects(fakeAdd().add);
+    expect(p.move('Ranked', 'B', { step: 'down' }, false)).toBeNull();
+    expect(order()[0]).toBe('One: D2 D9 M:must B:could Z:could');
+    expect(p.move('Ranked', 'M', { step: 'up' }, false)).toBe("M can't go further up");
+    // And a step that breaks a dependency is refused as the drag is.
+    expect(p.move('Ranked', 'D9', { step: 'up' }, false)).toBe('D9 needs D2 first');
   });
 });

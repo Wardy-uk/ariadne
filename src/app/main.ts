@@ -9,6 +9,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
+import { parseMove } from '../core/project.js';
 import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
@@ -341,6 +342,11 @@ function handle(): void {
   ipcMain.handle(CHANNELS.projectSkip, (_e, name: unknown, plannedId: unknown) => projects.skip(text(name), text(plannedId)));
   // The only way keep going is turned on: Nick's switch in the window.
   ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => projects.setKeepGoing(text(name), on === true));
+  // A drag, Up or Down, or a rating change: saved to the file, never a start.
+  ipcMain.handle(CHANNELS.projectMove, (_e, name: unknown, plannedId: unknown, move: unknown, confirmed: unknown) => {
+    const checked = parseMove(move);
+    return checked === null ? "That move wasn't understood." : projects.move(text(name), text(plannedId), checked, confirmed === true);
+  });
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown): Promise<StartResult> => {
     // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.

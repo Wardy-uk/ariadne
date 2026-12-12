@@ -4,7 +4,7 @@
 // without a DOM.
 
 import { type Job, waitsOnYou } from '../core/job.js';
-import { NO_PHASE_YET, type ProjectView, currentPhase } from '../core/project.js';
+import { NO_PHASE_YET, type ProjectView, currentPhase, inWorkingOrder, mergedOf } from '../core/project.js';
 import { plannedTitle } from '../core/title.js';
 
 /** How many project lines the main screen shows before "n more". */
@@ -18,7 +18,10 @@ export interface ProjectLine {
   running: string[];
   /** How many of the project's jobs wait on Nick: its planned jobs' and its planning jobs'. */
   waiting: number;
-  /** The first offered planned job, in phase order, or null. An Add a repo step has no Start: it is done on the project screen. */
+  /**
+   * The first offered planned job in working order (phase, then Must, Should, Could, then list position; never a
+   * Won't), or null. An Add a repo step has no Start: it is done on the project screen.
+   */
   next: { id: string; title: string; addRepo: boolean } | null;
   keepGoing: boolean;
 }
@@ -32,10 +35,11 @@ export function isProjectJob(name: string, job: Job): boolean {
 export function projectLineOf(view: ProjectView, jobs: Job[]): ProjectLine {
   const phase = currentPhase(view);
   const planned = view.phases.flatMap((p) => p.jobs);
-  const next = planned.find((j) => j.state === 'offered') ?? null;
+  // The next job is keep going's next: in working order (phase, band, list position), never a Won't.
+  const next = inWorkingOrder(view.phases).find((j) => j.state === 'offered' && j.moscow !== 'wont') ?? null;
   return {
     name: view.name,
-    phase: phase ? `${phase.name} · ${phase.merged} of ${phase.total} merged` : NO_PHASE_YET,
+    phase: phase ? `${phase.name} · ${mergedOf(phase)}` : NO_PHASE_YET,
     running: planned.filter((j) => j.state === 'running').map((j) => j.id),
     waiting: jobs.filter((j) => isProjectJob(view.name, j) && waitsOnYou(j)).length,
     next: next && { id: next.id, title: plannedTitle(next), addRepo: next.kind === 'add-repo' },
