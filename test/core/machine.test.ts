@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { type CreateRemoteWait, type Job, type Wait, createJob, waitsOnYou } from '../../src/core/job.js';
+import { type CreateRemoteWait, type JiraWrite, type Job, type Wait, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
 import type { DraftWrite } from '../../src/core/jira.js';
-import { type Effect, type JobEvent, FIX_MESSAGE, describeWait, transition } from '../../src/core/machine.js';
+import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, describeWait, transition } from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
 
 const T0 = '2026-12-11T09:00:00.000Z';
@@ -236,6 +236,15 @@ describe('PR', () => {
     expect(job.prUrl).toBe('https://example/pr/1');
     expect(job.stage).toBe('pr');
     expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it("records when the PR opened, from the event's time, and has no time before it", () => {
+    const before = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }).job;
+    expect(newJob().prOpenedAt).toBeNull();
+    expect(before.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    const t = transition(before, finished('open-pr', { prUrl: 'https://example/pr/1' }), T2);
+    expect(t.job.prOpenedAt).toBe(T2);
   });
 
   it('stops with a reason when no PR link came back', () => {
@@ -513,6 +522,13 @@ describe('resuming a PR step that stopped', () => {
     expect(effects.some((e) => e.type === 'OpenPr')).toBe(false);
   });
 
+  it('taking over a PR found records the time it was taken over as when it opened', () => {
+    const found = drive(newJob(), ...checking, finished('check-pr', { branchPushed: true, prUrl: 'https://example/pr/7' })).job;
+    expect(found.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    expect(transition(found, { type: 'PrFoundDecision', choice: 'carry-on' }, T2).job.prOpenedAt).toBe(T2);
+  });
+
   it('carrying on with only the branch pushed opens the PR without pushing again', () => {
     const { effects } = drive(newJob(), ...checking,
       finished('check-pr', { branchPushed: true, prUrl: null }), { type: 'PrFoundDecision', choice: 'carry-on' });
@@ -705,6 +721,112 @@ describe('Jira writes', () => {
     const job = drive(proposed(), { type: 'Cancel' }).job;
     expect(job.jiraWrites.map((w) => w.state)).toEqual(['skipped', 'skipped', 'skipped']);
     expect(waitsOnYou(job)).toBe(false);
+  });
+});
+
+describe('clearing a done job', () => {
+  const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+  const prOpened = [...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', { prUrl: 'https://x/pr/1' })] as JobEvent[];
+  /** A build job (no Jira writes) taken to a merge. */
+  const merged = (): Job => drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened, { type: 'PrMerged' }).job;
+  /** A build job cancelled at the PR: the app's record says its PR is still open. */
+  const cancelledAtPr = (): Job => drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened, { type: 'Cancel' }).job;
+  const DAY = 24 * 60 * 60 * 1000;
+  const later = (ms: number): string => new Date(Date.parse(T1) + ms).toISOString();
+
+  it('marks a merged done job cleared, with when, asks for its worktrees to go, and keeps the rest of its record', () => {
+    const before = merged();
+    expect(prStillOpen(before)).toBe(false);
+    const t = transition(before, { type: 'Clear' }, T1);
+    expect(t.rejected).toBeNull();
+    expect(t.job.cleared).toEqual({ at: T1, auto: false });
+    expect(t.effects[0]).toEqual({ type: 'RemoveWorktrees' });
+    expect(t.effects.map((e) => e.type)).toEqual(['RemoveWorktrees', 'Notify']);
+    expect({ ...t.job, cleared: null }).toEqual(before);
+    expect(waitsOnYou(t.job)).toBe(false);
+  });
+
+  it('refuses a job that is not done, and leaves it unchanged', () => {
+    const queued = newJob();
+    const running = drive(newJob(), { type: 'SlotGranted' }).job;
+    const atPr = drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened).job;
+    const stopped = drive(newJob(), { type: 'SlotGranted' }, finished('understand', {})).job;
+    expect(stopped.stopped).not.toBeNull();
+    for (const job of [queued, running, atPr, stopped]) {
+      for (const event of [{ type: 'Clear' }, { type: 'Clear', anyway: true }, { type: 'AutoClear' }] as JobEvent[]) {
+        const t = transition(job, event, later(30 * DAY));
+        expect(t.rejected).toBe('only a done job can be cleared');
+        expect(t.job).toBe(job);
+        expect(t.effects).toEqual([]);
+      }
+    }
+  });
+
+  it('clearing a job already cleared changes nothing', () => {
+    const cleared = drive(merged(), { type: 'Clear' }).job;
+    const t = transition(cleared, { type: 'Clear' }, later(DAY));
+    expect(t.rejected).toBe('it is already cleared');
+    expect(t.job).toBe(cleared);
+    expect(transition(cleared, { type: 'AutoClear' }, later(30 * DAY)).rejected).toBe('it is already cleared');
+  });
+
+  it('asks before clearing a job whose PR is still open, and clears it anyway once told to', () => {
+    const job = cancelledAtPr();
+    expect(job.stage).toBe('done');
+    expect(prStillOpen(job)).toBe(true);
+    const asked = transition(job, { type: 'Clear' }, T1);
+    expect(asked.rejected).toBe('its PR is still open: clear anyway?');
+    expect(PR_OPEN_QUESTION).toBe('its PR is still open: clear anyway?');
+    expect(asked.job).toBe(job);
+    expect(asked.effects).toEqual([]);
+    const anyway = transition(job, { type: 'Clear', anyway: true }, T1);
+    expect(anyway.rejected).toBeNull();
+    expect(anyway.job.cleared).toEqual({ at: T1, auto: false });
+    expect(anyway.job.prUrl).toBe('https://x/pr/1');
+  });
+
+  it('a job cancelled before any PR has none open, so it clears with no question', () => {
+    const job = drive(newJob({ kind: 'build', ticketKey: null }), { type: 'Cancel' }).job;
+    expect(prStillOpen(job)).toBe(false);
+    expect(transition(job, { type: 'Clear' }, T1).rejected).toBeNull();
+  });
+
+  it('a Jira write still proposed, writing or failed keeps a done job on the board, by hand or automatically', () => {
+    const write = (state: JiraWrite['state']): JiraWrite => ({ id: 'merged-1', ticket: 'ND-123', kind: 'transition', value: 'Done', comment: null, title: 'Move ND-123 to Done', state, result: null });
+    for (const state of ['proposed', 'writing', 'failed'] as const) {
+      const job: Job = { ...merged(), jiraWrites: [write('done'), write(state)] };
+      for (const event of [{ type: 'Clear' }, { type: 'Clear', anyway: true }, { type: 'AutoClear' }] as JobEvent[]) {
+        const t = transition(job, event, later(30 * DAY));
+        expect(t.rejected).toBe('it still waits on you: answer its Jira writes first');
+        expect(t.job).toBe(job);
+      }
+    }
+    for (const state of ['done', 'skipped'] as const) {
+      expect(transition({ ...merged(), jiraWrites: [write(state)] }, { type: 'Clear' }, T1).rejected).toBeNull();
+    }
+  });
+
+  it('a ticket job merged lands in Done with its merged writes, and those block Clear until answered', () => {
+    const job = drive(newJob(), ...prOpened, { type: 'JiraWritesProposed', moment: 'pr', writes: [] }, { type: 'PrMerged' }).job;
+    expect(job.stage).toBe('done');
+    expect(transition(job, { type: 'Clear' }, T1).rejected).toBe('it still waits on you: answer its Jira writes first');
+  });
+
+  it('clears itself once more than 7 days in Done, marked automatic; not at 6 or exactly 7 days', () => {
+    const job = merged();
+    expect(job.stageSince).toBe(T1);
+    expect(transition(job, { type: 'AutoClear' }, later(6 * DAY)).rejected).toBe('it has been in Done 7 days or less');
+    expect(transition(job, { type: 'AutoClear' }, later(AUTO_CLEAR_MS)).rejected).toBe('it has been in Done 7 days or less');
+    const t = transition(job, { type: 'AutoClear' }, later(AUTO_CLEAR_MS + 1));
+    expect(t.rejected).toBeNull();
+    expect(t.job.cleared).toEqual({ at: later(AUTO_CLEAR_MS + 1), auto: true });
+    expect(t.effects.map((e) => e.type)).toEqual(['RemoveWorktrees', 'Notify']);
+  });
+
+  it('never clears an open PR by itself, at any age', () => {
+    const t = transition(cancelledAtPr(), { type: 'AutoClear' }, later(365 * DAY));
+    expect(t.rejected).toBe('its PR is still open: only Nick clears it');
+    expect(t.job.cleared).toBeNull();
   });
 });
 

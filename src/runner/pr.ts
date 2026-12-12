@@ -114,7 +114,7 @@ export function prBody(job: Job, openFindings: number, h: PrHandover): string {
   parts.push(`## Review\n\n${reviewSection(openFindings, h.findings)}`);
   const tests = h.findings === null ? null : parseTests(h.findings);
   parts.push(`## Tests\n\n${tests ?? 'The review recorded no test run.'}`);
-  parts.push('Opened by the work-loop app.');
+  parts.push('Opened by ARIADNE.');
   return parts.join('\n\n');
 }
 

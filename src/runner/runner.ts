@@ -35,8 +35,22 @@ import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
 
-/** How many of a step's last tool calls the safety check on a card sees. */
-const RECENT_CALLS = 12;
+/** How many of a step's last tool calls the safety check on a card sees, and What's happening keeps. */
+export const RECENT_CALLS = 12;
+
+/**
+ * A running step's signs of life, for What's happening. In memory only: the call lines can hold ticket content, so
+ * they never go to disk or a log. Gone once the step ends, and unknown after a restart until its next event.
+ */
+export interface StepActivity {
+  /** When its `claude` last sent any stream-json event. Null until the first one this run of the app saw. */
+  lastEventAt: string | null;
+  /** Its last tool calls, oldest first, each a line as a card shows it, with when it came in. */
+  calls: { at: string; text: string }[];
+}
+
+/** How often the app looks for done jobs old enough to clear themselves. */
+const AUTO_CLEAR_EVERY_MS = 60 * 60 * 1000;
 
 export interface RunnerOptions {
   store: Store;
@@ -58,6 +72,8 @@ export interface RunnerOptions {
   notify?: (jobId: string, text: string) => void;
   /** Called with a job each time it is saved, so a board can redraw it. */
   onChange?: (job: Job) => void;
+  /** A running step showed a sign of life (any event, or a tool call), so What's happening can redraw. Often: debounce it. */
+  onActivity?: (jobId: string) => void;
   extraRoute?: ExtraRoute;
   /** The node that runs the approvals hook. Default: this process's, which in Electron is not node. */
   nodePath?: string;
@@ -65,6 +81,8 @@ export interface RunnerOptions {
   assessApprovals?: boolean;
   /** A new repo's remote is made and it is in repos.json, before its job starts: the app opens it for folder trust. */
   onRepoReady?: (repo: { name: string; path: string }) => void;
+  /** How often to look for done jobs old enough to clear themselves. Default: hourly. Tests set it short. */
+  autoClearEveryMs?: number;
 }
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
@@ -84,6 +102,8 @@ interface Live {
   cancelled: boolean;
   /** The step's last tool calls, oldest first, for the safety check on a card. */
   recent: string[];
+  /** Its signs of life, for What's happening: the same calls with their times, and the last event's time. */
+  activity: StepActivity;
   /** The folder the step runs in, its worktree or the reviewer's copy, once known: a prompt that leaves it asks Nick. */
   folder: string | null;
   /** The repo's commands as the step's rules have them (`<base>` filled in), once known. */
@@ -104,6 +124,10 @@ export class Runner {
   private readonly moving = new Map<string, Promise<void>>();
   /** The step each job is carrying out, Claude's or the app's: closing a job waits for it to end. */
   private readonly stepping = new Map<string, Promise<void>>();
+  /** A worktree removal in progress per job (a closed or cleared job's). */
+  private readonly removing = new Map<string, Promise<void>>();
+  /** Runs autoClear every hour while the app is up. */
+  private clearTimer: NodeJS.Timeout | null = null;
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
@@ -127,7 +151,7 @@ export class Runner {
             reason: `the app couldn't decide it: ${err instanceof Error ? err.message : String(err)}`,
           })),
         requested: (jobId, approval) => {
-          if (!this.live.has(jobId)) return 'No step of this job is running in the work-loop app.';
+          if (!this.live.has(jobId)) return 'No step of this job is running in ARIADNE.';
           const step = this.store.getJob(jobId)?.step ?? 'unknown';
           const refused = this.dispatch(jobId, { type: 'ApprovalRequested', approval });
           if (refused === null) this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
@@ -176,6 +200,10 @@ export class Runner {
       }
     }
     this.schedule();
+    // Done jobs older than 7 days clear themselves: now, and every hour while the app is up.
+    this.autoClear();
+    this.clearTimer = setInterval(() => this.autoClear(), this.opts.autoClearEveryMs ?? AUTO_CLEAR_EVERY_MS);
+    this.clearTimer.unref();
   }
 
   /** Reads the job's ticket and drafts the moment's Jira writes, for Nick to approve one by one. */
@@ -219,6 +247,7 @@ export class Runner {
   /** Quits: ends running steps. They carry on from their sessions when the app starts again. */
   stop(): void {
     this.halted = true;
+    this.stopClearTimer();
     for (const live of this.live.values()) live.claude?.kill();
     this.server.close();
   }
@@ -226,7 +255,13 @@ export class Runner {
   /** Stops as a crash would: running steps are left running. Only for testing a restart. */
   halt(): void {
     this.halted = true;
+    this.stopClearTimer();
     this.server.close();
+  }
+
+  private stopClearTimer(): void {
+    if (this.clearTimer !== null) clearInterval(this.clearTimer);
+    this.clearTimer = null;
   }
 
   /**
@@ -321,6 +356,7 @@ export class Runner {
     const job = this.store.getJob(jobId);
     if (!job) return `no job ${jobId}`;
     if (job.closed) return `the job ended (${job.closed.reason}) and its worktrees were removed`;
+    if (job.cleared) return 'the job was cleared from the board and its worktrees were removed';
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
     // At the PR, the step left on the job is the reviewer's, but the code is the builder's.
@@ -342,6 +378,15 @@ export class Runner {
   worktreeOf(jobId: string): string | null {
     const worktree = this.store.getWorkspace(jobId)?.worktree ?? null;
     return worktree !== null && existsSync(worktree) ? worktree : null;
+  }
+
+  /** Each running step's signs of life, by job. A copy: a job whose step has ended has no entry. */
+  activity(): Record<string, StepActivity> {
+    const all: Record<string, StepActivity> = {};
+    for (const [jobId, live] of this.live) {
+      all[jobId] = { lastEventAt: live.activity.lastEventAt, calls: live.activity.calls.map((c) => ({ ...c })) };
+    }
+    return all;
   }
 
   /** Nick's answer to an approval card, found by its id across jobs. */
@@ -392,6 +437,9 @@ export class Runner {
         return;
       case 'CloseJob':
         void this.closeJob(after, effect.approvals);
+        return;
+      case 'RemoveWorktrees':
+        void this.removeWorktrees(after);
         return;
       case 'MoveBase':
         this.moving.set(after.id, this.moveBase(after, effect.branch));
@@ -450,12 +498,40 @@ export class Runner {
       live.cancelled = true;
       live.claude?.kill();
     }
-    await this.stepping.get(job.id);
-    await this.moving.get(job.id);
-    const w = this.store.getWorkspace(job.id);
-    // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
-    if (!w || job.kind === 'investigate') return;
-    for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
+    await this.removeWorktrees(job);
+  }
+
+  /**
+   * Removes the job's worktree and its reviewer's copy, those still there, through safe-remove, once any step or base
+   * move of the job has ended. One removal per job at a time, so a Clear straight after a Cancel waits for it.
+   */
+  private removeWorktrees(job: Job): Promise<void> {
+    const removal = (async () => {
+      await this.removing.get(job.id);
+      await this.stepping.get(job.id);
+      await this.moving.get(job.id);
+      const w = this.store.getWorkspace(job.id);
+      // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
+      if (!w || job.kind === 'investigate') return;
+      for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
+    })();
+    const tracked = removal.finally(() => {
+      if (this.removing.get(job.id) === tracked) this.removing.delete(job.id);
+    });
+    this.removing.set(job.id, tracked);
+    return tracked;
+  }
+
+  /** Clears every done job in Done more than 7 days. The machine says which may go (AutoClear's rules). */
+  autoClear(): void {
+    for (const job of this.store.allJobs()) {
+      if (job.stage === 'done' && job.cleared === null) this.dispatch(job.id, { type: 'AutoClear' });
+    }
+  }
+
+  /** Done when any worktree removal started so far has ended. For tests and the control commands. */
+  async settled(jobId: string): Promise<void> {
+    await this.removing.get(jobId);
   }
 
   /** Removes a worktree through safe-remove if it is there. A failure is told, never thrown: the job goes on. */
@@ -483,7 +559,16 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [], folder: null, commands: {} };
+    const live: Live = {
+      claude: null,
+      approvalTimedOut: null,
+      refused: null,
+      cancelled: false,
+      recent: [],
+      activity: { lastEventAt: null, calls: [] },
+      folder: null,
+      commands: {},
+    };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -549,9 +634,19 @@ export class Runner {
           env: this.env,
           prompt,
           onMessageTaken: () => this.opts.notify?.(jobId, 'the running step took your message in'),
+          onEvent: () => {
+            live.activity.lastEventAt = this.now();
+            this.opts.onActivity?.(jobId);
+          },
           onTool: (call) => {
             live.recent.push(call);
             if (live.recent.length > RECENT_CALLS) live.recent.shift();
+            // The call is a sign of life too: the last event is never older than the last call.
+            const at = this.now();
+            live.activity.lastEventAt = at;
+            live.activity.calls.push({ at, text: call });
+            if (live.activity.calls.length > RECENT_CALLS) live.activity.calls.shift();
+            this.opts.onActivity?.(jobId);
           },
           onInit: (init) => {
             if (this.halted) return;
