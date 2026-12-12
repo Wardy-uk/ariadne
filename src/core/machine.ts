@@ -8,6 +8,7 @@ import {
   type JiraWrite,
   type Job,
   type PendingApproval,
+  type PrMerge,
   type Stage,
   type StepName,
   type Wait,
@@ -57,6 +58,10 @@ export type Effect =
   | { type: 'ProposeJira'; moment: JiraMoment }
   /** Make one Jira write Nick approved, and read it back. Ends with JiraWriteEnded. */
   | { type: 'WriteJira'; write: JiraWrite }
+  /** Read now, past the throttle, whether the job's PR can merge. Only reads the host. Ends with PrMergeRead. */
+  | { type: 'ReadPrMerge' }
+  /** Undo the merge Bring up to date started, in the job's worktree only (`git merge --abort`). Nothing is pushed. */
+  | { type: 'AbortMerge' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -80,6 +85,10 @@ export interface StepCheck {
   prUrl?: string | null;
   /** From check-pr. */
   branchPushed?: boolean;
+  /** From update: no merge left in progress, the trunk is in HEAD, and nothing is left uncommitted. */
+  mergeDone?: boolean;
+  /** From update: the app pushed the job's branch once the merge was done. */
+  pushed?: boolean;
 }
 
 export type StepOutcome =
@@ -100,6 +109,12 @@ export type JobEvent =
   | { type: 'FindingsDecision'; choice: 'fix-again' | 'open-pr-anyway' }
   | { type: 'PrFoundDecision'; choice: 'carry-on' | 'start-again' }
   | { type: 'PrMerged' }
+  /** What the host said about whether the PR can merge, and the files that conflict. Only at the PR with no step on it. */
+  | { type: 'PrMergeRead'; state: PrMerge['state']; files: string[] }
+  /** Nick pressed Bring up to date on a PR that conflicts with its trunk. */
+  | { type: 'BringUpToDate' }
+  /** Nick leaves a Bring up to date that asked or stopped: its merge is undone in the worktree, and nothing is pushed. */
+  | { type: 'LeaveUpdate' }
   /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
   | { type: 'InvestigationHandedOn'; jobId: string; repoName: string }
   | { type: 'BaseChanged'; branch: string }
@@ -212,7 +227,30 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'PrMerged':
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
-      return withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null }), 'merged');
+      if (job.step !== null) return reject(job, `${job.step} is on the job: wait for it to end`);
+      if (job.prMerge?.state === 'conflicts') return reject(job, conflictRefusal(job));
+      return withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null, prMerge: null }), 'merged');
+
+    case 'PrMergeRead':
+      // A read that lands while a step is on the job (Bring up to date) says nothing about the branch it leaves.
+      if (job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return reject(job, 'no PR is open with no step on it');
+      return ok({ ...job, prMerge: { state: event.state, files: event.files, at } });
+
+    case 'BringUpToDate':
+      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
+      if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
+      return runStep(job, 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
+
+    case 'LeaveUpdate':
+      if (job.step !== 'update' || job.running) return reject(job, 'no Bring up to date is waiting');
+      if (job.waiting?.kind !== 'question' && job.stopped === null) return reject(job, 'no Bring up to date is waiting');
+      // The PR stays as it was: still conflicting, so it is read again.
+      return ok({ ...job, step: null, stepSessionId: null, waiting: null, stopped: null, approvals: [] }, [
+        { type: 'AbortMerge' },
+        { type: 'ReadPrMerge' },
+        notify(job, `left as it was: the merge with ${job.baseBranch} is undone in the worktree, and nothing was pushed`),
+      ]);
 
     case 'InvestigationHandedOn':
       if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
@@ -388,6 +426,19 @@ function writesInterrupted(job: Job): Job {
 export const FIX_MESSAGE =
   'The reviewer wrote findings.md. Fix each open finding, or say in findings.md why you disagree. Only a reviewer clears a finding.';
 
+/** What Bring up to date's step is told: the app has already started the merge it is to finish. */
+export function updateMessage(trunk: string): string {
+  return (
+    `The PR conflicts with ${trunk}. The app has fetched ${trunk} and started merging origin/${trunk} into this branch ` +
+    '(git status shows it). Settle the conflicts, run the checks and commit the merge. The app pushes the branch once the merge is committed.'
+  );
+}
+
+/** Why "It is merged" is refused on a PR that conflicts. */
+export function conflictRefusal(job: Job): string {
+  return `the PR conflicts with ${job.baseBranch}: Bring up to date first`;
+}
+
 function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): Transition {
   if (outcome.kind === 'failed') return stop(job, `${step} failed: ${outcome.reason}`);
   if (outcome.kind === 'question') return wait(job, { kind: 'question', text: outcome.text });
@@ -444,6 +495,18 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (prUrl === null && !check.branchPushed) return startOpenPr(job, true, at);
       return wait(job, { kind: 'pr-found', prUrl, branchPushed: check.branchPushed });
     }
+
+    case 'update':
+      // The app pushes only a finished merge, so a step that ended short of one leaves the PR as it was.
+      if (check.mergeDone !== true) {
+        return stop(job, `the update ended without finishing the merge with ${job.baseBranch}: nothing was pushed`);
+      }
+      if (check.pushed !== true) return stop(job, `the merge with ${job.baseBranch} is committed but was not pushed`);
+      // Back to the open PR, read again: the host has to see the pushed branch before it says it can merge.
+      return ok({ ...job, step: null, stepSessionId: null, prMerge: null }, [
+        notify(job, `brought up to date with ${job.baseBranch} and pushed`),
+        { type: 'ReadPrMerge' },
+      ]);
   }
 }
 
@@ -497,6 +560,7 @@ function close(job: Job, reason: string, at: string): Transition {
     waiting: null,
     approvals: [],
     stopped: null,
+    prMerge: null,
     closed: { reason },
     // A write already going finishes; nothing more is written for a job that has ended without a merge.
     jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),

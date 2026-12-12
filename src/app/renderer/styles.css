@@ -91,6 +91,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .card-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
 .card-title { font-weight: 600; line-height: 1.3; }
 .card-now { font-size: 12px; color: var(--muted); }
+.card-files { font-size: 12px; color: var(--stop-text); overflow-wrap: anywhere; }
 .badge { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--wait-text); background: var(--wait-bg); border: 1px solid var(--wait-line); border-radius: 999px; padding: 2px 8px; }
 .badge.stopped { color: var(--stop-text); background: var(--stop-bg); border-color: var(--stop-line); }
 .card .clear { align-self: flex-start; font-size: 12px; padding: 0 8px; min-height: 0; }

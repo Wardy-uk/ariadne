@@ -57,6 +57,12 @@ export function Board({ state, now, open, reload }: { state: AppState; now: numb
                   </span>
                   <span className="card-title">{k.title}</span>
                   <span className="card-now">{k.now}</span>
+                  {k.conflicts && k.conflicts.length > 0 && (
+                    <span className="card-files">
+                      {k.conflicts.slice(0, 3).join(', ')}
+                      {k.conflicts.length > 3 ? ` +${k.conflicts.length - 3} more` : ''}
+                    </span>
+                  )}
                   {k.badges.map((b) => (
                     <span key={b} className={b === 'Stopped' ? 'badge stopped' : 'badge'}>
                       {b}

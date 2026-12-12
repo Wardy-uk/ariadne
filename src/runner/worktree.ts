@@ -96,6 +96,59 @@ async function excludeHandover(exec: Exec, worktree: string): Promise<void> {
   appendFileSync(file, `${current === '' || current.endsWith('\n') ? '' : '\n'}${line}\n`);
 }
 
+/** The commit of a merge in progress in the worktree (MERGE_HEAD), or null. */
+async function mergeHead(exec: Exec, worktree: string): Promise<string | null> {
+  const r = await exec('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { cwd: worktree });
+  return r.code === 0 && r.stdout.trim() !== '' ? r.stdout.trim() : null;
+}
+
+async function isAncestor(exec: Exec, worktree: string, commit: string, of: string): Promise<boolean> {
+  return (await exec('git', ['merge-base', '--is-ancestor', commit, of], { cwd: worktree })).code === 0;
+}
+
+/**
+ * Bring up to date, before its session: starts merging a fresh fetch of the trunk into the job's branch, without
+ * committing, and returns the trunk commit being merged. Merge, never rebase: the branch is pushed with a PR open on it.
+ * It never merges twice: a merge already in progress (a resumed step) is left as it is, with its resolutions so far,
+ * and a trunk already in HEAD is not merged again. Conflicts are expected; the step settles them.
+ */
+export async function startMerge(exec: Exec, w: Workspace): Promise<string> {
+  const inProgress = await mergeHead(exec, w.worktree);
+  if (inProgress !== null) return inProgress;
+  const trunk = await fetchTrunk(exec, w.worktree, w.baseBranch);
+  if (await isAncestor(exec, w.worktree, trunk, 'HEAD')) return trunk;
+  const r = await exec('git', ['merge', '--no-ff', '--no-commit', trunk], { cwd: w.worktree });
+  // Exit 1 with a merge in progress is a merge with conflicts; anything else, or no merge started, failed.
+  if ((r.code !== 0 && r.code !== 1) || (await mergeHead(exec, w.worktree)) === null) {
+    throw new Error(`couldn't start merging ${w.baseBranch} into ${w.branch}: ${(r.stderr || r.stdout).trim().slice(0, 500)}`);
+  }
+  return trunk;
+}
+
+/** The merge is finished: none in progress, the trunk commit is in HEAD, and nothing is left uncommitted outside `.work-loop/`. */
+export async function mergeDone(exec: Exec, w: Workspace, trunkCommit: string): Promise<boolean> {
+  if ((await mergeHead(exec, w.worktree)) !== null) return false;
+  if (!(await isAncestor(exec, w.worktree, trunkCommit, 'HEAD'))) return false;
+  return (await run(exec, 'git', ['status', '--porcelain'], w.worktree)) === '';
+}
+
+/**
+ * Pushes the job's own branch to origin, by its full ref on both sides, with no force. Refuses any branch but
+ * `work-loop/<job>`, and the trunk itself: nothing here pushes or merges the trunk.
+ */
+export async function pushJobBranch(exec: Exec, w: Workspace): Promise<void> {
+  if (!/^work-loop\/[\w-]+$/.test(w.branch) || w.branch === w.baseBranch) {
+    throw new Error(`won't push ${w.branch}: only a job's own work-loop/<job> branch is pushed`);
+  }
+  const ref = `refs/heads/${w.branch}`;
+  await run(exec, 'git', ['push', 'origin', `${ref}:${ref}`], w.worktree);
+}
+
+/** Undoes a merge in progress in the worktree, if there is one. The branch and origin are untouched. */
+export async function abortMerge(exec: Exec, w: Workspace): Promise<void> {
+  if ((await mergeHead(exec, w.worktree)) !== null) await run(exec, 'git', ['merge', '--abort'], w.worktree);
+}
+
 /** Whether the worktree differs from the job's base: new commits, or uncommitted changes outside the handover folder. */
 export async function hasChanges(exec: Exec, w: Workspace): Promise<boolean> {
   const head = await run(exec, 'git', ['rev-parse', 'HEAD'], w.worktree);

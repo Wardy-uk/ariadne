@@ -11,8 +11,21 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
  * - a fresh reviewer session each time: review, recheck
  */
 // open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
-// that stopped, so nothing is pushed or opened twice.
-export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr' | 'check-pr';
+// that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session at the PR:
+// the app starts merging the trunk into the job's branch, the step settles the conflicts, tests and commits, and the
+// app pushes the job's branch.
+export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr' | 'check-pr' | 'update';
+
+/**
+ * Whether the job's open PR can merge into its trunk, as last read from GitHub or Azure DevOps. `files` are the files
+ * that conflict, worked out locally (empty when they couldn't be). `unknown`: the host is still working it out, and
+ * nothing changes on screen.
+ */
+export interface PrMerge {
+  state: 'mergeable' | 'conflicts' | 'unknown';
+  files: string[];
+  at: string;
+}
 
 /**
  * - ticket: a ticket's fix, in the repo picked; build: plain words, in the repo picked;
@@ -108,6 +121,8 @@ export interface Job {
   closed: { reason: string } | null;
 
   prUrl: string | null;
+  /** Whether the open PR can merge, read while the job is at the PR with no step on it. Null once it leaves the PR. */
+  prMerge: PrMerge | null;
 
   /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
   jiraWrites: JiraWrite[];
@@ -193,6 +208,7 @@ export function createJob(input: NewJob, at: string): Job {
     stopped: null,
     closed: null,
     prUrl: null,
+    prMerge: null,
     jiraWrites: [],
     cleared: null,
   };
@@ -230,6 +246,13 @@ export function stageOf(step: StepName): Stage {
       return 'review';
     case 'open-pr':
     case 'check-pr':
+    case 'update':
       return 'pr';
   }
+}
+
+/** The PR conflicts with its trunk, by the last read: the trunk and the files. Null otherwise, or away from the PR. */
+export function conflictOf(job: Job): { trunk: string; files: string[] } | null {
+  if (job.stage !== 'pr' || job.prUrl === null || job.prMerge?.state !== 'conflicts') return null;
+  return { trunk: job.baseBranch, files: job.prMerge.files };
 }
