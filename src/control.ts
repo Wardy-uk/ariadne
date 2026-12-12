@@ -4,13 +4,21 @@
 import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
+import { describeProject, progressLine } from './core/project.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
+import { type Projects, projectsDir } from './runner/projects.js';
 import type { Runner } from './runner/runner.js';
 import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
 
 /** Returns a function that runs one command line, as typed, and returns what to print. */
-export function control(runner: Runner, store: Store, quit: () => void, upNext?: UpNext): (line: string) => Promise<string> {
+export function control(
+  runner: Runner,
+  store: Store,
+  quit: () => void,
+  upNext?: UpNext,
+  projects?: Projects,
+): (line: string) => Promise<string> {
   return async (line) => {
     const words = line.split(/\s+/);
     // `new --base <branch> ...` / `ticket --base <branch> ...`: start from that branch instead of the repo's trunk.
@@ -53,6 +61,22 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
             ...(v.error ? [`  note: ${v.error}`] : []),
             `  read ${v.readAt ?? 'never'}`,
           ].join('\n');
+        }
+        case 'project': {
+          // `project` lists the projects; `project <name>` (the rest of the line, so a name may have spaces) lists
+          // that project's planned jobs. It only lists: keep going is turned on in the window, by Nick.
+          if (!projects) return 'projects are not set up here';
+          const name = tail(0).trim();
+          if (!name) {
+            const all = projects.views();
+            const lines = all.projects.map(
+              (p) => `${p.name}  keep going ${p.keepGoing ? 'on' : 'off'}  ${p.phases.map((ph) => `${ph.name}: ${progressLine(ph.progress)}`).join('; ')}`,
+            );
+            for (const e of all.errors) lines.push(`${e.file}: ${e.reason}`);
+            return lines.join('\n') || `no projects: add one as a .json file in ${projectsDir('<data>')}`;
+          }
+          const view = projects.view(name);
+          return view ? describeProject(view) : `no project called ${name}`;
         }
         case 'jobs': {
           // Cleared jobs are off the board; `jobs --all` lists them too.
@@ -142,11 +166,15 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
           return send({ type: 'BringUpToDate' });
         case 'leave-update':
           return send({ type: 'LeaveUpdate' });
+        // A new repo's card: make the remote and push main, or keep the repo local and end the job.
+        case 'remote-yes':
+        case 'remote-no':
+          return send({ type: 'CreateRemoteAnswered', yes: verb === 'remote-yes' });
         case 'quit':
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, resume, cancel, clear, merged, pr-state, update, leave-update, hold, release, quit';
+          return 'commands: new, ticket, base, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, pr-state, update, leave-update, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -157,8 +185,9 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
 function describe(job: Job): string {
   const state = job.running ? `running ${job.step}` : (job.step ?? '');
   const lines = [
-    `${job.id}  ${job.stage}  ${state}${waitsOnYou(job) ? '  WAITS ON YOU' : ''}  base ${job.baseBranch}  ${job.request.slice(0, 60)}`,
+    `${job.id}  ${job.stage}  ${state}${waitsOnYou(job) ? '  WAITS ON YOU' : ''}  base ${job.baseBranch}  ${(job.request.split('\n')[0] ?? '').slice(0, 60)}`,
   ];
+  if (job.project) lines.push(`    project: ${job.project.project} · ${job.project.plannedId}`);
   if (job.waiting) lines.push(`    waiting: ${describeWait(job.waiting)}`);
   for (const a of job.approvals) lines.push(`    approval ${a.id}: ${a.summary}`);
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);

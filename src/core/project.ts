@@ -1,0 +1,291 @@
+// Projects: a multi-phase build planned as many small jobs. Pure: the runner reads the project files and the jobs,
+// this says what each planned job's state is, what is offered, and what keep going may start. Nothing here reads a
+// file or the clock.
+//
+// A planned job's state comes only from the jobs linked to it (`job.project`), so nothing needs keeping in step:
+//   no job: offered once every job it depends on has merged (and it isn't skipped), else waiting;
+//   its newest job not in Done: running; in Done through PrMerged (`closed` null): merged; closed: ended.
+
+import type { Job, Stage } from './job.js';
+import type { Dismissal } from './upnext.js';
+
+/** One planned job, as the project file gives it. */
+export interface PlannedJob {
+  /** Unique within its project, e.g. "A". */
+  id: string;
+  request: string;
+  /** The repo, named as in repos.json: its `name` or its folder name. */
+  repo: string;
+  /** Ids of planned jobs in the same project (any phase) that must merge first. */
+  dependsOn: string[];
+  doneWhen: string;
+}
+
+export interface Phase {
+  name: string;
+  jobs: PlannedJob[];
+}
+
+export interface Project {
+  name: string;
+  goal: string;
+  phases: Phase[];
+}
+
+/** A planned job with its repo found in repos.json, or why it can't run. */
+export interface ResolvedPlanned extends PlannedJob {
+  repoPath: string | null;
+  /** An unknown repo, an unknown dependency or a duplicate id: never offered, started or auto-started. */
+  problem: string | null;
+}
+
+export interface ResolvedProject {
+  name: string;
+  goal: string;
+  /** The file it was read from, for messages. */
+  file: string;
+  phases: { name: string; jobs: ResolvedPlanned[] }[];
+}
+
+export type { ProjectLink } from './job.js';
+
+/**
+ * - planned: no job, and not offered (skipped, or it has a problem);
+ * - offered: no job, every dependency merged, not skipped;
+ * - waiting: no job, a dependency hasn't merged;
+ * - running: its job is not in Done; merged: its job merged; ended: its job was cancelled or stopped.
+ */
+export type PlannedState = 'planned' | 'offered' | 'waiting' | 'running' | 'merged' | 'ended';
+
+export interface PhaseProgress {
+  name: string;
+  planned: number;
+  running: number;
+  merged: number;
+}
+
+/** The key a project Skip is saved under in `dismissals`. Can't clash with a ticket key. */
+export function skipKey(project: string, plannedId: string): string {
+  return `project:${project}/${plannedId}`;
+}
+
+/** The project Skips in force at `now`. */
+export function skippedKeys(dismissals: Dismissal[], now: Date): Set<string> {
+  return new Set(
+    dismissals.filter((d) => d.key.startsWith('project:') && d.until !== null && Date.parse(d.until) > now.getTime()).map((d) => d.key),
+  );
+}
+
+function allPlanned(project: ResolvedProject): ResolvedPlanned[] {
+  return project.phases.flatMap((p) => p.jobs);
+}
+
+export function findPlanned(project: ResolvedProject, plannedId: string): ResolvedPlanned | null {
+  return allPlanned(project).find((j) => j.id === plannedId) ?? null;
+}
+
+/** The newest job linked to a planned job, or null. */
+export function jobFor(project: string, plannedId: string, jobs: Job[]): Job | null {
+  const mine = jobs.filter((j) => j.project?.project === project && j.project.plannedId === plannedId);
+  return mine.sort((a, b) => a.createdAt.localeCompare(b.createdAt)).pop() ?? null;
+}
+
+function jobState(job: Job): 'running' | 'merged' | 'ended' {
+  if (job.stage !== 'done') return 'running';
+  return job.closed === null ? 'merged' : 'ended';
+}
+
+/** The dependencies that haven't merged yet. */
+export function unmergedDeps(project: ResolvedProject, planned: ResolvedPlanned, jobs: Job[]): string[] {
+  return planned.dependsOn.filter((dep) => {
+    const job = jobFor(project.name, dep, jobs);
+    return job === null || jobState(job) !== 'merged';
+  });
+}
+
+export function plannedState(project: ResolvedProject, planned: ResolvedPlanned, jobs: Job[], skipped: Set<string>): PlannedState {
+  const job = jobFor(project.name, planned.id, jobs);
+  if (job !== null) return jobState(job);
+  if (planned.problem !== null) return 'planned';
+  if (unmergedDeps(project, planned, jobs).length > 0) return 'waiting';
+  return skipped.has(skipKey(project.name, planned.id)) ? 'planned' : 'offered';
+}
+
+/** Per phase: running and merged as they are; everything else (offered, waiting, skipped, ended) counts as planned. */
+export function progressOf(project: ResolvedProject, jobs: Job[]): PhaseProgress[] {
+  return project.phases.map((phase) => {
+    const states = phase.jobs.map((j) => plannedState(project, j, jobs, new Set()));
+    const running = states.filter((s) => s === 'running').length;
+    const merged = states.filter((s) => s === 'merged').length;
+    return { name: phase.name, planned: states.length - running - merged, running, merged };
+  });
+}
+
+/** The planned jobs offered now, phase by phase. */
+export function offersOf(project: ResolvedProject, jobs: Job[], skipped: Set<string>): ResolvedPlanned[] {
+  return allPlanned(project).filter((j) => plannedState(project, j, jobs, skipped) === 'offered');
+}
+
+/**
+ * Null if Nick may start the planned job now, or why not. `anyway` is Start anyway: it starts a job whose
+ * dependencies haven't merged. An ended job may be started again; a skipped one may be started by hand.
+ */
+export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[], anyway: boolean): string | null {
+  const planned = findPlanned(project, plannedId);
+  if (!planned) return `${project.name} has no planned job ${plannedId}`;
+  if (planned.problem !== null || planned.repoPath === null) return `${plannedId} can't start: ${planned.problem ?? 'its repo is unknown'}`;
+  const job = jobFor(project.name, plannedId, jobs);
+  if (job !== null && jobState(job) === 'running') return `${plannedId} is already running as ${job.id}`;
+  if (job !== null && jobState(job) === 'merged') return `${plannedId} has already merged (${job.id})`;
+  const waits = unmergedDeps(project, planned, jobs);
+  if (waits.length > 0 && !anyway) {
+    return `${plannedId} waits on ${waits.join(', ')} to merge first: choose Start anyway to start it before then`;
+  }
+  return null;
+}
+
+/** A job's request: the planned request, a blank line, then its done-when. The card shows up to the blank line. */
+export function plannedRequest(planned: Pick<PlannedJob, 'request' | 'doneWhen'>): string {
+  return `${planned.request.trim()}\n\nDone when: ${planned.doneWhen.trim()}`;
+}
+
+/** A repo path for comparing: slashes one way, no trailing slash, case ignored. */
+export function repoKeyOf(path: string): string {
+  return path.replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase();
+}
+
+/** A start keep going has begun and not yet seen saved. */
+export interface InFlight {
+  project: string;
+  plannedId: string;
+  repoPath: string;
+}
+
+/**
+ * What keep going starts now: the offered jobs of projects with keep going on, oldest phase first, at most one per
+ * repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
+ * `failed` holds planned jobs whose start failed since the app started: they wait for Nick.
+ */
+export function toAutoStart(
+  projects: ResolvedProject[],
+  jobs: Job[],
+  skipped: Set<string>,
+  keepGoing: (project: string) => boolean,
+  inFlight: InFlight[],
+  failed: Set<string> = new Set(),
+): { project: ResolvedProject; planned: ResolvedPlanned }[] {
+  const busy = new Set([
+    ...jobs.filter((j) => j.stage !== 'done' && j.repoPath !== '').map((j) => repoKeyOf(j.repoPath)),
+    ...inFlight.map((f) => repoKeyOf(f.repoPath)),
+  ]);
+  const flying = new Set(inFlight.map((f) => skipKey(f.project, f.plannedId)));
+  const picks: { project: ResolvedProject; planned: ResolvedPlanned }[] = [];
+  for (const project of projects) {
+    if (!keepGoing(project.name)) continue;
+    for (const planned of offersOf(project, jobs, skipped)) {
+      const key = skipKey(project.name, planned.id);
+      if (planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+      const repo = repoKeyOf(planned.repoPath);
+      if (busy.has(repo)) continue;
+      busy.add(repo);
+      picks.push({ project, planned });
+    }
+  }
+  return picks;
+}
+
+/** A planned job as the window and `ctl project` show it. */
+export interface PlannedView {
+  id: string;
+  request: string;
+  repo: string;
+  doneWhen: string;
+  dependsOn: string[];
+  state: PlannedState;
+  /** The dependencies not merged yet. */
+  waitsOn: string[];
+  /** Hidden by Skip (for 24 hours). */
+  skipped: boolean;
+  problem: string | null;
+  /** Why keep going's last start of it failed, if it did. */
+  error: string | null;
+  /** Its newest job, if any. */
+  jobId: string | null;
+  jobStage: Stage | null;
+  /** Why its job ended, when it did. */
+  endedReason: string | null;
+}
+
+export interface ProjectView {
+  name: string;
+  goal: string;
+  file: string;
+  keepGoing: boolean;
+  phases: { name: string; progress: PhaseProgress; jobs: PlannedView[] }[];
+}
+
+export function viewOf(
+  project: ResolvedProject,
+  jobs: Job[],
+  skipped: Set<string>,
+  keepGoing: boolean,
+  errors: Map<string, string> = new Map(),
+): ProjectView {
+  const progress = progressOf(project, jobs);
+  return {
+    name: project.name,
+    goal: project.goal,
+    file: project.file,
+    keepGoing,
+    phases: project.phases.map((phase, i) => ({
+      name: phase.name,
+      progress: progress[i] ?? { name: phase.name, planned: 0, running: 0, merged: 0 },
+      jobs: phase.jobs.map((planned) => {
+        const job = jobFor(project.name, planned.id, jobs);
+        const key = skipKey(project.name, planned.id);
+        return {
+          id: planned.id,
+          request: planned.request,
+          repo: planned.repo,
+          doneWhen: planned.doneWhen,
+          dependsOn: planned.dependsOn,
+          state: plannedState(project, planned, jobs, skipped),
+          waitsOn: unmergedDeps(project, planned, jobs),
+          skipped: skipped.has(key),
+          problem: planned.problem,
+          error: errors.get(key) ?? null,
+          jobId: job?.id ?? null,
+          jobStage: job?.stage ?? null,
+          endedReason: job?.closed?.reason ?? null,
+        };
+      }),
+    })),
+  };
+}
+
+/** "0 planned · 1 running · 1 merged". */
+export function progressLine(p: PhaseProgress): string {
+  return `${p.planned} planned · ${p.running} running · ${p.merged} merged`;
+}
+
+/** `ctl project <name>`: the planned jobs by phase, each with its state and job id, then the progress and the switch. */
+export function describeProject(view: ProjectView): string {
+  const lines = [`${view.name}: ${view.goal}`];
+  for (const phase of view.phases) {
+    lines.push(`${phase.name}: ${progressLine(phase.progress)}`);
+    for (const j of phase.jobs) {
+      const notes = [
+        j.jobId ?? 'no job',
+        j.repo,
+        ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}`] : []),
+        ...(j.skipped ? ['skipped'] : []),
+        ...(j.problem ? [`problem: ${j.problem}`] : []),
+        ...(j.endedReason ? [`ended: ${j.endedReason}`] : []),
+        ...(j.error ? [`start failed: ${j.error}`] : []),
+      ];
+      lines.push(`  ${j.id}  ${j.state}  ${notes.join('  ')}  ${j.request.slice(0, 60)}`);
+    }
+  }
+  lines.push(`keep going: ${view.keepGoing ? 'on' : 'off'}`);
+  return lines.join('\n');
+}

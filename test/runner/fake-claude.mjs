@@ -4,8 +4,9 @@
 // Environment:
 //   FAKE_STATE      a folder for sessions, the run log and the per-step run counts
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
-//                   An action: { permission?: {tool, input} or a list of them, sleepMs?, write?: {path: text},
-//                   git?: [[arg, ...], ...] (run in order after the writes, each must succeed), ask?: text, fail?: text }
+//                   An action: { permission?: {tool, input} or a list of them, tools?: [{name, input}], sleepMs?,
+//                   write?: {path: text}, git?: [[arg, ...], ...] (run in order after the writes, each must succeed),
+//                   ask?: text, fail?: text }. `tools` are sent as tool_use events before the sleep.
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
@@ -114,6 +115,11 @@ for (const [i, permission] of permissions.entries()) {
   log({ step, decision });
   // As a real session would carry on thinking after a no; a list goes straight on to its next prompt.
   if (decision.behavior !== 'allow' && i === permissions.length - 1) await sleep(5000);
+}
+// Tool calls the step "makes": one assistant event each, as a real session's tool_use, before it sleeps.
+for (const tool of action.tools ?? []) {
+  out({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: tool.name, input: tool.input }] } });
+  await sleep(10);
 }
 if (action.sleepMs) await sleep(action.sleepMs);
 for (const [path, text] of Object.entries(action.write ?? {})) {

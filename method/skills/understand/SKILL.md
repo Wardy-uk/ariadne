@@ -47,8 +47,9 @@ several files, or with real risk, gets more. Never a spec longer than the change
    **If the request doesn't belong in this repo**, or the engineer tells you to stop or cancel, write one or two lines
    to `.work-loop/stop.md` saying why, write nothing else, and end your turn. The app ends the job. If you aren't
    sure it doesn't belong, ask instead.
-2. Write `.work-loop/brief.md`: what's wrong or wanted, where in the code, and why you think so.
-   End it with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
+2. Write `.work-loop/brief.md`. Start it with two lines, for the job's card:
+   `Title: <what the job does, under 60 characters>` and `Summary: <one line: what's wrong or wanted>`. Then what's
+   wrong or wanted, where in the code, and why you think so. End it with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
    message, an email), or `Visible change: no`.
 3. Write `.work-loop/done-when.md`: how we'll know it's done, as a numbered list of checks.
    - Each check is one behaviour a reviewer can prove with a test: an input and what must come out.
@@ -66,6 +67,15 @@ that does the work writes those.
 2. Find where the problem lives. Search the repos the context lists with Grep and Glob, read-only. Where the site has
    Atlassian code search, `twg search-code search "<words>" --max-results 10 -o json --output-summary none` searches
    the rest; if it says code search is not enabled, carry on without it.
+   Then search the GitHub orgs the context names, Wardy-uk and PropertyTechnology. The ticket often names its repo, so
+   look for the repo first, then for code:
+   - `gh search repos <words> --owner Wardy-uk --owner PropertyTechnology --json fullName,url,description --limit 10`
+   - `gh search code "<words>" --owner Wardy-uk --owner PropertyTechnology --json repository,path,url --limit 20`
+   Run each exactly in these forms, on its own, with only your words changed: no other owner, no `--repo`, no
+   `owner:` or `repo:` in the words, no pipe and nothing joined to it. Any other form raises a card for the engineer.
+   If gh says it isn't logged in, or can't see an org, carry on without it.
+   A match in a repo that isn't in the list goes into found.md as `Repo: <its clone URL>`, which is the repo's URL with
+   `.git` on the end: `https://github.com/<org>/<repo>.git`. The engineer is offered to clone it from there.
 3. End with exactly one of these, then end your turn:
    - `.work-loop/found.md`, two lines: `Repo: <its name from the list, or its clone URL if it isn't listed>` and
      `Why: <one line: what in that repo the ticket is about>`.

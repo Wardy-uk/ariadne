@@ -9,20 +9,23 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
+import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
 import { exec } from '../runner/exec.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
-import { ticketProduct } from '../runner/jira.js';
+import { ticketProduct, ticketSummary } from '../runner/jira.js';
+import { newRepoSpec } from '../runner/newrepo.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
+import { Projects, watchProjects } from '../runner/projects.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
-import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
-import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
-import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
+import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
+import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
+import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -79,8 +82,14 @@ const runner: Runner = new Runner({
   onChange: (job) => {
     noticeWaits(job);
     changed();
+    // Keep going looks again whenever a job changes: one merged or ended may free a repo or offer the next.
+    void projects.tick();
   },
+  // A step's tool calls and events redraw What's happening; changed() sends at most one redraw per 100 ms.
+  onActivity: () => changed(),
   extraRoute: controlRoute(token, (line) => command(line)),
+  // A new repo's remote is made and it is in repos.json: open it once for folder trust before its job starts.
+  onRepoReady: (repo) => trustTab(repo),
 });
 const upNext = new UpNext({
   exec,
@@ -102,9 +111,19 @@ const upNext = new UpNext({
 const repos = repoList(dataDir);
 /** Closes the repos.json watch. */
 let unwatchRepos = (): void => {};
+/** Closes the projects folder watch. */
+let unwatchProjects = (): void => {};
+/** Projects, and keep going: it only ever adds jobs, through the runner's add. */
+const projects: Projects = new Projects({
+  dataDir,
+  store,
+  add: (input) => runner.add(input),
+  repos: () => repos().repos,
+  onChange: () => changed(),
+});
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
-const command = control(runner, store, quit, upNext);
+const command = control(runner, store, quit, upNext, projects);
 
 function findNode(): string {
   try {
@@ -112,6 +131,13 @@ function findNode(): string {
   } catch {
     return 'node';
   }
+}
+
+/** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
+function trustTab(repo: { name: string; path: string }): void {
+  const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+  tab.on('error', () => {});
+  tab.unref();
 }
 
 /** A desktop notification when a job starts waiting on something new. Uses waitsOnYou, through waitItems. */
@@ -122,7 +148,7 @@ function noticeWaits(job: Job): void {
   if (!waitsOnYou(job)) return;
   const fresh = items.find((i) => !before.includes(waitKey(i)));
   if (!fresh || !Notification.isSupported()) return;
-  const n = new Notification({ title: waitLabel(fresh), body: jobTitle(job).slice(0, 200) });
+  const n = new Notification({ title: waitLabel(fresh), body: displayTitle(job) });
   n.on('click', () => showJob(job.id));
   n.show();
 }
@@ -130,6 +156,8 @@ function noticeWaits(job: Job): void {
 function waitKey(item: WaitItem): string {
   if (item.kind === 'approval') return `approval:${item.approval.id}`;
   if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
+  // A failed try is news; Yes moving the card to "creating" is not.
+  if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   return item.kind;
 }
 
@@ -220,7 +248,9 @@ function showAbout(): void {
 
 function quit(): void {
   quitting = true;
+  projects.stop();
   unwatchRepos();
+  unwatchProjects();
   runner.stop();
   store.close();
   tray?.destroy();
@@ -258,22 +288,44 @@ const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 function handle(): void {
   ipcMain.handle(CHANNELS.state, (): AppState => {
     const list = repos();
-    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view() };
+    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views() };
   });
 
-  ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
-    let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
-    const key = ticketKeyIn(text(box));
+  ipcMain.handle(CHANNELS.projectStart, (_e, name: unknown, plannedId: unknown, anyway: unknown) =>
+    projects.start(text(name), text(plannedId), anyway === true),
+  );
+  ipcMain.handle(CHANNELS.projectSkip, (_e, name: unknown, plannedId: unknown) => projects.skip(text(name), text(plannedId)));
+  // The only way keep going is turned on: Nick's switch in the window.
+  ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => projects.setKeepGoing(text(name), on === true));
+
+  ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown): Promise<StartResult> => {
+    // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.
+    const options = { ticket: ticket === null ? null : typeof ticket === 'string' && ticket ? ticket : undefined };
+    let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null, options);
+    if (isTicketAsk(input)) return input;
+    const key = ticketOfBox(text(box), options.ticket);
     if (typeof input === 'string' && !text(repoPath) && key !== null) {
       // A ticket job takes its repo from the ticket's product when exactly one repo serves it; else Nick picks.
       const product = await ticketProduct(exec, key).catch(() => null);
       const repos = product ? reposForProduct(dataDir, product) : [];
-      if (repos.length === 1 && repos[0]) input = jobFromBox(text(box), knownRepos(dataDir), repos[0].path);
+      if (repos.length === 1 && repos[0]) input = jobFromBox(text(box), knownRepos(dataDir), repos[0].path, options);
       else if (product) input = `${key} is about ${product}, and ${repos.length === 0 ? 'no repo serves it yet' : 'more than one repo serves it'}: pick the repo.`;
     }
+    if (typeof input === 'string' || isTicketAsk(input)) return input;
+    try {
+      await runner.add(await withTicketTitle(input, (k) => ticketSummary(exec, k)));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.startNewRepo, async (_e, box: unknown, spec: unknown): Promise<string | null> => {
+    const input = newRepoJobOf(text(box));
     if (typeof input === 'string') return input;
     try {
-      await runner.add(input);
+      // Checked here as well as in the window: nothing is made from a spec the window didn't check.
+      await runner.addNewRepo(input, newRepoSpec(spec));
       return null;
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
@@ -289,16 +341,20 @@ function handle(): void {
     if (!ticket) return 'That ticket is no longer in Up next: refresh it.';
     // A ticket job never falls back to a repo: the ticket's product names it, Nick picks it, or he investigates first.
     if (!text(repoPath)) return 'Pick the repo this ticket is about, or investigate first.';
+    // The request doesn't start with the key, so the key is passed, not found in the text again.
+    const titled = { title: ticketTitle(ticket.key, ticket.summary), summary: ticket.summary ? oneLine(ticket.summary) : null };
     if (text(repoPath) === INVESTIGATE) {
       try {
-        await runner.add(investigationOf(ticketRequest(ticket), ticket.key));
+        await runner.add(investigationOf(ticketRequest(ticket), ticket.key, titled));
         return null;
       } catch (err) {
         return err instanceof Error ? err.message : String(err);
       }
     }
-    const input = jobFromBox(ticketRequest(ticket), knownRepos(dataDir), text(repoPath));
+    const input = jobFromBox(ticketRequest(ticket), knownRepos(dataDir), text(repoPath), { ticket: ticket.key, ...titled });
+    // With the key passed, the box never asks; the check is for the type.
     if (typeof input === 'string') return input;
+    if (isTicketAsk(input)) return input.ask;
     try {
       await runner.add(input);
       const product = upNext.productOf(ticket.key);
@@ -309,12 +365,6 @@ function handle(): void {
     }
   });
 
-  /** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
-  const trustTab = (repo: { name: string; path: string }): void => {
-    const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
-    tab.on('error', () => {});
-    tab.unref();
-  };
   const KIND_MISSING = { ok: false, text: 'Say whether it is a business repo or a personal one.' };
 
   ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<{ ok: boolean; text: string }> => {
@@ -356,8 +406,14 @@ function handle(): void {
   ipcMain.handle(CHANNELS.investigateStart, async (_e, jobId: unknown, repoPath: unknown): Promise<string | null> => {
     const job = store.getJob(text(jobId));
     if (!job || job.kind !== 'investigate' || job.waiting?.kind !== 'repo-found') return 'That investigation is no longer waiting.';
-    const input = jobFromBox(job.request, knownRepos(dataDir), text(repoPath) || null);
+    // The investigation's ticket and title carry over; its request doesn't start with the key, so the key is passed.
+    const input = jobFromBox(job.request, knownRepos(dataDir), text(repoPath) || null, {
+      ticket: job.ticketKey,
+      title: job.title,
+      summary: job.summary,
+    });
     if (typeof input === 'string') return input;
+    if (isTicketAsk(input)) return input.ask;
     try {
       await runner.add(input);
     } catch (err) {
@@ -403,6 +459,10 @@ function handle(): void {
     };
   });
 
+  ipcMain.handle(CHANNELS.dashboard, (_e, since: unknown): DashboardData => {
+    const from = Number.isNaN(Date.parse(text(since))) ? new Date().toISOString() : new Date(text(since)).toISOString();
+    return { runs: [...store.runsEndedSince(from), ...store.unfinishedRuns()], activity: runner.activity() };
+  });
   ipcMain.handle(CHANNELS.about, (): AboutInfo => ({ version: app.getVersion(), claude: { file: claude.file, version: claude.version ?? null } }));
 
   ipcMain.handle(CHANNELS.openSession, (_e, jobId: unknown): string => openSession(text(jobId)));
@@ -425,10 +485,19 @@ void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   handle();
   // A repo added to repos.json by hand or by another tool shows in the window with no restart.
-  unwatchRepos = watchRepos(dataDir, changed);
+  // A repo becoming known may clear a planned job's problem, so keep going looks again too.
+  unwatchRepos = watchRepos(dataDir, () => {
+    changed();
+    void projects.tick();
+  });
+  unwatchProjects = watchProjects(dataDir, () => {
+    changed();
+    void projects.tick();
+  });
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
+  void projects.tick();
   writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
   tray = new Tray(trayIcon(false));
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));

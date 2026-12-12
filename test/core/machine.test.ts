@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { type JiraWrite, type Job, conflictOf, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
+import { type CreateRemoteWait, type JiraWrite, type Job, type Wait, conflictOf, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
 import type { DraftWrite } from '../../src/core/jira.js';
-import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, transition, updateMessage } from '../../src/core/machine.js';
+import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, describeWait, transition, updateMessage } from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
 
 const T0 = '2026-12-11T09:00:00.000Z';
@@ -87,6 +87,22 @@ describe('understand', () => {
     expect(effects).toEqual([{ type: 'RunStep', step: 'plan', session: { mode: 'resume', sessionId: 'A' }, message: null }]);
   });
 
+  it("takes a free-text job's title and summary from the brief, once", () => {
+    const brief = { briefExists: true, doneWhenExists: true, visibleChange: false, title: 'Short card titles', summary: 'Cards show a short title' };
+    const { job } = drive(newJob({ kind: 'build', ticketKey: null, request: 'x '.repeat(300) }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', brief));
+    expect(job.title).toBe('Short card titles');
+    expect(job.summary).toBe('Cards show a short title');
+  });
+
+  it("keeps a ticket job's title from its ticket, and carries on without a title line", () => {
+    const brief = { briefExists: true, doneWhenExists: true, visibleChange: false, title: 'Something else', summary: 'Other words' };
+    const ticket = drive(newJob({ title: 'ND-123 · Export fails', summary: 'Export fails' }), ...understoodInvisible.slice(0, 3), finished('understand', brief));
+    expect([ticket.job.title, ticket.job.summary]).toEqual(['ND-123 · Export fails', 'Export fails']);
+    const untitled = drive(newJob({ kind: 'build', ticketKey: null }), ...understoodInvisible.filter((e) => e !== claimed));
+    expect(untitled.job.stage).toBe('building');
+    expect(untitled.job.title).toBeNull();
+  });
+
   it('stops with a reason when brief.md is missing', () => {
     const { job } = drive(newJob(), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { briefExists: false }));
     expect(job.stopped?.reason).toBe('understand ended without writing brief.md');
@@ -109,6 +125,18 @@ describe('plan gate', () => {
     started('plan', 'A'),
     finished('plan', { planExists: true }),
   ] as JobEvent[];
+
+  it("a project's job, keep going's or Nick's, stops at the plan gate as any job does", () => {
+    const linked = newJob({ kind: 'build', ticketKey: null, project: { project: 'Test', plannedId: 'A' } });
+    const { job } = drive(linked, ...planned.filter((e) => e !== claimed));
+    expect(job.waiting).toEqual({ kind: 'approve-plan' });
+    expect(waitsOnYou(job)).toBe(true);
+    expect(job.project).toEqual({ project: 'Test', plannedId: 'A' });
+    // And at the PR: it waits on Nick to open it.
+    const built = drive(job, { type: 'PlanApproved' }, started('build', 'B'), finished('build', { hasChanges: true }),
+      started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 }));
+    expect(built.job.waiting).toEqual({ kind: 'open-pr' });
+  });
 
   it('waits on Nick to approve the plan', () => {
     const { job, effects } = drive(newJob(), ...planned);
@@ -236,6 +264,15 @@ describe('PR', () => {
     expect(job.prUrl).toBe('https://example/pr/1');
     expect(job.stage).toBe('pr');
     expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it("records when the PR opened, from the event's time, and has no time before it", () => {
+    const before = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }).job;
+    expect(newJob().prOpenedAt).toBeNull();
+    expect(before.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    const t = transition(before, finished('open-pr', { prUrl: 'https://example/pr/1' }), T2);
+    expect(t.job.prOpenedAt).toBe(T2);
   });
 
   it('stops with a reason when no PR link came back', () => {
@@ -511,6 +548,13 @@ describe('resuming a PR step that stopped', () => {
     expect(job.step).toBeNull();
     expect(waitsOnYou(job)).toBe(false);
     expect(effects.some((e) => e.type === 'OpenPr')).toBe(false);
+  });
+
+  it('taking over a PR found records the time it was taken over as when it opened', () => {
+    const found = drive(newJob(), ...checking, finished('check-pr', { branchPushed: true, prUrl: 'https://example/pr/7' })).job;
+    expect(found.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    expect(transition(found, { type: 'PrFoundDecision', choice: 'carry-on' }, T2).job.prOpenedAt).toBe(T2);
   });
 
   it('carrying on with only the branch pushed opens the PR without pushing again', () => {
@@ -1048,5 +1092,113 @@ describe('a PR that conflicts with its trunk', () => {
     const running = drive(atPr('conflicts'), { type: 'BringUpToDate' }).job;
     expect(transition(running, { type: 'LeaveUpdate' }, T1).rejected).toBe('no Bring up to date is waiting');
     expect(transition(drive(newJob(), ...reviewedWithFindings).job, { type: 'LeaveUpdate' }, T1).rejected).toBe('no Bring up to date is waiting');
+  });
+});
+
+describe('a new repo', () => {
+  const spec = { name: 'demo', host: 'github', owner: 'Wardy-uk', repoKind: 'personal', starter: 'empty' } as const;
+  const asking: CreateRemoteWait = { kind: 'create-remote', state: 'asking', error: null, ...spec };
+  const newRepoJob = (waiting: Wait = asking, id = 'job-1'): Job =>
+    newJob({ id, kind: 'build', ticketKey: null, request: 'Build a thing', repoPath: 'C:/data/work/repos/demo', waiting });
+  const yes: JobEvent = { type: 'CreateRemoteAnswered', yes: true };
+  const no: JobEvent = { type: 'CreateRemoteAnswered', yes: false };
+
+  it('starts waiting on the card, which asks before anything remote is made, and the scheduler does not start it', () => {
+    const job = newRepoJob();
+    expect(job.stage).toBe('queued');
+    expect(waitsOnYou(job)).toBe(true);
+    expect(describeWait(job.waiting as Wait)).toBe('Create Wardy-uk/demo on GitHub (private) and push main?');
+    expect(jobsToStart([job, newJob({ id: 'other' })], 3).map((j) => j.id)).toEqual(['other']);
+    expect(transition(job, { type: 'SlotGranted' }, T1).rejected).toBe('job is not waiting for a slot');
+  });
+
+  it('Yes makes the remote; once it is made the wait clears and the job is queued for a slot', () => {
+    const creating = drive(newRepoJob(), yes);
+    expect(creating.effects).toEqual([{ type: 'CreateRemote' }]);
+    expect(creating.job.waiting).toEqual({ ...asking, state: 'creating' });
+    expect(jobsToStart([creating.job])).toEqual([]);
+    const made = drive(creating.job, { type: 'RemoteCreated', ok: true });
+    expect(made.job.waiting).toBeNull();
+    expect(made.job.stage).toBe('queued');
+    expect(waitsOnYou(made.job)).toBe(false);
+    expect(jobsToStart([made.job]).map((j) => j.id)).toEqual(['job-1']);
+    expect(drive(made.job, { type: 'SlotGranted' }).effects[0]).toMatchObject({ type: 'RunStep', step: 'understand' });
+  });
+
+  it('No ends the job, keeping the local repo, with nothing made remote', () => {
+    const { job, effects } = drive(newRepoJob(), no);
+    expect(job.stage).toBe('done');
+    expect(job.closed?.reason).toBe('kept the local repo at C:/data/work/repos/demo; nothing was made on GitHub');
+    expect(effects.map((e) => e.type)).toEqual(['CloseJob', 'Notify']);
+    expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it('a failed try keeps the card, with why, and Yes tries again', () => {
+    const failed = drive(newRepoJob(), yes, { type: 'RemoteCreated', ok: false, error: 'gh: name already exists' });
+    expect(failed.job.waiting).toEqual({ ...asking, state: 'failed', error: 'gh: name already exists' });
+    expect(waitsOnYou(failed.job)).toBe(true);
+    expect(jobsToStart([failed.job])).toEqual([]);
+    const again = drive(failed.job, yes);
+    expect(again.effects).toEqual([{ type: 'CreateRemote' }]);
+    expect(again.job.waiting).toEqual({ ...asking, state: 'creating' });
+  });
+
+  it('takes the answer only while the card is on the job, and not while the remote is being made', () => {
+    const plain = newJob();
+    expect(transition(plain, yes, T1).rejected).toBe('no new repo is waiting on its remote');
+    const question = drive(plain, { type: 'SlotGranted' }, started('understand', 'A'), {
+      type: 'StepEnded',
+      step: 'understand',
+      outcome: { kind: 'question', text: 'q' },
+    }).job;
+    expect(transition(question, no, T1).rejected).toBe('no new repo is waiting on its remote');
+    const creating = drive(newRepoJob(), yes).job;
+    expect(transition(creating, yes, T1).rejected).toBe('the remote is already being made');
+    expect(transition(creating, no, T1).rejected).toBe('the remote is already being made');
+    const closed = drive(newRepoJob(), no).job;
+    expect(transition(closed, yes, T1).rejected).toBe('no new repo is waiting on its remote');
+  });
+
+  it('takes RemoteCreated only while the remote is being made', () => {
+    expect(transition(newRepoJob(), { type: 'RemoteCreated', ok: true }, T1).rejected).toBe('no remote is being made');
+    expect(transition(newJob(), { type: 'RemoteCreated', ok: true }, T1).rejected).toBe('no remote is being made');
+  });
+
+  it('a restart while the remote was being made hands it back as failed, for Nick to check, then Yes', () => {
+    const creating = drive(newRepoJob(), yes).job;
+    for (const type of ['AppRestarted', 'Interrupted'] as const) {
+      const { job, effects } = drive(creating, { type });
+      expect(job.waiting).toMatchObject({ kind: 'create-remote', state: 'failed' });
+      expect((job.waiting as CreateRemoteWait).error).toContain('check GitHub, then Yes');
+      expect(effects).toEqual([]);
+    }
+  });
+
+  it('Cancel ends it before the remote is made, but not while it is being made; the base stays main', () => {
+    expect(drive(newRepoJob(), { type: 'Cancel' }).job.closed?.reason).toBe('cancelled by Nick');
+    const creating = drive(newRepoJob(), yes).job;
+    expect(transition(creating, { type: 'Cancel' }, T1).rejected).toBe('the remote is being made: cancel once that ends');
+    expect(transition(newRepoJob(), { type: 'BaseChanged', branch: 'develop' }, T1).rejected).toContain('only main');
+  });
+
+  it('names Azure DevOps and the project for an Azure DevOps repo', () => {
+    const ado = newRepoJob({ ...asking, host: 'azure-devops', owner: 'nurtur/BYM' });
+    expect(describeWait(ado.waiting as Wait)).toBe('Create BYM/demo on Azure DevOps and push main?');
+    expect(drive(ado, no).job.closed?.reason).toContain('nothing was made on Azure DevOps');
+  });
+
+  it('does not wait on Nick while the app is making the remote', () => {
+    const creating = drive(newRepoJob(), yes).job;
+    expect(creating.waiting).toMatchObject({ kind: 'create-remote', state: 'creating' });
+    expect(waitsOnYou(creating)).toBe(false);
+  });
+
+  it('No after a failed try does not say nothing was made remote: the remote may be there', () => {
+    // gh made the repo, then the push failed: the card is back as failed, and Nick answers No.
+    const failed = drive(newRepoJob(), yes, { type: 'RemoteCreated', ok: false, error: 'git push: connection reset' }).job;
+    expect(drive(failed, no).job.closed?.reason).not.toContain('nothing was made');
+    // Likewise after a restart mid-create, which hands the card back as failed.
+    const restarted = drive(newRepoJob(), yes, { type: 'AppRestarted' }).job;
+    expect(drive(restarted, no).job.closed?.reason).not.toContain('nothing was made');
   });
 });

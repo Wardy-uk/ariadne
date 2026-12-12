@@ -56,7 +56,48 @@ export type Wait =
   /** The build is ready, but the claim's Jira writes come first, so colleagues see the ticket picked up before work starts. */
   | { kind: 'claim-first' }
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
-  | { kind: 'repo-found'; repo: string; why: string };
+  | { kind: 'repo-found'; repo: string; why: string }
+  | CreateRemoteWait;
+
+/** Business repos get the guardrails on, personal ones off (repos.ts `guardrailsFor`). */
+export type RepoKind = 'business' | 'personal';
+
+/** Where a new repo lives: GitHub under one of Nick's two owners, or an Azure DevOps project. */
+export type RemoteHost = 'github' | 'azure-devops';
+export const GITHUB_OWNERS = ['Wardy-uk', 'PropertyTechnology'] as const;
+
+/** What a new repo starts with besides README.md, .gitignore and AGENTS.md. */
+export type Starter = 'empty' | 'node';
+
+/**
+ * "New repo…" in the box: the repo the app makes locally, then on GitHub or Azure DevOps once Nick says yes. `owner`
+ * is one of GITHUB_OWNERS, or `<organisation>/<project>` for Azure DevOps.
+ */
+export interface NewRepoSpec {
+  name: string;
+  host: RemoteHost;
+  owner: string;
+  repoKind: RepoKind;
+  starter: Starter;
+}
+
+/**
+ * A new repo is made locally, and its job waits for Nick before anything remote is made: asking, then creating while
+ * the app makes the remote and pushes, or failed with why (Yes tries again). The job starts once the remote is there.
+ */
+export type CreateRemoteWait = { kind: 'create-remote'; state: 'asking' | 'creating' | 'failed'; error: string | null } & NewRepoSpec;
+
+/** The new repo's card, e.g. "Create Wardy-uk/demo on GitHub (private) and push main?". */
+export function createRemoteQuestion(spec: NewRepoSpec): string {
+  if (spec.host === 'github') return `Create ${spec.owner}/${spec.name} on GitHub (private) and push main?`;
+  // Azure DevOps repos are private to the organisation: no "(private)".
+  const project = spec.owner.slice(spec.owner.indexOf('/') + 1);
+  return `Create ${project}/${spec.name} on Azure DevOps and push main?`;
+}
+
+export function hostName(host: RemoteHost): string {
+  return host === 'github' ? 'GitHub' : 'Azure DevOps';
+}
 
 /** A tool permission prompt from a running session, shown as an approval card. */
 export interface PendingApproval {
@@ -96,7 +137,15 @@ export interface Verdict {
 
 export interface Job {
   id: string;
+  /** The whole request, as typed. Shown in full only on the job screen. */
   request: string;
+  /**
+   * The short title (under 60 characters), set once: a ticket job's `<KEY> · <summary>` when it starts, or a free-text
+   * job's from understand's brief. Null until then, and in jobs stored before titles: read it through `displayTitle`.
+   */
+  title: string | null;
+  /** One line on what the job is about: the ticket's summary, or understand's. Null until then. */
+  summary: string | null;
   kind: JobKind;
   ticketKey: string | null;
   repoPath: string;
@@ -134,15 +183,26 @@ export interface Job {
   prUrl: string | null;
   /** Whether the open PR can merge, read while the job is at the PR with no step on it. Null once it leaves the PR. */
   prMerge: PrMerge | null;
+  /** When the job's PR link was set (opened, or an earlier one taken over): What's happening counts PRs opened today. */
+  prOpenedAt: string | null;
 
   /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
   jiraWrites: JiraWrite[];
+
+  /** The project's planned job this job carries out, or null. Jobs saved before projects lack it: read `?? null`. */
+  project?: ProjectLink | null;
 
   /**
    * Set when a done job is cleared from the board: by Nick (`auto` false), or after 7 days in Done (`auto` true). The
    * board and Waiting on you leave it out, its worktrees are removed, and its record stays.
    */
   cleared: { at: string; auto: boolean } | null;
+}
+
+/** The link from a job to the planned job it carries out (src/core/project.ts). */
+export interface ProjectLink {
+  project: string;
+  plannedId: string;
 }
 
 /**
@@ -190,16 +250,23 @@ export function hasGap(text: string): boolean {
 export interface NewJob {
   id: string;
   request: string;
+  title?: string | null;
+  summary?: string | null;
   kind: JobKind;
   ticketKey?: string | null;
   repoPath: string;
   baseBranch: string;
+  project?: ProjectLink | null;
+  /** A wait the job starts with: a new repo's create-remote card. The scheduler starts no job that waits. */
+  waiting?: Wait | null;
 }
 
 export function createJob(input: NewJob, at: string): Job {
   return {
     id: input.id,
     request: input.request,
+    title: input.title ?? null,
+    summary: input.summary ?? null,
     kind: input.kind,
     ticketKey: input.ticketKey ?? null,
     repoPath: input.repoPath,
@@ -214,13 +281,15 @@ export function createJob(input: NewJob, at: string): Job {
     visibleChange: null,
     reviewPasses: 0,
     acceptedOpenFindings: 0,
-    waiting: null,
+    waiting: input.waiting ?? null,
     approvals: [],
     stopped: null,
     closed: null,
     prUrl: null,
     prMerge: null,
+    prOpenedAt: null,
     jiraWrites: [],
+    project: input.project ?? null,
     cleared: null,
   };
 }
@@ -235,8 +304,10 @@ export function waitsOnYou(job: Job): boolean {
   // A cleared job is off the board: the machine won't clear one that waits, and this keeps it so.
   if (job.cleared !== null) return false;
   const write = nextJiraWrite(job);
+  // While the app makes a new repo's remote, the app is the one working, as with a Jira write being made.
+  const appWorking = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
   return (
-    job.waiting !== null ||
+    (job.waiting !== null && !appWorking) ||
     job.approvals.length > 0 ||
     job.stopped !== null ||
     (write !== null && (write.state === 'proposed' || write.state === 'failed'))

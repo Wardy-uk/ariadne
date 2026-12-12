@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import { createJob } from '../../src/core/job.js';
-import { childEnv, parseEvent, stepArgs } from '../../src/runner/claude.js';
+import { childEnv, parseEvent, startClaude, stepArgs } from '../../src/runner/claude.js';
 import type { Exec } from '../../src/runner/exec.js';
-import { parseOpenFindings, parseVisibleChange } from '../../src/runner/handover.js';
+import { parseOpenFindings, parseTitle, parseVisibleChange } from '../../src/runner/handover.js';
 import {
   azureMergeState,
   azurePrId,
@@ -26,6 +26,24 @@ describe('handover files', () => {
     expect(parseVisibleChange('**Visible change:** No\n')).toBe(false);
     expect(parseVisibleChange('Visible change: yes\n...\n- Visible change: no')).toBe(false);
     expect(parseVisibleChange('Nothing visible here')).toBeNull();
+  });
+
+  it('reads the brief\'s "Title" and "Summary" lines, with or without markdown, the first winning', () => {
+    const brief = '# Brief\n\n**Title:** Short card titles\n- Summary: `Cards show a short title, not the request`\n\n```\n  title: job.request,\n```\nVisible change: yes';
+    expect(parseTitle(brief)).toEqual({ title: 'Short card titles', summary: 'Cards show a short title, not the request' });
+    expect(parseTitle('# Brief: no title here\nVisible change: no')).toEqual({ title: null, summary: null });
+    expect(parseTitle('Title:   \nSummary: x')).toEqual({ title: null, summary: 'x' });
+    // A title written too long is still cut under 60, at a word.
+    const long = parseTitle(`Title: ${'make the board cards short and tidy '.repeat(4)}`).title ?? '';
+    expect(long.length).toBeLessThan(60);
+    expect(long).toMatch(/\w…$/);
+  });
+
+  it('takes a bold label with nothing after it as missing, not as a title of "*"', () => {
+    expect(parseTitle('**Title:**\nShort card titles\n\n**Summary:**\nCards show a short title\n\nVisible change: yes')).toEqual({
+      title: null,
+      summary: null,
+    });
   });
 
   it('reads "Open findings" as a count, or null when it is missing', () => {
@@ -108,6 +126,29 @@ describe('claude runs', () => {
     expect(parseEvent(line)).toEqual({ type: 'tools', calls: ['Edit: vesta/vite.config.js', 'Bash: cp vesta/vite.config.js C:/tmp/b.js'] });
     expect(parseEvent(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }))).toBeNull();
   });
+
+  it('hears a sign of life for every event the step sends, whatever its kind', async () => {
+    const lines = [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S', apiKeySource: 'none' }),
+      'not json',
+      JSON.stringify({ type: 'system', subtype: 'status' }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }),
+    ];
+    const script = lines.map((l) => `console.log(${JSON.stringify(l)})`).join(';');
+    const heard: string[] = [];
+    const run = startClaude({ file: process.execPath, args: ['-e', script] }, [], {
+      cwd: process.cwd(),
+      env: process.env,
+      prompt: 'go',
+      onEvent: () => heard.push('event'),
+      onInit: () => heard.push('init'),
+      onTool: (call) => heard.push(call),
+    });
+    await run.done;
+    // Four JSON events, each heard before what the runner does with it; the line that isn't JSON is no sign of life.
+    expect(heard).toEqual(['event', 'init', 'event', 'event', 'Bash: npm test', 'event']);
+  }, 15_000);
 
   it("puts the step's own words on the card", async () => {
     const { cardFor } = await import('../../src/runner/approvals.js');
@@ -476,6 +517,98 @@ describe('permissions and repo settings', () => {
     expect(isTicketRead('PowerShell', { command: 'twg jira workitem get ND-905' })).toBe(false);
   });
 
+  it("answers a GitHub search in Nick's two orgs at once, and leaves any other gh command, or a wider search, to a card", async () => {
+    const { isGitHubSearch, GITHUB_ORGS } = await import('../../src/runner/approvals.js');
+    expect([...GITHUB_ORGS]).toEqual(['Wardy-uk', 'PropertyTechnology']);
+    for (const command of [
+      'gh search code "leadpro-admin" --owner PropertyTechnology --owner Wardy-uk --json repository,path --limit 20',
+      'gh search code "leadpro-admin" --owner PropertyTechnology --json repository,path --limit 20',
+      'gh search code "leadpro-admin" --owner Wardy-uk --json repository,path --limit 20',
+      'gh search repos leadpro-admin --owner PropertyTechnology --json fullName,url',
+      'gh search repos leadpro admin --owner=propertytechnology,Wardy-uk -L 10',
+      'gh search code "Node version" --owner PropertyTechnology --filename package.json --json repository,path,url',
+    ]) {
+      expect(isGitHubSearch('Bash', { command }), command).toBe(true);
+    }
+    for (const command of [
+      // No owner, or one beyond the two orgs.
+      'gh search code "leadpro-admin" --json repository,path',
+      'gh search code "leadpro-admin" --owner someone-else',
+      'gh search code "leadpro-admin" --owner PropertyTechnology --owner someone-else',
+      'gh search code "leadpro-admin" --owner PropertyTechnology,someone-else',
+      'gh search code "leadpro-admin" --owner PropertyTechnology --owner=Other',
+      'gh search code "leadpro-admin" --owner PropertyTechnology "--owner=Other"',
+      'gh search code "leadpro-admin" --owner',
+      'gh search code "leadpro-admin" --owner=',
+      // A qualifier in the words widens the search past the orgs.
+      'gh search code "leadpro-admin owner:someone" --owner PropertyTechnology',
+      'gh search code leadpro-admin org:someone --owner PropertyTechnology',
+      'gh search code leadpro-admin repo:someone/x --owner PropertyTechnology',
+      'gh search repos leadpro-admin user:someone --owner PropertyTechnology',
+      // Another repo, the browser, or any flag not on the list.
+      'gh search code "leadpro-admin" --owner PropertyTechnology --repo someone/x',
+      'gh search code "leadpro-admin" --owner PropertyTechnology -R someone/x',
+      'gh search code "leadpro-admin" --owner PropertyTechnology --web',
+      'gh search code "leadpro-admin" --owner PropertyTechnology -w',
+      'gh search repos leadpro-admin --owner PropertyTechnology --archived',
+      // Any other gh command.
+      'gh api search/code?q=x',
+      'gh repo clone PropertyTechnology/leadpro-admin',
+      'gh pr list',
+      'gh search issues x --owner PropertyTechnology',
+      'gh search codex x --owner PropertyTechnology',
+      // Anything joined to a search.
+      'gh search code x --owner PropertyTechnology; rm -rf x',
+      'gh search code x --owner PropertyTechnology && gh pr merge 1',
+      'gh search code x --owner PropertyTechnology | sh',
+      'gh search code x --owner PropertyTechnology > out.txt',
+      'gh search code "$(rm -rf x)" --owner PropertyTechnology',
+      'gh search code `rm -rf x` --owner PropertyTechnology',
+      'gh search code x --owner PropertyTechnology\ngh pr merge 1',
+    ]) {
+      expect(isGitHubSearch('Bash', { command }), command).toBe(false);
+    }
+    expect(isGitHubSearch('PowerShell', { command: 'gh search code "leadpro-admin" --owner PropertyTechnology' })).toBe(false);
+  });
+
+  it('allows a GitHub search with no card and no safety check, and still decides any other gh command', async () => {
+    const { ApprovalServer } = await import('../../src/runner/approvals.js');
+    const decided: string[] = [];
+    const server = new ApprovalServer(
+      {
+        decide: async (_job, approval) => {
+          decided.push(approval.summary);
+          return { behavior: 'deny', message: 'decided' };
+        },
+        requested: () => 'no cards here',
+        timedOut: () => undefined,
+      },
+      5_000,
+    );
+    const port = await server.listen();
+    const post = async (command: string): Promise<unknown> => {
+      const res = await fetch(`http://127.0.0.1:${port}/permission/job-1`, {
+        method: 'POST',
+        body: JSON.stringify({ tool_name: 'Bash', tool_input: { command } }),
+      });
+      return res.json();
+    };
+    try {
+      for (const command of [
+        'gh search code "leadpro-admin" --owner PropertyTechnology --owner Wardy-uk --json repository,path --limit 20',
+        'gh search code "leadpro-admin" --owner PropertyTechnology --json repository,path --limit 20',
+        'gh search repos leadpro-admin --owner PropertyTechnology --json fullName,url',
+      ]) {
+        expect(await post(command), command).toEqual({ behavior: 'allow' });
+      }
+      expect(decided).toEqual([]);
+      expect(await post('gh pr list')).toEqual({ behavior: 'deny', message: 'decided' });
+      expect(decided).toEqual(['Bash: gh pr list']);
+    } finally {
+      server.close();
+    }
+  });
+
   it('lets every step fetch the sites linked in the request, with or without www, and no other site', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
     // job-c2a323's request: the model fetched the link and its https://www form at once, and each raised a card.
@@ -588,6 +721,21 @@ describe('the method plugin', () => {
     expect(prompt).toContain("The repo's commands, run from the repo's root: test: `npm test`; lint: `npm run lint`.");
     expect(stepPrompt('build', { ...c, commands: {} }, null, null)).toContain('none are set for this repo');
     expect(stepPrompt('fix', c, 'Look at the import too', null)).toMatch(/\n\nMessage:\nLook at the import too$/);
+  });
+
+  it("names the GitHub orgs an investigation may search, and only in an investigation's prompt", async () => {
+    const { stepPrompt } = await import('../../src/runner/prompts.js');
+    const c = { request: 'Read ND-615', ticketKey: 'ND-615', baseCommit: 'abc', commands: { test: 'npm test' } };
+    const line = 'GitHub, to search read-only with `gh search` (no card): the Wardy-uk and PropertyTechnology orgs.';
+    for (const repos of [[], [{ name: 'hub', path: 'C:/r/hub' }]]) {
+      expect(stepPrompt('understand', { ...c, investigate: { repos } }, null, null)).toContain(line);
+    }
+    for (const step of ['understand', 'build'] as const) {
+      const prompt = stepPrompt(step, c, null, null);
+      expect(prompt).not.toContain('Wardy-uk');
+      expect(prompt).not.toContain('PropertyTechnology');
+      expect(prompt).not.toContain('gh search');
+    }
   });
 
   it('counts as loaded only from its own folder', async () => {

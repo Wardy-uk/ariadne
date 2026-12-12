@@ -1,18 +1,20 @@
-// The window: My agents, one job, or About. All state comes from the main process; this only draws it.
+// The window: My agents, What's happening, one job, or About. All state comes from the main process; this only draws it.
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { APP_NAME } from '../about.js';
 import type { AppState, WorkLoopApi } from '../api.js';
 import { boardOf } from '../board.js';
+import { singleFlight } from '../refresh.js';
 import { About } from './About.js';
+import { Banner } from './Banner.js';
 import { Board } from './Board.js';
+import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
+import { RefreshButton } from './RefreshButton.js';
 
-/** What the window shows: the board, one job, or About. */
-type View = { kind: 'board' } | { kind: 'job'; jobId: string } | { kind: 'about' };
-const BOARD: View = { kind: 'board' };
-const ABOUT_VIEW: View = { kind: 'about' };
+/** My agents (the board), What's happening, or About. A job's screen opens over the first two, and Back returns to it. */
+type View = 'agents' | 'happening' | 'about';
 
 declare global {
   interface Window {
@@ -23,23 +25,35 @@ declare global {
 function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [version, setVersion] = useState(0);
-  const [view, setView] = useState<View>(BOARD);
+  const [jobId, setJobId] = useState<string | null>(null);
+  const [view, setView] = useState<View>('agents');
   const [now, setNow] = useState(Date.now());
 
-  // Rereads the whole state, repos.json included: on the app's changed signal, and from the box's refresh link.
-  const load = useCallback((): void => {
-    void window.workLoop.state().then((s) => {
-      setState(s);
-      setVersion((v) => v + 1);
-      setNow(Date.now());
-    });
-  }, []);
+  const [refreshing, setRefreshing] = useState(false);
+
+  // Rereads the whole state, repos.json and projects included: on the app's changed signal, on focus, from the box's
+  // refresh link and from the header's Refresh. Returns the read, so Refresh can wait for it; a rejection keeps the
+  // last state.
+  const load = useCallback(
+    (): Promise<void> =>
+      window.workLoop.state().then((s) => {
+        setState(s);
+        setVersion((v) => v + 1);
+        setNow(Date.now());
+      }),
+    [],
+  );
+  // The header's Refresh: the same reread, one at a time. It never reads Jira and never changes the view.
+  const refresh = useMemo(() => singleFlight(load, setRefreshing), [load]);
 
   useEffect(() => {
     load();
     const offChanged = window.workLoop.onChanged(load);
-    const offShow = window.workLoop.onShowJob((jobId) => setView({ kind: 'job', jobId }));
-    const offAbout = window.workLoop.onShowAbout(() => setView(ABOUT_VIEW));
+    const offShow = window.workLoop.onShowJob(setJobId);
+    const offAbout = window.workLoop.onShowAbout(() => {
+      setJobId(null);
+      setView('about');
+    });
     const tick = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       offChanged();
@@ -51,29 +65,39 @@ function App() {
 
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
-  const job = view.kind === 'job' ? state.jobs.find((j) => j.id === view.jobId) : undefined;
-  const toBoard = (): void => setView(BOARD);
+  const job = jobId ? state.jobs.find((j) => j.id === jobId) : undefined;
+  const show = (v: View): void => {
+    setJobId(null);
+    setView(v);
+  };
 
   return (
     <>
       <header className="top">
-        <button type="button" className="brand" onClick={toBoard}>
+        <button type="button" className="brand" aria-current={!job && view === 'agents' ? 'page' : undefined} onClick={() => show('agents')}>
           {APP_NAME}
+        </button>
+        <button type="button" className="nav" aria-current={!job && view === 'happening' ? 'page' : undefined} onClick={() => show('happening')}>
+          What's happening
         </button>
         <span className="grow" />
         <span>
           {board.running} running · <span className={board.waitingOnYou > 0 ? 'hot' : ''}>{board.waitingOnYou} waiting on you</span>
         </span>
-        <button type="button" onClick={() => setView(ABOUT_VIEW)}>
+        <RefreshButton busy={refreshing} onClick={() => void refresh()} />
+        <button type="button" onClick={() => show('about')}>
           About
         </button>
       </header>
-      {view.kind === 'about' ? (
-        <About back={toBoard} />
-      ) : job ? (
-        <JobScreen job={job} repos={state.repos} version={version} back={toBoard} />
+      <Banner jobs={state.jobs} now={now} open={setJobId} />
+      {job ? (
+        <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
+      ) : view === 'about' ? (
+        <About back={() => show('agents')} />
+      ) : view === 'happening' ? (
+        <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : (
-        <Board state={state} now={now} open={(jobId) => setView({ kind: 'job', jobId })} reload={load} />
+        <Board state={state} now={now} open={setJobId} reload={load} />
       )}
     </>
   );

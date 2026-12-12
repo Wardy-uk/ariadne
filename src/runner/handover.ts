@@ -5,6 +5,7 @@ import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StepCheck } from '../core/machine.js';
 import type { StepName } from '../core/job.js';
+import { oneLine, shortTitle } from '../core/title.js';
 import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
 import { HANDOVER_DIR, hasChanges, mergeDone } from './worktree.js';
@@ -61,6 +62,24 @@ export function parseFound(found: string): { repo: string; why: string } | null 
   return repo ? { repo: repo.replace(/^`|`$/g, ''), why: why ?? '' } : null;
 }
 
+/**
+ * brief.md's `Title: <under 60 characters>` and `Summary: <one line>`, allowing markdown around them. The first such
+ * line wins: the skill puts them at the top, and a later line (code quoted in the brief) mustn't replace them. A title
+ * is cut under 60 characters at a word, whatever was written; null where a line is missing or empty.
+ */
+export function parseTitle(brief: string): { title: string | null; summary: string | null } {
+  const first = (pattern: RegExp): string | null => {
+    // The lazy value can take a bold label's own closing `**` when nothing follows the colon (`**Title:**`): strip
+    // markdown left at either end, so a label alone reads as missing, not as the title "*".
+    const v = pattern.exec(brief)?.[1]?.replace(/^[\s*_`]+|[\s*_`]+$/g, '');
+    return v ? v : null;
+  };
+  // Spaces and tabs only around the value: `\s` would run on to the next line when one is left empty.
+  const title = first(/^[ \t*_>-]*title[ \t*_]*:[ \t*_]*(.+?)[ \t*_\r]*$/im);
+  const summary = first(/^[ \t*_>-]*summary[ \t*_]*:[ \t*_]*(.+?)[ \t*_\r]*$/im);
+  return { title: title ? shortTitle(title) : null, summary: summary ? oneLine(summary) : null };
+}
+
 function lastMatch(text: string, pattern: RegExp): string | null {
   let last: string | null = null;
   for (const m of text.matchAll(pattern)) last = m[1] ?? null;
@@ -80,6 +99,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
         briefExists: brief !== null,
         doneWhenExists: readHandover(w.worktree, 'done-when.md') !== null,
         visibleChange: brief === null ? null : parseVisibleChange(brief),
+        ...(brief === null ? {} : parseTitle(brief)),
       };
     }
     case 'plan':

@@ -1,14 +1,18 @@
 // What the window may ask the app's main process for, through the preload's `window.workLoop`. The main process
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
-import type { Job } from '../core/job.js';
+import type { Job, NewRepoSpec } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
-import type { SessionPlace } from '../runner/runner.js';
+import type { ProjectsView } from '../runner/projects.js';
+import type { SessionPlace, StepActivity } from '../runner/runner.js';
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
-import type { KnownRepo } from './request.js';
+import type { KnownRepo, TicketAsk } from './request.js';
+
+/** What starting a job from the box comes back with: null once started, why not, or a question to ask first. */
+export type StartResult = null | string | TicketAsk;
 
 export interface AppState {
   jobs: Job[];
@@ -17,6 +21,8 @@ export interface AppState {
   /** Why repos.json can't be read or doesn't parse, or null. */
   reposError: string | null;
   upNext: UpNextView;
+  /** The projects in <data>/projects/, each with its planned jobs' states, and the files that can't be read. */
+  projects: ProjectsView;
 }
 
 export interface JobDetails {
@@ -31,6 +37,13 @@ export interface JobDetails {
   activity: { at: string; text: string }[];
   /** The claude the app found at startup, which runs every step and every resume. */
   claude: { file: string; version: string | null };
+}
+
+/** What's happening's data: the step runs it needs, and each running step's signs of life (memory only). */
+export interface DashboardData {
+  /** Runs ended since the time asked for, and every unfinished run. */
+  runs: StepRun[];
+  activity: Record<string, StepActivity>;
 }
 
 /** What the About screen shows that only the main process knows. */
@@ -57,6 +70,7 @@ export const ANSWERS = [
   'LeaveUpdate',
   'JiraWriteApproved',
   'JiraWriteSkipped',
+  'CreateRemoteAnswered',
   // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
   'Clear',
 ] as const;
@@ -64,14 +78,24 @@ export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
 export interface WorkLoopApi {
   state(): Promise<AppState>;
-  /** Starts a job from the box. Returns why not, or null. */
-  start(text: string, repoPath: string | null): Promise<string | null>;
+  /**
+   * Starts a job from the box. Returns null once started, why not, or a question to ask first ("Is this work on
+   * ND-615?"): send the text again with `ticket` as the ask's key for yes, or null for no.
+   */
+  start(text: string, repoPath: string | null, ticket?: string | null): Promise<StartResult>;
+  /**
+   * "New repo…": makes the repo locally with a starter commit on main, then adds the job, waiting on the card that
+   * asks before anything remote is made. Returns why not, or null.
+   */
+  startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
   /** Returns why the answer doesn't apply, or null. */
   answer(jobId: string, answer: Answer): Promise<string | null>;
   approve(approvalId: string, allow: boolean): Promise<string | null>;
   /** The message box: a message to the job's running step. */
   tell(jobId: string, text: string): Promise<string | null>;
   details(jobId: string): Promise<JobDetails | null>;
+  /** What's happening: runs ended since `since` (an ISO time), the unfinished ones, and the running steps' activity. */
+  dashboard(since: string): Promise<DashboardData>;
   /** Opens the job's session in a Windows Terminal tab, on the app's own claude. Returns what it did. */
   openSession(jobId: string): Promise<string>;
   /** Opens the job's folder in VS Code. Returns what it did. */
@@ -102,6 +126,12 @@ export interface WorkLoopApi {
   addRepo(url: string, kind: RepoKind, parent: string | null): Promise<{ ok: boolean; text: string }>;
   /** The app's version and the claude it runs, for the About screen. */
   about(): Promise<AboutInfo>;
+  /** A project's Start, or with `anyway` Start anyway (before its dependencies merge). Returns why not, or null. */
+  projectStart(project: string, plannedId: string, anyway: boolean): Promise<string | null>;
+  /** A project's Skip: hides the offer for 24 hours, and keep going doesn't start it. */
+  projectSkip(project: string, plannedId: string): Promise<string | null>;
+  /** Nick's keep going switch for a project. The only way it is turned on. */
+  projectKeepGoing(project: string, on: boolean): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -112,10 +142,12 @@ export interface WorkLoopApi {
 export const CHANNELS = {
   state: 'work-loop:state',
   start: 'work-loop:start',
+  startNewRepo: 'work-loop:start-new-repo',
   answer: 'work-loop:answer',
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',
   details: 'work-loop:details',
+  dashboard: 'work-loop:dashboard',
   openSession: 'work-loop:open-session',
   openFolder: 'work-loop:open-folder',
   cancel: 'work-loop:cancel',
@@ -129,6 +161,9 @@ export const CHANNELS = {
   investigateStart: 'work-loop:investigate-start',
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
+  projectStart: 'work-loop:project-start',
+  projectSkip: 'work-loop:project-skip',
+  projectKeepGoing: 'work-loop:project-keep-going',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
   about: 'work-loop:about',

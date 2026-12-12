@@ -20,6 +20,26 @@ describe('the store', () => {
     expect(store.getJob('j')?.closed).toBeNull();
   });
 
+  it('loads a job saved before projects, with no project link, and keeps a link when there is one', () => {
+    const store = new Store(':memory:');
+    const { project: _project, ...old } = createJob({ id: 'old', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
+    store.saveJob(old as never);
+    expect(store.getJob('old')?.project ?? null).toBeNull();
+    const linked = createJob({ id: 'new', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main', project: { project: 'P', plannedId: 'A' } }, 'T0');
+    store.saveJob(linked);
+    expect(store.getJob('new')?.project).toEqual({ project: 'P', plannedId: 'A' });
+  });
+
+  it("keeps a project's keep going switch: off until it is turned on", () => {
+    const store = new Store(':memory:');
+    expect(store.keepGoing('P')).toBe(false);
+    store.setKeepGoing('P', true, 'T0');
+    expect(store.keepGoing('P')).toBe(true);
+    expect(store.keepGoing('Q')).toBe(false);
+    store.setKeepGoing('P', false, 'T1');
+    expect(store.keepGoing('P')).toBe(false);
+  });
+
   it('reads a job saved before it could be cleared as not cleared', () => {
     const store = new Store(':memory:');
     const { cleared: _cleared, ...old } = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
@@ -59,5 +79,40 @@ describe('the store', () => {
 
     expect(store.unfinishedRuns().map((r) => [r.id, r.pid])).toEqual([[b, 43]]);
     expect(store.runsFor('j')[0]).toMatchObject({ step: 'understand', apiKeySource: 'none', outcome: 'finished', costUsd: 0.1 });
+  });
+
+  it('reads the runs that ended at or after a time, leaving out unfinished ones', () => {
+    const store = new Store(':memory:');
+    const run = (job: string, start: string, end: string | null): number => {
+      const id = store.startRun(job, 'build', 'S', start);
+      if (end !== null) store.endRun(id, end, 'finished');
+      return id;
+    };
+    run('j', '2026-12-11T23:00:00.000Z', '2026-12-11T23:59:59.999Z');
+    const atMidnight = run('j', '2026-12-11T23:30:00.000Z', '2026-12-12T00:00:00.000Z');
+    const later = run('k', '2026-12-12T09:00:00.000Z', '2026-12-12T09:10:00.000Z');
+    run('k', '2026-12-12T10:00:00.000Z', null);
+    expect(store.runsEndedSince('2026-12-12T00:00:00.000Z').map((r) => r.id)).toEqual([atMidnight, later]);
+    expect(store.runsEndedSince('2026-12-13T00:00:00.000Z')).toEqual([]);
+  });
+
+  it('keeps no tool call text: step_runs has the columns it had before, and there is no new table', () => {
+    const store = new Store(':memory:');
+    const db = (store as unknown as { db: { prepare(sql: string): { all(): { name: string }[] } } }).db;
+    const columns = (table: string): string[] => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
+    expect(columns('step_runs')).toEqual([
+      'id', 'job_id', 'step', 'session_id', 'pid', 'started_at', 'ended_at', 'api_key_source', 'outcome',
+      'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version',
+    ]);
+    const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
+    // project_switches is the projects' keep going switch, not activity.
+    expect(tables).toEqual(['approvals', 'dismissals', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+  });
+
+  it('reads a job saved before PR times were kept as having none', () => {
+    const store = new Store(':memory:');
+    const { prOpenedAt: _p, ...old } = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
+    store.saveJob(old as never);
+    expect(store.getJob('j')?.prOpenedAt).toBeNull();
   });
 });

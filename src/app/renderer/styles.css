@@ -38,6 +38,35 @@ input, select { height: 40px; box-sizing: border-box; }
 
 .top { display: flex; align-items: center; gap: 16px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .brand { border: 0; background: none; font-weight: 700; font-size: 16px; padding: 0; }
+.nav { border: 0; background: none; padding: 0; color: var(--muted); }
+.brand[aria-current='page'], .nav[aria-current='page'] { color: var(--accent); }
+/* The banner: one line high on every screen; more chips than fit scroll sideways, it never grows taller. */
+.banner { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 24px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; background: var(--panel); border-bottom: 1px solid var(--line); }
+.banner-note { color: var(--muted); font-size: 12px; }
+.chip {
+  --edge: var(--line);
+  flex: none; display: inline-flex; align-items: center; gap: 8px;
+  height: 24px; min-height: 0; padding: 0 8px 0 6px;
+  border: 1px solid var(--line); border-left: 3px solid var(--edge); border-radius: 6px;
+  background: var(--bg); font-size: 12px;
+}
+.chip:hover { border-color: var(--accent); border-left-color: var(--edge); }
+.chip.running { --edge: var(--accent); }
+.chip.waiting { --edge: var(--wait-line); background: var(--wait-bg); }
+.chip.failed { --edge: var(--stop-text); background: var(--stop-bg); }
+.chip.idle { --edge: var(--line); }
+.chip-title { display: inline-block; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.dots { display: inline-flex; align-items: center; gap: 3px; }
+.dot { width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--edge); }
+.dot.passed { background: var(--edge); }
+.dot.current { width: 9px; height: 9px; background: var(--edge); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--edge); }
+.chip.idle .dot { border-color: var(--muted); }
+.chip.idle .dot.passed, .chip.idle .dot.current { background: var(--muted); }
+.chip.idle .dot.current { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--muted); }
+.chip.running .dot.current { animation: chip-pulse 1.6s ease-in-out infinite; }
+@keyframes chip-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .chip.running .dot.current { animation: none; } }
+
 .page { max-width: 1600px; margin: 0 auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 18px; }
 
 .about { max-width: 720px; }
@@ -59,6 +88,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .start .grow input { font-size: 15px; }
 .start button { height: 40px; }
 .start .wide { flex-basis: 100%; margin: 0; }
+.start .new-repo { flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 
 .waiting h2 { color: var(--wait-text); }
 .waiting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 10px; }
@@ -82,18 +112,38 @@ input, select { height: 40px; box-sizing: border-box; }
 .board { display: grid; grid-template-columns: repeat(8, minmax(180px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
 .column { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
 .count { color: var(--muted); font-weight: 400; }
-.card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); text-align: left; min-height: 0; }
-.card:hover { border-color: var(--accent); }
-.card-open { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 0; border: 0; background: none; text-align: left; min-height: 0; color: inherit; font: inherit; cursor: pointer; }
+/* A card: at most three lines, each cut with … rather than wrapping, and a 4 px left edge coloured by its state. */
+.card {
+  --edge: var(--line);
+  display: flex; flex-direction: column; align-items: stretch; gap: 4px;
+  width: 100%; min-width: 0; min-height: 0; box-sizing: border-box; padding: 10px 10px 10px 12px;
+  border: 1px solid var(--line); border-left: 4px solid var(--edge); border-radius: 8px;
+  background: var(--bg); color: inherit; font: inherit; text-align: left; cursor: pointer;
+}
+.card:hover { border-color: var(--accent); border-left-color: var(--edge); }
+.card.running { --edge: var(--accent); }
+.card.waiting { --edge: var(--wait-line); }
+.card.failed { --edge: var(--stop-text); }
+.card.done { --edge: #2e8b57; }
+.card.idle { --edge: var(--line); }
+.card-line { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.35; }
+.card-title { font-weight: 600; }
+.card-meta { font-size: 12px; color: var(--muted); }
+.card-wait { font-size: 12px; font-weight: 600; color: var(--wait-text); }
+.card.failed .card-wait { color: var(--stop-text); }
+/* Up next's suggestion is a card to act on, not a job: it wraps, and only its buttons click. */
+.up-next .card { cursor: default; }
+.card-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
+.card-now { font-size: 12px; color: var(--muted); }
 .job-id { display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted); }
 .job-id code { user-select: all; }
 .job-id .copy { font-size: 11px; padding: 0 6px; min-height: 0; }
-.card-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); }
-.card-title { font-weight: 600; line-height: 1.3; }
-.card-now { font-size: 12px; color: var(--muted); }
-.card-files { font-size: 12px; color: var(--stop-text); overflow-wrap: anywhere; }
-.badge { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--wait-text); background: var(--wait-bg); border: 1px solid var(--wait-line); border-radius: 999px; padding: 2px 8px; }
-.badge.stopped { color: var(--stop-text); background: var(--stop-bg); border-color: var(--stop-line); }
+.ask { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; background: var(--wait-bg); border: 1px solid var(--wait-line); border-radius: 8px; padding: 8px 12px; }
+.ask strong { color: var(--wait-text); }
+.job-summary { margin: 4px 0 0; }
+.request { white-space: pre-wrap; word-break: break-word; margin: 0; }
+.card-open { display: flex; flex-direction: column; align-items: stretch; gap: 4px; min-width: 0; min-height: 0; padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.card-files { font-size: 12px; color: var(--stop-text); }
 .card .clear { align-self: flex-start; font-size: 12px; padding: 0 8px; min-height: 0; }
 .clear-ask { display: flex; flex-wrap: wrap; flex-direction: column; gap: 4px; }
 .clear-ask button { font-size: 12px; padding: 0 8px; min-height: 0; }
@@ -124,5 +174,29 @@ input, select { height: 40px; box-sizing: border-box; }
 .activity { list-style: none; padding: 0; margin: 0; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 .activity time { color: var(--muted); margin-right: 6px; }
 
+.happening section { display: flex; flex-direction: column; gap: 8px; }
+.running-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.running-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.life { margin: 6px 0 4px; font-size: 13px; }
+.life.paused { color: var(--wait-text); }
+/* The tray's waiting amber. */
+.life.quiet { align-self: flex-start; display: inline-block; font-weight: 700; color: var(--wait-text); background: var(--wait-bg); border: 1px solid #f0a030; border-radius: 999px; padding: 2px 10px; }
+.calls { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--muted); }
+.calls time { display: inline-block; min-width: 56px; }
+.calls code { font-family: Consolas, ui-monospace, monospace; word-break: break-all; }
+.today { border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.today td { padding: 6px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.today tr:first-child td { border-top: 0; }
+
 .up-next .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+
+.projects { display: flex; flex-direction: column; gap: 10px; }
+.project-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
+.phase { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
+.phase-head { margin: 0 0 6px; }
+.planned { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.planned-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.planned-id { font-family: Consolas, ui-monospace, monospace; font-weight: 700; min-width: 2em; }
+.planned-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.planned-actions button { min-height: 30px; }
 .small { font-size: 12px; }

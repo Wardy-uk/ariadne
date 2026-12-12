@@ -12,7 +12,7 @@ What the app reads back is fixed, and every skill must keep it:
 
 | File (in `.work-loop/`) | Written by | The app reads |
 |---|---|---|
-| `brief.md` | understand | a last line `Visible change: yes` or `Visible change: no` |
+| `brief.md` | understand | first lines `Title: <under 60 characters>` and `Summary: <one line>`, for the card (a ticket job keeps its ticket's title); a last line `Visible change: yes` or `Visible change: no` |
 | `done-when.md` | understand | that it exists; it is all the reviewer gets beside the request and the diff |
 | `plan.md` | plan | that it exists |
 | `summary.md` | build, fix | for the PR: a first line `# <title under 70 characters>`, then what changed |

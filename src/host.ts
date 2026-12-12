@@ -11,6 +11,7 @@ import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { control, controlRoute } from './control.js';
 import { childEnv, resolveClaude } from './runner/claude.js';
+import { Projects, watchProjects } from './runner/projects.js';
 import { Runner } from './runner/runner.js';
 import { Store } from './store/store.js';
 
@@ -40,17 +41,24 @@ const runner: Runner = new Runner({
   safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
   approvalTimeoutMs: approvalMinutes * 60_000,
   notify: (_jobId, text) => say(text),
+  // Keep going looks again whenever a job changes: one merged may offer the next.
+  onChange: () => void projects.tick(),
   extraRoute: controlRoute(token, (line) => command(line)),
 });
-const command = control(runner, store, shutdown);
+const projects: Projects = new Projects({ dataDir, store, add: (input) => runner.add(input) });
+const command = control(runner, store, shutdown, undefined, projects);
+const unwatchProjects = watchProjects(dataDir, () => void projects.tick());
 
 function shutdown(): void {
+  projects.stop();
+  unwatchProjects();
   runner.stop();
   store.close();
   setTimeout(() => process.exit(0), 100);
 }
 
 await runner.start();
+void projects.tick();
 writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
 say(`ARIADNE dev host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);
 createInterface({ input: process.stdin }).on('line', (line) => {

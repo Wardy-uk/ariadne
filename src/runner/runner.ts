@@ -11,12 +11,13 @@ import {
   type JiraWrite,
   type Job,
   type NewJob,
+  type NewRepoSpec,
   type PendingApproval,
   RAN_WITHOUT_ASKING,
   type StepName,
   createJob,
 } from '../core/job.js';
-import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
+import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
@@ -25,6 +26,7 @@ import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscripti
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
+import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
 import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr, readPrMerge } from './pr.js';
@@ -44,8 +46,19 @@ import {
   undoMerge,
 } from './worktree.js';
 
-/** How many of a step's last tool calls the safety check on a card sees. */
-const RECENT_CALLS = 12;
+/** How many of a step's last tool calls the safety check on a card sees, and What's happening keeps. */
+export const RECENT_CALLS = 12;
+
+/**
+ * A running step's signs of life, for What's happening. In memory only: the call lines can hold ticket content, so
+ * they never go to disk or a log. Gone once the step ends, and unknown after a restart until its next event.
+ */
+export interface StepActivity {
+  /** When its `claude` last sent any stream-json event. Null until the first one this run of the app saw. */
+  lastEventAt: string | null;
+  /** Its last tool calls, oldest first, each a line as a card shows it, with when it came in. */
+  calls: { at: string; text: string }[];
+}
 
 /** At most one read of a PR's merge state per job in this time, unless forced. */
 const PR_MERGE_EVERY_MS = 60_000;
@@ -77,11 +90,15 @@ export interface RunnerOptions {
   notify?: (jobId: string, text: string) => void;
   /** Called with a job each time it is saved, so a board can redraw it. */
   onChange?: (job: Job) => void;
+  /** A running step showed a sign of life (any event, or a tool call), so What's happening can redraw. Often: debounce it. */
+  onActivity?: (jobId: string) => void;
   extraRoute?: ExtraRoute;
   /** The node that runs the approvals hook. Default: this process's, which in Electron is not node. */
   nodePath?: string;
   /** Put a safety check's advice on each approval card: a quick claude call per card (verdict.ts). The app turns it on. */
   assessApprovals?: boolean;
+  /** A new repo's remote is made and it is in repos.json, before its job starts: the app opens it for folder trust. */
+  onRepoReady?: (repo: { name: string; path: string }) => void;
   /** How often to look for done jobs old enough to clear themselves. Default: hourly. Tests set it short. */
   autoClearEveryMs?: number;
   /** The least time between two reads of a PR's merge state, unless forced. Default: a minute. */
@@ -107,6 +124,8 @@ interface Live {
   cancelled: boolean;
   /** The step's last tool calls, oldest first, for the safety check on a card. */
   recent: string[];
+  /** Its signs of life, for What's happening: the same calls with their times, and the last event's time. */
+  activity: StepActivity;
   /** The folder the step runs in, its worktree or the reviewer's copy, once known: a prompt that leaves it asks Nick. */
   folder: string | null;
   /** The repo's commands as the step's rules have them (`<base>` filled in), once known. */
@@ -198,8 +217,9 @@ export class Runner {
       this.store.endRun(run.id, this.now(), 'interrupted');
     }
     for (const job of this.store.allJobs()) {
-      // A Jira write or read the app was making when it stopped is handed back to Nick, running step or not.
-      if (job.running || job.jiraWrites.some((w) => w.state === 'writing')) {
+      // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
+      const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
+      if (job.running || makingRemote || job.jiraWrites.some((w) => w.state === 'writing')) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -270,7 +290,8 @@ export class Runner {
 
   /**
    * Adds a job. Its base is the repo's trunk (repos.json, or origin's HEAD branch) unless one is given, never the
-   * branch checked out locally. The card shows it from the start; BaseChanged moves it until the build starts.
+   * branch checked out locally. The card shows it from the start; BaseChanged moves it until the build starts. A job
+   * given a wait (a new repo's create-remote card) waits on Nick from the start, and isn't started until it clears.
    */
   async add(input: Omit<NewJob, 'baseBranch'> & { baseBranch?: string }): Promise<Job> {
     // The id goes into a branch name, a URL and a hook command: letters, digits, - and _ only.
@@ -279,9 +300,21 @@ export class Runner {
       input.baseBranch ?? (await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
+    if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
     this.opts.onChange?.(job);
     this.schedule();
     return this.store.getJob(job.id) ?? job;
+  }
+
+  /**
+   * "New repo…": makes the repo locally (`<data>/work/repos/<name>`, one starter commit on main), then adds the job in
+   * it, waiting on the card that asks before anything remote is made. Throws with why if the repo can't be made.
+   */
+  async addNewRepo(input: Omit<NewJob, 'repoPath' | 'baseBranch' | 'waiting'>, spec: NewRepoSpec): Promise<Job> {
+    if (!/^[\w-]+$/.test(input.id)) throw new Error(`job id "${input.id}" may only use letters, digits, - and _`);
+    const repoPath = await createLocalRepo(this.exec, this.opts.dataDir, spec, input.request);
+    // The base is given: with no origin yet, the trunk can't be read from it.
+    return this.add({ ...input, repoPath, baseBranch: 'main', waiting: { kind: 'create-remote', state: 'asking', error: null, ...spec } });
   }
 
   /** Feeds an event to a job. Returns null, or why the event does not apply. */
@@ -372,6 +405,15 @@ export class Runner {
     return worktree !== null && existsSync(worktree) ? worktree : null;
   }
 
+  /** Each running step's signs of life, by job. A copy: a job whose step has ended has no entry. */
+  activity(): Record<string, StepActivity> {
+    const all: Record<string, StepActivity> = {};
+    for (const [jobId, live] of this.live) {
+      all[jobId] = { lastEventAt: live.activity.lastEventAt, calls: live.activity.calls.map((c) => ({ ...c })) };
+    }
+    return all;
+  }
+
   /** Nick's answer to an approval card, found by its id across jobs. */
   answerApproval(approvalId: string, allow: boolean): string | null {
     const job = this.store.allJobs().find((j) => j.approvals.some((a) => a.id === approvalId));
@@ -446,6 +488,9 @@ export class Runner {
           }),
         );
         return;
+      case 'CreateRemote':
+        void this.createRemote(after.id);
+        return;
     }
   }
 
@@ -498,6 +543,27 @@ export class Runner {
   async markMerged(jobId: string): Promise<string | null> {
     await this.readPrMerge(jobId, { force: true });
     return this.dispatch(jobId, { type: 'PrMerged' });
+  }
+
+  /** Makes a new repo's remote, pushes main and adds it to repos.json; then the app opens it for trust, and the job starts. */
+  private async createRemote(jobId: string): Promise<void> {
+    const job = this.store.getJob(jobId);
+    if (job?.waiting?.kind !== 'create-remote') return;
+    let repo: { name: string; path: string };
+    try {
+      repo = await publishRepo(this.exec, this.opts.dataDir, job.waiting, job.repoPath);
+    } catch (err) {
+      if (!this.halted) this.dispatch(jobId, { type: 'RemoteCreated', ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    if (this.halted) return;
+    try {
+      this.opts.onRepoReady?.(repo);
+    } catch (err) {
+      // The trust tab is a convenience: the remote is made either way, so the job carries on.
+      this.opts.notify?.(jobId, `couldn't open ${repo.path} for folder trust: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    this.dispatch(jobId, { type: 'RemoteCreated', ok: true });
   }
 
   private track(jobId: string, step: Promise<void>): void {
@@ -582,7 +648,16 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [], folder: null, commands: {} };
+    const live: Live = {
+      claude: null,
+      approvalTimedOut: null,
+      refused: null,
+      cancelled: false,
+      recent: [],
+      activity: { lastEventAt: null, calls: [] },
+      folder: null,
+      commands: {},
+    };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -653,9 +728,19 @@ export class Runner {
           env: this.env,
           prompt,
           onMessageTaken: () => this.opts.notify?.(jobId, 'the running step took your message in'),
+          onEvent: () => {
+            live.activity.lastEventAt = this.now();
+            this.opts.onActivity?.(jobId);
+          },
           onTool: (call) => {
             live.recent.push(call);
             if (live.recent.length > RECENT_CALLS) live.recent.shift();
+            // The call is a sign of life too: the last event is never older than the last call.
+            const at = this.now();
+            live.activity.lastEventAt = at;
+            live.activity.calls.push({ at, text: call });
+            if (live.activity.calls.length > RECENT_CALLS) live.activity.calls.shift();
+            this.opts.onActivity?.(jobId);
           },
           onInit: (init) => {
             if (this.halted) return;
