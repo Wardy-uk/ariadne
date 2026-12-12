@@ -33,8 +33,19 @@ import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
 
-/** How many of a step's last tool calls the safety check on a card sees. */
-const RECENT_CALLS = 12;
+/** How many of a step's last tool calls the safety check on a card sees, and What's happening keeps. */
+export const RECENT_CALLS = 12;
+
+/**
+ * A running step's signs of life, for What's happening. In memory only: the call lines can hold ticket content, so
+ * they never go to disk or a log. Gone once the step ends, and unknown after a restart until its next event.
+ */
+export interface StepActivity {
+  /** When its `claude` last sent any stream-json event. Null until the first one this run of the app saw. */
+  lastEventAt: string | null;
+  /** Its last tool calls, oldest first, each a line as a card shows it, with when it came in. */
+  calls: { at: string; text: string }[];
+}
 
 /** How often the app looks for done jobs old enough to clear themselves. */
 const AUTO_CLEAR_EVERY_MS = 60 * 60 * 1000;
@@ -59,6 +70,8 @@ export interface RunnerOptions {
   notify?: (jobId: string, text: string) => void;
   /** Called with a job each time it is saved, so a board can redraw it. */
   onChange?: (job: Job) => void;
+  /** A running step showed a sign of life (any event, or a tool call), so What's happening can redraw. Often: debounce it. */
+  onActivity?: (jobId: string) => void;
   extraRoute?: ExtraRoute;
   /** The node that runs the approvals hook. Default: this process's, which in Electron is not node. */
   nodePath?: string;
@@ -85,6 +98,8 @@ interface Live {
   cancelled: boolean;
   /** The step's last tool calls, oldest first, for the safety check on a card. */
   recent: string[];
+  /** Its signs of life, for What's happening: the same calls with their times, and the last event's time. */
+  activity: StepActivity;
   /** The folder the step runs in, its worktree or the reviewer's copy, once known: a prompt that leaves it asks Nick. */
   folder: string | null;
   /** The repo's commands as the step's rules have them (`<base>` filled in), once known. */
@@ -347,6 +362,15 @@ export class Runner {
     return worktree !== null && existsSync(worktree) ? worktree : null;
   }
 
+  /** Each running step's signs of life, by job. A copy: a job whose step has ended has no entry. */
+  activity(): Record<string, StepActivity> {
+    const all: Record<string, StepActivity> = {};
+    for (const [jobId, live] of this.live) {
+      all[jobId] = { lastEventAt: live.activity.lastEventAt, calls: live.activity.calls.map((c) => ({ ...c })) };
+    }
+    return all;
+  }
+
   /** Nick's answer to an approval card, found by its id across jobs. */
   answerApproval(approvalId: string, allow: boolean): string | null {
     const job = this.store.allJobs().find((j) => j.approvals.some((a) => a.id === approvalId));
@@ -493,7 +517,16 @@ export class Runner {
   }
 
   private async runStep(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): Promise<void> {
-    const live: Live = { claude: null, approvalTimedOut: null, refused: null, cancelled: false, recent: [], folder: null, commands: {} };
+    const live: Live = {
+      claude: null,
+      approvalTimedOut: null,
+      refused: null,
+      cancelled: false,
+      recent: [],
+      activity: { lastEventAt: null, calls: [] },
+      folder: null,
+      commands: {},
+    };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
     let runId: number | null = null;
@@ -559,9 +592,19 @@ export class Runner {
           env: this.env,
           prompt,
           onMessageTaken: () => this.opts.notify?.(jobId, 'the running step took your message in'),
+          onEvent: () => {
+            live.activity.lastEventAt = this.now();
+            this.opts.onActivity?.(jobId);
+          },
           onTool: (call) => {
             live.recent.push(call);
             if (live.recent.length > RECENT_CALLS) live.recent.shift();
+            // The call is a sign of life too: the last event is never older than the last call.
+            const at = this.now();
+            live.activity.lastEventAt = at;
+            live.activity.calls.push({ at, text: call });
+            if (live.activity.calls.length > RECENT_CALLS) live.activity.calls.shift();
+            this.opts.onActivity?.(jobId);
           },
           onInit: (init) => {
             if (this.halted) return;

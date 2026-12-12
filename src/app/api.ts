@@ -4,7 +4,7 @@
 import type { Job } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
-import type { SessionPlace } from '../runner/runner.js';
+import type { SessionPlace, StepActivity } from '../runner/runner.js';
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
@@ -31,6 +31,13 @@ export interface JobDetails {
   activity: { at: string; text: string }[];
   /** The claude the app found at startup, which runs every step and every resume. */
   claude: { file: string; version: string | null };
+}
+
+/** What's happening's data: the step runs it needs, and each running step's signs of life (memory only). */
+export interface DashboardData {
+  /** Runs ended since the time asked for, and every unfinished run. */
+  runs: StepRun[];
+  activity: Record<string, StepActivity>;
 }
 
 /** What the About screen shows that only the main process knows. */
@@ -68,6 +75,8 @@ export interface WorkLoopApi {
   /** The message box: a message to the job's running step. */
   tell(jobId: string, text: string): Promise<string | null>;
   details(jobId: string): Promise<JobDetails | null>;
+  /** What's happening: runs ended since `since` (an ISO time), the unfinished ones, and the running steps' activity. */
+  dashboard(since: string): Promise<DashboardData>;
   /** Opens the job's session in a Windows Terminal tab, on the app's own claude. Returns what it did. */
   openSession(jobId: string): Promise<string>;
   /** Opens the job's folder in VS Code. Returns what it did. */
@@ -112,6 +121,7 @@ export const CHANNELS = {
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',
   details: 'work-loop:details',
+  dashboard: 'work-loop:dashboard',
   openSession: 'work-loop:open-session',
   openFolder: 'work-loop:open-folder',
   cancel: 'work-loop:cancel',

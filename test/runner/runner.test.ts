@@ -558,6 +558,28 @@ describe("the card's message box", () => {
   });
 });
 
+describe("What's happening", () => {
+  it("records each tool call of a running step with its time, tells the window, keeps the last 12, and forgets them once the step ends", async () => {
+    const heard: string[] = [];
+    const tools = Array.from({ length: 14 }, (_, i) => ({ name: 'Bash', input: { command: `echo ${i + 1}` } }));
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ tools, sleepMs: 2000 }] }, { onActivity: (id) => heard.push(id) });
+    const from = new Date().toISOString();
+    await addJob(runner);
+    await until('the last tool call recorded', () => runner.activity()['job-1']?.calls.at(-1)?.text === 'Bash: echo 14');
+    const to = new Date().toISOString();
+
+    const seen = runner.activity()['job-1'];
+    expect(seen?.calls.map((c) => c.text)).toEqual(tools.slice(2).map((t) => `Bash: ${t.input.command}`));
+    for (const c of seen?.calls ?? []) expect(c.at >= from && c.at <= to).toBe(true);
+    // The last call was the last event (the fake sleeps after it), so the last sign of life is its time.
+    expect(seen?.lastEventAt).toBe(seen?.calls.at(-1)?.at);
+    expect(heard.filter((id) => id === 'job-1').length).toBeGreaterThanOrEqual(14);
+
+    await until('the build ending', () => !jobOf().running);
+    expect(runner.activity()['job-1']).toBeUndefined();
+  });
+});
+
 describe('carrying a session on by hand', () => {
   it("gives the step's folder and session once no step runs, and the reviewer's own folder for a review", async () => {
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ ask: 'Is greet.txt meant to be empty?' }] });

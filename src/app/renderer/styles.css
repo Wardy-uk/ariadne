@@ -38,6 +38,8 @@ input, select { height: 40px; box-sizing: border-box; }
 
 .top { display: flex; align-items: center; gap: 16px; padding: 10px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .brand { border: 0; background: none; font-weight: 700; font-size: 16px; padding: 0; }
+.nav { border: 0; background: none; padding: 0; color: var(--muted); }
+.brand[aria-current='page'], .nav[aria-current='page'] { color: var(--accent); }
 .page { max-width: 1600px; margin: 0 auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 18px; }
 
 .about { max-width: 720px; }
@@ -122,6 +124,20 @@ input, select { height: 40px; box-sizing: border-box; }
 .findings pre { max-height: 360px; overflow: auto; }
 .activity { list-style: none; padding: 0; margin: 0; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 .activity time { color: var(--muted); margin-right: 6px; }
+
+.happening section { display: flex; flex-direction: column; gap: 8px; }
+.running-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; }
+.running-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.life { margin: 6px 0 4px; font-size: 13px; }
+.life.paused { color: var(--wait-text); }
+/* The tray's waiting amber. */
+.life.quiet { align-self: flex-start; display: inline-block; font-weight: 700; color: var(--wait-text); background: var(--wait-bg); border: 1px solid #f0a030; border-radius: 999px; padding: 2px 10px; }
+.calls { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 2px; font-size: 12.5px; color: var(--muted); }
+.calls time { display: inline-block; min-width: 56px; }
+.calls code { font-family: Consolas, ui-monospace, monospace; word-break: break-all; }
+.today { border-collapse: collapse; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; }
+.today td { padding: 6px 12px; border-top: 1px solid var(--line); font-size: 13px; }
+.today tr:first-child td { border-top: 0; }
 
 .up-next .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
 .small { font-size: 12px; }

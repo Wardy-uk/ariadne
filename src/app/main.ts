@@ -20,7 +20,7 @@ import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
-import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
+import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails } from './api.js';
 import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
 import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
@@ -81,6 +81,8 @@ const runner: Runner = new Runner({
     noticeWaits(job);
     changed();
   },
+  // A step's tool calls and events redraw What's happening; changed() sends at most one redraw per 100 ms.
+  onActivity: () => changed(),
   extraRoute: controlRoute(token, (line) => command(line)),
 });
 const upNext = new UpNext({
@@ -395,6 +397,10 @@ function handle(): void {
     };
   });
 
+  ipcMain.handle(CHANNELS.dashboard, (_e, since: unknown): DashboardData => {
+    const from = Number.isNaN(Date.parse(text(since))) ? new Date().toISOString() : new Date(text(since)).toISOString();
+    return { runs: [...store.runsEndedSince(from), ...store.unfinishedRuns()], activity: runner.activity() };
+  });
   ipcMain.handle(CHANNELS.about, (): AboutInfo => ({ version: app.getVersion(), claude: { file: claude.file, version: claude.version ?? null } }));
 
   ipcMain.handle(CHANNELS.openSession, (_e, jobId: unknown): string => openSession(text(jobId)));
