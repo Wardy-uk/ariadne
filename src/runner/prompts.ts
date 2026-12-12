@@ -35,6 +35,40 @@ export interface PromptContext {
   commands: RepoCommands;
   /** Set for an investigation: there is no repo yet, and these are the repos it may search. */
   investigate?: { repos: { name: string; path: string }[] } | null;
+  /** Set for a planning job: what it plans, from what, and what is there already. */
+  planning?: PlanningContext | null;
+}
+
+export interface PlanningContext {
+  project: string;
+  /** The brief's full path. */
+  brief: string;
+  /** The project as it stands, or null for a new one. */
+  existing: { goal: string; phases: { name: string; jobs: { id: string; repo: string; state: string }[] }[] } | null;
+  /** The repos in repos.json. */
+  repos: { name: string; path: string }[];
+}
+
+function planningLines(p: PlanningContext): string[] {
+  const lines = [
+    "This job plans one phase of a project. There is no repo and no worktree here, only the handover folder: change no repo.",
+    p.existing === null
+      ? `The project: ${p.project}. It is new: give it a goal in plan.md's json block.`
+      : `The project: ${p.project}, which exists. Its goal: ${p.existing.goal}`,
+  ];
+  if (p.existing !== null) {
+    lines.push("Its planned jobs so far, by phase (new ids mustn't reuse these; new jobs may depend on them):");
+    for (const phase of p.existing.phases) {
+      lines.push(`- ${phase.name}: ${phase.jobs.map((j) => `${j.id} (${j.repo}, ${j.state})`).join('; ')}`);
+    }
+  }
+  lines.push(`The brief: ${p.brief}`);
+  lines.push(
+    p.repos.length === 0
+      ? 'The repos the app knows (repos.json): none yet. A job on any repo needs an add-repo step first.'
+      : `The repos the app knows (repos.json), to read and to name jobs' repos: ${p.repos.map((r) => `${r.name} (${r.path})`).join('; ')}. A job on any other repo needs an add-repo step first.`,
+  );
+  return lines;
 }
 
 function commandsLine(commands: RepoCommands): string {
@@ -49,7 +83,9 @@ function commandsLine(commands: RepoCommands): string {
  * `message` is Nick's answer. Otherwise `message` is the app's or Nick's extra input, if any.
  */
 export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string | null, question: string | null): string {
-  const repoLines = c.investigate
+  const repoLines = c.planning
+    ? planningLines(c.planning)
+    : c.investigate
     ? [
         "This job is an investigation: Nick doesn't know the repo yet. There is no repo and no worktree here, only the handover folder.",
         c.investigate.repos.length === 0

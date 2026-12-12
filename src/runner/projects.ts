@@ -9,16 +9,20 @@
 // on. Keep going only ever adds a job; the job then stops at every gate (plan, PR, merge, Jira, cards) as any job does.
 
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, watch } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { Job, NewJob } from '../core/job.js';
 import {
   type InFlight,
+  type Phase,
+  type PlannedJob,
   type ProjectView,
   type ResolvedPlanned,
   type ResolvedProject,
   canStart,
   findPlanned,
+  isAddRepo,
+  plannedQuestion,
   plannedRequest,
   skipKey,
   skippedKeys,
@@ -102,35 +106,72 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
   if (!isText(raw.name)) return 'needs a "name"';
   if (!isText(raw.goal)) return 'needs a "goal"';
   if (!Array.isArray(raw.phases) || raw.phases.length === 0) return 'needs "phases": a list of { "name", "jobs" }';
-  const phases: { name: string; jobs: ResolvedPlanned[] }[] = [];
+  const phases: Phase[] = [];
   for (const [p, phase] of raw.phases.entries()) {
-    const where = `phase ${p + 1}`;
-    if (!isObject(phase) || !isText(phase.name)) return `${where} needs a "name"`;
-    if (!Array.isArray(phase.jobs)) return `${where} (${phase.name}) needs "jobs": a list of planned jobs`;
-    const jobs: ResolvedPlanned[] = [];
-    for (const [j, job] of phase.jobs.entries()) {
-      const at = `${where} (${phase.name}), job ${j + 1}`;
-      if (!isObject(job)) return `${at} should be an object`;
-      for (const field of ['id', 'request', 'repo', 'doneWhen'] as const) {
-        if (!isText(job[field])) return `${at} needs "${field}" as text`;
-      }
-      const deps = job.dependsOn ?? [];
-      if (!Array.isArray(deps) || !deps.every(isText)) return `${at}: "dependsOn" should be a list of planned job ids`;
-      jobs.push({
-        id: String(job.id).trim(),
-        request: String(job.request),
-        repo: String(job.repo).trim(),
-        doneWhen: String(job.doneWhen),
-        dependsOn: deps.map((d) => String(d).trim()),
-        repoPath: null,
-        problem: null,
-      });
-    }
-    phases.push({ name: phase.name, jobs });
+    const parsed = parsePhase(phase, `phase ${p + 1}`);
+    if (typeof parsed === 'string') return parsed;
+    phases.push(parsed);
   }
-  const all = phases.flatMap((p) => p.jobs);
+  return { name: raw.name.trim(), goal: raw.goal.trim(), file, phases: resolvePhases(phases, repos) };
+}
+
+/**
+ * One phase's shape: a name and its planned jobs, each checked. The project file and a planning job's plan.md are both
+ * held to this. Returns the phase as written (optional fields only where given), or why it can't be used.
+ */
+export function parsePhase(phase: unknown, where: string): Phase | string {
+  if (!isObject(phase) || !isText(phase.name)) return `${where} needs a "name"`;
+  if (!Array.isArray(phase.jobs)) return `${where} (${phase.name}) needs "jobs": a list of planned jobs`;
+  const jobs: PlannedJob[] = [];
+  for (const [j, job] of phase.jobs.entries()) {
+    const parsed = parsePlanned(job, `${where} (${phase.name}), job ${j + 1}`);
+    if (typeof parsed === 'string') return parsed;
+    jobs.push(parsed);
+  }
+  return { name: phase.name, jobs };
+}
+
+function parsePlanned(job: unknown, at: string): PlannedJob | string {
+  if (!isObject(job)) return `${at} should be an object`;
+  if (job.kind !== undefined && job.kind !== 'add-repo' && job.kind !== 'job') return `${at}: "kind" is "add-repo", or left out for a job`;
+  const addRepo = job.kind === 'add-repo';
+  // An add-repo step is Nick's Add a repo, not a job: its id and repo are all it needs.
+  for (const field of addRepo ? (['id', 'repo'] as const) : (['id', 'request', 'repo', 'doneWhen'] as const)) {
+    if (!isText(job[field])) return `${at} needs "${field}" as text`;
+  }
+  const deps = job.dependsOn ?? [];
+  if (!Array.isArray(deps) || !deps.every(isText)) return `${at}: "dependsOn" should be a list of planned job ids`;
+  const questions = job.questions ?? [];
+  if (!Array.isArray(questions) || !questions.every(isText)) return `${at}: "questions" should be a list of questions, as text`;
+  if (job.done !== undefined && !isText(job.done)) return `${at}: "done" should say why it is done, as text`;
+  if (job.cloneUrl !== undefined && !isText(job.cloneUrl)) return `${at}: "cloneUrl" should be a clone URL, as text`;
+  if (job.cloneUrl !== undefined && !addRepo) return `${at}: only an add-repo step has a "cloneUrl"`;
+  const repo = String(job.repo).trim();
+  const planned: PlannedJob = {
+    id: String(job.id).trim(),
+    request: isText(job.request) ? job.request : `Add ${repo} with Add a repo`,
+    repo,
+    dependsOn: deps.map((d) => String(d).trim()),
+    doneWhen: isText(job.doneWhen) ? job.doneWhen : `${repo} is in repos.json`,
+  };
+  // Only where given, so a file written before these fields reads back exactly as it did.
+  if (addRepo) planned.kind = 'add-repo';
+  if (isText(job.cloneUrl)) planned.cloneUrl = job.cloneUrl.trim();
+  if (questions.length > 0) planned.questions = questions.map((q) => String(q).trim());
+  if (isText(job.done)) planned.done = job.done.trim();
+  return planned;
+}
+
+/**
+ * Each planned job's repo found in repos.json, or its problem: an unknown repo (unless the project has an add-repo
+ * step for it, which the job then waits on), an unknown dependency, a self-dependency or a duplicate id.
+ */
+function resolvePhases(phases: Phase[], repos: KnownRepoName[]): { name: string; jobs: ResolvedPlanned[] }[] {
+  const resolved = phases.map((p) => ({ name: p.name, jobs: p.jobs.map((j): ResolvedPlanned => ({ ...j, repoPath: null, problem: null })) }));
+  const all = resolved.flatMap((p) => p.jobs);
   const count = new Map<string, number>();
   for (const j of all) count.set(j.id, (count.get(j.id) ?? 0) + 1);
+  const addRepos = new Set(all.filter(isAddRepo).map((j) => j.repo.toLowerCase()));
   const folder = (path: string): string => (path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '').toLowerCase();
   for (const j of all) {
     const problems: string[] = [];
@@ -139,15 +180,170 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
     const byName = matches.filter((r) => r.name.toLowerCase() === j.repo.toLowerCase());
     const hit = byName.length === 1 ? byName : matches;
     if (hit.length === 1 && hit[0]) j.repoPath = hit[0].path;
-    else if (hit.length === 0) problems.push(`no repo called ${j.repo} in repos.json`);
-    else problems.push(`more than one repo in repos.json is called ${j.repo}`);
+    // Not yet in repos.json is what an add-repo step is for, and its jobs wait on it.
+    else if (hit.length === 0 && !addRepos.has(j.repo.toLowerCase())) problems.push(`no repo called ${j.repo} in repos.json`);
+    else if (hit.length > 1) problems.push(`more than one repo in repos.json is called ${j.repo}`);
     for (const dep of j.dependsOn) {
       if (dep === j.id) problems.push('it depends on itself');
       else if (!count.has(dep)) problems.push(`it depends on ${dep}, which isn't in this project`);
     }
     j.problem = problems.length > 0 ? problems.join('; ') : null;
   }
-  return { name: raw.name.trim(), goal: raw.goal.trim(), file, phases };
+  return resolved;
+}
+
+/** A planning job's plan.md, checked: the phase to add, and the goal it gives (needed for a new project). */
+export interface PhasePlan {
+  phase: Phase;
+  goal: string | null;
+}
+
+/** The one fenced json block in plan.md, parsed as `{ "goal"?, "phase": { "name", "jobs" } }`, or why not. */
+export function readPhasePlan(planMd: string): PhasePlan | string {
+  const blocks = [...planMd.matchAll(/^[ \t]*```json[ \t]*\r?\n([\s\S]*?)^[ \t]*```[ \t]*$/gm)];
+  if (blocks.length === 0) return 'plan.md has no ```json block with the phase';
+  if (blocks.length > 1) return `plan.md has ${blocks.length} \`\`\`json blocks: keep exactly one, with the phase`;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(blocks[0]?.[1] ?? '');
+  } catch (err) {
+    return `the json block doesn't parse: ${message(err)}`;
+  }
+  if (!isObject(raw) || !isObject(raw.phase)) return 'the json block should be { "goal": …, "phase": { "name": …, "jobs": [ … ] } }';
+  if (raw.goal !== undefined && !isText(raw.goal)) return '"goal" should be text';
+  const phase = parsePhase(raw.phase, 'the phase');
+  if (typeof phase === 'string') return phase;
+  if (phase.jobs.length === 0) return 'the phase has no jobs';
+  return { phase, goal: isText(raw.goal) ? raw.goal.trim() : null };
+}
+
+/**
+ * plan.md checked against the project as it stands (`existing`, or null for a new project), with parseProject's rules
+ * and more: no id the project already has, no phase name it already has, no dependency outside the project, no unknown
+ * repo without an add-repo step, no loop, and a goal for a new project. Returns the plan, or why it can't be added.
+ */
+export function parsePhasePlan(planMd: string, existing: ResolvedProject | null, repos: KnownRepoName[]): PhasePlan | string {
+  const plan = readPhasePlan(planMd);
+  if (typeof plan === 'string') return plan;
+  return checkPhasePlan(plan, existing, repos);
+}
+
+function checkPhasePlan(plan: PhasePlan, existing: ResolvedProject | null, repos: KnownRepoName[]): PhasePlan | string {
+  if (existing === null && plan.goal === null) return 'a new project needs a "goal" beside the phase';
+  const before = existing?.phases ?? [];
+  if (before.some((p) => p.name.toLowerCase() === plan.phase.name.toLowerCase())) {
+    return `${existing?.name} already has a phase called ${plan.phase.name}: give this one its own name`;
+  }
+  const taken = new Set(before.flatMap((p) => p.jobs.map((j) => j.id)));
+  const clash = plan.phase.jobs.find((j) => taken.has(j.id));
+  if (clash) return `${clash.id} is already a planned job in ${existing?.name}: give it a new id`;
+  const resolved = resolvePhases([...before, plan.phase], repos);
+  const mine = resolved[resolved.length - 1]?.jobs ?? [];
+  const problem = mine.find((j) => j.problem !== null);
+  if (problem) return `${problem.id}: ${problem.problem}`;
+  const loop = findLoop(resolved.flatMap((p) => p.jobs));
+  if (loop) return `the dependencies go round in a loop: ${loop.join(' → ')}`;
+  return plan;
+}
+
+/** A dependency loop among the planned jobs, as the ids round it (first repeated last), or null. */
+function findLoop(jobs: PlannedJob[]): string[] | null {
+  const deps = new Map(jobs.map((j) => [j.id, j.dependsOn]));
+  const done = new Set<string>();
+  const visit = (id: string, path: string[]): string[] | null => {
+    const at = path.indexOf(id);
+    if (at !== -1) return [...path.slice(at), id];
+    if (done.has(id)) return null;
+    for (const dep of deps.get(id) ?? []) {
+      const loop = visit(dep, [...path, id]);
+      if (loop) return loop;
+    }
+    done.add(id);
+    return null;
+  };
+  for (const j of jobs) {
+    const loop = visit(j.id, []);
+    if (loop) return loop;
+  }
+  return null;
+}
+
+/** A project file's name for a new project: its name in lower case, letters and digits, dashes between. */
+export function projectFileName(name: string): string {
+  return `${name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'project'}.json`;
+}
+
+/**
+ * Adds a planning job's approved phase to its project's file: the file whose name matches (case ignored), or a new
+ * `<name>.json` with the plan's goal. The file is read and the plan checked again first, since it may have changed
+ * since the gate; the new text goes to a temporary file in the folder, then over the old one, so nothing is ever
+ * half-written. Run again once the phase is there (same name, same ids), it writes nothing. Throws with why.
+ */
+export function addPhase(dataDir: string, project: string, planMd: string, repos: KnownRepoName[]): { file: string; added: boolean } {
+  const plan = readPhasePlan(planMd);
+  if (typeof plan === 'string') throw new Error(plan);
+  const dir = projectsDir(dataDir);
+  mkdirSync(dir, { recursive: true });
+  const found = findProjectFile(dir, project);
+  if (found === null) {
+    const file = projectFileName(project);
+    if (existsSync(join(dir, file))) throw new Error(`${file} is already in the projects folder, for another project or one that doesn't load: rename one of them`);
+    const checked = checkPhasePlan(plan, null, repos);
+    if (typeof checked === 'string') throw new Error(checked);
+    writeWhole(dir, file, { name: project.trim(), goal: checked.goal, phases: [toFilePhase(checked.phase)] }, repos);
+    return { file, added: true };
+  }
+  const existing = parseProject(found.text, found.file, repos);
+  if (typeof existing === 'string') throw new Error(`${found.file} doesn't load (${existing}): fix it first`);
+  const same = existing.phases.find((p) => p.name.toLowerCase() === plan.phase.name.toLowerCase());
+  if (same && sameIds(same.jobs, plan.phase.jobs)) return { file: found.file, added: false };
+  const checked = checkPhasePlan(plan, existing, repos);
+  if (typeof checked === 'string') throw new Error(checked);
+  const raw = found.raw;
+  writeWhole(dir, found.file, { ...raw, phases: [...(raw.phases as unknown[]), toFilePhase(checked.phase)] }, repos);
+  return { file: found.file, added: true };
+}
+
+function sameIds(a: PlannedJob[], b: PlannedJob[]): boolean {
+  const ids = (l: PlannedJob[]): string => l.map((j) => j.id).sort().join('\n');
+  return ids(a) === ids(b);
+}
+
+/** The project file whose `name` is `project` (case ignored), with its text and JSON, or null. */
+function findProjectFile(dir: string, project: string): { file: string; text: string; raw: Record<string, unknown> } | null {
+  const want = project.trim().toLowerCase();
+  for (const file of readdirSync(dir).filter((f) => f.toLowerCase().endsWith('.json')).sort()) {
+    const text = readFileSync(join(dir, file), 'utf8');
+    let raw: unknown;
+    try {
+      raw = JSON.parse(text);
+    } catch {
+      continue;
+    }
+    if (isObject(raw) && typeof raw.name === 'string' && raw.name.trim().toLowerCase() === want) return { file, text, raw };
+  }
+  return null;
+}
+
+/** A phase as the file has it: the optional fields only where set. */
+function toFilePhase(phase: Phase): Phase {
+  return { name: phase.name, jobs: phase.jobs.map((j) => ({ ...j })) };
+}
+
+/** Writes the project file whole: checked as the app will read it, to a temporary file, then over the old one. */
+function writeWhole(dir: string, file: string, body: object, repos: KnownRepoName[]): void {
+  const text = `${JSON.stringify(body, null, 2)}\n`;
+  const check = parseProject(text, file, repos);
+  if (typeof check === 'string') throw new Error(`the new ${file} wouldn't load: ${check}`);
+  // Not .json, so a read meanwhile never takes it for a project.
+  const tmp = join(dir, `.${file}.${randomBytes(4).toString('hex')}.tmp`);
+  writeFileSync(tmp, text);
+  try {
+    renameSync(tmp, join(dir, file));
+  } catch (err) {
+    rmSync(tmp, { force: true });
+    throw err;
+  }
 }
 
 /**
@@ -319,9 +515,12 @@ export class Projects {
   /** Adds the planned job's job, marked in flight until it is saved. Returns why it failed, or null. */
   private async launch(project: ResolvedProject, planned: ResolvedPlanned): Promise<string | null> {
     const key = skipKey(project.name, planned.id);
+    if (isAddRepo(planned)) return `${planned.id} is Add a repo: it is Nick's, never started as a job`;
     if (planned.repoPath === null) return `${planned.id} has no repo`;
     const flight: InFlight = { project: project.name, plannedId: planned.id, repoPath: planned.repoPath };
     this.inFlight.push(flight);
+    // Its questions are asked now it is reached, never before: the job waits on them, so nothing runs until answered.
+    const question = plannedQuestion(planned);
     try {
       await this.opts.add({
         id: this.opts.newId?.() ?? `job-${randomBytes(3).toString('hex')}`,
@@ -330,6 +529,7 @@ export class Projects {
         ticketKey: null,
         repoPath: planned.repoPath,
         project: { project: project.name, plannedId: planned.id },
+        ...(question !== null ? { waiting: { kind: 'question' as const, text: question } } : {}),
       });
       this.errors.delete(key);
       return null;

@@ -2,6 +2,7 @@
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
 import {
+  type ApprovePhaseWait,
   type CreateRemoteWait,
   type JiraWrite,
   type Job,
@@ -37,6 +38,7 @@ export type WaitItem =
   | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
   | CreateRemoteWait
+  | ApprovePhaseWait
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite };
@@ -74,6 +76,9 @@ export function waitLabel(item: WaitItem): string {
     case 'create-remote':
       if (item.state === 'creating') return 'Creating the remote…';
       return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
+    case 'approve-phase':
+      if (item.state === 'adding') return 'Adding the phase…';
+      return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';
     case 'stopped':
       return 'Stopped';
     case 'jira-write':
@@ -94,6 +99,7 @@ export const STEP_NAMES: Record<StepName, string> = {
   recheck: 'Review again',
   'open-pr': 'Open the PR',
   'check-pr': 'Check the PR',
+  'plan-phase': 'Plan the phase',
 };
 
 /**
@@ -161,13 +167,20 @@ function cardOf(job: Job, now: number): CardView {
   return {
     id: job.id,
     title: displayTitle(job),
-    repo: [job.kind === 'investigate' && !job.repoPath ? 'repo not known yet' : repoName(job.repoPath), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
+    repo: [repoLine(job), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
     wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,
     state: cardState(job),
     prOpen: prStillOpen(job),
   };
+}
+
+/** The card's repo, or what stands for it on a job with none. */
+function repoLine(job: Job): string {
+  if (job.kind === 'plan-phase') return `plans ${job.planning?.project ?? 'a project'}`;
+  if (job.kind === 'investigate' && !job.repoPath) return 'repo not known yet';
+  return repoName(job.repoPath);
 }
 
 /** The card's state, for its edge. What waits on Nick comes only from waitsOnYou, so a running job paused on an approval is waiting. */
@@ -184,7 +197,9 @@ function nowLine(job: Job): string {
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
     return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
   }
+  if (job.stage === 'queued' && job.waiting?.kind === 'question') return 'Asks you first';
   if (job.stage === 'queued') return 'Waiting for a free slot';
+  if (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding') return 'Adding the phase to the project';
   if (job.stage === 'pr' && job.step === null) return job.prUrl ? 'PR open' : 'At the PR';
   if (job.step === null) return '';
   const step = STEP_NAMES[job.step];
@@ -214,11 +229,13 @@ const SESSION: Record<StepName, string> = {
   recheck: 'fresh session',
   'open-pr': 'the app',
   'check-pr': 'the app',
+  'plan-phase': 'Session A',
 };
 
 /** The job's steps in order, with each one's state, time and cost so far. Optional steps show once reached. */
 export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
-  const order: StepName[] = ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr'];
+  // A planning job has one step; its gate is that step's wait.
+  const order: StepName[] = job.kind === 'plan-phase' ? ['plan-phase'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr'];
   const reached = (s: StepName): boolean => job.step === s || runs.some((r) => r.step === s);
   return order
     .filter((s) => {
@@ -242,7 +259,7 @@ export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
 
 function stateOf(job: Job, step: StepName, runs: StepRun[]): StepState {
   // Waiting to open the PR, or on an earlier PR attempt, is the PR step's wait, whichever step came before it.
-  const atPr = job.step === 'check-pr' || job.waiting?.kind === 'open-pr' || job.waiting?.kind === 'pr-found';
+  const atPr = job.kind !== 'plan-phase' && (job.step === 'check-pr' || job.waiting?.kind === 'open-pr' || job.waiting?.kind === 'pr-found');
   const current = step === 'open-pr' ? atPr || job.step === 'open-pr' : job.step === step && !atPr;
   if (current && job.running) return 'running';
   if (current && job.stopped) return 'stopped';

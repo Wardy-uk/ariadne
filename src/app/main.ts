@@ -4,7 +4,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -25,7 +25,7 @@ import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
-import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, planPhaseJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -159,6 +159,7 @@ function waitKey(item: WaitItem): string {
   if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
+  if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   return item.kind;
 }
 
@@ -282,6 +283,14 @@ function openFolder(jobId: string): string {
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function handle(): void {
   ipcMain.handle(CHANNELS.state, (): AppState => {
     const list = repos();
@@ -323,6 +332,18 @@ function handle(): void {
     try {
       // Checked here as well as in the window: nothing is made from a spec the window didn't check.
       await runner.addNewRepo(input, newRepoSpec(spec));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.startPlanPhase, async (_e, project: unknown, brief: unknown, note: unknown): Promise<string | null> => {
+    const input = planPhaseJobOf(text(project), text(brief), text(note));
+    if (typeof input === 'string') return input;
+    if (!isFile(input.planning.brief)) return `There's no file at ${input.planning.brief}.`;
+    try {
+      await runner.add(input);
       return null;
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
