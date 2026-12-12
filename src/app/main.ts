@@ -4,7 +4,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -13,9 +13,9 @@ import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
-import { deployLogOf, logsDir } from '../runner/deploy.js';
+import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { exec } from '../runner/exec.js';
-import { type HandoverFile, readHandover } from '../runner/handover.js';
+import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
@@ -26,7 +26,7 @@ import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
-import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, planPhaseJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -54,7 +54,6 @@ const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'shar
 mkdirSync(dataDir, { recursive: true });
 const store = new Store(join(dataDir, 'jobs.sqlite'));
 const token = randomBytes(16).toString('hex');
-const HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md'];
 
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -93,7 +92,7 @@ const runner: Runner = new Runner({
   },
   // A step's tool calls and events redraw What's happening; changed() sends at most one redraw per 100 ms.
   onActivity: () => changed(),
-  extraRoute: controlRoute(token, (line) => command(line)),
+  extraRoute: controlRoute(token, (line, say) => command(line, say)),
   // A new repo's remote is made and it is in repos.json: open it once for folder trust before its job starts.
   onRepoReady: (repo) => trustTab(repo),
 });
@@ -129,7 +128,8 @@ const projects: Projects = new Projects({
 });
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
-const command = control(runner, store, quit, upNext, projects);
+// `ctl deploy`: app code run here, not a step, so the step permission rules don't apply to it.
+const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }));
 
 function findNode(): string {
   try {
@@ -165,6 +165,7 @@ function waitKey(item: WaitItem): string {
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
+  if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   return item.kind;
 }
 
@@ -225,7 +226,11 @@ function showWindow(): BrowserWindow {
   });
   w.on('closed', () => (window = null));
   // The window rereads its state (repos.json included) whenever it gets focus: the fallback for a missed watch event.
-  w.on('focus', () => changed());
+  // Every open PR's merge state is read again too (throttled), so a card shows a PR that has come to conflict.
+  w.on('focus', () => {
+    runner.readPrMerges();
+    changed();
+  });
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   void w.loadFile(join(root, 'dist', 'app', 'index.html'));
@@ -309,6 +314,14 @@ function openFolder(jobId: string): string {
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
+function isFile(path: string): boolean {
+  try {
+    return statSync(path).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function handle(): void {
   ipcMain.handle(CHANNELS.state, (): AppState => {
     const list = repos();
@@ -350,6 +363,18 @@ function handle(): void {
     try {
       // Checked here as well as in the window: nothing is made from a spec the window didn't check.
       await runner.addNewRepo(input, newRepoSpec(spec));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.startPlanPhase, async (_e, project: unknown, brief: unknown, note: unknown): Promise<string | null> => {
+    const input = planPhaseJobOf(text(project), text(brief), text(note));
+    if (typeof input === 'string') return input;
+    if (!isFile(input.planning.brief)) return `There's no file at ${input.planning.brief}.`;
+    try {
+      await runner.add(input);
       return null;
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
@@ -447,9 +472,11 @@ function handle(): void {
     return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name });
   });
 
-  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): string | null => {
+  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): Promise<string | null> | string | null => {
     const a = answer as Answer | null;
     if (!a || !(ANSWERS as readonly string[]).includes(a.type)) return 'not an answer the window may send';
+    // "It is merged" is taken only after a fresh read of whether the PR can merge.
+    if (a.type === 'PrMerged') return runner.markMerged(text(jobId));
     return runner.dispatch(text(jobId), a);
   });
 
@@ -460,9 +487,12 @@ function handle(): void {
   ipcMain.handle(CHANNELS.details, (_e, jobId: unknown): JobDetails | null => {
     const id = text(jobId);
     if (!store.getJob(id)) return null;
+    // The job screen asks for details when it opens and on every redraw: at an open PR, read whether it can still
+    // merge. Throttled in the runner, so the read's own redraw doesn't read again.
+    void runner.readPrMerge(id);
     const worktree = runner.worktreeOf(id);
     const handover = worktree
-      ? HANDOVER.flatMap((file) => {
+      ? SHOWN_HANDOVER.flatMap((file) => {
           const t = readHandover(worktree, file);
           return t === null ? [] : [{ file, text: t }];
         })

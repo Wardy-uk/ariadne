@@ -5,7 +5,8 @@
 //   FAKE_STATE      a folder for sessions, the run log and the per-step run counts
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
 //                   An action: { permission?: {tool, input} or a list of them, tools?: [{name, input}], sleepMs?,
-//                   write?: {path: text}, ask?: text, fail?: text }. `tools` are sent as tool_use events before the sleep.
+//                   write?: {path: text}, git?: [[arg, ...], ...] (run in order after the writes, each must succeed),
+//                   ask?: text, fail?: text }. `tools` are sent as tool_use events before the sleep.
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
@@ -65,7 +66,15 @@ const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1];
 const pluginDir = arg('--plugin-dir');
 const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
 const handover = existsSync('.work-loop') ? readdirSync('.work-loop').sort() : [];
-log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings') });
+// Bring up to date: whether the app had a merge in progress when the session started, and what git said conflicts.
+const merging =
+  step === 'update'
+    ? {
+        mergeHead: spawnSync('git', ['rev-parse', '-q', '--verify', 'MERGE_HEAD'], { encoding: 'utf8' }).status === 0,
+        unmerged: spawnSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/).filter(Boolean),
+      }
+    : {};
+log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), ...merging });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });
@@ -116,6 +125,13 @@ if (action.sleepMs) await sleep(action.sleepMs);
 for (const [path, text] of Object.entries(action.write ?? {})) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
+}
+for (const args of action.git ?? []) {
+  const r = spawnSync('git', args, { encoding: 'utf8' });
+  if (r.status !== 0) {
+    out({ type: 'result', subtype: 'error_during_execution', is_error: true, result: `git ${args.join(' ')}: ${r.stderr}`, num_turns: 1 });
+    process.exit(1);
+  }
 }
 if (action.ask) {
   mkdirSync('.work-loop', { recursive: true });

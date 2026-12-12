@@ -8,6 +8,7 @@ import { describeProject, progressLine } from './core/project.js';
 import { deployStatus } from './app/board.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type Projects, projectsDir } from './runner/projects.js';
+import type { Deploy } from './runner/deploy.js';
 import type { Runner } from './runner/runner.js';
 import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
@@ -19,8 +20,9 @@ export function control(
   quit: () => void,
   upNext?: UpNext,
   projects?: Projects,
-): (line: string) => Promise<string> {
-  return async (line) => {
+  deploy?: Deploy,
+): (line: string, say?: (line: string) => void) => Promise<string> {
+  return async (line, say) => {
     const words = line.split(/\s+/);
     // `new --base <branch> ...` / `ticket --base <branch> ...`: start from that branch instead of the repo's trunk.
     let base: string | undefined;
@@ -78,6 +80,23 @@ export function control(
           }
           const view = projects.view(name);
           return view ? describeProject(view) : `no project called ${name}`;
+        }
+        case 'deploy': {
+          // The deploy after a merge: `deploy <job> yes` (also Retry and Deploy now) or `deploy <job> not-now`. The
+          // second word tells it from `deploy <repo> <sha>`: a sha is hex, and these words aren't.
+          if (['yes', 'retry', 'not-now'].includes(arg(1))) {
+            if (rest.length !== 2) return 'usage: deploy <job> yes|retry|not-now';
+            return send({ type: 'DeployAnswered', choice: arg(1) === 'not-now' ? 'not-now' : 'yes' });
+          }
+          // `deploy <repo> <sha> [--dry-run]`: puts one commit live by the repo's recipe in repos.json. Each step's
+          // line goes to `say` as it ends; without one (no stream), the lines come back with the closing ones.
+          const dryRun = rest.includes('--dry-run');
+          const [repo, sha, extra] = rest.filter((w) => w !== '' && w !== '--dry-run');
+          if (!repo || !sha || extra !== undefined) return 'usage: deploy <repo> <sha> [--dry-run]';
+          if (!deploy) return 'deploy is not set up here';
+          const lines: string[] = [];
+          const last = await deploy(repo, sha, dryRun, say ?? ((l) => lines.push(l)));
+          return [...lines, last].join('\n');
         }
         case 'jobs': {
           // Cleared jobs are off the board; `jobs --all` lists them too.
@@ -155,13 +174,18 @@ export function control(
               .join('\n') || 'no Jira writes'
           );
         case 'merged':
-          return send({ type: 'PrMerged' });
-        // The deploy after a merge: `deploy <job> yes` (also Retry and Deploy now) or `deploy <job> not-now`.
-        case 'deploy': {
-          const choice = arg(1) === 'retry' ? 'yes' : arg(1);
-          if (choice !== 'yes' && choice !== 'not-now') return 'usage: deploy <job> yes|retry|not-now';
-          return send({ type: 'DeployAnswered', choice });
+          // Read fresh first, as the window's "It is merged" is: refused while the PR conflicts.
+          return (await runner.markMerged(arg(0))) ?? 'ok';
+        case 'pr-state': {
+          // Reads now whether the job's PR can merge, and says what the job holds.
+          await runner.readPrMerge(arg(0), { force: true });
+          const m = store.getJob(arg(0))?.prMerge;
+          return m ? `${m.state}${m.files.length > 0 ? `: ${m.files.join(', ')}` : ''} (read ${m.at})` : 'not read: no PR is open with no step on it';
         }
+        case 'update':
+          return send({ type: 'BringUpToDate' });
+        case 'leave-update':
+          return send({ type: 'LeaveUpdate' });
         // A new repo's card: make the remote and push main, or keep the repo local and end the job.
         case 'remote-yes':
         case 'remote-no':
@@ -170,7 +194,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, deploy, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, pr-state, update, leave-update, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -190,6 +214,7 @@ function describe(job: Job): string {
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
+  if (job.prMerge?.state === 'conflicts') lines.push(`    conflicts with ${job.baseBranch}: ${job.prMerge.files.join(', ') || 'files not known'}`);
   for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
   const deploy = deployStatus(job);
   if (deploy !== null) lines.push(`    deploy ${job.deploy?.state}: ${deploy}${job.deploy?.log ? ` (log ${job.deploy.log})` : ''}`);
@@ -197,15 +222,26 @@ function describe(job: Job): string {
   return lines.join('\n');
 }
 
-/** The control route for the runner's server: POST /control with the run's token. */
-export function controlRoute(token: string, run: (line: string) => Promise<string>): ExtraRoute {
+/**
+ * The control route for the runner's server: POST /control with the run's token. The answer streams: any line a
+ * command says as it goes (a deploy's steps) is written at once, and the command's own answer ends the reply, so a
+ * long command never leaves ctl waiting on silence.
+ */
+export function controlRoute(token: string, run: (line: string, say: (line: string) => void) => Promise<string>): ExtraRoute {
   return (req, res, body) => {
     if (req.method !== 'POST' || req.url !== '/control') return false;
     if (req.headers['x-work-loop-token'] !== token) {
       res.writeHead(403).end();
       return true;
     }
-    void run(body.trim()).then((out) => res.writeHead(200, { 'content-type': 'text/plain' }).end(out));
+    res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
+    const say = (line: string): void => {
+      if (!res.writableEnded && !res.destroyed) res.write(`${line}\n`);
+    };
+    void run(body.trim(), say).then(
+      (out) => res.end(out),
+      (err: unknown) => res.end(`error: ${err instanceof Error ? err.message : String(err)}`),
+    );
     return true;
   };
 }

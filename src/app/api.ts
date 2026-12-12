@@ -63,7 +63,11 @@ export const ANSWERS = [
   'FindingsDecision',
   'PrFoundDecision',
   'Resume',
+  // Read fresh before the machine takes it (Runner.markMerged).
   'PrMerged',
+  // A PR that conflicts with its trunk: run Bring up to date, or leave one that asked or stopped as it was.
+  'BringUpToDate',
+  'LeaveUpdate',
   'JiraWriteApproved',
   'JiraWriteSkipped',
   'CreateRemoteAnswered',
@@ -86,6 +90,11 @@ export interface WorkLoopApi {
    * asks before anything remote is made. Returns why not, or null.
    */
   startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
+  /**
+   * "Plan a phase": a planning job for a project (one of the projects, or a new name) from a brief file's full path,
+   * with `note` (the box's text, may be empty) for the planner. Returns why not, or null once added.
+   */
+  startPlanPhase(project: string, brief: string, note: string): Promise<string | null>;
   /** Returns why the answer doesn't apply, or null. */
   answer(jobId: string, answer: Answer): Promise<string | null>;
   approve(approvalId: string, allow: boolean): Promise<string | null>;
@@ -143,6 +152,7 @@ export const CHANNELS = {
   state: 'work-loop:state',
   start: 'work-loop:start',
   startNewRepo: 'work-loop:start-new-repo',
+  startPlanPhase: 'work-loop:start-plan-phase',
   answer: 'work-loop:answer',
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',

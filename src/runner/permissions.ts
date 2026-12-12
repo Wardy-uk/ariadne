@@ -125,8 +125,9 @@ export interface StepPermissionInput {
   /** The job's request: the sites it links to may be fetched without a card. */
   request: string;
   /**
-   * An investigation's understand: the repos it may search, read-only. They get Read rules, never `--add-dir`: in
-   * acceptEdits an added folder could be edited without a card. Edits there are denied outright.
+   * An investigation's understand, or a planning job: the folders it may read (the known repos; for planning, the
+   * brief's folder too). They get Read rules, never `--add-dir`: in acceptEdits an added folder could be edited
+   * without a card. Edits there are denied outright.
    */
   searchRepos?: string[] | undefined;
 }
@@ -150,15 +151,31 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     // (approvals.ts isTicketRead) and every other twg command raises a card.
     // understand reads customer-written NT text, so it is the step most exposed to injected instructions: it may read
     // and nothing more. Any other command raises a card.
-    case 'understand': {
-      const repos = (input.searchRepos ?? []).map((r) => `${absoluteRulePath(r)}/**`);
-      return { allow: [...READ_ONLY, ...repos.map((r) => `Read(${r})`)], ask: ASK, deny: repos.map((r) => `Edit(${r})`) };
+    // A planning job reads a brief Nick names, and the notes it links: as exposed as understand, so it gets understand's
+    // rules. It reads the brief's folder and the known repos (searchRepos) to size jobs and name repos, edits none of
+    // them, and writes only its own .work-loop/.
+    case 'understand':
+    case 'plan-phase': {
+      const folders = (input.searchRepos ?? []).map(absoluteRulePath);
+      // A deny beats acceptEdits, so a folder that holds the step's own folder (a brief in the home folder, or at a
+      // drive root, holds the data folder) gets no Edit deny: the step must still write its handover files. An edit
+      // there outside its own folder still raises a card, as any edit outside the working folder does.
+      const own = absoluteRulePath(input.jobWorktree).toLowerCase();
+      const holdsOwn = (f: string): boolean => own === f.toLowerCase() || own.startsWith(`${f.toLowerCase().replace(/\/$/, '')}/`);
+      return {
+        allow: [...READ_ONLY, ...folders.map((f) => `Read(${f}/**)`)],
+        ask: ASK,
+        deny: folders.filter((f) => !holdsOwn(f)).map((f) => `Edit(${f}/**)`),
+      };
     }
     // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
     // screenshot its own mockup).
+    // Bring up to date takes fix's rules: the app fetches, merges and pushes, so those stay on the never-trust list,
+    // and trunkGuard (added in stepPermissions) still denies a trunk push or a PR merge in a protected repo.
     case 'plan':
     case 'build':
     case 'fix':
+    case 'update':
       return { allow: [...READ_ONLY, 'Bash'], ask: ASK, deny: [] };
     case 'review':
     case 'recheck': {

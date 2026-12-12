@@ -5,7 +5,8 @@
 
 import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { DeployMode, DeployStep, RepoKind } from '../core/job.js';
+import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
+import type { DeployMode, RepoKind } from '../core/job.js';
 import { type Exec, run } from './exec.js';
 
 export type { RepoKind };
@@ -35,11 +36,11 @@ export interface RepoConfig {
    */
   products?: string[];
   /**
-   * The deploy recipe, run in order in the repo's checkout once a job's PR merges: `ff-trunk` (fast-forward the
-   * checkout's trunk to the merge commit), `run` (a command line, `<sha>` the merge commit) and `restart-self` (restart
-   * ARIADNE from the checkout, last). No recipe: nothing is deployed, and the job says so.
+   * How to put one commit live, for `ctl deploy <repo> <sha>` and a merged job's deploy: the command that answers the
+   * live commit, and the ordered steps (src/core/deploy.ts). Data here, never a script in the repo. No recipe: a merged
+   * job deploys nothing, and says so.
    */
-  deploy?: DeployStep[];
+  deploy?: DeployRecipe;
   /** After a merge: `auto` deploys at once, `card` asks first, `off` does nothing. Missing: `card` for a business repo, `off` for a personal one. */
   deployAfterMerge?: DeployMode;
 }
@@ -53,27 +54,14 @@ export function deployModeOf(config: RepoConfig): DeployMode {
 }
 
 /**
- * The repo's recipe, checked: an empty list for none. Throws with why for a step the app doesn't know, a `run` with no
- * command, or a `restart-self` that isn't the last step (the app quits there). Never skips a step silently.
+ * The repo's recipe, checked (`checkRecipe`), or null for none. Throws with why for a recipe with anything wrong, so
+ * a merged job's deploy fails before it runs, never skipping a step silently.
  */
-export function recipeOf(config: RepoConfig): DeployStep[] {
-  const steps: unknown = config.deploy ?? [];
-  if (!Array.isArray(steps)) throw new Error('deploy in repos.json must be a list of steps');
-  return steps.map((step: unknown, i): DeployStep => {
-    const at = `deploy step ${i + 1} in repos.json`;
-    const s = (typeof step === 'object' && step !== null ? step : {}) as Record<string, unknown>;
-    if (s['type'] === 'ff-trunk') return { type: 'ff-trunk' };
-    if (s['type'] === 'restart-self') {
-      if (i !== steps.length - 1) throw new Error(`${at} is restart-self: it must be the last step, as the app quits there`);
-      return { type: 'restart-self' };
-    }
-    if (s['type'] === 'run') {
-      const command = s['command'];
-      if (typeof command !== 'string' || !command.trim()) throw new Error(`${at} is run, with no command`);
-      return { type: 'run', command };
-    }
-    throw new Error(`${at} has type ${JSON.stringify(s['type'])}: it must be ff-trunk, run or restart-self`);
-  });
+export function recipeOf(config: RepoConfig): DeployRecipe | null {
+  if (config.deploy === undefined) return null;
+  const problem = checkRecipe(config.deploy);
+  if (problem) throw new Error(`the deploy recipe in repos.json: ${problem}`);
+  return config.deploy;
 }
 
 /** The name Nick uses for a repo: its `name` in repos.json, or its folder's. */

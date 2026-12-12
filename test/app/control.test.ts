@@ -59,7 +59,9 @@ describe('ctl deploy', () => {
     expect(await run('deploy job-1 yes')).toBe('ok');
     expect(await run('deploy job-1 retry')).toBe('ok');
     expect(await run('deploy job-1 not-now')).toBe('ok');
-    expect(await run('deploy job-1 sometime')).toBe('usage: deploy <job> yes|retry|not-now');
+    expect(await run('deploy job-1 yes now')).toBe('usage: deploy <job> yes|retry|not-now');
+    // Any other second word is `deploy <repo> <sha>`'s.
+    expect(await run('deploy job-1 sometime')).toBe('deploy is not set up here');
     expect(sent.map((s) => s.event)).toEqual([
       { type: 'DeployAnswered', choice: 'yes' },
       { type: 'DeployAnswered', choice: 'yes' },

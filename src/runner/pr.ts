@@ -1,6 +1,7 @@
 // The app's own PR steps. GitHub or Azure DevOps is decided per repo from its origin URL.
 // open-pr commits what the builder left uncommitted, pushes the branch and opens the PR.
 // check-pr only reads: is the branch on the remote, and is a PR already open from it?
+// readPrMerge only reads too: can the open PR still merge into its trunk, and if not, which files conflict?
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +10,7 @@ import { type Job, isSha } from '../core/job.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
 import { readHandover } from './handover.js';
+import { fetchTrunk } from './repos.js';
 
 export type PrHost = 'github' | 'azure-devops';
 
@@ -197,6 +199,75 @@ export async function mergeShaOf(exec: Exec, cwd: string | undefined, url: strin
   const state = await prMergeState(exec, cwd, url);
   if (!state.merged || state.sha === null) throw new Error(`${url} isn't merged on GitHub yet, so there is no merge commit to deploy`);
   return state.sha;
+}
+
+export type MergeState = 'mergeable' | 'conflicts' | 'unknown';
+
+/** `gh pr view --json mergeable,mergeStateStatus`: CONFLICTING (or a DIRTY merge state) conflicts; UNKNOWN is still being worked out. */
+export function githubMergeState(view: { mergeable?: string; mergeStateStatus?: string }): MergeState {
+  const mergeable = (view.mergeable ?? '').toUpperCase();
+  if (mergeable === 'CONFLICTING' || (view.mergeStateStatus ?? '').toUpperCase() === 'DIRTY') return 'conflicts';
+  if (mergeable === 'MERGEABLE') return 'mergeable';
+  return 'unknown';
+}
+
+/** `az repos pr show`'s mergeStatus: conflicts conflicts; queued and notSet are still being worked out; anything else doesn't conflict. */
+export function azureMergeState(pr: { mergeStatus?: string }): MergeState {
+  const status = (pr.mergeStatus ?? 'notSet').toLowerCase();
+  if (status === 'conflicts') return 'conflicts';
+  if (status === 'queued' || status === 'notset') return 'unknown';
+  return 'mergeable';
+}
+
+/** The PR's id from an Azure DevOps PR link (`.../pullrequest/<id>`), or null. */
+export function azurePrId(prUrl: string): string | null {
+  return /\/pullrequest\/(\d+)(?:[/?#]|$)/i.exec(prUrl)?.[1] ?? null;
+}
+
+/**
+ * The conflicted files from `git merge-tree --write-tree --name-only --no-messages`: the lines after the tree id, up
+ * to the first blank line, each once.
+ */
+export function parseMergeTree(stdout: string): string[] {
+  const lines = stdout.split(/\r?\n/).slice(1);
+  const end = lines.findIndex((l) => l.trim() === '');
+  return [...new Set((end === -1 ? lines : lines.slice(0, end)).map((l) => l.trim()).filter((l) => l !== ''))];
+}
+
+/**
+ * The files the job's branch and its trunk both changed in ways that conflict, worked out locally: neither CLI names
+ * them. Fetches the trunk (into the local repo only), then merges in memory with `git merge-tree` (git 2.38+), which
+ * touches neither the worktree nor the index. Exit 1 means conflicts; anything else, or a failed fetch, gives [].
+ */
+export async function conflictFiles(exec: Exec, w: Workspace): Promise<string[]> {
+  try {
+    await fetchTrunk(exec, w.worktree, w.baseBranch);
+  } catch {
+    return [];
+  }
+  const r = await exec('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', `refs/remotes/origin/${w.baseBranch}`], {
+    cwd: w.worktree,
+  }).catch(() => null);
+  return r?.code === 1 ? parseMergeTree(r.stdout) : [];
+}
+
+/**
+ * Whether the job's PR can merge into its trunk, and on a conflict, the files. Only reads: `gh pr view` or
+ * `az repos pr show`, then a fetch and an in-memory merge in the local repo. Nothing is written to the host.
+ */
+export async function readPrMerge(exec: Exec, w: Workspace, prUrl: string): Promise<{ state: MergeState; files: string[] }> {
+  const host = await remoteHost(exec, w);
+  let state: MergeState;
+  if (host === 'github') {
+    const out = await run(exec, 'gh', ['pr', 'view', prUrl, '--json', 'mergeable,mergeStateStatus'], w.worktree);
+    state = githubMergeState(JSON.parse(out || '{}') as { mergeable?: string; mergeStateStatus?: string });
+  } else {
+    const id = azurePrId(prUrl);
+    if (id === null) throw new Error(`can't find the PR's id in ${prUrl}`);
+    const out = await az(exec, w.worktree, ['repos', 'pr', 'show', '--id', id, '--output', 'json']);
+    state = azureMergeState(JSON.parse(out || '{}') as { mergeStatus?: string });
+  }
+  return { state, files: state === 'conflicts' ? await conflictFiles(exec, w) : [] };
 }
 
 interface AzPr {

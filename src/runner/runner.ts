@@ -4,11 +4,11 @@
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
+import type { DeployRecipe } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
 import {
   type DeployMode,
-  type DeployStep,
   type DeployStepRecord,
   type JiraMoment,
   type JiraWrite,
@@ -21,6 +21,7 @@ import {
   createJob,
 } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
+import { plannedState } from '../core/project.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
@@ -31,7 +32,8 @@ import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover }
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
-import { newDeployLog, recipeLines, runRecipe } from './deploy.js';
+import { type DeployTools, runDeploy } from './deploy.js';
+import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import {
   type RepoCommands,
   type RepoConfig,
@@ -47,11 +49,22 @@ import {
   withBase,
   workRoot,
 } from './repos.js';
-import { checkPr, hostOf, mergeShaOf, openPr, prMergeState } from './pr.js';
+import { checkPr, hostOf, mergeShaOf, openPr, prMergeState, readPrMerge } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
-import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
+import { METHOD_DIR, type PlanningContext, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
-import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
+import {
+  HANDOVER_DIR,
+  type WorktreeTools,
+  createWorktree,
+  endUpdate,
+  moveBase,
+  prepareReviewWorktree,
+  pushJobBranch,
+  removeWorktree,
+  startMerge,
+  undoMerge,
+} from './worktree.js';
 
 /** How many of a step's last tool calls the safety check on a card sees, and What's happening keeps. */
 export const RECENT_CALLS = 12;
@@ -66,6 +79,13 @@ export interface StepActivity {
   /** Its last tool calls, oldest first, each a line as a card shows it, with when it came in. */
   calls: { at: string; text: string }[];
 }
+
+/** At most one read of a PR's merge state per job in this time, unless forced. */
+const PR_MERGE_EVERY_MS = 60_000;
+/** After the host answers "unknown" (still working it out), read again in this time. */
+const PR_MERGE_RECHECK_MS = 30_000;
+/** How many times in a row an "unknown" is read again by itself. */
+const PR_MERGE_RECHECKS = 5;
 
 /** How often the app looks for done jobs old enough to clear themselves. */
 const AUTO_CLEAR_EVERY_MS = 60 * 60 * 1000;
@@ -110,6 +130,12 @@ export interface RunnerOptions {
   restartApp?: (checkout: string) => void;
   /** How often restart-self looks again for running steps while it waits. Default: every 2 s. */
   restartPollMs?: number;
+  /** What a deploy uses besides the runner's exec and data folder (fetch, %APPDATA%, clocks). Tests set them. */
+  deployTools?: Partial<Omit<DeployTools, 'exec' | 'dataDir'>>;
+  /** The least time between two reads of a PR's merge state, unless forced. Default: a minute. */
+  prMergeEveryMs?: number;
+  /** How long after an "unknown" merge state the app reads again. Default: 30 s. Tests set it short. */
+  prMergeRecheckMs?: number;
 }
 
 /** How often the app asks GitHub whether each open PR has merged. */
@@ -157,6 +183,8 @@ export class Runner {
   private readonly stepping = new Map<string, Promise<void>>();
   /** A worktree removal in progress per job (a closed or cleared job's). */
   private readonly removing = new Map<string, Promise<void>>();
+  /** Each job's last read of its PR's merge state: when it started, and the read while it is going. */
+  private readonly mergeReads = new Map<string, { at: number; going: Promise<void> | null }>();
   /** Runs autoClear every hour while the app is up. */
   private clearTimer: NodeJS.Timeout | null = null;
   /** Runs watchPrs every few minutes while the app is up. */
@@ -238,7 +266,8 @@ export class Runner {
       // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
       const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
       const deploying = job.deploy?.state === 'running';
-      if (job.running || makingRemote || deploying || job.jiraWrites.some((w) => w.state === 'writing')) {
+      const addingPhase = job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding';
+      if (job.running || makingRemote || deploying || addingPhase || job.jiraWrites.some((w) => w.state === 'writing')) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -341,8 +370,10 @@ export class Runner {
   async add(input: Omit<NewJob, 'baseBranch'> & { baseBranch?: string }): Promise<Job> {
     // The id goes into a branch name, a URL and a hook command: letters, digits, - and _ only.
     if (!/^[\w-]+$/.test(input.id)) throw new Error(`job id "${input.id}" may only use letters, digits, - and _`);
+    // A job with no repo (an investigation, a planning job) has no trunk either.
     const baseBranch =
-      input.baseBranch ?? (await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
+      input.baseBranch ??
+      (input.repoPath === '' ? '' : await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
     if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
@@ -428,8 +459,9 @@ export class Runner {
     if (job.cleared) return 'the job was cleared from the board and its worktrees were removed';
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
-    // At the PR, the step left on the job is the reviewer's, but the code is the builder's.
-    const atPr = job.stage === 'pr' || job.stage === 'done';
+    // At the PR, the step left on the job is the reviewer's, but the code is the builder's. Bring up to date's own
+    // session is the one to open while it waits on Nick.
+    const atPr = (job.stage === 'pr' && job.step !== 'update') || job.stage === 'done';
     const sessionId = atPr ? (job.sessions.builder ?? job.sessions.author) : (job.stepSessionId ?? job.sessions.builder ?? job.sessions.author);
     if (!w || sessionId === null) return 'no session has started yet';
     const isReview = !atPr && sessionId === job.stepSessionId && (job.step === 'review' || job.step === 'recheck');
@@ -481,7 +513,8 @@ export class Runner {
   }
 
   private carryOut(before: Job, after: Job, effect: Effect): void {
-    if (effect.type === 'RunStep' || effect.type === 'OpenPr' || effect.type === 'CheckPr' || effect.type === 'CloseJob') {
+    const startsWork = ['RunStep', 'OpenPr', 'CheckPr', 'AbortMerge', 'CloseJob'];
+    if (startsWork.includes(effect.type)) {
       this.endLeftovers(after.id);
     }
     switch (effect.type) {
@@ -520,6 +553,18 @@ export class Runner {
       case 'WriteJira':
         void this.writeJira(after.id, effect.write);
         return;
+      case 'ReadPrMerge':
+        void this.readPrMerge(after.id, { force: true });
+        return;
+      case 'AbortMerge':
+        this.track(
+          after.id,
+          this.appStep(after.id, 'leave-update', async (w) => {
+            await undoMerge(this.exec, w);
+            return {};
+          }),
+        );
+        return;
       case 'CreateRemote':
         void this.createRemote(after.id);
         return;
@@ -528,6 +573,10 @@ export class Runner {
         return;
       case 'Deploy':
         this.queueDeploy(after, effect.sha);
+        return;
+      case 'AddPhase':
+        // After this dispatch has saved the job as adding: PhaseAdded comes back as its own dispatch.
+        setImmediate(() => this.addPhase(after.id));
         return;
     }
   }
@@ -540,7 +589,7 @@ export class Runner {
   private planDeploy(job: Job, sha: string | null): void {
     let config: RepoConfig;
     let mode: DeployMode;
-    let recipe: DeployStep[];
+    let recipe: DeployRecipe | null;
     const fail = (repo: string, err: unknown): void => {
       const error = err instanceof Error ? err.message : String(err);
       this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'card', repo, sha, restart: false, lines: [], error });
@@ -560,20 +609,21 @@ export class Runner {
       return;
     }
     if (mode === 'off') return;
+    if (recipe === null) {
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: false, lines: [] });
+      return;
+    }
+    const steps = recipe.steps;
     const plan = (known: string | null, error?: string): void =>
       this.sendPlan(job.id, {
         type: 'DeployPlanned',
         mode,
         repo,
         sha: known,
-        restart: recipe.some((s) => s.type === 'restart-self'),
-        lines: recipeLines(recipe, known, config.trunk ?? job.baseBranch),
+        restart: steps.some((s) => s.type === 'restart-self'),
+        lines: steps.map((s) => s.name),
         ...(error === undefined ? {} : { error }),
       });
-    if (recipe.length === 0) {
-      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: false, lines: [] });
-      return;
-    }
     if (sha !== null) {
       plan(sha);
       return;
@@ -595,8 +645,8 @@ export class Runner {
   }
 
   /**
-   * Runs the repo's recipe on the merge commit (read from the PR first if it isn't known), in the repo's checkout,
-   * reporting each step. A recipe ending in restart-self restarts the app once the deploy is recorded as done.
+   * Runs the repo's recipe (`runDeploy`, as `ctl deploy` does) on the merge commit (read from the PR first if it isn't
+   * known), reporting each step. A recipe ending in restart-self restarts the app once the deploy is recorded as done.
    */
   private async deploy(jobId: string, known: string | null): Promise<void> {
     const job = this.store.getJob(jobId);
@@ -608,27 +658,49 @@ export class Runner {
     try {
       const config = loadRepoConfig(this.opts.dataDir, job.repoPath);
       const recipe = recipeOf(config);
-      if (recipe.length === 0) throw new Error(`the recipe for ${repoNameOf(job.repoPath, config)} is gone from repos.json`);
+      if (recipe === null) throw new Error(`the recipe for ${repoNameOf(job.repoPath, config)} is gone from repos.json`);
       sha ??= await this.readMergeSha(job).catch((err: unknown) => {
         throw new Error(`couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`);
       });
       if (this.halted) return;
-      log = newDeployLog(this.opts.dataDir, jobId);
       const at = sha;
-      const result = await runRecipe(this.exec, {
-        recipe,
-        sha: at,
-        checkout: job.repoPath,
-        trunk: config.trunk ?? job.baseBranch,
-        logFile: log,
-        env: this.env,
-        onProgress: (steps, waitingFor) => {
-          if (!this.halted) this.dispatch(jobId, { type: 'DeployProgress', steps, waitingFor, sha: at, log });
+      // One record per recipe step, by name, as the job screen shows them; runDeploy moves each one on.
+      const steps: DeployStepRecord[] = recipe.steps.map((s) => ({ line: s.name, state: 'pending', output: null }));
+      let waitingFor: number | null = null;
+      const report = (): void => {
+        if (!this.halted) this.dispatch(jobId, { type: 'DeployProgress', steps: steps.map((s) => ({ ...s })), waitingFor, sha: at, log });
+      };
+      const result = await runDeploy(
+        { exec: this.exec, fetch: globalThis.fetch, dataDir: this.opts.dataDir, appData: process.env['APPDATA'], ...this.opts.deployTools },
+        {
+          repoName: repoNameOf(job.repoPath, config),
+          repoPath: job.repoPath,
+          config,
+          sha: at,
+          dryRun: false,
+          say: () => {},
+          onStep: (index, state, detail) => {
+            const record = steps[index];
+            if (!record) return;
+            record.state = state;
+            record.output = detail;
+            if (state !== 'running') waitingFor = null;
+            report();
+          },
+          restartSelf: (waiting) =>
+            this.holdForRestart(jobId, (count) => {
+              if (count === waitingFor) return;
+              waitingFor = count;
+              report();
+            }),
         },
-        restartSelf: (waiting) => this.holdForRestart(jobId, waiting),
-      });
+      );
+      log = result.log;
       if (this.halted) return;
-      if (ended(result.ok, result.steps, result.error) === null && result.restart) {
+      // The job says where it failed from the step's line: its error is the why alone, or (before step 1) runDeploy's line.
+      const failed = steps.find((s) => s.state === 'failed');
+      const error = result.ok ? null : (failed?.output?.split('\n')[0] ?? result.error?.replace(/^failed /, '') ?? 'it failed, with no reason given');
+      if (ended(result.ok, steps, error) === null && result.restart) {
         try {
           this.opts.restartApp?.(job.repoPath);
         } catch (err) {
@@ -687,6 +759,76 @@ export class Runner {
     }
   }
 
+  /** Adds a planning job's approved phase to its project's file, from plan.md as it is now. */
+  private addPhase(jobId: string): void {
+    if (this.halted) return;
+    const job = this.store.getJob(jobId);
+    if (job?.waiting?.kind !== 'approve-phase' || job.waiting.state !== 'adding') return;
+    const w = this.store.getWorkspace(jobId);
+    try {
+      if (!job.planning) throw new Error('the job has no project to add the phase to');
+      const planMd = w ? readHandover(w.worktree, 'plan.md') : null;
+      if (planMd === null) throw new Error("the job's plan.md is gone");
+      const { file, added } = addPhase(this.opts.dataDir, job.planning.project, planMd, knownRepos(this.opts.dataDir));
+      this.opts.notify?.(jobId, added ? `added the phase to ${file}` : `${file} already had the phase: nothing written`);
+    } catch (err) {
+      this.dispatch(jobId, { type: 'PhaseAdded', ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    this.dispatch(jobId, { type: 'PhaseAdded', ok: true });
+  }
+
+  /**
+   * Reads whether the job's PR can merge, while it is at the PR with no step on it, and gives the machine what the host
+   * said (PrMergeRead). Only reads. One read per job at a time, and none within a minute of the last unless forced: the
+   * job screen asks on every redraw, and a read's own result redraws it. After "unknown", it reads again by itself.
+   * A failed read is told, and the last state stays.
+   */
+  readPrMerge(jobId: string, opts: { force?: boolean; recheck?: number } = {}): Promise<void> {
+    const idle = Promise.resolve();
+    if (this.halted) return idle;
+    const job = this.store.getJob(jobId);
+    if (!job || job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return idle;
+    const last = this.mergeReads.get(jobId);
+    if (last?.going) return last.going;
+    if (!opts.force && last && Date.now() - last.at < (this.opts.prMergeEveryMs ?? PR_MERGE_EVERY_MS)) return idle;
+    const w = this.store.getWorkspace(jobId);
+    if (!w || !existsSync(w.worktree)) return idle;
+    const prUrl = job.prUrl;
+    const recheck = opts.recheck ?? 0;
+    const entry: { at: number; going: Promise<void> | null } = { at: Date.now(), going: null };
+    entry.going = (async () => {
+      try {
+        const read = await readPrMerge(this.exec, w, prUrl);
+        if (this.halted) return;
+        this.dispatch(jobId, { type: 'PrMergeRead', state: read.state, files: read.files });
+        if (read.state === 'unknown' && recheck < PR_MERGE_RECHECKS) {
+          const again = setTimeout(() => void this.readPrMerge(jobId, { force: true, recheck: recheck + 1 }), this.opts.prMergeRecheckMs ?? PR_MERGE_RECHECK_MS);
+          again.unref();
+        }
+      } catch (err) {
+        if (!this.halted) this.opts.notify?.(jobId, `couldn't read whether the PR can merge: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        entry.going = null;
+      }
+    })();
+    this.mergeReads.set(jobId, entry);
+    return entry.going;
+  }
+
+  /** Reads the merge state of every job at an open PR, throttled as readPrMerge is. */
+  readPrMerges(): void {
+    for (const job of this.store.allJobs()) {
+      if (job.stage === 'pr' && job.prUrl !== null && job.cleared === null) void this.readPrMerge(job.id);
+    }
+  }
+
+  /** Nick's "It is merged": the PR's merge state is read fresh first, and the machine refuses it while it conflicts. */
+  async markMerged(jobId: string): Promise<string | null> {
+    await this.readPrMerge(jobId, { force: true });
+    return this.dispatch(jobId, { type: 'PrMerged' });
+  }
+
   /** Makes a new repo's remote, pushes main and adds it to repos.json; then the app opens it for trust, and the job starts. */
   private async createRemote(jobId: string): Promise<void> {
     const job = this.store.getJob(jobId);
@@ -742,8 +884,8 @@ export class Runner {
       await this.stepping.get(job.id);
       await this.moving.get(job.id);
       const w = this.store.getWorkspace(job.id);
-      // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
-      if (!w || job.kind === 'investigate') return;
+      // An investigation's or planning job's folder is not a worktree: it holds only its handover files, kept as its record.
+      if (!w || job.kind === 'investigate' || job.kind === 'plan-phase') return;
       for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
     })();
     const tracked = removal.finally(() => {
@@ -816,7 +958,12 @@ export class Runner {
       if (refusal !== null) throw new Error(refusal);
       await this.moving.get(jobId);
       const job = this.mustGetJob(jobId);
-      const w = await this.workspace(job);
+      const known = await this.workspace(job);
+      // Bring up to date: the app starts the merge (fetch and merge are on the never-trust list), and the step runs
+      // against the trunk commit it merges, so `<base>` and the check at its end use it. A resumed step's merge is kept.
+      // A merge-state read still going fetches in the same repo: it ends first, so two fetches don't meet.
+      if (e.step === 'update') await this.mergeReads.get(jobId)?.going;
+      const w = e.step === 'update' ? { ...known, baseCommit: await startMerge(this.exec, known) } : known;
       let resume = e.session.mode === 'resume';
       const sessionId = e.session.mode === 'resume' ? e.session.sessionId : randomUUID();
       if (!resume) {
@@ -840,7 +987,10 @@ export class Runner {
         throw new Error(`the method plugin has no skill for ${e.step}: ${skillFile(this.methodDir, e.step)}`);
       }
       const investigating = job.kind === 'investigate';
-      const repo = investigating ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const planning = job.kind === 'plan-phase' ? this.planningContext(job) : null;
+      // No repo of its own: no repo config, commands or trunk to guard.
+      const plain = investigating || planning !== null;
+      const repo = plain ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
       const searchRepos = investigating ? knownRepos(this.opts.dataDir) : null;
@@ -848,13 +998,15 @@ export class Runner {
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
-        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands, investigate: searchRepos ? { repos: searchRepos } : null },
+        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands, investigate: searchRepos ? { repos: searchRepos } : null, planning },
         e.message,
         answering ? question : null,
       );
       // The trunk from repos.json, and the job's own base if it differs.
-      const protectedTrunks = !investigating && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
-      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, searchRepos?.map((r) => r.path));
+      const protectedTrunks = !plain && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
+      // What it may read beyond its own folder: the known repos, and for planning the brief's folder (it links notes).
+      const readable = planning ? [...planning.repos.map((r) => r.path), dirname(planning.brief)] : searchRepos?.map((r) => r.path);
+      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, readable);
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
@@ -913,6 +1065,17 @@ export class Runner {
         if (this.halted) return;
       }
       outcome = await this.outcomeOf(e.step, result, live, stepDir);
+      if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
+        outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
+      }
+      if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled) {
+        // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
+        // here the job's diff is against the trunk it merged.
+        await pushJobBranch(this.exec, w);
+        await endUpdate(this.exec, w);
+        this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
+        outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
+      }
       if (isReview && outcome.kind === 'finished') {
         copyHandover(dir, w.worktree, 'findings.md');
         // The reviewer's copy is thrown away once its findings are back, as the skill tells it. A question or a stop
@@ -956,9 +1119,47 @@ export class Runner {
     return { kind: 'finished', check: await gatherCheck(this.exec, step, w) };
   }
 
+  /** A planning job's context: its project as it stands now (or null for a new one), its brief, and the known repos. */
+  private planningContext(job: Job): PlanningContext {
+    if (!job.planning) throw new Error('the planning job has no project or brief');
+    const repos = knownRepos(this.opts.dataDir);
+    const project = this.projectNamed(job.planning.project, repos);
+    const jobs = this.store.allJobs();
+    return {
+      project: project?.name ?? job.planning.project,
+      brief: job.planning.brief,
+      existing: project
+        ? {
+            goal: project.goal,
+            phases: project.phases.map((p) => ({
+              name: p.name,
+              jobs: p.jobs.map((j) => ({ id: j.id, repo: j.repo, state: plannedState(project, j, jobs, new Set()) })),
+            })),
+          }
+        : null,
+      repos,
+    };
+  }
+
+  private projectNamed(name: string, repos: { name: string; path: string }[]) {
+    return readProjects(this.opts.dataDir, repos).projects.find((p) => p.name.toLowerCase() === name.trim().toLowerCase()) ?? null;
+  }
+
+  /** Why a planning job's plan.md can't be added to its project as it stands now, or null when it can. */
+  private phasePlanError(job: Job, w: Workspace): string | null {
+    const planMd = readHandover(w.worktree, 'plan.md');
+    if (planMd === null) return 'plan.md is missing';
+    if (!job.planning) return 'the job has no project';
+    const repos = knownRepos(this.opts.dataDir);
+    const project = projectForPlan(this.opts.dataDir, job.planning.project, repos);
+    if (typeof project === 'string') return project;
+    const checked = parsePhasePlan(planMd, project, repos);
+    return typeof checked === 'string' ? checked : null;
+  }
+
   private async appStep(
     jobId: string,
-    step: 'open-pr' | 'check-pr',
+    step: 'open-pr' | 'check-pr' | 'leave-update',
     work: (w: Workspace, job: Job) => Promise<StepCheck>,
   ): Promise<void> {
     let outcome: StepOutcome;
@@ -980,9 +1181,9 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
-    if (job.kind === 'investigate') {
-      // No repo yet, so no worktree: a plain folder for the handover files, under the work root.
-      const folder = join(workRoot(this.opts.dataDir), 'investigate', job.id);
+    if (job.kind === 'investigate' || job.kind === 'plan-phase') {
+      // No repo (yet), so no worktree: a plain folder for the handover files, under the work root.
+      const folder = join(workRoot(this.opts.dataDir), job.kind === 'investigate' ? 'investigate' : 'plan', job.id);
       mkdirSync(join(folder, HANDOVER_DIR), { recursive: true });
       const plain: Workspace = { jobId: job.id, worktree: folder, branch: '', baseBranch: '', baseCommit: '' };
       this.store.saveWorkspace(plain);

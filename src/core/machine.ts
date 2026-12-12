@@ -10,6 +10,7 @@ import {
   type JiraWrite,
   type Job,
   type PendingApproval,
+  type PrMerge,
   type Stage,
   type StepName,
   type Wait,
@@ -24,10 +25,13 @@ import {
   stageOf,
 } from './job.js';
 
-export type ClaudeStep = Exclude<StepName, 'open-pr' | 'check-pr'>;
+/** The steps the app carries out itself, with no Claude session. */
+type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
+
+export type ClaudeStep = Exclude<StepName, AppStep>;
 
 function isClaudeStep(step: StepName | null): step is ClaudeStep {
-  return step !== null && step !== 'open-pr' && step !== 'check-pr';
+  return step !== null && step !== 'open-pr' && step !== 'check-pr' && step !== 'leave-update';
 }
 
 export type SessionPlan = { mode: 'new' } | { mode: 'resume'; sessionId: string };
@@ -64,6 +68,13 @@ export type Effect =
   | { type: 'ProposeJira'; moment: JiraMoment }
   /** Make one Jira write Nick approved, and read it back. Ends with JiraWriteEnded. */
   | { type: 'WriteJira'; write: JiraWrite }
+  /** Read now, past the throttle, whether the job's PR can merge. Only reads the host. Ends with PrMergeRead. */
+  | { type: 'ReadPrMerge' }
+  /**
+   * Leave it as it was: abort Bring up to date's merge and put the job's branch back where it was before it, in the
+   * worktree only. Nothing is pushed. Ends with StepEnded for 'leave-update'.
+   */
+  | { type: 'AbortMerge' }
   /**
    * Make the new repo's remote (GitHub or Azure DevOps, from the job's create-remote wait), push main, and add the
    * repo to repos.json. Each part already done is skipped, so a retry is safe. Ends with RemoteCreated.
@@ -79,6 +90,11 @@ export type Effect =
    * with DeployProgress and ends with DeployEnded.
    */
   | { type: 'Deploy'; sha: string | null }
+  /**
+   * A planning job's phase plan is approved: check plan.md again against the project's file as it is now, and add the
+   * phase to it (a new file for a new project), all or nothing. Ends with PhaseAdded.
+   */
+  | { type: 'AddPhase' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -96,6 +112,8 @@ export interface StepCheck {
   /** From found.md: the repo an investigation found the ticket is in, and why it thinks so. */
   foundRepo?: { repo: string; why: string } | null;
   planExists?: boolean;
+  /** A planning job's plan.md checked against its project: why its phase can't be added, or null when it can. */
+  phasePlanError?: string | null;
   /** Whether the worktree differs from the job's base. */
   hasChanges?: boolean;
   findingsExists?: boolean;
@@ -105,6 +123,10 @@ export interface StepCheck {
   prUrl?: string | null;
   /** From check-pr. */
   branchPushed?: boolean;
+  /** From update: no merge left in progress, the trunk is in HEAD, and nothing is left uncommitted. */
+  mergeDone?: boolean;
+  /** From update: the app pushed the job's branch once the merge was done. */
+  pushed?: boolean;
 }
 
 export type StepOutcome =
@@ -140,6 +162,12 @@ export type JobEvent =
   /** The recipe's steps so far, from the runner, and how many steps restart-self is waiting on. */
   | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null }
   | { type: 'DeployEnded'; ok: boolean; steps: DeployStepRecord[]; sha: string | null; log: string | null; error: string | null }
+  /** What the host said about whether the PR can merge, and the files that conflict. Only at the PR with no step on it. */
+  | { type: 'PrMergeRead'; state: PrMerge['state']; files: string[] }
+  /** Nick pressed Bring up to date on a PR that conflicts with its trunk. */
+  | { type: 'BringUpToDate' }
+  /** Nick leaves a Bring up to date that asked or stopped: its merge is undone in the worktree, and nothing is pushed. */
+  | { type: 'LeaveUpdate' }
   /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
   | { type: 'InvestigationHandedOn'; jobId: string; repoName: string }
   | { type: 'BaseChanged'; branch: string }
@@ -162,7 +190,9 @@ export type JobEvent =
   /** Nick's answer to a new repo's card: Yes makes the remote and pushes; No keeps the local repo and ends the job. */
   | { type: 'CreateRemoteAnswered'; yes: boolean }
   /** The app made the new repo's remote and pushed (ok), or couldn't (the card stays, with why). */
-  | { type: 'RemoteCreated'; ok: boolean; error?: string };
+  | { type: 'RemoteCreated'; ok: boolean; error?: string }
+  /** The app added an approved phase to the project's file (ok), or couldn't (the gate stays, with why). */
+  | { type: 'PhaseAdded'; ok: boolean; error?: string };
 
 export interface Transition {
   job: Job;
@@ -177,12 +207,14 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.stage !== 'queued' || job.running || job.stopped || job.waiting) return reject(job, 'job is not waiting for a slot');
       // Investigating isn't claiming the ticket: its Jira writes come with the job that does the work.
       if (job.kind === 'investigate') return runStep(job, 'understand', { mode: 'new' }, null, at);
+      // Planning has no ticket, repo or PR: its one step, then its gate.
+      if (job.kind === 'plan-phase') return runStep(job, 'plan-phase', { mode: 'new' }, null, at);
       return withJira(runStep(job, 'understand', { mode: 'new' }, null, at), 'claim');
 
     case 'SessionStarted': {
       if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
       const sessions = { ...job.sessions };
-      if (event.step === 'understand' || event.step === 'plan') sessions.author = event.sessionId;
+      if (event.step === 'understand' || event.step === 'plan' || event.step === 'plan-phase') sessions.author = event.sessionId;
       if (event.step === 'build' || event.step === 'fix') sessions.builder = event.sessionId;
       return ok({ ...job, stepSessionId: event.sessionId, sessions });
     }
@@ -207,16 +239,49 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'QuestionAnswered':
-      if (job.waiting?.kind !== 'question' || !isClaudeStep(job.step)) return reject(job, 'no question is waiting');
+      if (job.waiting?.kind !== 'question') return reject(job, 'no question is waiting');
+      if (job.stage === 'queued' && job.step === null && !job.running) {
+        // A planned job's questions, asked before anything runs: the answer goes into its request, which every step
+        // and the reviewer see, and the job queues as any other. The scheduler starts it.
+        if (!event.answer.trim()) return reject(job, 'the answer is empty');
+        const request = `${job.request.trimEnd()}\n\n${ANSWERS_LEAD}\n${event.answer.trim()}`;
+        return ok({ ...job, request, waiting: null }, [notify(job, 'answered: it starts when a slot is free')]);
+      }
+      if (!isClaudeStep(job.step)) return reject(job, 'no question is waiting');
       return runStep(job, job.step, resumeOrNew(job.stepSessionId), event.answer, at);
 
-    case 'PlanApproved':
-      if (job.waiting?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
+    case 'PlanApproved': {
+      const w = job.waiting;
+      if (w?.kind === 'approve-phase') {
+        if (w.state === 'adding') return reject(job, 'the phase is already being added');
+        return ok({ ...job, waiting: { ...w, state: 'adding', error: null } }, [{ type: 'AddPhase' }]);
+      }
+      if (w?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
       return startBuild(job, at);
+    }
 
-    case 'PlanRejected':
-      if (job.waiting?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
+    case 'PlanRejected': {
+      const w = job.waiting;
+      if (w?.kind === 'approve-phase') {
+        if (w.state === 'adding') return reject(job, 'the phase is being added: send it back once that ends');
+        if (!event.feedback.trim()) return reject(job, 'say what to change: the note goes to the planning step');
+        return runStep(job, 'plan-phase', resumeOrNew(job.sessions.author), event.feedback, at);
+      }
+      if (w?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
       return runStep(job, 'plan', resumeOrNew(job.sessions.author), event.feedback, at);
+    }
+
+    case 'PhaseAdded': {
+      const w = job.waiting;
+      if (w?.kind !== 'approve-phase' || w.state !== 'adding') return reject(job, 'no phase is being added');
+      const project = job.planning?.project ?? 'the project';
+      if (event.ok) {
+        // Done, not closed: the planning job did what it was for.
+        return ok({ ...moveStage(job, 'done', at), step: null, running: false, waiting: null }, [notify(job, `the phase is added to ${project}`)]);
+      }
+      const error = event.error ?? 'it failed, with no reason given';
+      return ok({ ...job, waiting: { ...w, state: 'failed', error } }, [notify(job, `couldn't add the phase to ${project}: ${error}`)]);
+    }
 
     case 'OpenPrApproved':
       if (job.waiting?.kind !== 'open-pr') return reject(job, 'no PR is waiting to be opened');
@@ -248,6 +313,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const before = job.stage === 'queued' || ((job.stage === 'understanding' || job.stage === 'plan') && !job.running);
       if (!before) return reject(job, 'the base can only change before the build starts, while no step is running');
       if (job.waiting?.kind === 'create-remote') return reject(job, 'a new repo has only main until its remote is made');
+      if (job.kind === 'plan-phase') return reject(job, 'a planning job has no repo, so no base');
       if (event.branch === job.baseBranch) return ok(job);
       const next = { ...job, baseBranch: event.branch };
       const effects: Effect[] = [notify(job, `base branch is now ${event.branch}`)];
@@ -259,7 +325,11 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
       // The sha goes into git and the recipe's commands: nothing but a sha is taken.
       if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
-      const merged = withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null }), 'merged');
+      if (job.step !== null) return reject(job, `${job.step} is on the job: wait for it to end`);
+      // Marked by hand (no sha), a PR that conflicts by the last read is refused. Seen merged by the PR watch, GitHub
+      // has merged it, so an older conflict read doesn't hold it back.
+      if (event.sha === undefined && job.prMerge?.state === 'conflicts') return reject(job, conflictRefusal(job));
+      const merged = withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null, prMerge: null }), 'merged');
       return { ...merged, effects: [...merged.effects, { type: 'PlanDeploy', sha: event.sha ?? null }] };
     }
 
@@ -320,12 +390,33 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return ok({ ...job, deploy: { ...ended, state: 'failed', error } }, [notify(job, `deploy of ${at} failed: ${error}`)]);
     }
 
+    case 'PrMergeRead':
+      // A read that lands while a step is on the job (Bring up to date) says nothing about the branch it leaves.
+      if (job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return reject(job, 'no PR is open with no step on it');
+      // UNKNOWN is the host still working it out: it shows nothing new. A conflict already read stands, so "It is
+      // merged" stays refused, until the host says otherwise.
+      if (event.state === 'unknown' && job.prMerge !== null) return ok(job);
+      return ok({ ...job, prMerge: { state: event.state, files: event.files, at } });
+
+    case 'BringUpToDate':
+      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
+      if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
+      return runStep(job, 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
+
+    case 'LeaveUpdate':
+      if (job.step !== 'update' || job.running) return reject(job, 'no Bring up to date is waiting');
+      if (job.waiting?.kind !== 'question' && job.stopped === null) return reject(job, 'no Bring up to date is waiting');
+      // The job is back at the PR only once the branch is back where it was: nothing else runs on it meanwhile.
+      return startAppStep({ ...job, approvals: [] }, 'leave-update', { type: 'AbortMerge' }, at);
+
     case 'InvestigationHandedOn':
       if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
       return close(job, `investigated: it's in ${event.repoName}; carried on as ${event.jobId}`, at);
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
+      if (job.step === 'leave-update') return startAppStep(job, 'leave-update', { type: 'AbortMerge' }, at);
       if (!isClaudeStep(job.step)) return startCheckPr(job, at);
       return runStep(
         job,
@@ -342,6 +433,10 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // Likewise a remote half made, and an entry in repos.json for a job that has ended.
       if (job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating') {
         return reject(job, 'the remote is being made: cancel once that ends');
+      }
+      // And a project file half decided: the write is all or nothing, but the card must say which.
+      if (job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding') {
+        return reject(job, 'the phase is being added: cancel once that ends');
       }
       return close(job, 'cancelled by Nick', at);
 
@@ -389,14 +484,16 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
-      job = deployInterrupted(remoteInterrupted(writesInterrupted(job)));
+      job = deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job))));
       if (!job.running || job.step === null) return ok(job);
       return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
-      job = deployInterrupted(remoteInterrupted(writesInterrupted(job)));
+      job = deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job))));
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
+      // Undoing is safe to run again: the mark of where the branch was stays until the undo has finished.
+      if (job.step === 'leave-update') return startAppStep(job, 'leave-update', { type: 'AbortMerge' }, at);
       if (job.step === 'open-pr') {
         return stop(job, 'the app restarted while opening the PR. Check the branch and the PR, then Resume');
       }
@@ -554,8 +651,34 @@ export function noRecipe(repo: string): string {
   return `no deploy recipe for ${repo}: nothing deployed`;
 }
 
+/**
+ * A phase the app was adding when it stopped: the write is all or nothing, and run again it adds nothing twice, so
+ * Approve is safe to press again.
+ */
+function phaseInterrupted(job: Job): Job {
+  const w = job.waiting;
+  if (w?.kind !== 'approve-phase' || w.state !== 'adding') return job;
+  return { ...job, waiting: { ...w, state: 'failed', error: 'the app restarted while adding the phase: Approve to try again' } };
+}
+
+/** What goes before Nick's answer to a planned job's questions, at the end of its request. */
+export const ANSWERS_LEAD = "Nick's answers before the start:";
+
 export const FIX_MESSAGE =
   'The reviewer wrote findings.md. Fix each open finding, or say in findings.md why you disagree. Only a reviewer clears a finding.';
+
+/** What Bring up to date's step is told: the app has already started the merge it is to finish. */
+export function updateMessage(trunk: string): string {
+  return (
+    `The PR conflicts with ${trunk}. The app has fetched ${trunk} and started merging origin/${trunk} into this branch ` +
+    '(git status shows it). Settle the conflicts, run the checks and commit the merge. The app pushes the branch once the merge is committed.'
+  );
+}
+
+/** Why "It is merged" is refused on a PR that conflicts. */
+export function conflictRefusal(job: Job): string {
+  return `the PR conflicts with ${job.baseBranch}: Bring up to date first`;
+}
 
 function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): Transition {
   if (outcome.kind === 'failed') return stop(job, `${step} failed: ${outcome.reason}`);
@@ -590,6 +713,12 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
       return wait(job, { kind: 'approve-plan' });
 
+    case 'plan-phase':
+      if (check.planExists !== true) return stop(job, 'plan-phase ended without writing plan.md');
+      // Resume tells the step why, as after any stop, so it can fix plan.md; or Nick cancels.
+      if (check.phasePlanError) return stop(job, `plan.md can't be added to the project: ${check.phasePlanError}`);
+      return wait(job, { kind: 'approve-phase', state: 'asking', error: null });
+
     case 'build':
       if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
       return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
@@ -619,6 +748,25 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (prUrl === null && !check.branchPushed) return startOpenPr(job, true, at);
       return wait(job, { kind: 'pr-found', prUrl, branchPushed: check.branchPushed });
     }
+
+    case 'update':
+      // The app pushes only a finished merge, so a step that ended short of one leaves the PR as it was.
+      if (check.mergeDone !== true) {
+        return stop(job, `the update ended without finishing the merge with ${job.baseBranch}: nothing was pushed`);
+      }
+      if (check.pushed !== true) return stop(job, `the merge with ${job.baseBranch} is committed but was not pushed`);
+      // Back to the open PR, read again: the host has to see the pushed branch before it says it can merge.
+      return ok({ ...job, step: null, stepSessionId: null, prMerge: null }, [
+        notify(job, `brought up to date with ${job.baseBranch} and pushed`),
+        { type: 'ReadPrMerge' },
+      ]);
+
+    case 'leave-update':
+      // The PR stays as it was: still conflicting, so it is read again.
+      return ok({ ...job, step: null, stepSessionId: null }, [
+        notify(job, `left as it was: the merge with ${job.baseBranch} is undone in the worktree, and nothing was pushed`),
+        { type: 'ReadPrMerge' },
+      ]);
   }
 }
 
@@ -642,7 +790,7 @@ function startCheckPr(job: Job, at: string): Transition {
   return startAppStep(job, 'check-pr', { type: 'CheckPr' }, at);
 }
 
-function startAppStep(job: Job, step: 'open-pr' | 'check-pr', effect: Effect, at: string): Transition {
+function startAppStep(job: Job, step: AppStep, effect: Effect, at: string): Transition {
   const next: Job = {
     ...moveStage(job, 'pr', at),
     step,
@@ -672,6 +820,7 @@ function close(job: Job, reason: string, at: string): Transition {
     waiting: null,
     approvals: [],
     stopped: null,
+    prMerge: null,
     closed: { reason },
     // A write already going finishes; nothing more is written for a job that has ended without a merge.
     jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),
@@ -737,6 +886,11 @@ export function describeWait(waiting: Wait): string {
       return waiting.state === 'failed'
         ? `${createRemoteQuestion(waiting)} The last try failed: ${waiting.error ?? 'no reason given'}`
         : createRemoteQuestion(waiting);
+    case 'approve-phase':
+      if (waiting.state === 'adding') return 'adding the phase to the project';
+      return waiting.state === 'failed'
+        ? `adding the phase failed: ${waiting.error ?? 'no reason given'}. Approve to try again, or send it back`
+        : 'approve the phase plan';
   }
 }
 

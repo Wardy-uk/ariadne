@@ -9,6 +9,7 @@ import type { JobDetails } from '../api.js';
 import { type StepState, deployStatus, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
+import { PrLine } from './PrLine.js';
 import { DeploySteps, WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
 
@@ -52,7 +53,10 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
           <JobId id={job.id} />
           <p className="meta">
-            {job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo {repoName(job.repoPath) || 'not known yet'} · base {job.baseBranch} · started{' '}
+            {job.kind === 'plan-phase'
+              ? `Planning · plans ${job.planning?.project ?? 'a project'} from ${job.planning?.brief ?? 'its brief'} · changes no repo`
+              : `${job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo ${repoName(job.repoPath) || 'not known yet'} · base ${job.baseBranch}`}{' '}
+            · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
             {job.project ? ` · project ${job.project.project}, planned job ${job.project.plannedId}` : ''}
           </p>
@@ -102,19 +106,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               </li>
             ))}
           </ol>
-          {job.prUrl && (
-            <p>
-              PR:{' '}
-              <button type="button" className="link" onClick={() => void window.workLoop.openPr(job.prUrl ?? '')}>
-                {job.prUrl}
-              </button>
-              {job.stage === 'pr' && (
-                <button type="button" onClick={() => void window.workLoop.answer(job.id, { type: 'PrMerged' })}>
-                  It is merged
-                </button>
-              )}
-            </p>
-          )}
+          {job.prUrl && <PrLine job={job} />}
 
           <DeploySection job={job} />
 
@@ -174,7 +166,13 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               onOpen={() => setShowFile('plan.md')}
             />
           ))}
-          {/* Not a wait on Nick: the app is at work, so it isn't in waitItems. */}
+          {/* Not waits on Nick: the app is at work, so they aren't in waitItems. */}
+          {job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding' && (
+            <section className="wait">
+              <h3>Adding the phase…</h3>
+              <p>Adding the approved phase to {job.planning?.project ?? 'the project'}'s file. The job is done once it's there.</p>
+            </section>
+          )}
           {job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating' && (
             <section className="wait">
               <h3>Creating the remote…</h3>
@@ -245,7 +243,7 @@ function DeploySection({ job }: { job: Job }) {
 function MessageBox({ job }: { job: Job }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<string | null>(null);
-  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr';
+  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr' && job.step !== 'leave-update';
 
   const send = async (): Promise<void> => {
     const why = await window.workLoop.tell(job.id, text);

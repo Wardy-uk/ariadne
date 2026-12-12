@@ -1,6 +1,9 @@
-// Sends one command to a running dev host: npm run ctl -- [--data <dir>] <command...>
+// Sends one command to a running dev host or app: npm run ctl -- [--data <dir>] <command...>
+// The answer is printed as it arrives (a deploy prints a line per step as each ends), with no time limit: a deploy
+// can take well over five minutes.
 
 import { readFileSync } from 'node:fs';
+import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,9 +14,26 @@ if (args[0] === '--data') {
   args.splice(0, 2);
 }
 const { port, token } = JSON.parse(readFileSync(join(dataDir, 'control.json'), 'utf8')) as { port: number; token: string };
-const res = await fetch(`http://127.0.0.1:${port}/control`, {
-  method: 'POST',
-  headers: { 'x-work-loop-token': token },
-  body: args.join(' '),
+const body = Buffer.from(args.join(' '), 'utf8');
+
+await new Promise<void>((resolve, reject) => {
+  const req = request(
+    { host: '127.0.0.1', port, path: '/control', method: 'POST', headers: { 'x-work-loop-token': token, 'content-length': body.length } },
+    (res) => {
+      let last = '';
+      res.setEncoding('utf8');
+      res.on('data', (chunk: string) => {
+        process.stdout.write(chunk);
+        if (chunk) last = chunk;
+      });
+      res.on('end', () => {
+        if (!last.endsWith('\n')) process.stdout.write('\n');
+        if (res.statusCode !== 200) process.exitCode = 1;
+        resolve();
+      });
+      res.on('error', reject);
+    },
+  );
+  req.on('error', reject);
+  req.end(body);
 });
-console.log(await res.text());

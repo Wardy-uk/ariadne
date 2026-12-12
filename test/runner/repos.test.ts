@@ -1,7 +1,8 @@
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { checkRecipe } from '../../src/core/deploy.js';
 import type { Exec } from '../../src/runner/exec.js';
 import {
   addRepoEntry,
@@ -9,12 +10,13 @@ import {
   cloneTarget,
   deployModeOf,
   isRepoCommandWithEnv,
-  recipeOf,
-  repoNameOf,
+  loadRepoConfig,
   readKnownRepos,
+  recipeOf,
   registerRepo,
   rememberProduct,
   repoList,
+  repoNameOf,
   reposForProduct,
   watchRepos,
   workRoot,
@@ -49,16 +51,21 @@ describe('deploying after a merge', () => {
     expect(() => deployModeOf({ deployAfterMerge: 'sometimes' as never })).toThrow('deployAfterMerge in repos.json is "sometimes"');
   });
 
-  it('reads the recipe in order, and refuses a step it does not know rather than skipping it', () => {
-    expect(recipeOf({})).toEqual([]);
-    expect(recipeOf({ deploy: [{ type: 'ff-trunk' }, { type: 'run', command: 'bash scripts/deploy.sh <sha>' }, { type: 'restart-self' }] })).toEqual([
-      { type: 'ff-trunk' },
-      { type: 'run', command: 'bash scripts/deploy.sh <sha>' },
-      { type: 'restart-self' },
-    ]);
-    expect(() => recipeOf({ deploy: [{ type: 'ff-trunk' }, { type: 'reboot' }] as never })).toThrow('deploy step 2 in repos.json has type "reboot"');
-    expect(() => recipeOf({ deploy: [{ type: 'run' }] as never })).toThrow('deploy step 1 in repos.json is run, with no command');
-    expect(() => recipeOf({ deploy: [{ type: 'restart-self' }, { type: 'ff-trunk' }] })).toThrow('it must be the last step');
+  it("reads main's recipe shape, checked: none is null, and anything wrong refuses the deploy rather than skipping a step", () => {
+    expect(recipeOf({})).toBeNull();
+    const ariadne = {
+      deployedSha: { command: 'git rev-parse HEAD' },
+      steps: [
+        { name: 'fast-forward', type: 'ff-trunk' as const },
+        { name: 'restart', type: 'restart-self' as const },
+      ],
+    };
+    expect(recipeOf({ deploy: ariadne })).toEqual(ariadne);
+    const neuro = JSON.parse(readFileSync('test/fixtures/neuro-deploy.json', 'utf8')) as never;
+    expect(recipeOf({ deploy: neuro })).toEqual(neuro);
+    expect(() => recipeOf({ deploy: { ...ariadne, steps: [{ name: 'x', type: 'reboot' }] } as never })).toThrow('step x has an unknown type (reboot)');
+    expect(() => recipeOf({ deploy: [{ type: 'ff-trunk' }] as never })).toThrow('deploy should be an object with deployedSha and steps');
+    expect(() => recipeOf({ deploy: { ...ariadne, steps: [...ariadne.steps].reverse() } })).toThrow('it must be the last step');
   });
 
   it('names a repo by its name in repos.json, or its folder', () => {
@@ -307,5 +314,28 @@ describe('a repo command with variables set before it', () => {
     for (const name of ['NODE_OPTIONS', 'PATH', 'LD_PRELOAD', 'BASH_ENV', 'PYTHONPATH', 'GIT_DIR', 'npm_config_script_shell']) {
       expect(isRepoCommandWithEnv(`${name}=x node backend/scripts/run-tests.js a.test.js`, commands), name).toBe(false);
     }
+  });
+});
+
+describe('a deploy recipe in repos.json', () => {
+  const recipe = JSON.parse(readFileSync('test/fixtures/neuro-deploy.json', 'utf8')) as unknown;
+
+  it('still reads: readKnownRepos and loadRepoConfig take an entry with deploy', () => {
+    writeFileSync(join(dir, 'repos.json'), JSON.stringify({ 'C:/r/neuro': { name: 'neuro', trunk: 'live', deploy: recipe }, 'C:/r/hub': {} }));
+    expect(readKnownRepos(dir)).toEqual({ repos: [{ name: 'neuro', path: 'C:/r/neuro' }, { name: 'hub', path: 'C:/r/hub' }] });
+    expect(loadRepoConfig(dir, 'C:/r/neuro').deploy).toEqual(recipe);
+  });
+
+  // Nick's own repos.json, on his machine only: neuro's recipe there is the fixture the when tests run against.
+  const liveData = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
+  const live = join(liveData, 'repos.json');
+  const liveNeuro = (): string | undefined =>
+    existsSync(live) ? Object.keys(JSON.parse(readFileSync(live, 'utf8')) as object).find((k) => k.toLowerCase() === 'c:/users/nickw/claude/nuero') : undefined;
+
+  it.skipIf(liveNeuro() === undefined)("the live repos.json has neuro's recipe, identical to the fixture, and still reads", () => {
+    expect('error' in readKnownRepos(liveData)).toBe(false);
+    const all = JSON.parse(readFileSync(live, 'utf8')) as Record<string, { deploy?: unknown }>;
+    expect(all[liveNeuro() as string]?.deploy).toEqual(recipe);
+    expect(checkRecipe(all[liveNeuro() as string]?.deploy)).toBeNull();
   });
 });
