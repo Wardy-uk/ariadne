@@ -6,10 +6,10 @@ import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
-import { type StepState, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
-import { WaitPanel } from './WaitPanel.js';
+import { DeploySteps, WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
 
 const STATE_LABEL: Record<StepState, string> = { done: 'Done', running: 'Running', waiting: 'Waiting on you', stopped: 'Stopped', later: 'Not yet' };
@@ -116,6 +116,8 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
             </p>
           )}
 
+          <DeploySection job={job} />
+
           {(details?.approvals.length ?? 0) > 0 && (
             <>
               <h2>Approvals</h2>
@@ -206,6 +208,37 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
         </aside>
       </div>
     </main>
+  );
+}
+
+/**
+ * The deploy after the merge: one line per recipe step with its result, what it is doing or waiting for, Deploy now
+ * after Not now, and the log. The card itself (Yes / Not now, Retry) is the wait panel beside it.
+ */
+function DeploySection({ job }: { job: Job }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const status = deployStatus(job);
+  const d = job.deploy ?? null;
+  if (status === null || d === null) return null;
+  return (
+    <>
+      <h2>Deploy</h2>
+      <p>{status}</p>
+      <DeploySteps deploy={d} />
+      <div className="actions">
+        {d.state === 'not-now' && job.cleared === null && (
+          <button type="button" className="primary" onClick={() => void window.workLoop.answer(job.id, { type: 'DeployAnswered', choice: 'yes' }).then(setSaid)}>
+            Deploy now
+          </button>
+        )}
+        {d.log && (
+          <button type="button" onClick={() => void window.workLoop.openDeployLog(job.id).then(setSaid)}>
+            Open log
+          </button>
+        )}
+      </div>
+      {said && <p className="error">{said}</p>}
+    </>
   );
 }
 

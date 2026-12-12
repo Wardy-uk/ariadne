@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { createJob } from '../../src/core/job.js';
+import { createJob, waitsOnYou } from '../../src/core/job.js';
 import { transition } from '../../src/core/machine.js';
 import { Store } from '../../src/store/store.js';
 
@@ -107,6 +107,15 @@ describe('the store', () => {
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
     // project_switches is the projects' keep going switch, not activity.
     expect(tables).toEqual(['approvals', 'dismissals', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+  });
+
+  it('reads a job saved before deploys as having no deploy, so it shows none and nothing waits', () => {
+    const store = new Store(':memory:');
+    const { deploy: _d, ...old } = { ...createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0'), stage: 'done' as const };
+    store.saveJob(old as never);
+    const loaded = store.getJob('j');
+    expect(loaded?.deploy).toBeNull();
+    expect(loaded && waitsOnYou(loaded)).toBe(false);
   });
 
   it('reads a job saved before PR times were kept as having none', () => {

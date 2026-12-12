@@ -7,6 +7,9 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { draftWrites } from '../core/jira.js';
 import {
+  type DeployMode,
+  type DeployStep,
+  type DeployStepRecord,
   type JiraMoment,
   type JiraWrite,
   type Job,
@@ -28,8 +31,22 @@ import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover }
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
-import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
-import { checkPr, openPr } from './pr.js';
+import { newDeployLog, recipeLines, runRecipe } from './deploy.js';
+import {
+  type RepoCommands,
+  type RepoConfig,
+  deployModeOf,
+  guardrailsOf,
+  isRepoCommandWithEnv,
+  knownRepos,
+  loadRepoConfig,
+  recipeOf,
+  repoNameOf,
+  resolveTrunk,
+  withBase,
+  workRoot,
+} from './repos.js';
+import { checkPr, hostOf, mergeShaOf, openPr, prMergeState } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
@@ -83,7 +100,20 @@ export interface RunnerOptions {
   onRepoReady?: (repo: { name: string; path: string }) => void;
   /** How often to look for done jobs old enough to clear themselves. Default: hourly. Tests set it short. */
   autoClearEveryMs?: number;
+  /** How often to ask GitHub whether each open PR has merged. Default: every 3 minutes. Tests set it short. */
+  prWatchEveryMs?: number;
+  /**
+   * restart-self: the app quits and starts again from `checkout` (the app's own; the dev host has none, so the step
+   * fails there with why). Called once the deploy is recorded as done and no step is running.
+   */
+  restartApp?: (checkout: string) => void;
+  /** How often restart-self looks again for running steps while it waits. Default: every 2 s. */
+  restartPollMs?: number;
 }
+
+/** How often the app asks GitHub whether each open PR has merged. */
+const PR_WATCH_EVERY_MS = 3 * 60 * 1000;
+const RESTART_POLL_MS = 2000;
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
 export interface SessionPlace {
@@ -128,6 +158,12 @@ export class Runner {
   private readonly removing = new Map<string, Promise<void>>();
   /** Runs autoClear every hour while the app is up. */
   private clearTimer: NodeJS.Timeout | null = null;
+  /** Runs watchPrs every few minutes while the app is up. */
+  private prTimer: NodeJS.Timeout | null = null;
+  /** A watch round is going: the next tick waits for the one after it. */
+  private watching = false;
+  /** restart-self is waiting for the running steps to end: no queued job starts meanwhile. */
+  private restarting = false;
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
@@ -195,7 +231,8 @@ export class Runner {
     for (const job of this.store.allJobs()) {
       // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
       const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
-      if (job.running || makingRemote || job.jiraWrites.some((w) => w.state === 'writing')) {
+      const deploying = job.deploy?.state === 'running';
+      if (job.running || makingRemote || deploying || job.jiraWrites.some((w) => w.state === 'writing')) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -204,6 +241,30 @@ export class Runner {
     this.autoClear();
     this.clearTimer = setInterval(() => this.autoClear(), this.opts.autoClearEveryMs ?? AUTO_CLEAR_EVERY_MS);
     this.clearTimer.unref();
+    // Open PRs are asked about every few minutes: a merge marks the job merged, then deploys it by the repo's recipe.
+    this.prTimer = setInterval(() => void this.watchPrs(), this.opts.prWatchEveryMs ?? PR_WATCH_EVERY_MS);
+    this.prTimer.unref();
+  }
+
+  /**
+   * One round of the PR watch: each job sitting at an open GitHub PR (stage pr, a PR link, no step running, not
+   * cleared) is asked about with `gh pr view`. A merged one gets PrMerged with its merge commit, exactly as It is
+   * merged does; open, closed unmerged or a failed read change nothing, and the next round asks again.
+   */
+  async watchPrs(): Promise<void> {
+    if (this.watching || this.halted) return;
+    this.watching = true;
+    try {
+      for (const job of this.store.allJobs()) {
+        if (job.stage !== 'pr' || job.prUrl === null || job.running || job.step !== null || job.cleared !== null) continue;
+        if (hostOf(job.prUrl) !== 'github') continue;
+        const state = await prMergeState(this.exec, existsSync(job.repoPath) ? job.repoPath : undefined, job.prUrl).catch(() => null);
+        if (this.halted) return;
+        if (state?.merged) this.dispatch(job.id, state.sha === null ? { type: 'PrMerged' } : { type: 'PrMerged', sha: state.sha });
+      }
+    } finally {
+      this.watching = false;
+    }
   }
 
   /** Reads the job's ticket and drafts the moment's Jira writes, for Nick to approve one by one. */
@@ -262,6 +323,8 @@ export class Runner {
   private stopClearTimer(): void {
     if (this.clearTimer !== null) clearInterval(this.clearTimer);
     this.clearTimer = null;
+    if (this.prTimer !== null) clearInterval(this.prTimer);
+    this.prTimer = null;
   }
 
   /**
@@ -399,7 +462,8 @@ export class Runner {
   }
 
   private schedule(): void {
-    if (this.scheduling || this.halted) return;
+    // While restart-self waits for the running steps to end, nothing new starts, so the wait ends.
+    if (this.scheduling || this.halted || this.restarting) return;
     this.scheduling = true;
     try {
       for (const job of jobsToStart(this.store.allJobs(), this.opts.slots ?? DEFAULT_SLOTS)) {
@@ -453,6 +517,147 @@ export class Runner {
       case 'CreateRemote':
         void this.createRemote(after.id);
         return;
+      case 'PlanDeploy':
+        this.planDeploy(after, effect.sha);
+        return;
+      case 'Deploy':
+        void this.deploy(after.id, effect.sha);
+        return;
+    }
+  }
+
+  /**
+   * Reads what the repo does after a merge and tells the machine. `off`: nothing. No recipe: says so on the job. Done
+   * at once when the merge commit is known, so a Clear straight after the merge sees the deploy; only reading the
+   * merge commit from the PR (a merge marked by hand) waits.
+   */
+  private planDeploy(job: Job, sha: string | null): void {
+    let config: RepoConfig;
+    let mode: DeployMode;
+    let recipe: DeployStep[];
+    const fail = (repo: string, err: unknown): void => {
+      const error = err instanceof Error ? err.message : String(err);
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'card', repo, sha, restart: false, lines: [], error });
+    };
+    try {
+      config = loadRepoConfig(this.opts.dataDir, job.repoPath);
+    } catch (err) {
+      fail(repoNameOf(job.repoPath, {}), err);
+      return;
+    }
+    const repo = repoNameOf(job.repoPath, config);
+    try {
+      mode = deployModeOf(config);
+      recipe = recipeOf(config);
+    } catch (err) {
+      fail(repo, err);
+      return;
+    }
+    if (mode === 'off') return;
+    const plan = (known: string | null, error?: string): void =>
+      this.sendPlan(job.id, {
+        type: 'DeployPlanned',
+        mode,
+        repo,
+        sha: known,
+        restart: recipe.some((s) => s.type === 'restart-self'),
+        lines: recipeLines(recipe, known, config.trunk ?? job.baseBranch),
+        ...(error === undefined ? {} : { error }),
+      });
+    if (recipe.length === 0) {
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: false, lines: [] });
+      return;
+    }
+    if (sha !== null) {
+      plan(sha);
+      return;
+    }
+    void this.readMergeSha(job).then(
+      (read) => plan(read),
+      (err: unknown) => plan(null, `couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`),
+    );
+  }
+
+  private sendPlan(jobId: string, event: Extract<JobEvent, { type: 'DeployPlanned' }>): void {
+    const refused = this.dispatch(jobId, event);
+    if (refused !== null && !this.halted) this.opts.notify?.(jobId, `deploy not planned: ${refused}`);
+  }
+
+  private readMergeSha(job: Job): Promise<string> {
+    if (job.prUrl === null) return Promise.reject(new Error('the job has no PR link'));
+    return mergeShaOf(this.exec, existsSync(job.repoPath) ? job.repoPath : undefined, job.prUrl);
+  }
+
+  /**
+   * Runs the repo's recipe on the merge commit (read from the PR first if it isn't known), in the repo's checkout,
+   * reporting each step. A recipe ending in restart-self restarts the app once the deploy is recorded as done.
+   */
+  private async deploy(jobId: string, known: string | null): Promise<void> {
+    const job = this.store.getJob(jobId);
+    if (!job) return;
+    let log: string | null = null;
+    let sha = known;
+    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null): string | null =>
+      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error });
+    try {
+      const config = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const recipe = recipeOf(config);
+      if (recipe.length === 0) throw new Error(`the recipe for ${repoNameOf(job.repoPath, config)} is gone from repos.json`);
+      sha ??= await this.readMergeSha(job).catch((err: unknown) => {
+        throw new Error(`couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`);
+      });
+      if (this.halted) return;
+      log = newDeployLog(this.opts.dataDir, jobId);
+      const at = sha;
+      const result = await runRecipe(this.exec, {
+        recipe,
+        sha: at,
+        checkout: job.repoPath,
+        trunk: config.trunk ?? job.baseBranch,
+        logFile: log,
+        env: this.env,
+        onProgress: (steps, waitingFor) => {
+          if (!this.halted) this.dispatch(jobId, { type: 'DeployProgress', steps, waitingFor, sha: at, log });
+        },
+        restartSelf: (waiting) => this.holdForRestart(waiting),
+      });
+      if (this.halted) return;
+      if (ended(result.ok, result.steps, result.error) === null && result.restart) {
+        try {
+          this.opts.restartApp?.(job.repoPath);
+        } catch (err) {
+          this.restarting = false;
+          this.opts.notify?.(jobId, `couldn't restart ARIADNE: ${err instanceof Error ? err.message : String(err)}`);
+          this.schedule();
+        }
+        return;
+      }
+    } catch (err) {
+      if (this.halted) return;
+      const error = err instanceof Error ? err.message : String(err);
+      const steps = (this.store.getJob(jobId)?.deploy?.steps ?? []).map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
+      ended(false, steps, error);
+    }
+    // A restart that didn't happen lets the queue start again.
+    if (this.restarting) {
+      this.restarting = false;
+      this.schedule();
+    }
+  }
+
+  /**
+   * restart-self's wait: holds the queue, then resolves once no job has a step running. Refused in the dev host, which
+   * has no way to start the app again.
+   */
+  private async holdForRestart(waiting: (count: number) => void): Promise<void> {
+    if (!this.opts.restartApp) throw new Error('restart-self runs only in the app, not the dev host: restart ARIADNE by hand');
+    this.restarting = true;
+    for (;;) {
+      if (this.halted) throw new Error('the app is stopping');
+      const running = this.store.allJobs().filter((j) => j.running).length;
+      if (running === 0) return;
+      waiting(running);
+      await new Promise((r) => setTimeout(r, this.opts.restartPollMs ?? RESTART_POLL_MS));
     }
   }
 

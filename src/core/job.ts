@@ -171,6 +171,89 @@ export interface Job {
    * board and Waiting on you leave it out, its worktrees are removed, and its record stays.
    */
   cleared: { at: string; auto: boolean } | null;
+
+  /**
+   * The deploy after the job's PR merged, by the repo's recipe (repos.json `deploy`, `deployAfterMerge`). Null before
+   * the merge, for a repo set to `off`, and in jobs saved before deploys: read `?? null`.
+   */
+  deploy?: Deploy | null;
+}
+
+/** One step of a repo's deploy recipe (repos.json `deploy`), run in order in the repo's checkout. */
+export type DeployStep = { type: 'ff-trunk' } | { type: 'run'; command: string } | { type: 'restart-self' };
+
+/** When a merged PR deploys: at once, once Nick says yes on the card, or never. */
+export type DeployMode = 'auto' | 'card' | 'off';
+
+/** In a recipe's `run` command, the merge commit's sha. */
+export const SHA_TOKEN = '<sha>';
+
+/** A full or short commit sha, the only thing ever put into a recipe's command or a git argument from a merge. */
+export function isSha(text: string): boolean {
+  return /^[0-9a-f]{7,40}$/i.test(text);
+}
+
+export function shortSha(sha: string): string {
+  return sha.slice(0, 7);
+}
+
+/** A recipe step as the job screen shows it, e.g. `ff-trunk main → 1a2b3c4`. */
+export function deployStepLine(step: DeployStep, sha: string | null, trunk: string): string {
+  const at = sha === null ? 'the merge commit' : shortSha(sha);
+  switch (step.type) {
+    case 'ff-trunk':
+      return `ff-trunk ${trunk} → ${at}`;
+    case 'run':
+      return `run ${sha === null ? step.command : step.command.split(SHA_TOKEN).join(sha)}`;
+    case 'restart-self':
+      return `restart-self: restart ARIADNE with ${at}`;
+  }
+}
+
+export interface DeployStepRecord {
+  line: string;
+  state: 'pending' | 'running' | 'ok' | 'failed';
+  /** A failed step's last output (up to DEPLOY_OUTPUT_LINES lines); the whole of it is in the log. */
+  output: string | null;
+}
+
+/** How much of a failed step's output the job keeps. */
+export const DEPLOY_OUTPUT_LINES = 40;
+
+/**
+ * - asking: the card waits on Nick (`card` repos); running: the recipe is running; done; failed: waits on Nick with Retry;
+ * - not-now: Nick said Not now, so nothing waits, and the job screen keeps Deploy now;
+ * - none: the repo has no recipe: nothing ran, and the job says so.
+ */
+export type DeployState = 'asking' | 'running' | 'done' | 'failed' | 'not-now' | 'none';
+
+export interface Deploy {
+  /** The merge commit. Null until it is read from the PR (a merge marked by hand), or when it couldn't be read. */
+  sha: string | null;
+  /** The repo by the name Nick uses for it. */
+  repo: string;
+  /** The recipe ends by restarting ARIADNE: the card asks "Restart ARIADNE with <sha>?". */
+  restart: boolean;
+  state: DeployState;
+  steps: DeployStepRecord[];
+  /** The log of the last run, under <data>/logs/, or null before any. */
+  log: string | null;
+  /** Why it failed, in a line. */
+  error: string | null;
+  /** While restart-self waits: how many steps are still running. Null otherwise. */
+  waitingFor: number | null;
+}
+
+/** The deploy card's question: "Deploy 1a2b3c4 of neuro?" or "Restart ARIADNE with 1a2b3c4?". */
+export function deployQuestion(d: Deploy): string {
+  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  return d.restart ? `Restart ARIADNE with ${at}?` : `Deploy ${at} of ${d.repo}?`;
+}
+
+/** The deploy waits on Nick: its card, or a failed run to retry. */
+export function deployWaits(job: Job): boolean {
+  const state = job.deploy?.state;
+  return state === 'asking' || state === 'failed';
 }
 
 /** The link from a job to the planned job it carries out (src/core/project.ts). */
@@ -264,6 +347,7 @@ export function createJob(input: NewJob, at: string): Job {
     jiraWrites: [],
     project: input.project ?? null,
     cleared: null,
+    deploy: null,
   };
 }
 
@@ -283,7 +367,8 @@ export function waitsOnYou(job: Job): boolean {
     (job.waiting !== null && !appWorking) ||
     job.approvals.length > 0 ||
     job.stopped !== null ||
-    (write !== null && (write.state === 'proposed' || write.state === 'failed'))
+    (write !== null && (write.state === 'proposed' || write.state === 'failed')) ||
+    deployWaits(job)
   );
 }
 

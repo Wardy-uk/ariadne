@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
+import { deployStatus } from './app/board.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type Projects, projectsDir } from './runner/projects.js';
 import type { Runner } from './runner/runner.js';
@@ -155,6 +156,12 @@ export function control(
           );
         case 'merged':
           return send({ type: 'PrMerged' });
+        // The deploy after a merge: `deploy <job> yes` (also Retry and Deploy now) or `deploy <job> not-now`.
+        case 'deploy': {
+          const choice = arg(1) === 'retry' ? 'yes' : arg(1);
+          if (choice !== 'yes' && choice !== 'not-now') return 'usage: deploy <job> yes|retry|not-now';
+          return send({ type: 'DeployAnswered', choice });
+        }
         // A new repo's card: make the remote and push main, or keep the repo local and end the job.
         case 'remote-yes':
         case 'remote-no':
@@ -163,7 +170,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, hold, release, quit';
+          return 'commands: new, ticket, base, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merged, deploy, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -184,6 +191,9 @@ function describe(job: Job): string {
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
+  const deploy = deployStatus(job);
+  if (deploy !== null) lines.push(`    deploy ${job.deploy?.state}: ${deploy}${job.deploy?.log ? ` (log ${job.deploy.log})` : ''}`);
+  for (const s of job.deploy?.steps ?? []) lines.push(`      ${s.state} ${s.line}`);
   return lines.join('\n');
 }
 

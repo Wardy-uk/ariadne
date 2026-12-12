@@ -4,6 +4,8 @@
 
 import type { DraftWrite } from './jira.js';
 import {
+  type Deploy,
+  type DeployStepRecord,
   type JiraMoment,
   type JiraWrite,
   type Job,
@@ -12,10 +14,13 @@ import {
   type StepName,
   type Wait,
   createRemoteQuestion,
+  deployQuestion,
   hasGap,
+  isSha,
   hostName,
   nextJiraWrite,
   prStillOpen,
+  shortSha,
   stageOf,
 } from './job.js';
 
@@ -64,6 +69,16 @@ export type Effect =
    * repo to repos.json. Each part already done is skipped, so a retry is safe. Ends with RemoteCreated.
    */
   | { type: 'CreateRemote' }
+  /**
+   * The PR merged: read the repo's deploy settings (repos.json), and for a recipe to run, the merge commit from the PR
+   * when `sha` is null. Ends with DeployPlanned, or with nothing for a repo set to `off`.
+   */
+  | { type: 'PlanDeploy'; sha: string | null }
+  /**
+   * Run the repo's deploy recipe from its first step, on `sha` (read from the PR first when null). Reports each step
+   * with DeployProgress and ends with DeployEnded.
+   */
+  | { type: 'Deploy'; sha: string | null }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -109,7 +124,22 @@ export type JobEvent =
   | { type: 'OpenPrApproved' }
   | { type: 'FindingsDecision'; choice: 'fix-again' | 'open-pr-anyway' }
   | { type: 'PrFoundDecision'; choice: 'carry-on' | 'start-again' }
-  | { type: 'PrMerged' }
+  /**
+   * The PR is merged: seen by the PR watch (with the merge commit), or marked by Nick (It is merged, `ctl merged`),
+   * when the sha is read from the PR before deploying.
+   */
+  | { type: 'PrMerged'; sha?: string }
+  /**
+   * What the repo's settings say to do after the merge (the runner sends nothing for `off`): ask first (`card`), deploy
+   * at once (`auto`), or nothing, as the repo has no recipe (`none`). `error`: the settings or the merge commit couldn't
+   * be read, so the deploy fails with why and waits on Nick.
+   */
+  | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string }
+  /** Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. */
+  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now' }
+  /** The recipe's steps so far, from the runner, and how many steps restart-self is waiting on. */
+  | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null }
+  | { type: 'DeployEnded'; ok: boolean; steps: DeployStepRecord[]; sha: string | null; log: string | null; error: string | null }
   /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
   | { type: 'InvestigationHandedOn'; jobId: string; repoName: string }
   | { type: 'BaseChanged'; branch: string }
@@ -225,9 +255,70 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return ok(next, effects);
     }
 
-    case 'PrMerged':
+    case 'PrMerged': {
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
-      return withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null }), 'merged');
+      // The sha goes into git and the recipe's commands: nothing but a sha is taken.
+      if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
+      const merged = withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null }), 'merged');
+      return { ...merged, effects: [...merged.effects, { type: 'PlanDeploy', sha: event.sha ?? null }] };
+    }
+
+    case 'DeployPlanned': {
+      if (job.stage !== 'done' || job.closed !== null || (job.deploy ?? null) !== null) return reject(job, 'no merged job is waiting for its deploy to be planned');
+      if (job.cleared !== null) return reject(job, 'the job was cleared before its deploy was planned: nothing deployed');
+      if (event.sha !== null && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
+      const base: Deploy = {
+        sha: event.sha,
+        repo: event.repo,
+        restart: event.restart,
+        state: 'asking',
+        steps: event.lines.map((line) => ({ line, state: 'pending', output: null })),
+        log: null,
+        error: null,
+        waitingFor: null,
+      };
+      if (event.error !== undefined) {
+        const failed: Deploy = { ...base, state: 'failed', error: event.error };
+        return ok({ ...job, deploy: failed }, [notify(job, `deploy failed before it started: ${event.error}`)]);
+      }
+      if (event.mode === 'none') {
+        return ok({ ...job, deploy: { ...base, state: 'none', steps: [] } }, [notify(job, noRecipe(event.repo))]);
+      }
+      if (event.mode === 'card') {
+        const asking: Deploy = { ...base, state: 'asking' };
+        return ok({ ...job, deploy: asking }, [notify(job, `waits on you: ${deployQuestion(asking)}`)]);
+      }
+      return startDeploy(job, base);
+    }
+
+    case 'DeployAnswered': {
+      const d = job.deploy ?? null;
+      if (d === null) return reject(job, 'no deploy is waiting');
+      if (job.cleared !== null) return reject(job, 'the job is cleared from the board');
+      if (d.state === 'none') return reject(job, noRecipe(d.repo));
+      if (d.state === 'running') return reject(job, 'the deploy is already running');
+      if (d.state === 'done') return reject(job, 'it is already deployed');
+      if (event.choice === 'yes') return startDeploy(job, d);
+      if (d.state === 'not-now') return ok(job);
+      return ok({ ...job, deploy: { ...d, state: 'not-now' } }, [notify(job, 'deploy put off: Deploy now on the job screen runs it')]);
+    }
+
+    case 'DeployProgress': {
+      const d = job.deploy ?? null;
+      if (d?.state !== 'running') return reject(job, 'no deploy is running');
+      return ok({ ...job, deploy: { ...d, steps: event.steps, waitingFor: event.waitingFor, sha: event.sha ?? d.sha, log: event.log ?? d.log } });
+    }
+
+    case 'DeployEnded': {
+      const d = job.deploy ?? null;
+      if (d?.state !== 'running') return reject(job, 'no deploy is running');
+      const sha = event.sha ?? d.sha;
+      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null };
+      const at = sha === null ? 'the merge' : shortSha(sha);
+      if (event.ok) return ok({ ...job, deploy: { ...ended, state: 'done', error: null } }, [notify(job, d.restart ? `restarting ARIADNE with ${at}` : `deployed ${at}`)]);
+      const error = event.error ?? 'it failed, with no reason given';
+      return ok({ ...job, deploy: { ...ended, state: 'failed', error } }, [notify(job, `deploy of ${at} failed: ${error}`)]);
+    }
 
     case 'InvestigationHandedOn':
       if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
@@ -298,12 +389,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
-      job = remoteInterrupted(writesInterrupted(job));
+      job = deployInterrupted(remoteInterrupted(writesInterrupted(job)));
       if (!job.running || job.step === null) return ok(job);
       return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
-      job = remoteInterrupted(writesInterrupted(job));
+      job = deployInterrupted(remoteInterrupted(writesInterrupted(job)));
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
       if (job.step === 'open-pr') {
@@ -437,6 +528,30 @@ function remoteInterrupted(job: Job): Job {
   if (w?.kind !== 'create-remote' || w.state !== 'creating') return job;
   const error = `the app restarted while making the remote: check ${hostName(w.host)}, then Yes to carry on`;
   return { ...job, waiting: { ...w, state: 'failed', error } };
+}
+
+/**
+ * A deploy the app was running when it stopped may be half done: Nick checks, then Retry runs it from the top.
+ * restart-self records the deploy as done before the app quits, so its own restart isn't caught here.
+ */
+export const DEPLOY_INTERRUPTED = 'the app stopped during the deploy: check, then Retry';
+
+function deployInterrupted(job: Job): Job {
+  const d = job.deploy ?? null;
+  if (d?.state !== 'running') return job;
+  const steps = d.steps.map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
+  return { ...job, deploy: { ...d, state: 'failed', steps, error: DEPLOY_INTERRUPTED, waitingFor: null } };
+}
+
+/** Runs the recipe from its first step: Retry and Deploy now are the same as Yes. */
+function startDeploy(job: Job, d: Deploy): Transition {
+  const steps = d.steps.map((s) => ({ ...s, state: 'pending' as const, output: null }));
+  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null } }, [{ type: 'Deploy', sha: d.sha }]);
+}
+
+/** What the job says when its repo has no recipe. */
+export function noRecipe(repo: string): string {
+  return `no deploy recipe for ${repo}: nothing deployed`;
 }
 
 export const FIX_MESSAGE =
@@ -576,6 +691,10 @@ function clearRefusal(job: Job): string | null {
   if (job.cleared !== null) return 'it is already cleared';
   // A merged job's Jira writes land in Done with it. Clearing would hide them for good, so they come first.
   if (job.jiraWrites.some((w) => w.state !== 'done' && w.state !== 'skipped')) return 'it still waits on you: answer its Jira writes first';
+  // Likewise its deploy: the card, a run still going, or a failed run to retry.
+  const deploy = job.deploy?.state;
+  if (deploy === 'running') return 'its deploy is running: clear it once that ends';
+  if (deploy === 'asking' || deploy === 'failed') return 'it still waits on you: answer its deploy first';
   return null;
 }
 

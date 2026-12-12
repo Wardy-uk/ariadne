@@ -5,7 +5,7 @@
 
 import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { RepoKind } from '../core/job.js';
+import type { DeployMode, DeployStep, RepoKind } from '../core/job.js';
 import { type Exec, run } from './exec.js';
 
 export type { RepoKind };
@@ -34,6 +34,51 @@ export interface RepoConfig {
    * of them starts here without asking. Phase 1's stand-in for NOVA's repo registry; learnt as Nick picks repos.
    */
   products?: string[];
+  /**
+   * The deploy recipe, run in order in the repo's checkout once a job's PR merges: `ff-trunk` (fast-forward the
+   * checkout's trunk to the merge commit), `run` (a command line, `<sha>` the merge commit) and `restart-self` (restart
+   * ARIADNE from the checkout, last). No recipe: nothing is deployed, and the job says so.
+   */
+  deploy?: DeployStep[];
+  /** After a merge: `auto` deploys at once, `card` asks first, `off` does nothing. Missing: `card` for a business repo, `off` for a personal one. */
+  deployAfterMerge?: DeployMode;
+}
+
+/** When a merged PR deploys. Missing: `card` where the trunk is protected (a business repo, as `guardrailsOf` reads it), else `off`. */
+export function deployModeOf(config: RepoConfig): DeployMode {
+  const mode: unknown = config.deployAfterMerge;
+  if (mode === undefined) return guardrailsOf(config).protectTrunk ? 'card' : 'off';
+  if (mode === 'auto' || mode === 'card' || mode === 'off') return mode;
+  throw new Error(`deployAfterMerge in repos.json is ${JSON.stringify(mode)}: it must be "auto", "card" or "off"`);
+}
+
+/**
+ * The repo's recipe, checked: an empty list for none. Throws with why for a step the app doesn't know, a `run` with no
+ * command, or a `restart-self` that isn't the last step (the app quits there). Never skips a step silently.
+ */
+export function recipeOf(config: RepoConfig): DeployStep[] {
+  const steps: unknown = config.deploy ?? [];
+  if (!Array.isArray(steps)) throw new Error('deploy in repos.json must be a list of steps');
+  return steps.map((step: unknown, i): DeployStep => {
+    const at = `deploy step ${i + 1} in repos.json`;
+    const s = (typeof step === 'object' && step !== null ? step : {}) as Record<string, unknown>;
+    if (s['type'] === 'ff-trunk') return { type: 'ff-trunk' };
+    if (s['type'] === 'restart-self') {
+      if (i !== steps.length - 1) throw new Error(`${at} is restart-self: it must be the last step, as the app quits there`);
+      return { type: 'restart-self' };
+    }
+    if (s['type'] === 'run') {
+      const command = s['command'];
+      if (typeof command !== 'string' || !command.trim()) throw new Error(`${at} is run, with no command`);
+      return { type: 'run', command };
+    }
+    throw new Error(`${at} has type ${JSON.stringify(s['type'])}: it must be ff-trunk, run or restart-self`);
+  });
+}
+
+/** The name Nick uses for a repo: its `name` in repos.json, or its folder's. */
+export function repoNameOf(repoPath: string, config: RepoConfig): string {
+  return config.name ?? (repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || repoPath);
 }
 
 /**
@@ -218,10 +263,7 @@ export function knownRepos(dataDir: string): { name: string; path: string }[] {
 }
 
 function namesOf(all: Record<string, RepoConfig>): { name: string; path: string }[] {
-  return Object.entries(all).map(([path, config]) => ({
-    name: config.name ?? (path.replace(/[\\/]+$/, '').split(/[\\/]/).pop() || path),
-    path,
-  }));
+  return Object.entries(all).map(([path, config]) => ({ name: repoNameOf(path, config), path }));
 }
 
 /**
