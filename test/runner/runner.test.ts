@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Job } from '../../src/core/job.js';
+import { type Job, createJob } from '../../src/core/job.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { processImage } from '../../src/runner/processes.js';
 import { absoluteRulePath } from '../../src/runner/permissions.js';
@@ -625,6 +625,100 @@ describe('ending a job early', () => {
     expect(jobOf().closed?.reason).toBe('understand stopped it: ND-905 is about the members hub, not this repo.');
     await until('the worktree removed', () => removes().length === 1);
     expect(runsOf('build')).toEqual([]);
+  });
+});
+
+describe('clearing done jobs', () => {
+  const removes = (): string[][] =>
+    existsSync(join(state, 'removes.log')) ? readFileSync(join(state, 'removes.log'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as string[]) : [];
+  const DAY = 24 * 60 * 60 * 1000;
+
+  /** Takes job-1 through review to the PR gate, then records its PR as opened and merged (the PR itself is gh's). */
+  async function mergedJob(runner: Runner): Promise<void> {
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    const store = stores[stores.length - 1] as Store;
+    store.saveJob({ ...jobOf(), waiting: null, prUrl: 'https://example/pr/1' });
+    expect(runner.dispatch('job-1', { type: 'PrMerged' })).toBeNull();
+    expect(jobOf().stage).toBe('done');
+  }
+
+  it("Clear removes a merged job's worktree and its reviewer's copy through safe-remove, and keeps the record", async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] });
+    await mergedJob(runner);
+    const jobDir = resolve(workspaceOf()?.worktree ?? '');
+    expect(existsSync(jobDir)).toBe(true);
+    // A reviewer's copy left behind (a review that stopped), on the job's branch beside its worktree.
+    execFileSync('git', ['worktree', 'add', '-q', '--detach', `${jobDir}-review`], { cwd: repo });
+    const before = removes().length;
+
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    await runner.settled('job-1');
+    expect(existsSync(jobDir)).toBe(false);
+    expect(existsSync(`${jobDir}-review`)).toBe(false);
+    expect(removes().slice(before)).toEqual([
+      [`${jobDir}-review`, '--worktree', '--force'],
+      [jobDir, '--worktree', '--force'],
+    ]);
+    expect(jobOf()).toMatchObject({ stage: 'done', prUrl: 'https://example/pr/1', closed: null, cleared: { auto: false } });
+    expect((stores[0] as Store).runsFor('job-1').map((r) => r.step)).toEqual(['understand', 'build', 'review']);
+
+    // Cleared once: a second Clear changes nothing and removes nothing.
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBe('it is already cleared');
+    await runner.settled('job-1');
+    expect(removes().length).toBe(before + 2);
+  });
+
+  it('a cancelled job, its worktree already removed, clears with nothing more to remove', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ sleepMs: 60_000 }] });
+    await addJob(runner);
+    await until('the build running', () => jobOf().step === 'build' && runsOf('build').length === 1);
+    expect(runner.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+    await runner.settled('job-1');
+    expect(removes().length).toBe(1);
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    await runner.settled('job-1');
+    expect(removes().length).toBe(1);
+    expect(jobOf().cleared).not.toBeNull();
+  });
+
+  it("an investigation's folder is its record: Clear leaves it", async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'An automated report email, not code.' } }] });
+    await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it.', kind: 'investigate', ticketKey: 'ND-7', repoPath: '', baseBranch: '' });
+    await until('the job to close', () => jobOf().closed !== null);
+    await runner.settled('job-1');
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    await runner.settled('job-1');
+    expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
+    expect(removes()).toEqual([]);
+  });
+
+  it('at startup and then on its timer, clears done jobs more than 7 days in Done, marked automatic', async () => {
+    const T = Date.parse('2026-12-01T09:00:00.000Z');
+    const done = (id: string, daysAgo: number): Job => ({
+      ...createJob({ id, request: `done ${id}`, kind: 'build', repoPath: repo, baseBranch: 'main' }, new Date(T - 30 * DAY).toISOString()),
+      stage: 'done',
+      stageSince: new Date(T - daysAgo * DAY).toISOString(),
+    });
+    const seed = new Store(join(root, 'jobs.sqlite'));
+    seed.saveJob(done('old', 8));
+    seed.saveJob(done('recent', 6));
+    seed.saveJob({ ...done('open-pr', 30), closed: { reason: 'cancelled by Nick' }, prUrl: 'https://example/pr/2' });
+    seed.close();
+
+    let now = T;
+    await startRunner({}, { now: () => new Date(now).toISOString(), autoClearEveryMs: 50 });
+    const store = stores[0] as Store;
+    expect(store.getJob('old')?.cleared).toEqual({ at: new Date(T).toISOString(), auto: true });
+    expect(store.getJob('recent')?.cleared).toBeNull();
+    expect(store.getJob('open-pr')?.cleared).toBeNull();
+
+    // Two days on, the timer clears the one that has now been in Done 8 days. The open PR is never cleared by itself.
+    now = T + 2 * DAY;
+    await until('the timer to clear the recent job', () => store.getJob('recent')?.cleared !== null);
+    expect(store.getJob('recent')?.cleared).toEqual({ at: new Date(now).toISOString(), auto: true });
+    expect(store.getJob('open-pr')?.cleared).toBeNull();
+    expect(store.allJobs().map((j) => j.id).sort()).toEqual(['old', 'open-pr', 'recent']);
   });
 });
 

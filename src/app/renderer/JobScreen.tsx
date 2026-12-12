@@ -31,7 +31,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
     if (ended) setOpened(null);
   }, [ended]);
   // Only while the job's worktree is there is there a session or a folder to open.
-  const hasFolder = !ended && Boolean(details?.worktree);
+  const hasFolder = !ended && job.cleared === null && Boolean(details?.worktree);
 
   const runs = details?.runs ?? [];
   const steps = stepsOf(job, runs);
@@ -69,6 +69,12 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
       {job.closed && (
         <p className="notice">
           Ended: {job.closed.reason}. {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
+        </p>
+      )}
+      {job.cleared && (
+        <p className="notice">
+          Cleared from the board{job.cleared.auto ? ' automatically, after 7 days in Done,' : ''} on {new Date(job.cleared.at).toLocaleString()}.{' '}
+          {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
         </p>
       )}
       {details && (

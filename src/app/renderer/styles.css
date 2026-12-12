@@ -86,6 +86,11 @@ input, select { height: 40px; box-sizing: border-box; }
 .card-now { font-size: 12px; color: var(--muted); }
 .badge { align-self: flex-start; font-size: 12px; font-weight: 600; color: var(--wait-text); background: var(--wait-bg); border: 1px solid var(--wait-line); border-radius: 999px; padding: 2px 8px; }
 .badge.stopped { color: var(--stop-text); background: var(--stop-bg); border-color: var(--stop-line); }
+.card .clear { align-self: flex-start; font-size: 12px; padding: 0 8px; min-height: 0; }
+.clear-ask { display: flex; flex-wrap: wrap; flex-direction: column; gap: 4px; }
+.clear-ask button { font-size: 12px; padding: 0 8px; min-height: 0; }
+.clear-all { display: flex; flex-direction: column; gap: 8px; }
+.clear-all > button { align-self: flex-start; font-size: 12px; padding: 2px 8px; min-height: 0; }
 
 .job-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
 .job-body { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }

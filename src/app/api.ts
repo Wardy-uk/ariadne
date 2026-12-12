@@ -42,6 +42,8 @@ export const ANSWERS = [
   'PrMerged',
   'JiraWriteApproved',
   'JiraWriteSkipped',
+  // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
+  'Clear',
 ] as const;
 export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 

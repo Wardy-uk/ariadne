@@ -1,7 +1,7 @@
 // What the board and the job screen show, worked out from the jobs. Pure, so the window's React code only draws
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
-import { type JiraWrite, type Job, type PendingApproval, type Stage, type StepName, nextJiraWrite, waitsOnYou } from '../core/job.js';
+import { type JiraWrite, type Job, type PendingApproval, type Stage, type StepName, nextJiraWrite, prStillOpen, waitsOnYou } from '../core/job.js';
 import type { StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
 
@@ -93,6 +93,8 @@ export interface CardView {
   now: string;
   inStageMs: number;
   badges: string[];
+  /** A done card whose PR the app's record says is still open: Clear asks first. */
+  prOpen: boolean;
 }
 
 export interface BoardView {
@@ -103,7 +105,8 @@ export interface BoardView {
 }
 
 export function boardOf(jobs: Job[], now: number): BoardView {
-  const byAge = [...jobs].sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  // A cleared job is off the board and off Waiting on you; its record and job screen stay.
+  const byAge = jobs.filter((j) => j.cleared === null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const waiting = byAge.filter(waitsOnYou).map((job) => ({ job, items: waitItems(job) }));
   return {
     columns: COLUMNS.map((c) => ({ ...c, cards: byAge.filter((j) => j.stage === c.stage).map((j) => cardOf(j, now)) })),
@@ -121,6 +124,7 @@ function cardOf(job: Job, now: number): CardView {
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
     badges: waitItems(job).map(waitLabel),
+    prOpen: prStillOpen(job),
   };
 }
 
