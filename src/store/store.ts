@@ -191,6 +191,11 @@ export class Store {
     return this.runs('WHERE ended_at IS NULL');
   }
 
+  /** Runs that ended at or after `at` (ISO times, so text order is time order). Unfinished runs never match. */
+  runsEndedSince(at: string): StepRun[] {
+    return this.runs('WHERE ended_at IS NOT NULL AND ended_at >= ?', at);
+  }
+
   runsFor(jobId: string): StepRun[] {
     return this.runs('WHERE job_id = ?', jobId);
   }
@@ -221,5 +226,5 @@ export class Store {
 
 /** A saved job, with fields added since it was saved filled in. */
 function parseJob(json: string): Job {
-  return { closed: null, jiraWrites: [], project: null, ...(JSON.parse(json) as Partial<Job>) } as Job;
+  return { closed: null, jiraWrites: [], prOpenedAt: null, cleared: null, title: null, summary: null, project: null, ...(JSON.parse(json) as Partial<Job>) } as Job;
 }

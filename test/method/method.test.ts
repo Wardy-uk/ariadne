@@ -54,6 +54,12 @@ describe('the method plugin', () => {
     expect(skill('plan')).toContain('`.work-loop/plan.md`');
   });
 
+  it('has understand start the brief with the Title and Summary lines the card shows', () => {
+    // parseTitle (src/runner/handover.ts) reads these; the card shows the title instead of the whole request.
+    expect(skill('understand')).toContain('`Title: <what the job does, under 60 characters>`');
+    expect(skill('understand')).toContain('`Summary: <one line');
+  });
+
   it('has reviewers end findings.md with the open count, and prove findings with tests in their own copy', () => {
     for (const step of ['review', 'recheck'] as const) {
       expect(skill(step)).toContain('`Open findings: N`');
@@ -103,6 +109,26 @@ describe('the ticket reads understand names', () => {
     const reads = (skill('understand').match(/`twg [^`]+`/g) ?? []).map((c) => c.slice(1, -1).replace('<NT-KEY>', 'NT-12').replace('<KEY>', 'ND-905').replace('<words>', 'report email'));
     expect(reads).toHaveLength(4);
     for (const command of reads) expect(isTicketRead('Bash', { command }), command).toBe(true);
+  });
+});
+
+describe('the GitHub searches understand names', () => {
+  it('are each one the app lets through without a card, as written, in both orgs', async () => {
+    const { isGitHubSearch, GITHUB_ORGS } = await import('../../src/runner/approvals.js');
+    const text = skill('understand');
+    const searches = (text.match(/`gh search [^`]+`/g) ?? []).map((c) => c.slice(1, -1).replace('<words>', 'leadpro-admin'));
+    expect(searches).toHaveLength(2);
+    for (const command of searches) {
+      expect(isGitHubSearch('Bash', { command }), command).toBe(true);
+      for (const org of GITHUB_ORGS) expect(command).toContain(`--owner ${org}`);
+    }
+    expect(searches.some((c) => c.startsWith('gh search code '))).toBe(true);
+    expect(searches.some((c) => c.startsWith('gh search repos '))).toBe(true);
+  });
+
+  it("puts a match in a repo that isn't listed into found.md as its clone URL", () => {
+    expect(skill('understand')).toContain("A match in a repo that isn't in the list goes into found.md as `Repo: <its clone URL>`");
+    expect(skill('understand')).toContain('`https://github.com/<org>/<repo>.git`');
   });
 });
 

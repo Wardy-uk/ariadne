@@ -12,11 +12,13 @@ const listen = <A extends unknown[]>(channel: string, listener: (...args: A) => 
 
 const api: WorkLoopApi = {
   state: () => ipcRenderer.invoke(CHANNELS.state),
-  start: (text, repoPath) => ipcRenderer.invoke(CHANNELS.start, text, repoPath),
+  start: (text, repoPath, ticket) => ipcRenderer.invoke(CHANNELS.start, text, repoPath, ticket),
+  startNewRepo: (text, spec) => ipcRenderer.invoke(CHANNELS.startNewRepo, text, spec),
   answer: (jobId, answer) => ipcRenderer.invoke(CHANNELS.answer, jobId, answer),
   approve: (approvalId, allow) => ipcRenderer.invoke(CHANNELS.approve, approvalId, allow),
   tell: (jobId, text) => ipcRenderer.invoke(CHANNELS.tell, jobId, text),
   details: (jobId) => ipcRenderer.invoke(CHANNELS.details, jobId),
+  dashboard: (since) => ipcRenderer.invoke(CHANNELS.dashboard, since),
   openSession: (jobId) => ipcRenderer.invoke(CHANNELS.openSession, jobId),
   openFolder: (jobId) => ipcRenderer.invoke(CHANNELS.openFolder, jobId),
   cancel: (jobId) => ipcRenderer.invoke(CHANNELS.cancel, jobId),
