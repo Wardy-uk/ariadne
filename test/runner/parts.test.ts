@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createJob } from '../../src/core/job.js';
-import { childEnv, parseEvent, stepArgs } from '../../src/runner/claude.js';
+import { childEnv, parseEvent, startClaude, stepArgs } from '../../src/runner/claude.js';
 import type { Exec } from '../../src/runner/exec.js';
 import { parseOpenFindings, parseVisibleChange } from '../../src/runner/handover.js';
 import { hostOf, openPr, parseFindings, parseTests, prBody, prTitle, shorten } from '../../src/runner/pr.js';
@@ -94,6 +94,29 @@ describe('claude runs', () => {
     expect(parseEvent(line)).toEqual({ type: 'tools', calls: ['Edit: vesta/vite.config.js', 'Bash: cp vesta/vite.config.js C:/tmp/b.js'] });
     expect(parseEvent(JSON.stringify({ type: 'assistant', message: { content: [{ type: 'text', text: 'hi' }] } }))).toBeNull();
   });
+
+  it('hears a sign of life for every event the step sends, whatever its kind', async () => {
+    const lines = [
+      JSON.stringify({ type: 'system', subtype: 'init', session_id: 'S', apiKeySource: 'none' }),
+      'not json',
+      JSON.stringify({ type: 'system', subtype: 'status' }),
+      JSON.stringify({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Bash', input: { command: 'npm test' } }] } }),
+      JSON.stringify({ type: 'result', subtype: 'success', is_error: false, result: 'ok' }),
+    ];
+    const script = lines.map((l) => `console.log(${JSON.stringify(l)})`).join(';');
+    const heard: string[] = [];
+    const run = startClaude({ file: process.execPath, args: ['-e', script] }, [], {
+      cwd: process.cwd(),
+      env: process.env,
+      prompt: 'go',
+      onEvent: () => heard.push('event'),
+      onInit: () => heard.push('init'),
+      onTool: (call) => heard.push(call),
+    });
+    await run.done;
+    // Four JSON events, each heard before what the runner does with it; the line that isn't JSON is no sign of life.
+    expect(heard).toEqual(['event', 'init', 'event', 'event', 'Bash: npm test', 'event']);
+  }, 15_000);
 
   it("puts the step's own words on the card", async () => {
     const { cardFor } = await import('../../src/runner/approvals.js');

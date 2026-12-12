@@ -151,6 +151,8 @@ export interface StartOptions {
   onMessageTaken?: () => void;
   /** The step called a tool: one line, as a card would show it. */
   onTool?: (call: string) => void;
+  /** Any stream-json event came in: a sign of life, whatever the event. Called before onInit and onTool. */
+  onEvent?: () => void;
 }
 
 /** How long a run waits for a new turn after a result, when a sent message hasn't been replayed yet. */
@@ -183,6 +185,7 @@ export function startClaude(cmd: ClaudeCommand, args: string[], o: StartOptions)
   createInterface({ input: child.stdout }).on('line', (line) => {
     if (untaken !== null) clearTimeout(untaken);
     untaken = null;
+    if (o.onEvent && isJson(line)) o.onEvent();
     const event = parseEvent(line);
     if (event?.type === 'init') {
       if (init === null) {
@@ -218,6 +221,15 @@ export function startClaude(cmd: ClaudeCommand, args: string[], o: StartOptions)
     },
     send: write,
   };
+}
+
+function isJson(line: string): boolean {
+  try {
+    JSON.parse(line);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 type ParsedEvent =

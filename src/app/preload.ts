@@ -17,6 +17,7 @@ const api: WorkLoopApi = {
   approve: (approvalId, allow) => ipcRenderer.invoke(CHANNELS.approve, approvalId, allow),
   tell: (jobId, text) => ipcRenderer.invoke(CHANNELS.tell, jobId, text),
   details: (jobId) => ipcRenderer.invoke(CHANNELS.details, jobId),
+  dashboard: (since) => ipcRenderer.invoke(CHANNELS.dashboard, since),
   openSession: (jobId) => ipcRenderer.invoke(CHANNELS.openSession, jobId),
   openFolder: (jobId) => ipcRenderer.invoke(CHANNELS.openFolder, jobId),
   cancel: (jobId) => ipcRenderer.invoke(CHANNELS.cancel, jobId),

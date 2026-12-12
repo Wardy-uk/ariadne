@@ -184,7 +184,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (event.choice === 'start-again') return startOpenPr(job, true, at);
       if (found.prUrl !== null) {
         return withJira(
-          ok({ ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl }, [
+          ok({ ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl, prOpenedAt: at }, [
             notify(job, `carrying on with the PR already open: ${found.prUrl}`),
           ]),
           'pr',
@@ -414,7 +414,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'open-pr':
       if (!check.prUrl) return stop(job, 'open-pr ended without a PR link');
-      return withJira(ok({ ...job, step: null, prUrl: check.prUrl }, [notify(job, `PR opened: ${check.prUrl}`)]), 'pr');
+      return withJira(ok({ ...job, step: null, prUrl: check.prUrl, prOpenedAt: at }, [notify(job, `PR opened: ${check.prUrl}`)]), 'pr');
 
     case 'check-pr': {
       if (check.branchPushed === undefined) return stop(job, 'check-pr ended without saying whether the branch is pushed');

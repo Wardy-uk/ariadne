@@ -238,6 +238,15 @@ describe('PR', () => {
     expect(waitsOnYou(job)).toBe(false);
   });
 
+  it("records when the PR opened, from the event's time, and has no time before it", () => {
+    const before = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }).job;
+    expect(newJob().prOpenedAt).toBeNull();
+    expect(before.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    const t = transition(before, finished('open-pr', { prUrl: 'https://example/pr/1' }), T2);
+    expect(t.job.prOpenedAt).toBe(T2);
+  });
+
   it('stops with a reason when no PR link came back', () => {
     const { job } = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', {}));
     expect(job.stopped?.reason).toBe('open-pr ended without a PR link');
@@ -511,6 +520,13 @@ describe('resuming a PR step that stopped', () => {
     expect(job.step).toBeNull();
     expect(waitsOnYou(job)).toBe(false);
     expect(effects.some((e) => e.type === 'OpenPr')).toBe(false);
+  });
+
+  it('taking over a PR found records the time it was taken over as when it opened', () => {
+    const found = drive(newJob(), ...checking, finished('check-pr', { branchPushed: true, prUrl: 'https://example/pr/7' })).job;
+    expect(found.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    expect(transition(found, { type: 'PrFoundDecision', choice: 'carry-on' }, T2).job.prOpenedAt).toBe(T2);
   });
 
   it('carrying on with only the branch pushed opens the PR without pushing again', () => {

@@ -108,6 +108,8 @@ export interface Job {
   closed: { reason: string } | null;
 
   prUrl: string | null;
+  /** When the job's PR link was set (opened, or an earlier one taken over): What's happening counts PRs opened today. */
+  prOpenedAt: string | null;
 
   /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
   jiraWrites: JiraWrite[];
@@ -179,6 +181,7 @@ export function createJob(input: NewJob, at: string): Job {
     stopped: null,
     closed: null,
     prUrl: null,
+    prOpenedAt: null,
     jiraWrites: [],
   };
 }

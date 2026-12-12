@@ -74,7 +74,7 @@ export function repoName(repoPath: string): string {
   return repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repoPath;
 }
 
-const STEP_NAMES: Record<StepName, string> = {
+export const STEP_NAMES: Record<StepName, string> = {
   understand: 'Understand',
   plan: 'Plan',
   build: 'Build',
@@ -193,7 +193,8 @@ function stateOf(job: Job, step: StepName, runs: StepRun[]): StepState {
   return runs.some((r) => r.outcome === 'finished') ? 'done' : 'later';
 }
 
-function runMs(r: StepRun): number {
+/** How long a run took: its result's own time, or from start to end. 0 while it runs. */
+export function runMs(r: StepRun): number {
   if (r.durationMs !== null) return r.durationMs;
   if (r.endedAt === null) return 0;
   return Math.max(0, Date.parse(r.endedAt) - Date.parse(r.startedAt));
