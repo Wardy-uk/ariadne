@@ -1,8 +1,10 @@
 // My agents: the one box, the Waiting on you strip, and the board by stage.
 
 import { useState } from 'react';
+import { displayTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
-import { boardOf, formatDuration, jobTitle } from '../board.js';
+import { boardOf, formatDuration } from '../board.js';
+import type { TicketAsk } from '../request.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
@@ -23,7 +25,7 @@ export function Board({ state, now, open, reload }: { state: AppState; now: numb
             {board.waiting.map(({ job, items }) => (
               <div key={job.id} className="waiting-item">
                 <button type="button" className="link" onClick={() => open(job.id)}>
-                  {jobTitle(job)}
+                  {displayTitle(job)}
                 </button>
                 <JobId id={job.id} />
                 {items.map((item) => (
@@ -49,22 +51,15 @@ export function Board({ state, now, open, reload }: { state: AppState; now: numb
               {c.label} <span className="count">{c.cards.length}</span>
             </h2>
             {c.stage === 'done' && <ClearAllDone jobs={state.jobs} />}
+            {/* Three lines at most, each cut with … : the title; repo, step and time; the wait. The id is in the tooltip. */}
             {c.cards.map((k) => (
-              <div key={k.id} className="card">
-                <button type="button" className="card-open" onClick={() => open(k.id)}>
-                  <span className="card-top">
-                    <strong>{k.key}</strong>
-                    <span>{formatDuration(k.inStageMs)}</span>
-                  </span>
-                  <span className="card-title">{k.title}</span>
-                  <span className="card-now">{k.now}</span>
-                  {k.badges.map((b) => (
-                    <span key={b} className={b === 'Stopped' ? 'badge stopped' : 'badge'}>
-                      {b}
-                    </span>
-                  ))}
+              <div key={k.id} className={`card ${k.state}`}>
+                <button type="button" className="card-open" title={`${k.title}
+Job ${k.id}`} onClick={() => open(k.id)}>
+                  <span className="card-line card-title">{k.title}</span>
+                  <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
+                  {k.wait && <span className="card-line card-wait">{k.wait}</span>}
                 </button>
-                <JobId id={k.id} />
                 {c.stage === 'done' && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
               </div>
             ))}
@@ -84,22 +79,37 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
   const [repo, setRepo] = useState('');
   const [draft, setDraft] = useState<NewRepoDraft>(EMPTY_DRAFT);
   const [error, setError] = useState<string | null>(null);
+  const [ask, setAsk] = useState<TicketAsk | null>(null);
+  // Nick's answer to the ask, kept until the text changes: if the start then needs a repo, it doesn't ask again.
+  const [answered, setAnswered] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
   const newRepo = repo === NEW_REPO;
   const spec = newRepo ? specOf(draft) : null;
 
-  const start = async (): Promise<void> => {
+  /** `ticket`: left out, the text decides; the key or null answers "Is this work on ND-615?". */
+  const start = async (ticket: string | null | undefined = answered): Promise<void> => {
+    setAnswered(ticket);
     setBusy(true);
     setError(null);
-    const why = newRepo ? (spec ? await window.workLoop.startNewRepo(text, spec) : 'Fill in the new repo first.') : await window.workLoop.start(text, repo || null);
+    setAsk(null);
+    const result = newRepo
+      ? spec
+        ? await window.workLoop.startNewRepo(text, spec)
+        : 'Fill in the new repo first.'
+      : await window.workLoop.start(text, repo || null, ticket);
     setBusy(false);
-    if (why) {
-      setError(why);
+    if (typeof result === 'string') {
+      setError(result);
+      return;
+    }
+    if (result) {
+      setAsk(result);
       return;
     }
     // A repo picked for one job must not carry over to the next.
     setText('');
     setRepo('');
+    setAnswered(undefined);
     setDraft(EMPTY_DRAFT);
   };
 
@@ -113,7 +123,15 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
     >
       <label className="field grow">
         <span>New job: a ticket, or plain words</span>
-        <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Read ND-1244, find the problem and fix it" />
+        <input
+          value={text}
+          onChange={(e) => {
+            setText(e.target.value);
+            setAsk(null);
+            setAnswered(undefined);
+          }}
+          placeholder="ND-1244, or what you want done in plain words"
+        />
       </label>
       {/* A div, not a label: a button inside the label would also focus the select. */}
       <div className="field">
@@ -140,6 +158,17 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
       <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
         Start job
       </button>
+      {ask && (
+        <div className="ask wide" role="group" aria-label={ask.ask}>
+          <strong>{ask.ask}</strong>
+          <button type="button" className="primary" disabled={busy} onClick={() => void start(ask.ticketKey)}>
+            Yes, a ticket job on {ask.ticketKey}
+          </button>
+          <button type="button" disabled={busy} onClick={() => void start(null)}>
+            No, plain words
+          </button>
+        </div>
+      )}
       {newRepo && <NewRepoFields draft={draft} set={setDraft} />}
       {error && <p className="error wide">{error}</p>}
       {state.reposError && <p className="error wide">{state.reposError}</p>}

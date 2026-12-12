@@ -12,6 +12,7 @@ import {
   prStillOpen,
   waitsOnYou,
 } from '../core/job.js';
+import { displayTitle } from '../core/title.js';
 import type { StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
 
@@ -80,10 +81,6 @@ export function waitLabel(item: WaitItem): string {
   }
 }
 
-export function jobTitle(job: Job): string {
-  return job.ticketKey ? `${job.ticketKey} · ${job.request}` : job.request;
-}
-
 export function repoName(repoPath: string): string {
   return repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repoPath;
 }
@@ -99,14 +96,28 @@ export const STEP_NAMES: Record<StepName, string> = {
   'check-pr': 'Check the PR',
 };
 
+/**
+ * What a card's coloured edge says: failed (stopped), waiting on Nick, running, done (finished, not ended early), or
+ * idle (queued, ended early, or sitting at an open PR).
+ */
+export type CardState = 'failed' | 'waiting' | 'running' | 'done' | 'idle';
+
+/**
+ * A card on the board: at most three lines. The title; the repo, what is happening now and for how long; and what it
+ * waits on Nick for, if anything. Never the whole request: that is on the job screen.
+ */
 export interface CardView {
   id: string;
-  key: string;
+  /** The short title, under 60 characters (`displayTitle`). */
   title: string;
-  /** What is happening now, in a line. */
+  /** The repo by its name; an investigation has none yet. */
+  repo: string;
+  /** What is happening now, in a few words. */
   now: string;
   inStageMs: number;
-  badges: string[];
+  /** The first thing it waits on Nick for, with how many more; null when it waits on nothing. */
+  wait: string | null;
+  state: CardState;
   /** A done card whose PR the app's record says is still open: Clear asks first. */
   prOpen: boolean;
 }
@@ -139,25 +150,37 @@ export function boardOf(jobs: Job[], now: number): BoardView {
     running: jobs.filter((j) => j.running).length,
     waitingOnYou: waiting.length,
     cleared: jobs
-      .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: j.request, at: j.cleared.at, auto: j.cleared.auto }]))
+      .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: displayTitle(j), at: j.cleared.at, auto: j.cleared.auto }]))
       .sort((a, b) => b.at.localeCompare(a.at)),
   };
 }
 
 function cardOf(job: Job, now: number): CardView {
+  const waits = waitItems(job);
+  const first = waits[0];
   return {
     id: job.id,
-    key: job.ticketKey ?? repoName(job.repoPath),
-    title: job.request,
+    title: displayTitle(job),
+    repo: job.kind === 'investigate' && !job.repoPath ? 'repo not known yet' : repoName(job.repoPath),
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
-    badges: waitItems(job).map(waitLabel),
+    wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,
+    state: cardState(job),
     prOpen: prStillOpen(job),
   };
 }
 
+/** The card's state, for its edge. What waits on Nick comes only from waitsOnYou, so a running job paused on an approval is waiting. */
+export function cardState(job: Job): CardState {
+  if (job.stopped) return 'failed';
+  if (waitsOnYou(job)) return 'waiting';
+  if (job.running) return 'running';
+  if (job.stage === 'done' && !job.closed) return 'done';
+  return 'idle';
+}
+
 function nowLine(job: Job): string {
-  if (job.stage === 'done') return 'Done';
+  if (job.stage === 'done') return job.closed ? 'Ended' : 'Done';
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
     return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
   }

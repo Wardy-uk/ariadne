@@ -3,9 +3,10 @@
 
 import { useEffect, useState } from 'react';
 import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
+import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
-import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
+import { type StepState, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -47,10 +48,11 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           ← My agents
         </button>
         <div className="grow">
-          <h1>{jobTitle(job)}</h1>
+          <h1>{displayTitle(job)}</h1>
+          {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
           <JobId id={job.id} />
           <p className="meta">
-            {job.kind === 'ticket' ? 'Ticket job' : 'Build job'} · repo {repoName(job.repoPath)} · base {job.baseBranch} · started{' '}
+            {job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo {repoName(job.repoPath) || 'not known yet'} · base {job.baseBranch} · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
           </p>
         </div>
@@ -155,6 +157,11 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
         </section>
 
         <aside className="side">
+          <section aria-labelledby="request-h" className="panel">
+            <h2 id="request-h">Request</h2>
+            <p className="request">{job.request}</p>
+          </section>
+
           {waitItems(job).map((item) => (
             <WaitPanel
               key={item.kind === 'approval' ? item.approval.id : item.kind}

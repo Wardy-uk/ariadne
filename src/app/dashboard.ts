@@ -4,7 +4,8 @@
 import type { Job } from '../core/job.js';
 import type { StepActivity } from '../runner/runner.js';
 import type { StepRun } from '../store/store.js';
-import { STEP_NAMES, formatDuration, jobTitle, runMs } from './board.js';
+import { displayTitle } from '../core/title.js';
+import { STEP_NAMES, formatDuration, runMs } from './board.js';
 
 /**
  * A running step silent this long, and not paused on an approval, is marked quiet. A long `npm test` or `npm ci`
@@ -94,7 +95,7 @@ export function dashboardOf({ jobs, runs, activity, now, dayStart }: DashboardIn
         return {
           runId: r.id,
           jobId: r.jobId,
-          title: job ? jobTitle(job) : r.jobId,
+          title: job ? displayTitle(job) : r.jobId,
           step: STEP_NAMES[r.step] ?? r.step,
           outcome: r.outcome ?? '',
           endedAt: r.endedAt ?? '',
@@ -113,7 +114,7 @@ function runningRow(job: Job, runs: StepRun[], activity: StepActivity | undefine
   const quietMs = !paused && lastEventAgoMs !== null && lastEventAgoMs >= QUIET_AFTER_MS ? lastEventAgoMs : null;
   return {
     id: job.id,
-    title: jobTitle(job),
+    title: displayTitle(job),
     step: job.step ? STEP_NAMES[job.step] : '',
     runMs: current ? ago(current.startedAt) : null,
     paused,

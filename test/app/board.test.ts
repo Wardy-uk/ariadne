@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { boardOf, formatDuration, stepsOf, waitItems } from '../../src/app/board.js';
+import { boardOf, cardState, formatDuration, stepsOf, waitItems } from '../../src/app/board.js';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import { displayTitle } from '../../src/core/title.js';
 import type { StepRun } from '../../src/store/store.js';
 
 const AT = '2026-12-11T10:00:00.000Z';
@@ -46,7 +47,7 @@ describe('cleared jobs', () => {
     const late = job({ id: 'late', stage: 'done', cleared: { at: '2026-12-11T10:00:00.000Z', auto: false } });
     const kept = job({ id: 'kept', stage: 'done' });
     expect(boardOf([early, kept, late], Date.parse(AT)).cleared).toEqual([
-      { id: 'late', key: 'ND-1', title: 'Fix the export', at: '2026-12-11T10:00:00.000Z', auto: false },
+      { id: 'late', key: 'ND-1', title: 'ND-1 · Fix the export', at: '2026-12-11T10:00:00.000Z', auto: false },
       { id: 'early', key: 'neuro', title: 'Fix the export', at: '2026-12-01T10:00:00.000Z', auto: true },
     ]);
     expect(boardOf([kept], Date.parse(AT)).cleared).toEqual([]);
@@ -87,28 +88,71 @@ describe('waiting on you', () => {
 });
 
 describe('the board', () => {
-  it('puts each card in its stage, with what is happening now and how long it has been there', () => {
+  it('puts each card in its stage, with its title, repo, what is happening now, how long, and the wait', () => {
     const j = job({ stage: 'plan', stageSince: AT, step: 'plan', waiting: { kind: 'approve-plan' } });
     const board = boardOf([j], Date.parse(AT) + 12 * 60_000);
     const plan = board.columns.find((c) => c.stage === 'plan');
     expect(plan?.cards).toEqual([
-      { id: 'j1', key: 'ND-1', title: 'Fix the export', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, badges: ['Waiting on you: plan'], prOpen: false },
+      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting', prOpen: false },
     ]);
     expect(board.columns.map((c) => c.cards.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
   });
 
-  it('names a build job by its repo', () => {
-    const board = boardOf([job({ kind: 'build', ticketKey: null })], Date.parse(AT));
-    expect(board.columns[0]?.cards[0]?.key).toBe('neuro');
+  it('shows a long request as a short title, never the request itself (check 6)', () => {
+    const request = `${'Board cards show the whole request, so a long request turns a card into a wall of text. '.repeat(5)}Fix it.`;
+    const card = boardOf([job({ kind: 'build', ticketKey: null, request })], Date.parse(AT)).columns[0]?.cards[0];
+    expect(Object.keys(card ?? {}).sort()).toEqual(['id', 'inStageMs', 'now', 'prOpen', 'repo', 'state', 'title', 'wait']);
+    expect(card?.title.length).toBeLessThan(60);
+    expect(card?.title).toMatch(/\w…$/);
+    expect(JSON.stringify(card)).not.toContain(request);
+    expect(card?.repo).toBe('neuro');
+    expect(card?.wait).toBeNull();
+  });
+
+  it("uses the job's own title once it has one, and a ticket job's key and summary", () => {
+    const titled = boardOf([job({ kind: 'build', ticketKey: null, request: 'x '.repeat(300), title: 'Short card titles' })], Date.parse(AT));
+    expect(titled.columns[0]?.cards[0]?.title).toBe('Short card titles');
+    const ticket = boardOf([job({ request: 'ND-615', ticketKey: 'ND-615', title: 'ND-615 · Update admin Node version' })], Date.parse(AT));
+    expect(ticket.columns[0]?.cards[0]?.title).toBe('ND-615 · Update admin Node version');
+  });
+
+  it('says how many more things a card waits on, in its one wait line', () => {
+    const j = job({ stage: 'building', step: 'build', running: true, approvals: [{ id: 'a', tool: 'Bash', summary: 's' }, { id: 'b', tool: 'Bash', summary: 't' }] });
+    expect(boardOf([j], Date.parse(AT)).columns[3]?.cards[0]?.wait).toBe('Waiting on you: approval (+1 more)');
+  });
+
+  it('gives each card one state for its edge (check 7)', () => {
+    expect(cardState(job({ stage: 'review', step: 'review', stopped: { reason: 'review failed' } }))).toBe('failed');
+    expect(cardState(job({ stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } }))).toBe('waiting');
+    // Running, but paused on an approval: it waits on Nick.
+    expect(cardState(job({ stage: 'building', step: 'build', running: true, approvals: [{ id: 'a', tool: 'Bash', summary: 's' }] }))).toBe('waiting');
+    expect(cardState(job({ stage: 'building', step: 'build', running: true }))).toBe('running');
+    expect(cardState(job({ stage: 'done' }))).toBe('done');
+    expect(cardState(job({ stage: 'done', closed: { reason: 'cancelled' } }))).toBe('idle');
+    expect(cardState(job())).toBe('idle');
+    // A stopped job waits on Nick too, but shows as failed.
+    const stopped = job({ stage: 'building', step: 'build', stopped: { reason: 'x' } });
+    expect(waitsOnYou(stopped)).toBe(true);
+    expect(cardState(stopped)).toBe('failed');
+  });
+});
+
+describe('a title in the strip and on the job screen (check 5)', () => {
+  it("is the job's short title, not its request", () => {
+    const request = `Please ${'look at the export and the import and the report '.repeat(6)}`;
+    const j = job({ kind: 'build', ticketKey: null, request, stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } });
+    const [entry] = boardOf([j], Date.parse(AT)).waiting;
+    expect(entry && displayTitle(entry.job).length).toBeLessThan(60);
+    expect(entry && displayTitle(entry.job)).not.toBe(request.trim());
   });
 
   it('shows a new repo in Queued and in Waiting on you, asking to make the remote', () => {
     const waiting = { kind: 'create-remote', state: 'asking', error: null, name: 'demo', host: 'github', owner: 'Wardy-uk', repoKind: 'personal', starter: 'empty' } as const;
     const board = boardOf([job({ kind: 'build', ticketKey: null, repoPath: 'C:/data/work/repos/demo', waiting })], Date.parse(AT));
-    expect(board.columns[0]?.cards[0]).toMatchObject({ key: 'demo', now: 'New repo: waiting on you to make the remote', badges: ['Waiting on you: create the remote?'] });
+    expect(board.columns[0]?.cards[0]).toMatchObject({ repo: 'demo', now: 'New repo: waiting on you to make the remote', wait: 'Waiting on you: create the remote?', state: 'waiting' });
     expect(board.waiting[0]?.items).toEqual([waiting]);
     const failed = boardOf([job({ waiting: { ...waiting, state: 'failed', error: 'no' } })], Date.parse(AT));
-    expect(failed.columns[0]?.cards[0]?.badges).toEqual(['Waiting on you: creating the remote failed']);
+    expect(failed.columns[0]?.cards[0]?.wait).toBe('Waiting on you: creating the remote failed');
   });
 });
 

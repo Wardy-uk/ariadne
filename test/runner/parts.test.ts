@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createJob } from '../../src/core/job.js';
 import { childEnv, parseEvent, startClaude, stepArgs } from '../../src/runner/claude.js';
 import type { Exec } from '../../src/runner/exec.js';
-import { parseOpenFindings, parseVisibleChange } from '../../src/runner/handover.js';
+import { parseOpenFindings, parseTitle, parseVisibleChange } from '../../src/runner/handover.js';
 import { hostOf, openPr, parseFindings, parseTests, prBody, prTitle, shorten } from '../../src/runner/pr.js';
 import { summarise } from '../../src/runner/approvals.js';
 
@@ -12,6 +12,24 @@ describe('handover files', () => {
     expect(parseVisibleChange('**Visible change:** No\n')).toBe(false);
     expect(parseVisibleChange('Visible change: yes\n...\n- Visible change: no')).toBe(false);
     expect(parseVisibleChange('Nothing visible here')).toBeNull();
+  });
+
+  it('reads the brief\'s "Title" and "Summary" lines, with or without markdown, the first winning', () => {
+    const brief = '# Brief\n\n**Title:** Short card titles\n- Summary: `Cards show a short title, not the request`\n\n```\n  title: job.request,\n```\nVisible change: yes';
+    expect(parseTitle(brief)).toEqual({ title: 'Short card titles', summary: 'Cards show a short title, not the request' });
+    expect(parseTitle('# Brief: no title here\nVisible change: no')).toEqual({ title: null, summary: null });
+    expect(parseTitle('Title:   \nSummary: x')).toEqual({ title: null, summary: 'x' });
+    // A title written too long is still cut under 60, at a word.
+    const long = parseTitle(`Title: ${'make the board cards short and tidy '.repeat(4)}`).title ?? '';
+    expect(long.length).toBeLessThan(60);
+    expect(long).toMatch(/\w…$/);
+  });
+
+  it('takes a bold label with nothing after it as missing, not as a title of "*"', () => {
+    expect(parseTitle('**Title:**\nShort card titles\n\n**Summary:**\nCards show a short title\n\nVisible change: yes')).toEqual({
+      title: null,
+      summary: null,
+    });
   });
 
   it('reads "Open findings" as a count, or null when it is missing', () => {

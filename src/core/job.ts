@@ -113,7 +113,15 @@ export interface Verdict {
 
 export interface Job {
   id: string;
+  /** The whole request, as typed. Shown in full only on the job screen. */
   request: string;
+  /**
+   * The short title (under 60 characters), set once: a ticket job's `<KEY> · <summary>` when it starts, or a free-text
+   * job's from understand's brief. Null until then, and in jobs stored before titles: read it through `displayTitle`.
+   */
+  title: string | null;
+  /** One line on what the job is about: the ticket's summary, or understand's. Null until then. */
+  summary: string | null;
   kind: JobKind;
   ticketKey: string | null;
   repoPath: string;
@@ -207,6 +215,8 @@ export function hasGap(text: string): boolean {
 export interface NewJob {
   id: string;
   request: string;
+  title?: string | null;
+  summary?: string | null;
   kind: JobKind;
   ticketKey?: string | null;
   repoPath: string;
@@ -219,6 +229,8 @@ export function createJob(input: NewJob, at: string): Job {
   return {
     id: input.id,
     request: input.request,
+    title: input.title ?? null,
+    summary: input.summary ?? null,
     kind: input.kind,
     ticketKey: input.ticketKey ?? null,
     repoPath: input.repoPath,

@@ -73,6 +73,9 @@ export interface StepCheck {
   doneWhenExists?: boolean;
   /** Parsed from brief.md. */
   visibleChange?: boolean | null;
+  /** From brief.md's `Title:` and `Summary:` lines: the job's short title and one-line summary, if it has none yet. */
+  title?: string | null;
+  summary?: string | null;
   /** From stop.md: understand found the request doesn't belong in this repo, or Nick told it to stop. */
   stopReason?: string | null;
   /** From found.md: the repo an investigation found the ticket is in, and why it thinks so. */
@@ -457,7 +460,13 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (check.visibleChange === undefined || check.visibleChange === null) {
         return stop(job, 'brief.md does not say whether someone will see the change');
       }
-      job = { ...job, visibleChange: check.visibleChange };
+      // A title is set once: a ticket job's came from its ticket, and understand never replaces it.
+      job = {
+        ...job,
+        visibleChange: check.visibleChange,
+        title: job.title ?? (check.title || null),
+        summary: job.summary ?? (check.summary || null),
+      };
       return check.visibleChange
         ? runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at)
         : startBuild(job, at);
