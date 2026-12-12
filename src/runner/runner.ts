@@ -11,12 +11,13 @@ import {
   type JiraWrite,
   type Job,
   type NewJob,
+  type NewRepoSpec,
   type PendingApproval,
   RAN_WITHOUT_ASKING,
   type StepName,
   createJob,
 } from '../core/job.js';
-import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, transition } from '../core/machine.js';
+import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
@@ -25,6 +26,7 @@ import { type ClaudeCommand, type RunResult, type RunningClaude, checkSubscripti
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
+import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
 import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr } from './pr.js';
@@ -61,6 +63,8 @@ export interface RunnerOptions {
   nodePath?: string;
   /** Put a safety check's advice on each approval card: a quick claude call per card (verdict.ts). The app turns it on. */
   assessApprovals?: boolean;
+  /** A new repo's remote is made and it is in repos.json, before its job starts: the app opens it for folder trust. */
+  onRepoReady?: (repo: { name: string; path: string }) => void;
 }
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
@@ -165,8 +169,9 @@ export class Runner {
       this.store.endRun(run.id, this.now(), 'interrupted');
     }
     for (const job of this.store.allJobs()) {
-      // A Jira write or read the app was making when it stopped is handed back to Nick, running step or not.
-      if (job.running || job.jiraWrites.some((w) => w.state === 'writing')) {
+      // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
+      const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
+      if (job.running || makingRemote || job.jiraWrites.some((w) => w.state === 'writing')) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -226,7 +231,8 @@ export class Runner {
 
   /**
    * Adds a job. Its base is the repo's trunk (repos.json, or origin's HEAD branch) unless one is given, never the
-   * branch checked out locally. The card shows it from the start; BaseChanged moves it until the build starts.
+   * branch checked out locally. The card shows it from the start; BaseChanged moves it until the build starts. A job
+   * given a wait (a new repo's create-remote card) waits on Nick from the start, and isn't started until it clears.
    */
   async add(input: Omit<NewJob, 'baseBranch'> & { baseBranch?: string }): Promise<Job> {
     // The id goes into a branch name, a URL and a hook command: letters, digits, - and _ only.
@@ -235,9 +241,21 @@ export class Runner {
       input.baseBranch ?? (await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
+    if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
     this.opts.onChange?.(job);
     this.schedule();
     return this.store.getJob(job.id) ?? job;
+  }
+
+  /**
+   * "New repo…": makes the repo locally (`<data>/work/repos/<name>`, one starter commit on main), then adds the job in
+   * it, waiting on the card that asks before anything remote is made. Throws with why if the repo can't be made.
+   */
+  async addNewRepo(input: Omit<NewJob, 'repoPath' | 'baseBranch' | 'waiting'>, spec: NewRepoSpec): Promise<Job> {
+    if (!/^[\w-]+$/.test(input.id)) throw new Error(`job id "${input.id}" may only use letters, digits, - and _`);
+    const repoPath = await createLocalRepo(this.exec, this.opts.dataDir, spec, input.request);
+    // The base is given: with no origin yet, the trunk can't be read from it.
+    return this.add({ ...input, repoPath, baseBranch: 'main', waiting: { kind: 'create-remote', state: 'asking', error: null, ...spec } });
   }
 
   /** Feeds an event to a job. Returns null, or why the event does not apply. */
@@ -384,7 +402,31 @@ export class Runner {
       case 'WriteJira':
         void this.writeJira(after.id, effect.write);
         return;
+      case 'CreateRemote':
+        void this.createRemote(after.id);
+        return;
     }
+  }
+
+  /** Makes a new repo's remote, pushes main and adds it to repos.json; then the app opens it for trust, and the job starts. */
+  private async createRemote(jobId: string): Promise<void> {
+    const job = this.store.getJob(jobId);
+    if (job?.waiting?.kind !== 'create-remote') return;
+    let repo: { name: string; path: string };
+    try {
+      repo = await publishRepo(this.exec, this.opts.dataDir, job.waiting, job.repoPath);
+    } catch (err) {
+      if (!this.halted) this.dispatch(jobId, { type: 'RemoteCreated', ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    if (this.halted) return;
+    try {
+      this.opts.onRepoReady?.(repo);
+    } catch (err) {
+      // The trust tab is a convenience: the remote is made either way, so the job carries on.
+      this.opts.notify?.(jobId, `couldn't open ${repo.path} for folder trust: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    this.dispatch(jobId, { type: 'RemoteCreated', ok: true });
   }
 
   private track(jobId: string, step: Promise<void>): void {

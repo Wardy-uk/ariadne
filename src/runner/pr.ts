@@ -186,6 +186,7 @@ function azPrUrl(pr: AzPr): string {
   return `${pr.repository.webUrl}/pullrequest/${pr.pullRequestId}`;
 }
 
-function az(exec: Exec, cwd: string, args: string[]): Promise<string> {
+/** az is a .cmd on Windows, so it runs through cmd. Nothing cmd treats specially may reach its arguments. */
+export function az(exec: Exec, cwd: string, args: string[]): Promise<string> {
   return process.platform === 'win32' ? run(exec, 'cmd.exe', ['/d', '/c', 'az', ...args], cwd) : run(exec, 'az', args, cwd);
 }

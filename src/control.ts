@@ -112,11 +112,15 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
           );
         case 'merged':
           return send({ type: 'PrMerged' });
+        // A new repo's card: make the remote and push main, or keep the repo local and end the job.
+        case 'remote-yes':
+        case 'remote-no':
+          return send({ type: 'CreateRemoteAnswered', yes: verb === 'remote-yes' });
         case 'quit':
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, resume, cancel, merged, hold, release, quit';
+          return 'commands: new, ticket, base, jobs, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, merged, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;

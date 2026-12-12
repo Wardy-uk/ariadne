@@ -2,7 +2,7 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
-import type { Job, PendingApproval, Verdict } from '../../core/job.js';
+import { type Job, type PendingApproval, type Verdict, createRemoteQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { type WaitItem, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
@@ -107,6 +107,38 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
     case 'repo-found':
       body = <RepoFound job={job} repo={item.repo} why={item.why} repos={repos} />;
       break;
+    case 'create-remote': {
+      const where = hostName(item.host);
+      body = (
+        <>
+          <p className="ask">
+            <strong>{createRemoteQuestion(item)}</strong>
+          </p>
+          <p className="muted small">
+            The repo is made on this laptop, with one commit on main, in {job.repoPath}. Nothing is on {where} yet.
+          </p>
+          {item.state === 'creating' ? (
+            <p>Creating…</p>
+          ) : (
+            <>
+              <p>
+                <strong>Yes:</strong> the app makes the repo on {where}, pushes main, adds it to your repos as a {item.repoKind} repo,
+                opens it once in a terminal tab for folder trust, then starts the job.
+              </p>
+              <p>
+                <strong>No:</strong> the repo stays on this laptop as it is, nothing is made on {where}, and the job ends.
+              </p>
+              {item.state === 'failed' && <pre className="quote">The last try failed: {item.error}</pre>}
+              <div className="actions">
+                {button(item.state === 'failed' ? 'Yes, try again' : 'Yes, create and push', () => answer({ type: 'CreateRemoteAnswered', yes: true }), true)}
+                {button('No, keep it local', () => answer({ type: 'CreateRemoteAnswered', yes: false }))}
+              </div>
+            </>
+          )}
+        </>
+      );
+      break;
+    }
     case 'stopped':
       body = (
         <>

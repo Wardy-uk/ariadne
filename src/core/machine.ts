@@ -11,7 +11,9 @@ import {
   type Stage,
   type StepName,
   type Wait,
+  createRemoteQuestion,
   hasGap,
+  hostName,
   nextJiraWrite,
   stageOf,
 } from './job.js';
@@ -54,6 +56,11 @@ export type Effect =
   | { type: 'ProposeJira'; moment: JiraMoment }
   /** Make one Jira write Nick approved, and read it back. Ends with JiraWriteEnded. */
   | { type: 'WriteJira'; write: JiraWrite }
+  /**
+   * Make the new repo's remote (GitHub or Azure DevOps, from the job's create-remote wait), push main, and add the
+   * repo to repos.json. Each part already done is skipped, so a retry is safe. Ends with RemoteCreated.
+   */
+  | { type: 'CreateRemote' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -111,7 +118,11 @@ export type JobEvent =
   /** Nick approves the next write, with the note as he edited it. Approving a failed write tries it again. */
   | { type: 'JiraWriteApproved'; id: string; value?: string }
   | { type: 'JiraWriteSkipped'; id: string }
-  | { type: 'JiraWriteEnded'; id: string; ok: boolean; result: string };
+  | { type: 'JiraWriteEnded'; id: string; ok: boolean; result: string }
+  /** Nick's answer to a new repo's card: Yes makes the remote and pushes; No keeps the local repo and ends the job. */
+  | { type: 'CreateRemoteAnswered'; yes: boolean }
+  /** The app made the new repo's remote and pushed (ok), or couldn't (the card stays, with why). */
+  | { type: 'RemoteCreated'; ok: boolean; error?: string };
 
 export interface Transition {
   job: Job;
@@ -123,7 +134,7 @@ export interface Transition {
 export function transition(job: Job, event: JobEvent, at: string): Transition {
   switch (event.type) {
     case 'SlotGranted':
-      if (job.stage !== 'queued' || job.running || job.stopped) return reject(job, 'job is not waiting for a slot');
+      if (job.stage !== 'queued' || job.running || job.stopped || job.waiting) return reject(job, 'job is not waiting for a slot');
       // Investigating isn't claiming the ticket: its Jira writes come with the job that does the work.
       if (job.kind === 'investigate') return runStep(job, 'understand', { mode: 'new' }, null, at);
       return withJira(runStep(job, 'understand', { mode: 'new' }, null, at), 'claim');
@@ -196,6 +207,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'BaseChanged': {
       const before = job.stage === 'queued' || ((job.stage === 'understanding' || job.stage === 'plan') && !job.running);
       if (!before) return reject(job, 'the base can only change before the build starts, while no step is running');
+      if (job.waiting?.kind === 'create-remote') return reject(job, 'a new repo has only main until its remote is made');
       if (event.branch === job.baseBranch) return ok(job);
       const next = { ...job, baseBranch: event.branch };
       const effects: Effect[] = [notify(job, `base branch is now ${event.branch}`)];
@@ -226,16 +238,40 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.stage === 'done') return reject(job, 'the job has already ended');
       // Killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
       if (job.running && job.step === 'open-pr') return reject(job, 'the PR is being opened: cancel once that ends');
+      // Likewise a remote half made, and an entry in repos.json for a job that has ended.
+      if (job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating') {
+        return reject(job, 'the remote is being made: cancel once that ends');
+      }
       return close(job, 'cancelled by Nick', at);
+
+    case 'CreateRemoteAnswered': {
+      const w = job.waiting;
+      if (w?.kind !== 'create-remote') return reject(job, 'no new repo is waiting on its remote');
+      if (w.state === 'creating') return reject(job, 'the remote is already being made');
+      // The local repo is Nick's: closing removes a job's worktrees, and this job has none yet.
+      if (!event.yes) return close(job, `kept the local repo at ${job.repoPath}; nothing was made on ${hostName(w.host)}`, at);
+      return ok({ ...job, waiting: { ...w, state: 'creating', error: null } }, [{ type: 'CreateRemote' }]);
+    }
+
+    case 'RemoteCreated': {
+      const w = job.waiting;
+      if (w?.kind !== 'create-remote' || w.state !== 'creating') return reject(job, 'no remote is being made');
+      if (event.ok) {
+        // An ordinary queued job now: the scheduler starts it.
+        return ok({ ...job, waiting: null }, [notify(job, `made ${w.owner}/${w.name} on ${hostName(w.host)} and pushed main`)]);
+      }
+      const error = event.error ?? 'it failed, with no reason given';
+      return ok({ ...job, waiting: { ...w, state: 'failed', error } }, [notify(job, `couldn't make the remote: ${error}`)]);
+    }
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
-      job = writesInterrupted(job);
+      job = remoteInterrupted(writesInterrupted(job));
       if (!job.running || job.step === null) return ok(job);
       return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
-      job = writesInterrupted(job);
+      job = remoteInterrupted(writesInterrupted(job));
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
       if (job.step === 'open-pr') {
@@ -361,6 +397,14 @@ function writesInterrupted(job: Job): Job {
           },
     ),
   };
+}
+
+/** A remote the app was making when it stopped may be half made: Nick checks, then Yes carries on from what's there. */
+function remoteInterrupted(job: Job): Job {
+  const w = job.waiting;
+  if (w?.kind !== 'create-remote' || w.state !== 'creating') return job;
+  const error = `the app restarted while making the remote: check ${hostName(w.host)}, then Yes to carry on`;
+  return { ...job, waiting: { ...w, state: 'failed', error } };
 }
 
 export const FIX_MESSAGE =
@@ -508,6 +552,11 @@ export function describeWait(waiting: Wait): string {
       return 'make or skip the claim writes to Jira, then the build starts';
     case 'repo-found':
       return `it's in ${waiting.repo}: start there?`;
+    case 'create-remote':
+      if (waiting.state === 'creating') return `making ${waiting.owner}/${waiting.name} on ${hostName(waiting.host)}`;
+      return waiting.state === 'failed'
+        ? `${createRemoteQuestion(waiting)} The last try failed: ${waiting.error ?? 'no reason given'}`
+        : createRemoteQuestion(waiting);
   }
 }
 

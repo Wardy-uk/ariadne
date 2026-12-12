@@ -5,7 +5,10 @@
 
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import type { RepoKind } from '../core/job.js';
 import { type Exec, run } from './exec.js';
+
+export type { RepoKind };
 
 export interface RepoConfig {
   /** What Nick calls the repo in the app's box, e.g. "neuro". Default: the folder's name. */
@@ -43,7 +46,6 @@ export function workRoot(dataDir: string): string {
 
 /** The one question the app asks when it adds or clones a repo. */
 export const REPO_KIND_QUESTION = 'Business repo or personal?';
-export type RepoKind = 'business' | 'personal';
 
 /** The guardrails a new repo's entry starts with. Each can be changed later on its own. */
 export function guardrailsFor(kind: RepoKind): Required<Pick<RepoConfig, 'protectTrunk' | 'askOnStartup'>> {
@@ -152,13 +154,23 @@ export function addRepoEntry(dataDir: string, repoPath: string, entry: RepoConfi
   saveAll(dataDir, all);
 }
 
+/** Whether repos.json has an entry for the repo. */
+export function hasRepoEntry(dataDir: string, repoPath: string): boolean {
+  return entryKey(loadAll(dataDir), repoPath) !== null;
+}
+
+/** A repo's folder name: letters, digits, `.`, `_` and `-`, not starting with a dot. Never a path. */
+export function isPlainRepoName(name: string): boolean {
+  return /^[A-Za-z0-9._-]+$/.test(name) && !name.startsWith('.');
+}
+
 /**
  * The folder a clone gets: its name from the URL (`.../_git/<name>`, `.../<name>.git`), in the folder Nick chose, or
  * under the work root.
  */
 export function cloneTarget(dataDir: string, url: string, parent?: string): { name: string; path: string } {
   const name = url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop()?.replace(/\.git$/, '') ?? '';
-  if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) throw new Error(`can't tell the repo's name from ${url}`);
+  if (!isPlainRepoName(name)) throw new Error(`can't tell the repo's name from ${url}`);
   return { name, path: join(parent ?? join(workRoot(dataDir), 'repos'), name).replace(/\\/g, '/') };
 }
 

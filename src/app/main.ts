@@ -15,13 +15,14 @@ import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js
 import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { ticketProduct } from '../runner/jira.js';
+import { newRepoSpec } from '../runner/newrepo.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, reposForProduct } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
 import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
-import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
+import { investigationOf, jobFromBox, newRepoJobOf, ticketKeyIn } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 if (!app.requestSingleInstanceLock()) {
@@ -76,6 +77,8 @@ const runner: Runner = new Runner({
     changed();
   },
   extraRoute: controlRoute(token, (line) => command(line)),
+  // A new repo's remote is made and it is in repos.json: open it once for folder trust before its job starts.
+  onRepoReady: (repo) => trustTab(repo),
 });
 const upNext = new UpNext({
   exec,
@@ -98,6 +101,13 @@ function findNode(): string {
   }
 }
 
+/** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
+function trustTab(repo: { name: string; path: string }): void {
+  const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+  tab.on('error', () => {});
+  tab.unref();
+}
+
 /** A desktop notification when a job starts waiting on something new. Uses waitsOnYou, through waitItems. */
 function noticeWaits(job: Job): void {
   const items = waitItems(job);
@@ -114,6 +124,8 @@ function noticeWaits(job: Job): void {
 function waitKey(item: WaitItem): string {
   if (item.kind === 'approval') return `approval:${item.approval.id}`;
   if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
+  // A failed try is news; Yes moving the card to "creating" is not.
+  if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   return item.kind;
 }
 
@@ -245,6 +257,18 @@ function handle(): void {
     }
   });
 
+  ipcMain.handle(CHANNELS.startNewRepo, async (_e, box: unknown, spec: unknown): Promise<string | null> => {
+    const input = newRepoJobOf(text(box));
+    if (typeof input === 'string') return input;
+    try {
+      // Checked here as well as in the window: nothing is made from a spec the window didn't check.
+      await runner.addNewRepo(input, newRepoSpec(spec));
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
   ipcMain.handle(CHANNELS.upNextRefresh, () => upNext.refresh());
   ipcMain.handle(CHANNELS.upNextSkip, (_e, key: unknown) => upNext.skip(text(key)));
   ipcMain.handle(CHANNELS.upNextNotMine, (_e, key: unknown) => upNext.notMine(text(key)));
@@ -274,12 +298,6 @@ function handle(): void {
     }
   });
 
-  /** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
-  const trustTab = (repo: { name: string; path: string }): void => {
-    const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
-    tab.on('error', () => {});
-    tab.unref();
-  };
   const KIND_MISSING = { ok: false, text: 'Say whether it is a business repo or a personal one.' };
 
   ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<{ ok: boolean; text: string }> => {

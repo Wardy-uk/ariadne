@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration, jobTitle } from '../board.js';
 import { JobId } from './JobId.js';
+import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
@@ -71,16 +72,22 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
   );
 }
 
+/** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
+const NEW_REPO = 'new-repo';
+
 function StartBox({ state }: { state: AppState }) {
   const [text, setText] = useState('');
   const [repo, setRepo] = useState('');
+  const [draft, setDraft] = useState<NewRepoDraft>(EMPTY_DRAFT);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const newRepo = repo === NEW_REPO;
+  const spec = newRepo ? specOf(draft) : null;
 
   const start = async (): Promise<void> => {
     setBusy(true);
     setError(null);
-    const why = await window.workLoop.start(text, repo || null);
+    const why = newRepo ? (spec ? await window.workLoop.startNewRepo(text, spec) : 'Fill in the new repo first.') : await window.workLoop.start(text, repo || null);
     setBusy(false);
     if (why) {
       setError(why);
@@ -89,6 +96,7 @@ function StartBox({ state }: { state: AppState }) {
     // A repo picked for one job must not carry over to the next.
     setText('');
     setRepo('');
+    setDraft(EMPTY_DRAFT);
   };
 
   return (
@@ -112,15 +120,17 @@ function StartBox({ state }: { state: AppState }) {
               {r.name}
             </option>
           ))}
+          <option value={NEW_REPO}>New repo…</option>
         </select>
       </label>
       <div className="field">
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
-      <button type="submit" className="primary" disabled={busy || !text.trim()}>
+      <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
         Start job
       </button>
+      {newRepo && <NewRepoFields draft={draft} set={setDraft} />}
       {error && <p className="error wide">{error}</p>}
     </form>
   );

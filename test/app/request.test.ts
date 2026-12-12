@@ -1,6 +1,14 @@
 import { describe, expect, it } from 'vitest';
 import { isCloneUrl, matchRepo } from '../../src/app/board.js';
-import { investigationOf, jobFromBox, ticketKeyIn } from '../../src/app/request.js';
+import { investigationOf, jobFromBox, newRepoJobOf, ticketKeyIn } from '../../src/app/request.js';
+
+describe('the box with New repo…', () => {
+  it('needs the request, which is the repo’s purpose; a ticket key still makes it a ticket job', () => {
+    expect(newRepoJobOf('  ')).toContain('Type what the new repo is for');
+    expect(newRepoJobOf('Build a thing', () => 'job-1')).toEqual({ id: 'job-1', request: 'Build a thing', kind: 'build', ticketKey: null });
+    expect(newRepoJobOf('Read ND-905 and start it fresh', () => 'nd-905-1')).toMatchObject({ kind: 'ticket', ticketKey: 'ND-905' });
+  });
+});
 
 const repos = [
   { name: 'neuro', path: 'C:/r/nuero' },
