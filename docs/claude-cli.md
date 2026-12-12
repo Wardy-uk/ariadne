@@ -61,6 +61,18 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
 - With no hook and no prompt tool, `-p` denies anything that needs approval (docs: headless).
 - `--permission-prompt-tool`'s input and output aren't documented in a page that could be read, so it is not used.
 
+## The safety check on a card
+
+**Tested** on 2.1.341 (12 Dec 2026), `src/runner/verdict.ts`:
+- `claude -p <prompt> --output-format json --model sonnet --tools "" --setting-sources "" --strict-mcp-config
+  --no-session-persistence --disable-slash-commands --system-prompt <text>` ran on the login in about 9 s, one turn.
+  `--tools ""` leaves it no tools; `--setting-sources ""` loads none of Nick's settings or hooks and cut the context
+  by a third; `--no-session-persistence` saves no session. The JSON result's `result` holds the text.
+- Given job-c2a323's `git checkout -- vesta/vite.config.js && ... rm -f <backup>` with the worktree's diff, Sonnet and
+  Haiku both answered DENY and named the uncommitted dedupe fix it would throw away. Sonnet's sentence was tighter
+  and kept to the length asked; about $0.014 a check at list price (Haiku about $0.001).
+- The prompt goes as an argument, so it is capped well under Windows' 32k-character command line.
+
 ## Permission rules per step
 
 From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
