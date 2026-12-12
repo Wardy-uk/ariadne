@@ -1,4 +1,4 @@
-// My agents: the one box, the Waiting on you strip, and the board by stage.
+// My agents: the one box, a line per project, the Waiting on you strip, and the board by stage.
 
 import { useState } from 'react';
 import { displayTitle } from '../../core/title.js';
@@ -21,17 +21,24 @@ export function Board({
   open,
   openProject,
   reload,
+  storage = windowStorage,
 }: {
   state: AppState;
   now: number;
   open: (jobId: string) => void;
   openProject: (name: string) => void;
   reload: () => void;
+  /** For tests; the window uses its localStorage. */
+  storage?: () => ModeStorage | null;
 }) {
   const board = boardOf(state.jobs, now);
+  // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
+  const box = useBoxMode(storage);
   return (
     <main className="page">
-      <StartBox state={state} reload={reload} openProject={openProject} />
+      <StartBox state={state} reload={reload} openProject={openProject} box={box} />
+
+      <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
       {board.waiting.length > 0 && (
         <section aria-labelledby="waiting-h" className="waiting">
@@ -58,8 +65,6 @@ export function Board({
           </div>
         </section>
       )}
-
-      <Projects state={state} open={open} />
 
       <section aria-label="Board" className="board">
         <UpNextColumn state={state} />
@@ -100,26 +105,36 @@ const windowStorage = (): ModeStorage => window.localStorage;
 
 type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects'>;
 
+/** The box's tab: the one used last to begin with; choosing one (a tab, or the project lines' "n more") saves it. */
+export function useBoxMode(storage: () => ModeStorage | null): { mode: BoxMode; choose: (m: BoxMode) => void } {
+  const [mode, setMode] = useState<BoxMode>(() => loadMode(storage));
+  const choose = (m: BoxMode): void => {
+    setMode(m);
+    saveMode(storage, m);
+  };
+  return { mode, choose };
+}
+
 /**
  * The box: three tabs, New job (a ticket or plain words, in a repo), New project and Open project. It opens on the
- * tab used last. `storage` is for tests; the window uses its localStorage.
+ * tab used last. Board passes its `box`, so it can choose the tab too; without one the box keeps its own. `storage`
+ * is for tests; the window uses its localStorage.
  */
 export function StartBox({
   state,
   reload,
   openProject,
   storage = windowStorage,
+  box,
 }: {
   state: BoxState;
   reload: () => void;
   openProject: (name: string) => void;
   storage?: () => ModeStorage | null;
+  box?: { mode: BoxMode; choose: (m: BoxMode) => void };
 }) {
-  const [mode, setMode] = useState<BoxMode>(() => loadMode(storage));
-  const choose = (m: BoxMode): void => {
-    setMode(m);
-    saveMode(storage, m);
-  };
+  const own = useBoxMode(storage);
+  const { mode, choose } = box ?? own;
   return (
     <section className="start" aria-label="Start">
       <div className="box-tabs" role="tablist" aria-label="What to start">

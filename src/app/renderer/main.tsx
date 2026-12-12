@@ -11,11 +11,15 @@ import { Banner } from './Banner.js';
 import { Board } from './Board.js';
 import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
+import { Plans } from './Plans.js';
 import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
 
-/** My agents (the board), What's happening, or About. A job's screen opens over the first two, and Back returns to it. */
-type View = 'agents' | 'happening' | 'about';
+/**
+ * My agents (the board), What's happening, Plans (every project's plan), or About. A job's screen opens over the
+ * first three, and Back returns to it.
+ */
+type View = 'agents' | 'happening' | 'plans' | 'about';
 
 declare global {
   interface Window {
@@ -94,6 +98,9 @@ function App() {
         <button type="button" className="nav" aria-current={!job && view === 'happening' ? 'page' : undefined} onClick={() => show('happening')}>
           What's happening
         </button>
+        <button type="button" className="nav" aria-current={!job && !project && view === 'plans' ? 'page' : undefined} onClick={() => show('plans')}>
+          Plans
+        </button>
         <span className="grow" />
         <span>
           {board.running} running · <span className={board.waitingOnYou > 0 ? 'hot' : ''}>{board.waitingOnYou} waiting on you</span>
@@ -112,6 +119,8 @@ function App() {
         <About back={() => show('agents')} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
+      ) : view === 'plans' ? (
+        <Plans projects={state.projects} open={setJobId} openProject={openProject} />
       ) : (
         <Board state={state} now={now} open={setJobId} openProject={openProject} reload={load} />
       )}

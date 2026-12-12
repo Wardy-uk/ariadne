@@ -233,13 +233,47 @@ input, select { height: 40px; box-sizing: border-box; }
 
 .up-next .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
 
-.projects { display: flex; flex-direction: column; gap: 10px; }
+/* The main screen's Projects: one line per project, never wrapping; the open part gives way (cut with …) first. */
+.projects { display: flex; flex-direction: column; gap: 6px; }
+.projects h2 { margin: 0; }
+.project-lines { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.project-line { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 4px 12px 4px 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
+.project-line:hover { border-color: var(--accent); }
+.project-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 14px; min-height: 32px; padding: 0 8px; border: 0; background: none; color: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; }
+.project-open > * { flex: none; }
+.project-next { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px; }
+.project-next-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.project-next button, .project-line .check { flex: none; }
+.project-line .check input { height: auto; }
+.project-next button:not(.link) { min-height: 28px; padding: 0 10px; }
+.project-more { align-self: flex-start; }
 .project-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 .phase { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
 .phase-head { margin: 0 0 6px; }
-.planned { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
-.planned-job { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.planned-id { font-family: Consolas, ui-monospace, monospace; font-weight: 700; min-width: 2em; }
-.planned-actions { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.planned-actions button { min-height: 30px; }
+/*
+ * A phase's planned jobs: each its own row, a divider line between rows and the same padding in each, so it is plain
+ * where one ends and the next starts. The id, the text and the status/actions all sit at the top of the row; the
+ * short title stays on one line, and the whole request opens under it.
+ */
+.planned { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 0; }
+.planned-job { display: flex; align-items: flex-start; gap: 10px; padding: 8px 4px; line-height: 30px; }
+.planned-job + .planned-job { border-top: 1px solid var(--line); }
+.planned-id { flex: none; font-family: Consolas, ui-monospace, monospace; font-weight: 700; min-width: 3em; }
+.planned-actions { flex: none; display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px; max-width: 50%; }
+/* Buttons exactly the row's line height, so a row with buttons is as tall as one with a link or a note. */
+.planned-actions button { box-sizing: border-box; height: 30px; min-height: 0; line-height: 1; }
+/* A planned job's short title; the whole request opens under it. Not the handover files' monospace summaries. */
+.planned-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.planned-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
+.panel .planned-text details, .plan-group .planned-text details { border-top: 0; padding: 0; min-width: 0; max-width: 100%; }
+.panel .planned-text summary, .plan-group .planned-text summary { font-family: inherit; color: inherit; }
+.planned-text details[open] { flex-basis: 100%; }
+.planned-text details .request { margin: 0 0 4px 16px; line-height: 1.4; color: var(--muted); }
+/* Plans: a closed group per project; its heading is one row. */
+.plan-group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; }
+.plan-group > summary { display: flex; align-items: center; gap: 14px; cursor: pointer; list-style: none; min-height: 32px; }
+.plan-group > summary::-webkit-details-marker { display: none; }
+.plan-group > summary::before { content: '▸'; color: var(--muted); }
+.plan-group[open] > summary::before { content: '▾'; }
+.plan-group .badge.on { color: var(--accent); }
 .small { font-size: 12px; }

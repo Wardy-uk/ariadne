@@ -1,0 +1,438 @@
+// The main screen's project lines (one compact row per project, three at most, then "n more"), the order of the main
+// screen, planned jobs' short titles on the project screen, and the Plans screen. Rendered with renderToStaticMarkup,
+// as box.test.ts is: the components touch window.workLoop only in their handlers, which the source checks cover.
+
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { describe, expect, it } from 'vitest';
+import type { AppState } from '../../src/app/api.js';
+import { BOX_MODE_KEY, type ModeStorage } from '../../src/app/box.js';
+import { isProjectJob, moreLabel, projectLineOf, projectLinesOf } from '../../src/app/projectLine.js';
+import { Board } from '../../src/app/renderer/Board.js';
+import { Plans } from '../../src/app/renderer/Plans.js';
+import { ProjectScreen } from '../../src/app/renderer/ProjectScreen.js';
+import { Projects } from '../../src/app/renderer/Projects.js';
+import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import type { PlannedView, ProjectView } from '../../src/core/project.js';
+import { TITLE_MAX, plannedTitle, shortTitle } from '../../src/core/title.js';
+import type { ProjectsView } from '../../src/runner/projects.js';
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
+const read = (...parts: string[]): string => readFileSync(join(ROOT, ...parts), 'utf8');
+const AT = '2026-12-12T10:00:00.000Z';
+const B1_REQUEST = 'Add the compact project row to the main screen so that the board stays short';
+
+const planned = (id: string, over: Partial<PlannedView> = {}): PlannedView => ({
+  id,
+  request: `Do ${id}`,
+  repo: 'work-loop',
+  doneWhen: `${id} is done`,
+  dependsOn: [],
+  kind: 'job',
+  cloneUrl: null,
+  questions: [],
+  done: null,
+  state: 'offered',
+  waitsOn: [],
+  skipped: false,
+  problem: null,
+  error: null,
+  jobId: null,
+  jobStage: null,
+  endedReason: null,
+  ...over,
+});
+
+/** ARIADNE: phase 1 "Engine" 3 of 3 merged; phase 2 "Projects" 4 of 9 merged, B1 offered, B2 waiting on B1, B3 running. */
+function ariadne(over: Partial<ProjectView> = {}): ProjectView {
+  return {
+    name: 'ARIADNE',
+    goal: 'Run dev jobs as short sessions',
+    file: 'ariadne.json',
+    keepGoing: true,
+    phases: [
+      {
+        name: 'Engine',
+        progress: { name: 'Engine', planned: 0, running: 0, merged: 3 },
+        jobs: ['A1', 'A2', 'A3'].map((id) => planned(id, { state: 'merged', jobId: `job-${id}`, jobStage: 'done' })),
+      },
+      {
+        name: 'Projects',
+        progress: { name: 'Projects', planned: 4, running: 1, merged: 4 },
+        jobs: [
+          planned('B1', { state: 'offered', request: B1_REQUEST }),
+          planned('B2', { state: 'waiting', dependsOn: ['B1'], waitsOn: ['B1'] }),
+          planned('B3', { state: 'running', jobId: 'job-b3', jobStage: 'building' }),
+          planned('B4', { state: 'merged', jobId: 'job-b4', jobStage: 'done' }),
+        ],
+      },
+    ],
+    ...over,
+  };
+}
+const empty = (name: string, keepGoing = false): ProjectView => ({ name, goal: `Goal of ${name}`, file: `${name.toLowerCase()}.json`, keepGoing, phases: [] });
+
+/** A request no other request contains, long enough to be cut. */
+const bigRequest = (project: string, i: number): string => `Planned request ${project}-${i}: make part ${i} of the ${project} work end to end with tests`;
+
+/** A project of `n` planned jobs in one phase: the first merged, the second running, the third offered, the rest waiting. */
+function big(name: string, n = 22): ProjectView {
+  const jobs = Array.from({ length: n }, (_, i) =>
+    planned(`${name[0]}${i}`, {
+      request: bigRequest(name, i),
+      state: i === 0 ? 'merged' : i === 1 ? 'running' : i === 2 ? 'offered' : 'waiting',
+      jobId: i < 2 ? `job-${name}-${i}` : null,
+      jobStage: i === 0 ? 'done' : i === 1 ? 'building' : null,
+      waitsOn: i > 2 ? [`${name[0]}2`] : [],
+    }),
+  );
+  return { name, goal: `Goal of ${name}`, file: `${name}.json`, keepGoing: false, phases: [{ name: 'Only', progress: { name: 'Only', planned: n - 2, running: 1, merged: 1 }, jobs }] };
+}
+
+const job = (id: string, over: Partial<Job> = {}): Job => ({
+  ...createJob({ id, request: `Request of ${id}`, kind: 'build', repoPath: 'C:/r/work-loop', baseBranch: 'main' }, AT),
+  ...over,
+});
+/** A planning job for `project`, waiting on its approve-phase gate. */
+const planning = (id: string, project: string): Job =>
+  job(id, {
+    kind: 'plan-phase',
+    repoPath: '',
+    baseBranch: '',
+    title: `Plan ${project}`,
+    stage: 'plan',
+    planning: { project, brief: 'C:/v/brief.md' },
+    waiting: { kind: 'approve-phase', state: 'asking', error: null },
+  });
+
+const projectsView = (projects: ProjectView[], errors: ProjectsView['errors'] = []): ProjectsView => ({ projects, errors });
+function memory(): ModeStorage & { items: Map<string, string> } {
+  const items = new Map<string, string>();
+  return { items, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v) };
+}
+const appState = (projects: ProjectView[], jobs: Job[] = []): AppState => ({
+  jobs,
+  repos: [{ name: 'work-loop', path: 'C:/r/work-loop' }],
+  reposError: null,
+  upNext: { suggestion: null, askOthers: 0, readAt: null, reading: false, error: null, product: null, repoPath: null },
+  projects: projectsView(projects),
+  banner: { runs: [], activity: {}, usage: null },
+});
+const renderLines = (projects: ProjectView[], jobs: Job[] = []): string =>
+  renderToStaticMarkup(createElement(Projects, { state: { jobs, projects: projectsView(projects) }, openProject: () => {}, showOpenProject: () => {} }));
+const renderBoard = (projects: ProjectView[], jobs: Job[] = [], storage = memory()): string =>
+  renderToStaticMarkup(
+    createElement(Board, { state: appState(projects, jobs), now: Date.parse(AT), open: () => {}, openProject: () => {}, reload: () => {}, storage: () => storage }),
+  );
+/** The markup of the one project line naming `name`. */
+const lineOf = (html: string, name: string): string => {
+  const lines = html.split('<li class="project-line">').slice(1);
+  const found = lines.find((l) => l.includes(`<strong>${name}</strong>`));
+  expect(found, `a line for ${name}`).toBeDefined();
+  return (found ?? '').slice(0, (found ?? '').indexOf('</li>'));
+};
+const PROJECTS_TSX = read('src', 'app', 'renderer', 'Projects.tsx');
+
+describe("a project's line (check 1)", () => {
+  it('names the project and its current phase with "n of m merged"', () => {
+    const line = projectLineOf(ariadne(), []);
+    expect(line.name).toBe('ARIADNE');
+    expect(line.phase).toBe('Projects · 4 of 9 merged');
+    const html = lineOf(renderLines([ariadne()]), 'ARIADNE');
+    expect(html).toContain('>Projects · 4 of 9 merged<');
+  });
+
+  it('says No phase planned yet for a project with no phases', () => {
+    expect(projectLineOf(empty('Tally'), []).phase).toBe('No phase planned yet');
+    expect(lineOf(renderLines([empty('Tally')]), 'Tally')).toContain('>No phase planned yet<');
+  });
+});
+
+describe("what's running (check 2)", () => {
+  it('names the planned jobs running', () => {
+    expect(projectLineOf(ariadne(), []).running).toEqual(['B3']);
+    expect(lineOf(renderLines([ariadne()]), 'ARIADNE')).toContain('>running B3<');
+  });
+
+  it('with nothing running, says nothing about running, never an old id', () => {
+    const quiet = ariadne();
+    quiet.phases[1]!.jobs[2] = planned('B3', { state: 'merged', jobId: 'job-b3', jobStage: 'done' });
+    expect(projectLineOf(quiet, []).running).toEqual([]);
+    const html = lineOf(renderLines([quiet]), 'ARIADNE');
+    expect(html).not.toContain('running');
+    expect(html).not.toContain('B3');
+  });
+});
+
+describe('what waits on Nick (check 3)', () => {
+  const waiting = job('job-w', { project: { project: 'ARIADNE', plannedId: 'B3' }, stage: 'building', waiting: { kind: 'question', text: 'Which way?' } });
+  const otherProject = job('job-o', { project: { project: 'Tally', plannedId: 'T1' }, stage: 'building', waiting: { kind: 'question', text: 'Which way?' } });
+  const notWaiting = job('job-n', { project: { project: 'ARIADNE', plannedId: 'B4' }, stage: 'building', running: true });
+  const gate = planning('job-p', 'ariadne');
+  const unlinked = job('job-u', { stage: 'building', waiting: { kind: 'question', text: 'Which way?' } });
+
+  it('counts the jobs linked to the project that wait, and its planning job at the phase gate, case ignored', () => {
+    expect([waiting, otherProject, gate, unlinked].every(waitsOnYou)).toBe(true);
+    expect(waitsOnYou(notWaiting)).toBe(false);
+    expect(projectLineOf(ariadne(), [waiting, otherProject, notWaiting, gate, unlinked]).waiting).toBe(2);
+    expect(projectLineOf(ariadne(), [otherProject, notWaiting, unlinked]).waiting).toBe(0);
+    expect(isProjectJob('ARIADNE', gate)).toBe(true);
+    expect(isProjectJob('ARIADNE', otherProject)).toBe(false);
+    expect(lineOf(renderLines([ariadne()], [waiting, gate]), 'ARIADNE')).toContain('>2 waiting on you<');
+    expect(lineOf(renderLines([ariadne()], []), 'ARIADNE')).not.toContain('waiting on you');
+  });
+
+  it("doesn't count a planning job for another project", () => {
+    expect(projectLineOf(ariadne(), [planning('job-q', 'Tally')]).waiting).toBe(0);
+  });
+});
+
+describe('the next offered job (check 4)', () => {
+  it('is the first offered planned job in phase order, by id and short title, with Start and Skip', () => {
+    const line = projectLineOf(ariadne(), []);
+    expect(line.next).toEqual({ id: 'B1', title: shortTitle(B1_REQUEST), addRepo: false });
+    const title = line.next!.title;
+    expect(title.length).toBeLessThanOrEqual(TITLE_MAX);
+    expect(title.endsWith('…')).toBe(true);
+    expect(B1_REQUEST.startsWith(title.slice(0, -1))).toBe(true);
+    const html = lineOf(renderLines([ariadne()]), 'ARIADNE');
+    expect(html).toContain('>B1<');
+    expect(html).toContain(`>${title}<`);
+    expect(html).not.toContain(B1_REQUEST);
+    expect(html).toContain('>Start</button>');
+    expect(html).toContain('>Skip</button>');
+  });
+
+  it('takes an earlier phase first', () => {
+    const p = ariadne();
+    p.phases[0]!.jobs[2] = planned('A3', { state: 'offered' });
+    expect(projectLineOf(p, []).next?.id).toBe('A3');
+  });
+
+  it('with nothing offered, shows no Start or Skip', () => {
+    const p = ariadne();
+    p.phases[1]!.jobs[0] = planned('B1', { state: 'running', jobId: 'job-b1', jobStage: 'building', request: B1_REQUEST });
+    expect(projectLineOf(p, []).next).toBeNull();
+    const html = lineOf(renderLines([p]), 'ARIADNE');
+    expect(html).not.toContain('>Start</button>');
+    expect(html).not.toContain('>Skip</button>');
+    expect(html).not.toContain('Next:');
+  });
+
+  it('an offered Add a repo step shows "Add <repo>" with no Start: it opens the project screen', () => {
+    const p = ariadne();
+    p.phases[1]!.jobs[0] = planned('B0', { state: 'offered', kind: 'add-repo', repo: 'nuero', request: 'Add the nuero repo' });
+    expect(projectLineOf(p, []).next).toEqual({ id: 'B0', title: 'Add nuero', addRepo: true });
+    const html = lineOf(renderLines([p]), 'ARIADNE');
+    expect(html).toContain('>Add nuero</button>');
+    expect(html).not.toContain('>Start</button>');
+  });
+});
+
+describe("the line's Start, Skip and switch (check 5)", () => {
+  it('Start and Skip send projectStart(project, id, false) and projectSkip(project, id)', () => {
+    expect(PROJECTS_TSX).toContain('onClick={() => void act(() => window.workLoop.projectStart(line.name, next.id, false))}');
+    expect(PROJECTS_TSX).toContain('onClick={() => void act(() => window.workLoop.projectSkip(line.name, next.id))}');
+  });
+
+  it("the switch shows the project's keep going, and sends projectKeepGoing(project, checked)", () => {
+    expect(PROJECTS_TSX).toContain('onChange={(e) => void act(() => window.workLoop.projectKeepGoing(line.name, e.target.checked))}');
+    expect(lineOf(renderLines([ariadne()]), 'ARIADNE')).toMatch(/<input type="checkbox" checked=""\/>\s*Keep going/);
+    expect(lineOf(renderLines([empty('Tally', false)]), 'Tally')).toMatch(/<input type="checkbox"\/>\s*Keep going/);
+    expect(projectLineOf(ariadne(), []).keepGoing).toBe(true);
+  });
+});
+
+describe('the line opens the project screen (check 6)', () => {
+  it('its open button calls openProject with the name; Start, Skip and the switch are outside it', () => {
+    expect(PROJECTS_TSX).toContain('className="project-open" title={`Open ${line.name}`} onClick={() => openProject(line.name)}');
+    const html = lineOf(renderLines([ariadne()]), 'ARIADNE');
+    const at = html.indexOf('class="project-open"');
+    expect(at).toBeGreaterThan(-1);
+    const openButton = html.slice(at, html.indexOf('</button>', at));
+    expect(openButton).not.toContain('<button');
+    expect(openButton).not.toContain('<input');
+    expect(openButton).toContain('ARIADNE');
+    expect(html.indexOf('>Start</button>')).toBeGreaterThan(at + openButton.length);
+  });
+
+  it('no button sits inside another anywhere in the line', () => {
+    const html = renderLines([ariadne(), empty('Tally')]);
+    let depth = 0;
+    for (const m of html.matchAll(/<(\/?)button\b/g)) {
+      depth += m[1] ? -1 : 1;
+      expect(depth).toBeLessThanOrEqual(1);
+    }
+    expect(depth).toBe(0);
+  });
+});
+
+describe('three lines, then "n more" (check 7)', () => {
+  const four = [ariadne(), empty('Tally'), empty('Quest'), empty('Nova')];
+
+  it('with four projects shows three lines and "1 more"; with three, no more', () => {
+    expect(projectLinesOf(four, []).lines.map((l) => l.name)).toEqual(['ARIADNE', 'Tally', 'Quest']);
+    expect(projectLinesOf(four, []).more).toBe(1);
+    expect(moreLabel(1)).toBe('1 more');
+    const html = renderLines(four);
+    expect(html.split('<li class="project-line">').length - 1).toBe(3);
+    expect(html).toContain('>1 more</button>');
+    expect(html).not.toContain('<strong>Nova</strong>');
+    expect(projectLinesOf(four.slice(0, 3), []).more).toBe(0);
+    expect(renderLines(four.slice(0, 3))).not.toContain(' more</button>');
+  });
+
+  it('"1 more" puts the box on Open project, saved as a tab click is', () => {
+    expect(PROJECTS_TSX).toContain('onClick={showOpenProject}');
+    const board = read('src', 'app', 'renderer', 'Board.tsx');
+    expect(board).toContain("showOpenProject={() => box.choose('open-project')}");
+    expect(board).toContain('<StartBox state={state} reload={reload} openProject={openProject} box={box} />');
+    // box.choose is the tab's choose: it sets the mode and saves it.
+    expect(board).toMatch(/const choose = \(m: BoxMode\): void => \{\s*setMode\(m\);\s*saveMode\(storage, m\);/);
+    // And the box shows the mode Board holds: saved as Open project, its tab is selected.
+    const storage = memory();
+    storage.items.set(BOX_MODE_KEY, 'open-project');
+    expect(/aria-selected="true"[^>]*>([^<]+)<\/button>/.exec(renderBoard([ariadne()], [], storage))?.[1]).toBe('Open project');
+  });
+});
+
+describe('the main screen (check 8)', () => {
+  const projects = [big('Alpha'), big('Beta')];
+  const gate = planning('job-p', 'Alpha');
+  const html = renderBoard(projects, [gate]);
+
+  it("shows none of the planned jobs' requests but the next offer's short title, and no phase lists", () => {
+    for (const p of projects) {
+      for (const [i, j] of p.phases[0]!.jobs.entries()) {
+        expect(html, j.id).not.toContain(j.request);
+        if (i !== 2) expect(html, j.id).not.toContain(shortTitle(j.request));
+      }
+      expect(html).toContain(`>${shortTitle(bigRequest(p.name, 2))}<`);
+    }
+    expect(html).not.toContain('class="planned"');
+    expect(html).not.toContain('class="phase"');
+    expect(html).not.toContain('Start anyway');
+  });
+
+  it('puts the project lines first, then Waiting on you, then the columns', () => {
+    const lines = html.indexOf('class="project-lines"');
+    const waiting = html.indexOf('id="waiting-h"');
+    const board = html.indexOf('aria-label="Board"');
+    expect(html.indexOf('aria-label="Start"')).toBeLessThan(lines);
+    expect(lines).toBeGreaterThan(-1);
+    expect(waiting).toBeGreaterThan(lines);
+    expect(board).toBeGreaterThan(waiting);
+  });
+});
+
+describe('planned jobs on the project screen (check 9)', () => {
+  const screen = (project: ProjectView): string =>
+    renderToStaticMarkup(createElement(ProjectScreen, { project, jobs: [], open: () => {}, back: () => {} }));
+
+  it('plannedTitle: a long request is cut, a short one is itself, an Add a repo step is "Add <repo>"', () => {
+    const long = plannedTitle({ request: B1_REQUEST, repo: 'work-loop', kind: 'job' });
+    expect(long.length).toBeLessThanOrEqual(TITLE_MAX);
+    expect(long).toBe(shortTitle(B1_REQUEST));
+    expect(long.endsWith('…')).toBe(true);
+    expect(plannedTitle({ request: 'Do B2', repo: 'work-loop', kind: 'job' })).toBe('Do B2');
+    expect(plannedTitle({ request: 'Clone it', repo: 'nuero', kind: 'add-repo' })).toBe('Add nuero');
+  });
+
+  it('shows every phase and planned job by its short title, the whole request only behind a click', () => {
+    const p = big('Alpha');
+    const html = screen(p);
+    for (const j of p.phases[0]!.jobs) {
+      const title = shortTitle(j.request);
+      expect(html, j.id).toContain(`<summary class="planned-title">${title}</summary>`);
+      // The whole request is there only inside its <details>, under the summary.
+      const at = html.indexOf(j.request);
+      expect(at, j.id).toBeGreaterThan(-1);
+      expect(html.lastIndexOf('<details', at)).toBeGreaterThan(html.lastIndexOf('</details>', at));
+    }
+    expect(html).toContain('<strong>Only</strong>');
+  });
+
+  it('shows a request already short enough as plain text, with nothing to open', () => {
+    const html = screen(ariadne());
+    expect(html).toContain('<span class="planned-title">Do B2</span>');
+    expect(html).not.toContain('<summary class="planned-title">Do B2</summary>');
+    expect(html).toContain(`<summary class="planned-title">${shortTitle(B1_REQUEST)}</summary>`);
+  });
+
+  it('draws each planned job as its own row, divided from the next, its id and status at the top and its title on one line', () => {
+    const p = big('Alpha');
+    const html = screen(p);
+    const rows = html.split('<li class="planned-job ').slice(1);
+    expect(rows).toHaveLength(p.phases[0]!.jobs.length);
+    for (const [i, row] of rows.entries()) {
+      const j = p.phases[0]!.jobs[i]!;
+      // One job per row: its id first, then its title, and no other job's id or title.
+      expect(row.indexOf(`<span class="planned-id">${j.id}</span>`), j.id).toBeGreaterThan(-1);
+      expect(row.indexOf(`<span class="planned-id">${j.id}</span>`)).toBeLessThan(row.indexOf(shortTitle(j.request)));
+      for (const other of p.phases[0]!.jobs.filter((o) => o.id !== j.id)) expect(row).not.toContain(`>${other.id}<`);
+    }
+    const css = read('src', 'app', 'renderer', 'styles.css');
+    const rule = (selector: string): string => {
+      const at = css.indexOf(`\n${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return css.slice(at, css.indexOf('}', at));
+    };
+    expect(rule('.planned-job + .planned-job')).toContain('border-top: 1px solid var(--line)');
+    expect(rule('.planned-job')).toContain('align-items: flex-start');
+    expect(rule('.planned-job')).toMatch(/padding: \d+px/);
+    expect(rule('.planned-title')).toContain('white-space: nowrap');
+    expect(rule('.planned-title')).toContain('text-overflow: ellipsis');
+  });
+
+  it('keeps Start, Skip, Start anyway and the job links', () => {
+    const html = screen(ariadne());
+    for (const label of ['Start', 'Skip', 'Start anyway', 'Building', 'merged']) expect(html).toContain(`>${label}</button>`);
+    expect(html).toContain('<strong>Engine</strong>');
+    expect(html).toContain('<strong>Projects</strong>');
+  });
+});
+
+describe('the Plans screen (checks 12 to 14)', () => {
+  const plans = (projects: ProjectsView): string => renderToStaticMarkup(createElement(Plans, { projects, open: () => {}, openProject: () => {} }));
+  /** Each group's markup, up to the next group. */
+  const groups = (html: string): string[] => html.split('<details class="plan-group"').slice(1);
+
+  it('opens from a Plans button in the header, beside What’s happening', () => {
+    const main = read('src', 'app', 'renderer', 'main.tsx');
+    expect(main).toMatch(/What's happening\s*<\/button>\s*<button type="button" className="nav"[^>]*onClick=\{\(\) => show\('plans'\)\}>\s*Plans\s*<\/button>/);
+    expect(main).toMatch(/view === 'plans' \? \(\s*<Plans projects=\{state\.projects\} open=\{setJobId\} openProject=\{openProject\} \/>/);
+  });
+
+  it('has a group per project, in order, each headed by its name and phase line', () => {
+    const html = plans(projectsView([ariadne(), empty('Tally')]));
+    const all = groups(html);
+    expect(all).toHaveLength(2);
+    const summaryOf = (g: string): string => g.slice(g.indexOf('<summary>'), g.indexOf('</summary>'));
+    expect(summaryOf(all[0]!)).toContain('<strong>ARIADNE</strong>');
+    expect(summaryOf(all[0]!)).toContain('>Phase 2 · 4 of 9 merged<');
+    expect(summaryOf(all[1]!)).toContain('<strong>Tally</strong>');
+    expect(summaryOf(all[1]!)).toContain('>No phase planned yet<');
+  });
+
+  it("starts with every group closed; inside, the plan with its actions and a way to the project's screen", () => {
+    const html = plans(projectsView([ariadne(), big('Alpha')]));
+    const tags = [...html.matchAll(/<details class="plan-group"[^>]*>/g)].map((m) => m[0]);
+    expect(tags).toHaveLength(2);
+    for (const tag of tags) expect(tag).not.toMatch(/\bopen\b/);
+    const [first] = groups(html);
+    const inside = first!.slice(first!.indexOf('</summary>'));
+    for (const label of ['Start', 'Skip', 'Start anyway', 'Building']) expect(inside).toContain(`>${label}</button>`);
+    expect(inside).toContain(`>${shortTitle(B1_REQUEST)}</summary>`);
+    expect(first!.slice(0, first!.indexOf('</summary>'))).toContain('>Open project screen</button>');
+    expect(read('src', 'app', 'renderer', 'Plans.tsx')).toMatch(/e\.preventDefault\(\);\s*openProject\(p\.name\);/);
+  });
+
+  it('with no projects says so and points to New project; lists files that do not load', () => {
+    const html = plans(projectsView([], [{ file: 'broken.json', reason: "doesn't parse" }]));
+    expect(html).toContain('No projects yet: start one from New project.');
+    expect(html).toContain('broken.json: doesn&#x27;t parse');
+  });
+});
