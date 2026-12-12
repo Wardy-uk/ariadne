@@ -893,4 +893,19 @@ describe('a new repo', () => {
     expect(describeWait(ado.waiting as Wait)).toBe('Create BYM/demo on Azure DevOps and push main?');
     expect(drive(ado, no).job.closed?.reason).toContain('nothing was made on Azure DevOps');
   });
+
+  it('does not wait on Nick while the app is making the remote', () => {
+    const creating = drive(newRepoJob(), yes).job;
+    expect(creating.waiting).toMatchObject({ kind: 'create-remote', state: 'creating' });
+    expect(waitsOnYou(creating)).toBe(false);
+  });
+
+  it('No after a failed try does not say nothing was made remote: the remote may be there', () => {
+    // gh made the repo, then the push failed: the card is back as failed, and Nick answers No.
+    const failed = drive(newRepoJob(), yes, { type: 'RemoteCreated', ok: false, error: 'git push: connection reset' }).job;
+    expect(drive(failed, no).job.closed?.reason).not.toContain('nothing was made');
+    // Likewise after a restart mid-create, which hands the card back as failed.
+    const restarted = drive(newRepoJob(), yes, { type: 'AppRestarted' }).job;
+    expect(drive(restarted, no).job.closed?.reason).not.toContain('nothing was made');
+  });
 });

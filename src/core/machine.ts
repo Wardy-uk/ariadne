@@ -249,7 +249,14 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (w?.kind !== 'create-remote') return reject(job, 'no new repo is waiting on its remote');
       if (w.state === 'creating') return reject(job, 'the remote is already being made');
       // The local repo is Nick's: closing removes a job's worktrees, and this job has none yet.
-      if (!event.yes) return close(job, `kept the local repo at ${job.repoPath}; nothing was made on ${hostName(w.host)}`, at);
+      if (!event.yes) {
+        // A failed try may have got part of the way (made the repo, then the push failed): the record must say so.
+        const remote =
+          w.state === 'failed'
+            ? `${w.owner}/${w.name} may already be on ${hostName(w.host)} from the try that failed: check there, and delete it if you don't want it`
+            : `nothing was made on ${hostName(w.host)}`;
+        return close(job, `kept the local repo at ${job.repoPath}; ${remote}`, at);
+      }
       return ok({ ...job, waiting: { ...w, state: 'creating', error: null } }, [{ type: 'CreateRemote' }]);
     }
 

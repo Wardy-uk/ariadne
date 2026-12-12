@@ -234,8 +234,10 @@ export function createJob(input: NewJob, at: string): Job {
  */
 export function waitsOnYou(job: Job): boolean {
   const write = nextJiraWrite(job);
+  // While the app makes a new repo's remote, the app is the one working, as with a Jira write being made.
+  const appWorking = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
   return (
-    job.waiting !== null ||
+    (job.waiting !== null && !appWorking) ||
     job.approvals.length > 0 ||
     job.stopped !== null ||
     (write !== null && (write.state === 'proposed' || write.state === 'failed'))

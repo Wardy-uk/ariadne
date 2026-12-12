@@ -108,33 +108,32 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
       body = <RepoFound job={job} repo={item.repo} why={item.why} repos={repos} />;
       break;
     case 'create-remote': {
+      // Only asking or failed reach here: while the app makes the remote, nothing waits on Nick (waitsOnYou).
       const where = hostName(item.host);
+      const failed = item.state === 'failed';
       body = (
         <>
           <p className="ask">
             <strong>{createRemoteQuestion(item)}</strong>
           </p>
           <p className="muted small">
-            The repo is made on this laptop, with one commit on main, in {job.repoPath}. Nothing is on {where} yet.
+            The repo is made on this laptop, with one commit on main, in {job.repoPath}.{' '}
+            {failed ? `It may already be on ${where} from the try that failed: check there.` : `Nothing is on ${where} yet.`}
           </p>
-          {item.state === 'creating' ? (
-            <p>Creating…</p>
-          ) : (
-            <>
-              <p>
-                <strong>Yes:</strong> the app makes the repo on {where}, pushes main, adds it to your repos as a {item.repoKind} repo,
-                opens it once in a terminal tab for folder trust, then starts the job.
-              </p>
-              <p>
-                <strong>No:</strong> the repo stays on this laptop as it is, nothing is made on {where}, and the job ends.
-              </p>
-              {item.state === 'failed' && <pre className="quote">The last try failed: {item.error}</pre>}
-              <div className="actions">
-                {button(item.state === 'failed' ? 'Yes, try again' : 'Yes, create and push', () => answer({ type: 'CreateRemoteAnswered', yes: true }), true)}
-                {button('No, keep it local', () => answer({ type: 'CreateRemoteAnswered', yes: false }))}
-              </div>
-            </>
-          )}
+          <p>
+            <strong>Yes:</strong> the app makes the repo on {where}
+            {failed ? ' (skipping it if the last try added it as origin)' : ''}, pushes main, adds it to your repos as a {item.repoKind} repo, opens it
+            once in a terminal tab for folder trust, then starts the job.
+          </p>
+          <p>
+            <strong>No:</strong> the repo stays on this laptop as it is, the app makes nothing more on {where}, and the job ends.
+            {failed ? ` Anything the last try made on ${where} stays there for you to delete.` : ''}
+          </p>
+          {failed && <pre className="quote">The last try failed: {item.error}</pre>}
+          <div className="actions">
+            {button(failed ? 'Yes, try again' : 'Yes, create and push', () => answer({ type: 'CreateRemoteAnswered', yes: true }), true)}
+            {button('No, keep it local', () => answer({ type: 'CreateRemoteAnswered', yes: false }))}
+          </div>
         </>
       );
       break;
