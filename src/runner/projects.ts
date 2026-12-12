@@ -29,10 +29,13 @@ import {
   plannedRequest,
   skipKey,
   skippedKeys,
+  takenName,
   toAutoStart,
   viewOf,
 } from '../core/project.js';
 import { skipUntil } from '../core/upnext.js';
+// Pure: the planning job the box made before projects could be created here, so both build it the same way.
+import { planPhaseJobOf } from '../app/request.js';
 import type { Store } from '../store/store.js';
 import { knownRepos } from './repos.js';
 
@@ -108,7 +111,8 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
   if (!isObject(raw)) return 'should be an object with a name, a goal and phases';
   if (!isText(raw.name)) return 'needs a "name"';
   if (!isText(raw.goal)) return 'needs a "goal"';
-  if (!Array.isArray(raw.phases) || raw.phases.length === 0) return 'needs "phases": a list of { "name", "jobs" }';
+  // An empty list is a project made by New project whose first phase isn't approved yet; no list at all is a mistake.
+  if (!Array.isArray(raw.phases)) return 'needs "phases": a list of { "name", "jobs" }';
   const phases: Phase[] = [];
   for (const [p, phase] of raw.phases.entries()) {
     const parsed = parsePhase(phase, `phase ${p + 1}`);
@@ -325,6 +329,28 @@ export function addPhase(dataDir: string, project: string, planMd: string, repos
   return { file: found.file, added: true };
 }
 
+/**
+ * New project: writes `<name>.json` as `{ name, goal, phases: [] }`, so the project exists before its first phase is
+ * planned. Refuses a blank name or goal, a name a project already has (case ignored), any project file that doesn't
+ * load (it may be that project), or a file name already taken. Written whole, as addPhase writes. Returns the file
+ * name; throws with why.
+ */
+export function createProject(dataDir: string, name: string, goal: string, repos: KnownRepoName[]): string {
+  const project = name.trim();
+  const line = goal.replace(/\s+/g, ' ').trim();
+  if (!project) throw new Error('Name the project.');
+  if (!line) throw new Error('Give the project its goal, in one line.');
+  const existing = projectForPlan(dataDir, project, repos);
+  if (typeof existing === 'string') throw new Error(existing);
+  if (existing !== null) throw new Error(takenName(existing.name));
+  const dir = projectsDir(dataDir);
+  mkdirSync(dir, { recursive: true });
+  const file = projectFileName(project);
+  if (existsSync(join(dir, file))) throw new Error(`${file} is already in the projects folder, for another project: give this one another name, or rename that file`);
+  writeWhole(dir, file, { name: project, goal: line, phases: [] }, repos);
+  return file;
+}
+
 function sameIds(a: PlannedJob[], b: PlannedJob[]): boolean {
   const ids = (l: PlannedJob[]): string => l.map((j) => j.id).sort().join('\n');
   return ids(a) === ids(b);
@@ -495,6 +521,51 @@ export class Projects {
     return null;
   }
 
+  /**
+   * New project's Plan the first phase: checks the brief (`isFile`) before writing anything, then writes the project
+   * file with no phases (keep going stays off: it has no switch row), then adds the planning job. If the add fails the
+   * project stays, to be planned from Open project, and why is returned. Returns why not, or null.
+   */
+  async createAndPlan(name: string, goal: string, brief: string, note: string, isFile: (path: string) => boolean): Promise<string | null> {
+    const input = planPhaseJobOf(name, brief, note, this.opts.newId);
+    if (typeof input === 'string') return input;
+    if (!goal.trim()) return 'Give the project its goal, in one line.';
+    if (!isFile(input.planning.brief)) return noBrief(input.planning.brief);
+    let repos: KnownRepoName[];
+    try {
+      repos = this.opts.repos?.() ?? knownRepos(this.opts.dataDir);
+    } catch {
+      repos = [];
+    }
+    try {
+      createProject(this.opts.dataDir, input.planning.project, goal, repos);
+    } catch (err) {
+      return message(err);
+    }
+    this.opts.onChange?.();
+    try {
+      await this.opts.add(input);
+      return null;
+    } catch (err) {
+      return `${input.planning.project} is made, but its planning job didn't start: ${message(err)}. Plan it from Open project.`;
+    }
+  }
+
+  /** Open project's Plan the next phase: a planning job for a project that exists. Writes no file. Returns why not, or null. */
+  async planNext(name: string, brief: string, note: string, isFile: (path: string) => boolean): Promise<string | null> {
+    const project = this.find(name);
+    if (!project) return `no project called ${name}`;
+    const input = planPhaseJobOf(project.name, brief, note, this.opts.newId);
+    if (typeof input === 'string') return input;
+    if (!isFile(input.planning.brief)) return noBrief(input.planning.brief);
+    try {
+      await this.opts.add(input);
+      return null;
+    } catch (err) {
+      return message(err);
+    }
+  }
+
   /** Ends keep going: nothing more is started (the app is quitting). */
   stop(): void {
     this.stopped = true;
@@ -562,6 +633,11 @@ export class Projects {
       this.opts.onChange?.();
     }
   }
+}
+
+/** The brief path names no file. */
+export function noBrief(path: string): string {
+  return `There's no file at ${path}.`;
 }
 
 function message(err: unknown): string {

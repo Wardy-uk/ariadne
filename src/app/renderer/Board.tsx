@@ -4,20 +4,34 @@ import { useState } from 'react';
 import { displayTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration } from '../board.js';
+import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, repoOptions, saveMode, sendNewJob } from '../box.js';
 import type { TicketAsk } from '../request.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
 import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
-import { EMPTY_PLAN, type PlanPhaseDraft, PlanPhaseFields } from './PlanPhaseFields.js';
+import { NewProject } from './NewProject.js';
+import { OpenProject } from './OpenProject.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
-export function Board({ state, now, open, reload }: { state: AppState; now: number; open: (jobId: string) => void; reload: () => void }) {
+export function Board({
+  state,
+  now,
+  open,
+  openProject,
+  reload,
+}: {
+  state: AppState;
+  now: number;
+  open: (jobId: string) => void;
+  openProject: (name: string) => void;
+  reload: () => void;
+}) {
   const board = boardOf(state.jobs, now);
   return (
     <main className="page">
-      <StartBox state={state} reload={reload} />
+      <StartBox state={state} reload={reload} openProject={openProject} />
 
       {board.waiting.length > 0 && (
         <section aria-labelledby="waiting-h" className="waiting">
@@ -81,17 +95,67 @@ Job ${k.id}`} onClick={() => open(k.id)}>
   );
 }
 
-/** What the Repo list sends for "New repo…" and "Plan a phase…". A repo's path always has a slash, so it can't be these. */
-const NEW_REPO = 'new-repo';
-const PLAN_PHASE = 'plan-phase';
+/** The window's own storage, where the box's last mode is kept. Reaching it may throw; loadMode and saveMode catch that. */
+const windowStorage = (): ModeStorage => window.localStorage;
 
-function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
+type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects'>;
+
+/**
+ * The box: three tabs, New job (a ticket or plain words, in a repo), New project and Open project. It opens on the
+ * tab used last. `storage` is for tests; the window uses its localStorage.
+ */
+export function StartBox({
+  state,
+  reload,
+  openProject,
+  storage = windowStorage,
+}: {
+  state: BoxState;
+  reload: () => void;
+  openProject: (name: string) => void;
+  storage?: () => ModeStorage | null;
+}) {
+  const [mode, setMode] = useState<BoxMode>(() => loadMode(storage));
+  const choose = (m: BoxMode): void => {
+    setMode(m);
+    saveMode(storage, m);
+  };
+  return (
+    <section className="start" aria-label="Start">
+      <div className="box-tabs" role="tablist" aria-label="What to start">
+        {BOX_MODES.map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="tab"
+            id={`box-tab-${m}`}
+            aria-selected={m === mode}
+            aria-controls="box-panel"
+            className={m === mode ? 'tab selected' : 'tab'}
+            onClick={() => choose(m)}
+          >
+            {BOX_MODE_LABELS[m]}
+          </button>
+        ))}
+      </div>
+      <div id="box-panel" role="tabpanel" aria-labelledby={`box-tab-${mode}`}>
+        {mode === 'new-job' ? (
+          <NewJob state={state} reload={reload} />
+        ) : mode === 'new-project' ? (
+          <NewProject projects={state.projects.projects.map((p) => p.name)} />
+        ) : (
+          <OpenProject projects={state.projects} open={openProject} />
+        )}
+      </div>
+    </section>
+  );
+}
+
+/** New job: a ticket or plain words, the Repo list (with New repo…), and Start job. */
+function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
   const [text, setText] = useState('');
   const [repo, setRepo] = useState('');
   const [draft, setDraft] = useState<NewRepoDraft>(EMPTY_DRAFT);
-  const [plan, setPlan] = useState<PlanPhaseDraft>(EMPTY_PLAN);
-  const planPhase = repo === PLAN_PHASE;
-  const planReady = plan.project.trim() !== '' && plan.brief.trim() !== '';
   const [error, setError] = useState<string | null>(null);
   const [ask, setAsk] = useState<TicketAsk | null>(null);
   // Nick's answer to the ask, kept until the text changes: if the start then needs a repo, it doesn't ask again.
@@ -106,13 +170,7 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
     setBusy(true);
     setError(null);
     setAsk(null);
-    const result = planPhase
-      ? await window.workLoop.startPlanPhase(plan.project, plan.brief, text)
-      : newRepo
-        ? spec
-          ? await window.workLoop.startNewRepo(text, spec)
-          : 'Fill in the new repo first.'
-        : await window.workLoop.start(text, repo || null, ticket);
+    const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket });
     setBusy(false);
     if (typeof result === 'string') {
       setError(result);
@@ -127,19 +185,18 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
     setRepo('');
     setAnswered(undefined);
     setDraft(EMPTY_DRAFT);
-    setPlan(EMPTY_PLAN);
   };
 
   return (
     <form
-      className="start"
+      className="start-row"
       onSubmit={(e) => {
         e.preventDefault();
         void start();
       }}
     >
       <label className="field grow">
-        <span>New job: a ticket, or plain words</span>
+        <span>A ticket, or plain words</span>
         <input
           value={text}
           onChange={(e) => {
@@ -159,23 +216,19 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
           </button>
         </span>
         <select id="start-repo" value={repo} onChange={(e) => setRepo(e.target.value)}>
-          <option value="">Named in the request</option>
-          {state.repos.map((r) => (
-            <option key={r.path} value={r.path}>
-              {r.name}
+          {repoOptions(state.repos).map((o) => (
+            <option key={o.value} value={o.value}>
+              {o.label}
             </option>
           ))}
-          <option value={NEW_REPO}>New repo…</option>
-          <option value={PLAN_PHASE}>Plan a phase…</option>
         </select>
       </div>
       <div className="field">
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
-      {/* Planning needs a project and a brief; the box's text is only a note to it. */}
-      <button type="submit" className="primary" disabled={busy || (planPhase ? !planReady : !text.trim() || (newRepo && spec === null))}>
-        {planPhase ? 'Plan the phase' : 'Start job'}
+      <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
+        Start job
       </button>
       {ask && (
         <div className="ask wide" role="group" aria-label={ask.ask}>
@@ -189,7 +242,6 @@ function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
         </div>
       )}
       {newRepo && <NewRepoFields draft={draft} set={setDraft} />}
-      {planPhase && <PlanPhaseFields draft={plan} set={setPlan} projects={state.projects.projects.map((p) => p.name)} />}
       {error && <p className="error wide">{error}</p>}
       {state.reposError && <p className="error wide">{state.reposError}</p>}
     </form>

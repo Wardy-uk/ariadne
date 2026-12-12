@@ -138,9 +138,9 @@ export function investigationOf(
 }
 
 /**
- * "Plan a phase": a planning job for a project (existing, or a new name) from a brief, a full path to a file (Explorer's
- * "Copy as path" quotes it: the quotes go). The box's text, if any, is a note to the planner. No repo, no ticket. Returns
- * the job, or what is missing. Whether the file is there is the app's to check.
+ * A planning job for a project (New project's first phase, or Open project's next) from a brief, a full path to a file
+ * (Explorer's "Copy as path" quotes it: the quotes go), with Nick's note, if any, to the planner. No repo, no ticket.
+ * Returns the job, or what is missing. Whether the file is there is the app's to check.
  */
 export function planPhaseJobOf(
   project: string,
@@ -150,7 +150,7 @@ export function planPhaseJobOf(
 ): (JobInput & { baseBranch: string; planning: Planning }) | string {
   const name = project.trim();
   const path = brief.trim().replace(/^"(.*)"$/, '$1').trim();
-  if (!name) return 'Name the project: one of yours, or a new name.';
+  if (!name) return 'Name the project.';
   if (!path) return "Give the brief's full path: the note or file the phase is planned from.";
   if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(path)) return `Give the brief's full path, from the drive (C:\\…): ${path} isn't one.`;
   const file = path.split(/[\\/]/).pop() ?? path;

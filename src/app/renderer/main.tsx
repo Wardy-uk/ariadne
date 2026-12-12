@@ -11,6 +11,7 @@ import { Banner } from './Banner.js';
 import { Board } from './Board.js';
 import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
+import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
 
 /** My agents (the board), What's happening, or About. A job's screen opens over the first two, and Back returns to it. */
@@ -25,8 +26,14 @@ declare global {
 function App() {
   const [state, setState] = useState<AppState | null>(null);
   const [version, setVersion] = useState(0);
-  const [jobId, setJobId] = useState<string | null>(null);
+  const [jobId, setJobIdOnly] = useState<string | null>(null);
+  // A project's screen, from Open project: over the board, like a job's. A job opened from it goes back to the board.
+  const [projectName, setProjectName] = useState<string | null>(null);
   const [view, setView] = useState<View>('agents');
+  const setJobId = useCallback((id: string | null): void => {
+    setProjectName(null);
+    setJobIdOnly(id);
+  }, []);
   const [now, setNow] = useState(Date.now());
 
   const [refreshing, setRefreshing] = useState(false);
@@ -61,11 +68,18 @@ function App() {
       offAbout();
       clearInterval(tick);
     };
-  }, [load]);
+  }, [load, setJobId]);
 
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
   const job = jobId ? state.jobs.find((j) => j.id === jobId) : undefined;
+  // A project that has gone (its file removed or broken) falls back to the board.
+  const project = projectName ? state.projects.projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase()) : undefined;
+  const openProject = (name: string): void => {
+    setJobIdOnly(null);
+    setView('agents');
+    setProjectName(name);
+  };
   const show = (v: View): void => {
     setJobId(null);
     setView(v);
@@ -92,12 +106,14 @@ function App() {
       <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} />
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
+      ) : project ? (
+        <ProjectScreen project={project} jobs={state.jobs} open={setJobId} back={() => setProjectName(null)} />
       ) : view === 'about' ? (
         <About back={() => show('agents')} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : (
-        <Board state={state} now={now} open={setJobId} reload={load} />
+        <Board state={state} now={now} open={setJobId} openProject={openProject} reload={load} />
       )}
     </>
   );

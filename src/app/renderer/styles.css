@@ -107,12 +107,27 @@ input, select { height: 40px; box-sizing: border-box; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; min-width: 0; }
 
-.start { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
-.start .grow { flex: 999 1 480px; }
+.start { display: flex; flex-direction: column; gap: 12px; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 0 16px 14px; }
+.start-row { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.start .grow, .plan-next .grow { flex: 999 1 480px; }
 .start .grow input { font-size: 15px; }
-.start button { height: 40px; }
-.start .wide { flex-basis: 100%; margin: 0; }
+.start-row button { height: 40px; }
+.start-row .wide { flex-basis: 100%; margin: 0; }
 .start .new-repo { flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+/* The box's three tabs, across its top: the chosen one underlined in the accent. */
+.box-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
+.box-tabs .tab { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--muted); font-weight: 600; padding: 0 12px; min-height: 40px; margin-bottom: -1px; }
+.box-tabs .tab.selected { color: var(--accent); border-bottom-color: var(--accent); }
+.box-tabs .tab:hover { color: var(--text); }
+/* Open project: one row per project. */
+.project-list { list-style: none; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.project-list .project-row { display: grid; grid-template-columns: minmax(120px, auto) 1fr auto auto; align-items: center; gap: 12px; width: 100%; height: auto; min-height: 40px; padding: 6px 12px; text-align: left; background: var(--bg); }
+.project-row:hover { border-color: var(--accent); }
+.project-row .badge.on { color: var(--accent); }
+/* The project screen: the project block full size, then Plan the next phase. */
+.project.full { padding: 16px 20px; }
+.project.full .project-head h1 { margin-bottom: 4px; }
+.plan-next .ask { flex-direction: column; align-items: flex-start; }
 
 .waiting h2 { color: var(--wait-text); }
 .waiting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 10px; }

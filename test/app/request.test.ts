@@ -22,7 +22,7 @@ describe('the box with New repo…', () => {
   });
 });
 
-describe('the box with Plan a phase…', () => {
+describe("a planning job, from New project or a project's Plan the next phase", () => {
   const BRIEF = String.raw`C:\Users\N\vault\Projects\ARIADNE — build jobs.md`;
 
   it('makes a planning job: no repo, no ticket, no base, with its project and brief', () => {
@@ -45,7 +45,7 @@ describe('the box with Plan a phase…', () => {
   });
 
   it('refuses an empty project, an empty brief or a path that is not full, with the reason', () => {
-    expect(planPhaseJobOf('  ', BRIEF, '')).toBe('Name the project: one of yours, or a new name.');
+    expect(planPhaseJobOf('  ', BRIEF, '')).toBe('Name the project.');
     expect(planPhaseJobOf('ARIADNE', ' ', '')).toBe("Give the brief's full path: the note or file the phase is planned from.");
     expect(planPhaseJobOf('ARIADNE', 'Projects/brief.md', '')).toMatch(/Give the brief's full path, from the drive/);
     expect(planPhaseJobOf('ARIADNE', '//server/share/brief.md', '')).toMatchObject({ kind: 'plan-phase' });

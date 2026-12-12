@@ -56,7 +56,9 @@ function planningLines(p: PlanningContext): string[] {
       ? `The project: ${p.project}. It is new: give it a goal in plan.md's json block.`
       : `The project: ${p.project}, which exists. Its goal: ${p.existing.goal}`,
   ];
-  if (p.existing !== null) {
+  // A project made by New project has no phase until its first is approved: this plan is that first phase.
+  if (p.existing !== null && p.existing.phases.length === 0) lines.push('It has no phase yet: this is its first. Its goal is set, so plan.md needs none.');
+  else if (p.existing !== null) {
     lines.push("Its planned jobs so far, by phase (new ids mustn't reuse these; new jobs may depend on them):");
     for (const phase of p.existing.phases) {
       lines.push(`- ${phase.name}: ${phase.jobs.map((j) => `${j.id} (${j.repo}, ${j.state})`).join('; ')}`);
