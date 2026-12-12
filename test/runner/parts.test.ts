@@ -188,13 +188,14 @@ describe('permissions and repo settings', () => {
     expect(absoluteRulePath('/home/n/job-1/')).toBe('//home/n/job-1');
   });
 
-  it('asks before anything on the never-trust list in every step, and lets only builders run any command', async () => {
+  it('asks before anything on the never-trust list in every step, and lets every step but the reviewers run any command', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
     const input = { jobWorktree: 'C:/w/job-1', commands: { test: 'npm test', typecheck: 'npx tsc --noEmit' }, protectedTrunks: null, request: '' };
     for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
       const p = stepPermissions(step, input);
       expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(az *)']));
-      expect(p.allow.includes('Bash')).toBe(step === 'build' || step === 'fix');
+      // job-c2a323's plan step raised a card to screenshot its own mockup with headless Edge.
+      expect(p.allow.includes('Bash')).toBe(step !== 'review' && step !== 'recheck');
     }
     const review = stepPermissions('review', input);
     // The repo's own commands, exactly and with arguments; nothing else beyond reading.
@@ -206,20 +207,37 @@ describe('permissions and repo settings', () => {
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
-  it('asks before any twg command where a step may run any Bash, and lets understand and plan read a ticket', async () => {
+  it('asks before any twg command in every step: a ticket read is answered by the app, not by a rule', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
     const input = { jobWorktree: 'C:/w/job-1', commands: {}, protectedTrunks: null, request: '' };
-    for (const step of ['build', 'fix', 'review', 'recheck'] as const) {
+    for (const step of ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const) {
       expect(stepPermissions(step, input).ask).toContain('Bash(twg *)');
       expect(stepPermissions(step, input).allow.some((r) => r.startsWith('Bash(twg'))).toBe(false);
     }
-    for (const step of ['understand', 'plan'] as const) {
-      const p = stepPermissions(step, input);
-      expect(p.allow).toEqual(expect.arrayContaining(['Bash(twg jira workitem get *)', 'Bash(twg help *)']));
-      // Ask beats allow, so the reads would still raise a card with it. Other twg commands match no allow rule.
-      expect(p.ask).not.toContain('Bash(twg *)');
-      expect(p.allow).not.toContain('Bash');
+  });
+
+  it('answers a plain ticket read at once, and leaves any other twg command, or a read joined to another, to a card', async () => {
+    const { isTicketRead } = await import('../../src/runner/approvals.js');
+    for (const command of [
+      'twg jira workitem get ND-905',
+      'twg jira workitem get ND-905 --fields summary,status,issuelinks -o json',
+      'twg help jira',
+    ]) {
+      expect(isTicketRead('Bash', { command })).toBe(true);
     }
+    for (const command of [
+      'twg jira workitem edit ND-905 --summary x',
+      'twg jira workitem get ND-905 && twg jira workitem transition ND-905 Done',
+      'twg jira workitem get ND-905; rm -rf x',
+      'twg jira workitem get ND-905 | sh',
+      'twg jira workitem get $(twg jira workitem edit ND-905)',
+      'twg jira workitem get ND-905\ntwg jira workitem edit ND-905',
+      'twg jira workitem get ND-905 > out.txt',
+      'twg jira workitem getx ND-905',
+    ]) {
+      expect(isTicketRead('Bash', { command })).toBe(false);
+    }
+    expect(isTicketRead('PowerShell', { command: 'twg jira workitem get ND-905' })).toBe(false);
   });
 
   it('lets every step fetch the sites linked in the request, with or without www, and no other site', async () => {

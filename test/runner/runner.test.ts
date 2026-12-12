@@ -198,10 +198,11 @@ describe('a job through every step', () => {
     // The reviewer's findings come back to the job, for the builder's fix.
     expect(readFileSync(join(jobDir, '.work-loop', 'findings.md'), 'utf8')).toContain('Open findings: 0');
 
-    // Each step's own rules: builders may run commands, reviewers may not reach the job's folder.
+    // Each step's own rules: every step but the reviewers may run commands, reviewers may not reach the job's folder.
     expect(settingsOf(build).permissions.allow).toContain('Bash');
     expect(settingsOf(build).permissions.ask).toContain('Bash(git push *)');
-    expect(settingsOf(ask).permissions.allow).not.toContain('Bash');
+    expect(settingsOf(ask).permissions.allow).toContain('Bash');
+    expect(settingsOf(ask).permissions.ask).toContain('Bash(twg *)');
     const reviewRules = settingsOf(runsOf('review')[0]).permissions;
     expect(reviewRules.allow).not.toContain('Bash');
     expect(reviewRules.deny.some((d) => d.startsWith('Read(//') && d.endsWith('/job-1/**)'))).toBe(true);

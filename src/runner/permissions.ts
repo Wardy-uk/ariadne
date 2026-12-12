@@ -57,12 +57,6 @@ export const NEVER_TRUST = [
 ];
 
 /**
- * Reading a ticket in the steps that read one: the Jira reads understand made in job-330a44 each raised a card.
- * Read-only commands only; every other twg command still raises one.
- */
-export const TICKET_READS = ['Bash(twg jira workitem get *)', 'Bash(twg help *)'];
-
-/**
  * Fetching the sites Nick linked in the request: pasting a link is his approval to read it, in every step of that job.
  * Any other site still raises a card. A domain rule matches that host only (docs: permissions), and a link often
  * redirects between the bare host and www (job-c2a323 fetched both at once), so each host gets its www twin.
@@ -145,11 +139,11 @@ export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): P
 
 function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
   switch (step) {
+    // Every step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to screenshot
+    // its own mockup). A ticket read matches the never-trust twg rule, and ask beats allow, so the app answers a plain
+    // read itself (approvals.ts isTicketRead) and every other twg command raises a card.
     case 'understand':
     case 'plan':
-      // Ask beats allow, so the never-trust twg rule would hide the ticket reads. Nothing else is allowed here, so
-      // every other twg command still raises a card without it.
-      return { allow: [...READ_ONLY, ...TICKET_READS], ask: NEVER_TRUST.filter((r) => r !== 'Bash(twg *)'), deny: [] };
     case 'build':
     case 'fix':
       return { allow: [...READ_ONLY, 'Bash'], ask: NEVER_TRUST, deny: [] };

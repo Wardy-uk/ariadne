@@ -1,7 +1,8 @@
 // Permission prompts become approval cards. Each step runs with a PermissionRequest hook (hook/permission-request.mjs)
 // that posts the prompt here and blocks until Nick answers. Tested: a hook may block for as long as its `timeout`;
 // if it overruns, Claude Code denies the tool and carries on. So the app always answers first: after `timeoutMs`
-// it denies, and the runner ends the step as a question instead (see Runner).
+// it denies, and the runner ends the step as a question instead (see Runner). A plain ticket read is allowed at once
+// (isTicketRead), with no card.
 
 import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
@@ -75,6 +76,7 @@ export class ApprovalServer {
       return reply(res, { behavior: 'deny', message: 'The hook sent something the app could not read.' });
     }
     const tool = input.tool_name ?? 'unknown tool';
+    if (isTicketRead(tool, input.tool_input ?? {})) return reply(res, { behavior: 'allow' });
     const approval: PendingApproval = { id: randomUUID().slice(0, 8), tool, summary: summarise(tool, input.tool_input ?? {}) };
     const refusal = this.handlers.requested(jobId, approval);
     if (refusal !== null) return reply(res, { behavior: 'deny', message: refusal });
@@ -107,6 +109,15 @@ export class ApprovalServer {
 
 function reply(res: ServerResponse, decision: Decision): void {
   res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(decision));
+}
+
+/**
+ * A plain ticket read, which the app allows without a card. Every step asks before any twg command (twg writes to
+ * Jira too), and ask beats allow, so a rule can't let the reads through. One twg read or help command, with words and
+ * flags only: no operator, substitution, redirect or newline can join another command to it. Anything else is a card.
+ */
+export function isTicketRead(tool: string, input: Record<string, unknown>): boolean {
+  return tool === 'Bash' && /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|help)(?: [\w.,:=/@"'-]+)*$/.test(String(input.command ?? ''));
 }
 
 /** One line for the card: the command, the file or the URL the tool wants. */
