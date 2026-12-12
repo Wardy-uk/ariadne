@@ -154,6 +154,13 @@ describe('a title in the strip and on the job screen (check 5)', () => {
     const failed = boardOf([job({ waiting: { ...waiting, state: 'failed', error: 'no' } })], Date.parse(AT));
     expect(failed.columns[0]?.cards[0]?.wait).toBe('Waiting on you: creating the remote failed');
   });
+
+  it("tags a project's job with its project and planned job, and titles it with its request's first line", () => {
+    const j = job({ kind: 'build', ticketKey: null, request: 'Do A\n\nDone when: A is done', project: { project: 'Test', plannedId: 'A' } });
+    const card = boardOf([j], Date.parse(AT)).columns[0]?.cards[0];
+    expect(card?.repo).toBe('neuro · Test · A');
+    expect(card?.title).toBe('Do A');
+  });
 });
 
 describe('the job screen', () => {

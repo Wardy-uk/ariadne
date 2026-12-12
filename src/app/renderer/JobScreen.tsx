@@ -54,6 +54,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           <p className="meta">
             {job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo {repoName(job.repoPath) || 'not known yet'} · base {job.baseBranch} · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
+            {job.project ? ` · project ${job.project.project}, planned job ${job.project.plannedId}` : ''}
           </p>
         </div>
         {hasFolder && (

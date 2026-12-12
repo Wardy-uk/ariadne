@@ -161,7 +161,7 @@ function cardOf(job: Job, now: number): CardView {
   return {
     id: job.id,
     title: displayTitle(job),
-    repo: job.kind === 'investigate' && !job.repoPath ? 'repo not known yet' : repoName(job.repoPath),
+    repo: [job.kind === 'investigate' && !job.repoPath ? 'repo not known yet' : repoName(job.repoPath), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
     wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,

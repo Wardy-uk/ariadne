@@ -126,6 +126,18 @@ describe('plan gate', () => {
     finished('plan', { planExists: true }),
   ] as JobEvent[];
 
+  it("a project's job, keep going's or Nick's, stops at the plan gate as any job does", () => {
+    const linked = newJob({ kind: 'build', ticketKey: null, project: { project: 'Test', plannedId: 'A' } });
+    const { job } = drive(linked, ...planned.filter((e) => e !== claimed));
+    expect(job.waiting).toEqual({ kind: 'approve-plan' });
+    expect(waitsOnYou(job)).toBe(true);
+    expect(job.project).toEqual({ project: 'Test', plannedId: 'A' });
+    // And at the PR: it waits on Nick to open it.
+    const built = drive(job, { type: 'PlanApproved' }, started('build', 'B'), finished('build', { hasChanges: true }),
+      started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 }));
+    expect(built.job.waiting).toEqual({ kind: 'open-pr' });
+  });
+
   it('waits on Nick to approve the plan', () => {
     const { job, effects } = drive(newJob(), ...planned);
     expect(job.waiting).toEqual({ kind: 'approve-plan' });

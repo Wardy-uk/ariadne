@@ -7,6 +7,7 @@ import { boardOf, formatDuration } from '../board.js';
 import type { TicketAsk } from '../request.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
+import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -42,6 +43,8 @@ export function Board({ state, now, open, reload }: { state: AppState; now: numb
           </div>
         </section>
       )}
+
+      <Projects state={state} open={open} />
 
       <section aria-label="Board" className="board">
         <UpNextColumn state={state} />

@@ -4,6 +4,7 @@
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
+import type { ProjectsView } from '../runner/projects.js';
 import type { SessionPlace, StepActivity } from '../runner/runner.js';
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
@@ -20,6 +21,8 @@ export interface AppState {
   /** Why repos.json can't be read or doesn't parse, or null. */
   reposError: string | null;
   upNext: UpNextView;
+  /** The projects in <data>/projects/, each with its planned jobs' states, and the files that can't be read. */
+  projects: ProjectsView;
 }
 
 export interface JobDetails {
@@ -119,6 +122,12 @@ export interface WorkLoopApi {
   addRepo(url: string, kind: RepoKind, parent: string | null): Promise<{ ok: boolean; text: string }>;
   /** The app's version and the claude it runs, for the About screen. */
   about(): Promise<AboutInfo>;
+  /** A project's Start, or with `anyway` Start anyway (before its dependencies merge). Returns why not, or null. */
+  projectStart(project: string, plannedId: string, anyway: boolean): Promise<string | null>;
+  /** A project's Skip: hides the offer for 24 hours, and keep going doesn't start it. */
+  projectSkip(project: string, plannedId: string): Promise<string | null>;
+  /** Nick's keep going switch for a project. The only way it is turned on. */
+  projectKeepGoing(project: string, on: boolean): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -148,6 +157,9 @@ export const CHANNELS = {
   investigateStart: 'work-loop:investigate-start',
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
+  projectStart: 'work-loop:project-start',
+  projectSkip: 'work-loop:project-skip',
+  projectKeepGoing: 'work-loop:project-keep-going',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
   about: 'work-loop:about',

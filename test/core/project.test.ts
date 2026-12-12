@@ -1,0 +1,207 @@
+import { describe, expect, it } from 'vitest';
+import { type Job, createJob } from '../../src/core/job.js';
+import {
+  type ResolvedPlanned,
+  type ResolvedProject,
+  canStart,
+  describeProject,
+  offersOf,
+  plannedRequest,
+  plannedState,
+  progressOf,
+  skipKey,
+  skippedKeys,
+  toAutoStart,
+  viewOf,
+} from '../../src/core/project.js';
+
+const T0 = '2026-12-12T09:00:00.000Z';
+
+const planned = (id: string, repoPath: string, dependsOn: string[] = [], over: Partial<ResolvedPlanned> = {}): ResolvedPlanned => ({
+  id,
+  request: `Do ${id}`,
+  repo: repoPath.split('/').pop() ?? repoPath,
+  dependsOn,
+  doneWhen: `${id} is done`,
+  repoPath,
+  problem: null,
+  ...over,
+});
+
+/** The test project: phase 1 has A (r1) and C (r2); phase 2 has B (r1), which depends on A. */
+function project(cRepo = 'C:/r/r2'): ResolvedProject {
+  return {
+    name: 'Test',
+    goal: 'Prove projects',
+    file: 'test.json',
+    phases: [
+      { name: 'One', jobs: [planned('A', 'C:/r/r1'), planned('C', cRepo)] },
+      { name: 'Two', jobs: [planned('B', 'C:/r/r1', ['A'])] },
+    ],
+  };
+}
+
+let n = 0;
+/** A job for a planned job, as the runner adds it: queued, then moved on by `over`. */
+function jobFor(id: string, over: Partial<Job> = {}, repoPath = id === 'C' ? 'C:/r/r2' : 'C:/r/r1'): Job {
+  n++;
+  return {
+    ...createJob({ id: `job-${n}`, request: `Do ${id}`, kind: 'build', repoPath, baseBranch: 'main', project: { project: 'Test', plannedId: id } }, T0),
+    ...over,
+  };
+}
+const merged: Partial<Job> = { stage: 'done', closed: null, prUrl: 'https://x/pr/1' };
+const cancelled: Partial<Job> = { stage: 'done', closed: { reason: 'Nick cancelled it' } };
+const ids = (list: ResolvedPlanned[]): string[] => list.map((j) => j.id);
+const none = new Set<string>();
+
+describe('offers', () => {
+  it('with no jobs yet, offers A and C, not B', () => {
+    expect(ids(offersOf(project(), [], none))).toEqual(['A', 'C']);
+    expect(plannedState(project(), planned('B', 'C:/r/r1', ['A']), [], none)).toBe('waiting');
+  });
+
+  it("after A's job is started, offers neither A nor B", () => {
+    const jobs = [jobFor('A', { stage: 'building', step: 'build', running: true })];
+    expect(ids(offersOf(project(), jobs, none))).toEqual(['C']);
+    expect(plannedState(project(), planned('A', 'C:/r/r1'), jobs, none)).toBe('running');
+  });
+
+  it("offers B once A's PR is marked merged", () => {
+    expect(ids(offersOf(project(), [jobFor('A', merged)], none))).toEqual(['C', 'B']);
+  });
+
+  it("doesn't offer B if A's job was cancelled; A shows as ended", () => {
+    const jobs = [jobFor('A', cancelled)];
+    expect(ids(offersOf(project(), jobs, none))).toEqual(['C']);
+    expect(plannedState(project(), planned('A', 'C:/r/r1'), jobs, none)).toBe('ended');
+  });
+
+  it('a planned job with a problem is never offered', () => {
+    const p = project();
+    p.phases[0]!.jobs[1] = planned('C', 'C:/r/r2', [], { problem: 'no repo called r9 in repos.json', repoPath: null });
+    expect(ids(offersOf(p, [], none))).toEqual(['A']);
+    expect(canStart(p, 'C', [], true)).toContain('no repo called r9');
+  });
+
+  it('a Skip hides the offer while it lasts', () => {
+    const now = new Date('2026-12-12T10:00:00Z');
+    const skipped = skippedKeys(
+      [
+        { key: skipKey('Test', 'A'), kind: 'skip', until: '2026-12-13T10:00:00Z' },
+        { key: skipKey('Test', 'C'), kind: 'skip', until: '2026-12-12T09:00:00Z' },
+        { key: 'ND-1', kind: 'skip', until: '2026-12-13T10:00:00Z' },
+      ],
+      now,
+    );
+    expect([...skipped]).toEqual([skipKey('Test', 'A')]);
+    expect(ids(offersOf(project(), [], skipped))).toEqual(['C']);
+  });
+});
+
+describe('progress', () => {
+  const counts = (jobs: Job[]) => progressOf(project(), jobs).map(({ planned, running, merged }) => [planned, running, merged]);
+
+  it('at the start: phase 1 is 2/0/0 and phase 2 is 1/0/0', () => {
+    expect(counts([])).toEqual([
+      [2, 0, 0],
+      [1, 0, 0],
+    ]);
+  });
+
+  it('with A and C started: phase 1 is 0/2/0', () => {
+    expect(counts([jobFor('A', { stage: 'understanding' }), jobFor('C', { stage: 'plan' })])).toEqual([
+      [0, 2, 0],
+      [1, 0, 0],
+    ]);
+  });
+
+  it('with A merged and C running: phase 1 is 0/1/1', () => {
+    expect(counts([jobFor('A', merged), jobFor('C', { stage: 'review' })])).toEqual([
+      [0, 1, 1],
+      [1, 0, 0],
+    ]);
+  });
+
+  it('an ended job counts as planned', () => {
+    expect(counts([jobFor('A', cancelled)])[0]).toEqual([2, 0, 0]);
+  });
+});
+
+describe('starting by hand', () => {
+  it("refuses a plain Start of B before A merges, with a reason; Start anyway is allowed", () => {
+    const jobs = [jobFor('A', { stage: 'pr', prUrl: 'https://x/pr/1' })];
+    expect(canStart(project(), 'B', jobs, false)).toMatch(/B waits on A to merge first.*Start anyway/);
+    expect(canStart(project(), 'B', jobs, true)).toBeNull();
+    expect(canStart(project(), 'B', [jobFor('A', merged)], false)).toBeNull();
+  });
+
+  it('refuses a job already running or merged, and allows one that ended to start again', () => {
+    expect(canStart(project(), 'A', [jobFor('A', { stage: 'building' })], false)).toMatch(/already running/);
+    expect(canStart(project(), 'A', [jobFor('A', merged)], false)).toMatch(/already merged/);
+    expect(canStart(project(), 'A', [jobFor('A', cancelled)], false)).toBeNull();
+    expect(canStart(project(), 'Z', [], false)).toMatch(/no planned job Z/);
+  });
+
+  it("the job's request is the planned request, a blank line, then its done-when", () => {
+    expect(plannedRequest({ request: 'Add the model', doneWhen: 'its tests pass' })).toBe('Add the model\n\nDone when: its tests pass');
+  });
+});
+
+describe('keep going', () => {
+  const on = () => true;
+  const off = () => false;
+  const picked = (list: { planned: ResolvedPlanned }[]) => list.map((p) => p.planned.id);
+
+  it('with the switch off, starts nothing, whatever is offered', () => {
+    expect(toAutoStart([project()], [], none, off, [])).toEqual([]);
+  });
+
+  it('starts A and C together: they are on different repos', () => {
+    expect(picked(toAutoStart([project()], [], none, on, []))).toEqual(['A', 'C']);
+  });
+
+  it('with C on r1 too, starts only A, and C once A is merged or ended, never while A is open', () => {
+    const p = project('C:/r/r1');
+    expect(picked(toAutoStart([p], [], none, on, []))).toEqual(['A']);
+    expect(picked(toAutoStart([p], [jobFor('A', { stage: 'pr' }, 'C:/r/r1')], none, on, []))).toEqual([]);
+    // Merged: B is offered too, but r1 takes one at a time, oldest phase first.
+    expect(picked(toAutoStart([p], [jobFor('A', merged, 'C:/r/r1')], none, on, []))).toEqual(['C']);
+    expect(picked(toAutoStart([p], [jobFor('A', cancelled, 'C:/r/r1')], none, on, []))).toEqual(['C']);
+  });
+
+  it('treats a repo as busy with any open job on it, whoever started it, with paths compared loosely', () => {
+    const mine = { ...createJob({ id: 'job-hand', request: 'x', kind: 'build', repoPath: 'c:\\R\\r1\\', baseBranch: 'main' }, T0) };
+    expect(picked(toAutoStart([project()], [mine], none, on, []))).toEqual(['C']);
+  });
+
+  it('starts B once A is merged, and not before', () => {
+    const c = jobFor('C', { stage: 'building' });
+    expect(picked(toAutoStart([project()], [jobFor('A', { stage: 'pr' }), c], none, on, []))).toEqual([]);
+    expect(picked(toAutoStart([project()], [jobFor('A', merged), c], none, on, []))).toEqual(['B']);
+  });
+
+  it("doesn't start a skipped job, one in flight, one whose start failed, or a cancelled one", () => {
+    expect(picked(toAutoStart([project()], [], new Set([skipKey('Test', 'A')]), on, []))).toEqual(['C']);
+    expect(picked(toAutoStart([project()], [], none, on, [{ project: 'Test', plannedId: 'A', repoPath: 'C:/r/r1' }]))).toEqual(['C']);
+    expect(picked(toAutoStart([project()], [], none, on, [], new Set([skipKey('Test', 'C')])))).toEqual(['A']);
+    expect(picked(toAutoStart([project()], [jobFor('A', cancelled), jobFor('C', merged)], none, on, []))).toEqual([]);
+  });
+});
+
+describe('describeProject', () => {
+  it('lists the planned jobs by phase with state and job id, then the progress and the switch', () => {
+    const a = jobFor('A', merged);
+    const c = jobFor('C', { stage: 'building' });
+    const text = describeProject(viewOf(project(), [a, c], none, true));
+    expect(text).toContain('Test: Prove projects');
+    expect(text).toContain('One: 0 planned · 1 running · 1 merged');
+    expect(text).toMatch(new RegExp(`A {2}merged {2}${a.id}`));
+    expect(text).toMatch(new RegExp(`C {2}running {2}${c.id}`));
+    expect(text).toContain('Two: 1 planned · 0 running · 0 merged');
+    expect(text).toMatch(/B {2}offered {2}no job/);
+    expect(text).toContain('keep going: on');
+    expect(describeProject(viewOf(project(), [], none, false))).toMatch(/B {2}waiting {2}no job {2}r1 {2}waits on A[\s\S]*keep going: off/);
+    expect(describeProject(viewOf(project(), [jobFor('A', cancelled)], none, false))).toMatch(/A {2}ended .*ended: Nick cancelled it/);
+  });
+});

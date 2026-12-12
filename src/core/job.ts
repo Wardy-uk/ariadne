@@ -163,11 +163,20 @@ export interface Job {
   /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
   jiraWrites: JiraWrite[];
 
+  /** The project's planned job this job carries out, or null. Jobs saved before projects lack it: read `?? null`. */
+  project?: ProjectLink | null;
+
   /**
    * Set when a done job is cleared from the board: by Nick (`auto` false), or after 7 days in Done (`auto` true). The
    * board and Waiting on you leave it out, its worktrees are removed, and its record stays.
    */
   cleared: { at: string; auto: boolean } | null;
+}
+
+/** The link from a job to the planned job it carries out (src/core/project.ts). */
+export interface ProjectLink {
+  project: string;
+  plannedId: string;
 }
 
 /**
@@ -221,6 +230,7 @@ export interface NewJob {
   ticketKey?: string | null;
   repoPath: string;
   baseBranch: string;
+  project?: ProjectLink | null;
   /** A wait the job starts with: a new repo's create-remote card. The scheduler starts no job that waits. */
   waiting?: Wait | null;
 }
@@ -252,6 +262,7 @@ export function createJob(input: NewJob, at: string): Job {
     prUrl: null,
     prOpenedAt: null,
     jiraWrites: [],
+    project: input.project ?? null,
     cleared: null,
   };
 }
