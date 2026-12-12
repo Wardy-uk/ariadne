@@ -16,12 +16,12 @@ import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { stepPermissions } from './permissions.js';
-import { type RepoCommands, guardrailsOf, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
+import { type RepoCommands, guardrailsOf, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
 import { checkPr, openPr } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { assess } from './verdict.js';
-import { type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
+import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
 
 /** How many of a step's last tool calls the safety check on a card sees. */
 const RECENT_CALLS = 12;
@@ -399,7 +399,8 @@ export class Runner {
     await this.stepping.get(job.id);
     await this.moving.get(job.id);
     const w = this.store.getWorkspace(job.id);
-    if (!w) return;
+    // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
+    if (!w || job.kind === 'investigate') return;
     for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
   }
 
@@ -467,19 +468,21 @@ export class Runner {
       if (!existsSync(skillFile(this.methodDir, e.step))) {
         throw new Error(`the method plugin has no skill for ${e.step}: ${skillFile(this.methodDir, e.step)}`);
       }
-      const repo = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const investigating = job.kind === 'investigate';
+      const repo = investigating ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
+      const searchRepos = investigating ? knownRepos(this.opts.dataDir) : null;
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
-        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands },
+        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands, investigate: searchRepos ? { repos: searchRepos } : null },
         e.message,
         answering ? question : null,
       );
       // The trunk from repos.json, and the job's own base if it differs.
-      const protectedTrunks = guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
-      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks);
+      const protectedTrunks = !investigating && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
+      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, searchRepos?.map((r) => r.path));
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
@@ -595,19 +598,34 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
+    if (job.kind === 'investigate') {
+      // No repo yet, so no worktree: a plain folder for the handover files, under the work root.
+      const folder = join(workRoot(this.opts.dataDir), 'investigate', job.id);
+      mkdirSync(join(folder, HANDOVER_DIR), { recursive: true });
+      const plain: Workspace = { jobId: job.id, worktree: folder, branch: '', baseBranch: '', baseCommit: '' };
+      this.store.saveWorkspace(plain);
+      return plain;
+    }
     const w = await createWorktree(this.tools(job), job.repoPath, join(workRoot(this.opts.dataDir), 'jobs', job.id), job.id, job.baseBranch);
     this.store.saveWorkspace(w);
     return w;
   }
 
   /** The step's settings: the PermissionRequest hook, pointed at this run of the app. */
-  private writeSettings(job: Job, step: ClaudeStep, w: Workspace, commands: RepoCommands, protectedTrunks: string[] | null): string {
+  private writeSettings(
+    job: Job,
+    step: ClaudeStep,
+    w: Workspace,
+    commands: RepoCommands,
+    protectedTrunks: string[] | null,
+    searchRepos?: string[],
+  ): string {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     const slash = (p: string): string => p.replace(/\\/g, '/');
     const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${job.id}`;
     const timeout = Math.ceil(this.opts.approvalTimeoutMs / 1000) + 60;
-    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request });
+    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request, searchRepos });
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
     const file = join(dir, `${job.id}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));

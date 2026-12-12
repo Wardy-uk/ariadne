@@ -1,7 +1,8 @@
-// The app's Jira writes, and the reads that draft them, through `twg api` (twg's own login) and Jira's REST API.
-// Each write is made only after Nick approves it on the card, and each is read back: a status must hold, an internal
-// note must come back internal. A note that comes back public is made internal at once, and the write fails loudly,
-// so Nick hears before anything else happens (the 19 Nov incident).
+// The app's Jira writes, and the reads that draft them, through twg's own commands (twg keeps its own login; twg
+// 1.5.0 has no `api` command). Each write is made only after Nick approves it on the card, and each is read back: a
+// status must hold, an assignee and a field must read back as set, an internal note must come back internal. twg can't
+// make a comment internal after the fact, so a note that comes back public fails loudly for Nick to fix in Jira at
+// once (the 19 Nov incident).
 
 import { randomUUID } from 'node:crypto';
 import { unlinkSync, writeFileSync } from 'node:fs';
@@ -10,81 +11,41 @@ import { join } from 'node:path';
 import type { JiraFacts } from '../core/jira.js';
 import type { JiraWrite, Job } from '../core/job.js';
 import type { Exec } from './exec.js';
-
-/** Nurtur's Jira site (the t2 skill's cloudId). Not a secret: twg holds the login. */
-export const JIRA_CLOUD_ID = '9357a1ba-0ad9-4ff0-964d-fad84dd30f96';
-const API = `/ex/jira/${JIRA_CLOUD_ID}/rest/api/3`;
+import { twgJson } from './twg.js';
 
 /** Worked on by Labs, a multi-select on NT, and its "yes" option. */
 export const LABS_FIELD = 'customfield_15319';
 export const LABS_YES = '14585';
 
-interface Reply {
-  status: number;
-  body: unknown;
+/** Nurtur Product, on NT tickets: which product a customer's ticket is about. */
+export const PRODUCT_FIELD = 'customfield_13183';
+
+interface Issue {
+  key: string;
+  status?: { name?: string };
+  assignee?: { accountId?: string } | null;
+  issuelinks?: { inwardIssue?: { key?: string }; outwardIssue?: { key?: string } }[];
+  [LABS_FIELD]?: { id?: string }[] | null;
+  [PRODUCT_FIELD]?: { value?: string } | null;
 }
 
-/** One REST call. The body goes through a file, so no ticket text is ever on a command line. */
-export async function jiraApi(exec: Exec, method: string, path: string, body?: unknown): Promise<Reply> {
-  const args = ['api', '-X', method, `${API}${path}`, '-H', 'Content-Type: application/json', '-o', 'json', '--output-summary', 'none'];
-  // One file of its own, never a folder: the app deletes nothing recursively but the PR step's temp folder.
-  const file = body === undefined ? null : join(tmpdir(), `work-loop-jira-${randomUUID()}.json`);
-  if (file !== null) {
-    writeFileSync(file, JSON.stringify(body), { flag: 'wx' });
-    args.splice(4, 0, '--input', file);
-  }
-  try {
-    const r = await exec('twg', args);
-    let reply: Reply;
-    try {
-      const data = (JSON.parse(r.stdout) as { data?: { status?: number; body?: unknown } }).data;
-      reply = { status: data?.status ?? (r.code === 0 ? 200 : 0), body: data?.body ?? null };
-    } catch {
-      throw new Error(`twg api ${method} ${path} failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
-    }
-    if (reply.status < 200 || reply.status >= 300) throw new Error(`Jira said ${reply.status} to ${method} ${path}: ${errorText(reply.body)}`);
-    return reply;
-  } finally {
-    if (file !== null) unlinkSync(file);
-  }
+/** One ticket, by named fields only (`twg jira workitem get`: fields come flattened on each issue). */
+async function getIssue(exec: Exec, key: string, fields: string): Promise<Issue> {
+  const r = (await twgJson(exec, ['jira', 'workitem', 'get', key, '--fields', fields])) as { data?: Issue[] };
+  const issue = r.data?.[0];
+  if (!issue) throw new Error(`twg read no ${key}`);
+  return issue;
 }
 
-function errorText(body: unknown): string {
-  const b = body as { errorMessages?: string[]; errors?: Record<string, string> } | null;
-  const parts = [...(b?.errorMessages ?? []), ...Object.entries(b?.errors ?? {}).map(([k, v]) => `${k}: ${v}`)];
-  return parts.join('; ') || JSON.stringify(body).slice(0, 200);
-}
-
-/** Jira's document format: paragraphs on blank lines, line breaks inside them, and links. */
-export function adf(text: string): object {
-  const inline = (line: string): object[] =>
-    line
-      .split(/(https?:\/\/\S+)/)
-      .filter((part) => part !== '')
-      .map((part) => (/^https?:\/\//.test(part) ? { type: 'text', text: part, marks: [{ type: 'link', attrs: { href: part } }] } : { type: 'text', text: part }));
-  const paragraphs = text
-    .trim()
-    .split(/\n\s*\n/)
-    .map((p) => ({
-      type: 'paragraph',
-      content: p.split('\n').flatMap((line, i) => [...(i > 0 ? [{ type: 'hardBreak' }] : []), ...inline(line)]),
-    }));
-  return { type: 'doc', version: 1, content: paragraphs };
+function linkedNts(issue: Issue): string[] {
+  const keys = (issue.issuelinks ?? []).map((l) => (l.inwardIssue ?? l.outwardIssue)?.key ?? '').filter((k) => /^NT-\d+$/.test(k));
+  return [...new Set(keys)];
 }
 
 export async function jiraMe(exec: Exec): Promise<JiraFacts['me']> {
-  const me = (await jiraApi(exec, 'GET', '/myself')).body as { accountId: string; displayName: string };
-  return { accountId: me.accountId, name: me.displayName };
-}
-
-interface IssueBody {
-  key: string;
-  fields: {
-    status?: { name?: string };
-    assignee?: { accountId?: string } | null;
-    issuelinks?: { inwardIssue?: { key?: string }; outwardIssue?: { key?: string } }[];
-    [LABS_FIELD]?: { id?: string }[] | null;
-  };
+  const me = ((await twgJson(exec, ['user', 'get'])) as { data?: { accountId?: string; name?: string } }).data;
+  if (!me?.accountId) throw new Error('twg user get gave no account');
+  return { accountId: me.accountId, name: me.name ?? '' };
 }
 
 /** What a moment's writes are drafted from: one read of the job's ticket, named fields only. */
@@ -92,17 +53,13 @@ export async function readFacts(exec: Exec, job: Job, me: JiraFacts['me']): Prom
   const key = job.ticketKey ?? '';
   if (/^NT-\d+$/.test(key)) return { me, nd: null, nts: [key] };
   if (!/^ND-\d+$/.test(key)) return { me, nd: null, nts: [] };
-  const issue = (await jiraApi(exec, 'GET', `/issue/${key}?fields=status,assignee,issuelinks`)).body as IssueBody;
-  const nts = (issue.fields.issuelinks ?? []).map((l) => (l.inwardIssue ?? l.outwardIssue)?.key ?? '').filter((k) => /^NT-\d+$/.test(k));
+  const issue = await getIssue(exec, key, 'status,assignee,issuelinks');
   return {
     me,
-    nd: { key, status: issue.fields.status?.name ?? '', assigneeId: issue.fields.assignee?.accountId ?? null },
-    nts: [...new Set(nts)],
+    nd: { key, status: issue.status?.name ?? '', assigneeId: issue.assignee?.accountId ?? null },
+    nts: linkedNts(issue),
   };
 }
-
-/** Nurtur Product, on NT tickets: which product a customer's ticket is about. */
-export const PRODUCT_FIELD = 'customfield_13183';
 
 /**
  * The Nurtur Product a ticket is about: its own, or for an ND ticket the first its linked NTs name. Null when none
@@ -110,33 +67,29 @@ export const PRODUCT_FIELD = 'customfield_13183';
  */
 export async function ticketProduct(exec: Exec, key: string): Promise<string | null> {
   if (!/^(ND|NT)-\d+$/.test(key)) return null;
-  const read = async (k: string, fields: string): Promise<IssueBody & { fields: { [PRODUCT_FIELD]?: { value?: string } | null } }> =>
-    (await jiraApi(exec, 'GET', `/issue/${k}?fields=${fields}`)).body as IssueBody & { fields: { [PRODUCT_FIELD]?: { value?: string } | null } };
-  const productOf = (i: { fields: { [PRODUCT_FIELD]?: { value?: string } | null } }): string | null => {
-    const v = i.fields[PRODUCT_FIELD]?.value ?? null;
+  const productOf = (i: Issue): string | null => {
+    const v = i[PRODUCT_FIELD]?.value ?? null;
     return v && v !== 'Not A Nurtur Product' ? v : null;
   };
-  const issue = await read(key, key.startsWith('ND-') ? `${PRODUCT_FIELD},issuelinks` : PRODUCT_FIELD);
+  const issue = await getIssue(exec, key, key.startsWith('ND-') ? `${PRODUCT_FIELD},issuelinks` : PRODUCT_FIELD);
   const own = productOf(issue);
   if (own || key.startsWith('NT-')) return own;
-  const nts = (issue.fields.issuelinks ?? []).map((l) => (l.inwardIssue ?? l.outwardIssue)?.key ?? '').filter((k) => /^NT-\d+$/.test(k));
-  for (const nt of [...new Set(nts)].slice(0, 3)) {
-    const p = productOf(await read(nt, PRODUCT_FIELD));
+  for (const nt of linkedNts(issue).slice(0, 3)) {
+    const p = productOf(await getIssue(exec, nt, PRODUCT_FIELD));
     if (p) return p;
   }
   return null;
 }
 
 /** Makes one approved write and reads it back. Returns what happened; throws with why it failed. */
-export async function writeJira(exec: Exec, w: JiraWrite): Promise<string> {
+export async function writeJira(exec: Exec, w: JiraWrite, now: () => Date = () => new Date()): Promise<string> {
   switch (w.kind) {
     case 'assign':
-      await jiraApi(exec, 'PUT', `/issue/${w.ticket}/assignee`, { accountId: w.value });
-      return 'assigned';
+      return assign(exec, w.ticket, w.value);
     case 'transition':
       return transition(exec, w.ticket, w.value, w.comment);
     case 'internal-note':
-      return internalNote(exec, w.ticket, w.value);
+      return internalNote(exec, w.ticket, w.value, now);
     case 'labs':
       return workedOnByLabs(exec, w.ticket);
     case 'read':
@@ -144,54 +97,72 @@ export async function writeJira(exec: Exec, w: JiraWrite): Promise<string> {
   }
 }
 
-async function statusOf(exec: Exec, key: string): Promise<string> {
-  return ((await jiraApi(exec, 'GET', `/issue/${key}?fields=status`)).body as IssueBody).fields.status?.name ?? '';
+async function assign(exec: Exec, key: string, accountId: string): Promise<string> {
+  await twgJson(exec, ['jira', 'workitem', 'update', '--id', key, '--assignee', accountId]);
+  const now = (await getIssue(exec, key, 'assignee')).assignee?.accountId ?? null;
+  if (now !== accountId) throw new Error(`${key} was assigned, but doesn't read back as assigned to that account`);
+  return 'assigned, read back';
 }
 
 async function transition(exec: Exec, key: string, status: string, comment: string | null): Promise<string> {
-  const offered = ((await jiraApi(exec, 'GET', `/issue/${key}/transitions`)).body as { transitions: { id: string; name: string; to: { name: string } }[] }).transitions;
-  const t = offered.find((x) => x.to.name.toLowerCase() === status.toLowerCase());
+  // With no --transition-id, twg only lists the transitions on offer: a read.
+  const listed = (await twgJson(exec, ['jira', 'workitem', 'transition', '--id', key])) as {
+    data?: { transitions?: { id: string; name: string; toName?: string }[] };
+  };
+  const offered = listed.data?.transitions ?? [];
+  const t = offered.find((x) => (x.toName ?? '').toLowerCase() === status.toLowerCase());
   if (!t) {
-    throw new Error(`${key} can't move to ${status} from ${await statusOf(exec, key)}; it offers ${offered.map((x) => x.to.name).join(', ') || 'nothing'}`);
+    const from = (await getIssue(exec, key, 'status')).status?.name ?? 'its status';
+    throw new Error(`${key} can't move to ${status} from ${from}; it offers ${offered.map((x) => x.toName ?? x.name).join(', ') || 'nothing'}`);
   }
-  await jiraApi(exec, 'POST', `/issue/${key}/transitions`, {
-    transition: { id: t.id },
-    ...(comment ? { update: { comment: [{ add: { body: adf(comment) } }] } } : {}),
-  });
+  const withComment = comment ? ['--transition-comment', comment, '--transition-comment-format', 'plain'] : [];
+  await twgJson(exec, ['jira', 'workitem', 'transition', '--id', key, '--transition-id', t.id, ...withComment]);
   // The order of writes ends by re-reading the status: an automation may have moved it straight back.
-  const now = await statusOf(exec, key);
+  const now = (await getIssue(exec, key, 'status')).status?.name ?? '';
   if (now.toLowerCase() !== status.toLowerCase()) throw new Error(`${key} was moved to ${status}, but now reads ${now}`);
   return `moved to ${now}${comment ? ', with the comment' : ''}`;
 }
 
-interface CommentBody {
-  id: string;
+interface Comment {
+  id?: string;
+  created?: string;
   jsdPublic?: boolean;
 }
 
-async function internalNote(exec: Exec, key: string, text: string): Promise<string> {
-  // Internal through the JSM property, never through a visibility role: a role restriction stays public on JSM.
-  const created = (
-    await jiraApi(exec, 'POST', `/issue/${key}/comment`, { body: adf(text), properties: [{ key: 'sd.public.comment', value: { internal: true } }] })
-  ).body as CommentBody;
-  const readBack = async (): Promise<boolean | undefined> =>
-    ((await jiraApi(exec, 'GET', `/issue/${key}/comment/${created.id}?expand=properties`)).body as CommentBody).jsdPublic;
-  const isPublic = await readBack();
-  if (isPublic === false) return `internal note ${created.id} added, read back as internal`;
-  // Public, or Jira wouldn't say: make it internal now, then tell Nick before anything else is written.
-  await jiraApi(exec, 'PUT', `/comment/${created.id}/properties/sd.public.comment`, { internal: true });
-  const after = await readBack();
-  const state = after === false ? 'It has now been made internal' : 'It is STILL PUBLIC: make it internal in Jira now';
+async function internalNote(exec: Exec, key: string, text: string, now: () => Date): Promise<string> {
+  // The note goes through a file of its own, so no ticket text is ever on a command line. Never a folder: the app
+  // deletes nothing recursively but the PR step's temp folder.
+  const file = join(tmpdir(), `work-loop-note-${randomUUID()}.txt`);
+  writeFileSync(file, text, { flag: 'wx' });
+  const since = now().getTime() - 60_000;
+  let created: unknown;
+  try {
+    created = await twgJson(exec, ['jira', 'workitem', 'comment', 'create', '--issue-id', key, '--internal', '--body-file', file, '--body-format', 'plain']);
+  } finally {
+    unlinkSync(file);
+  }
+  const d = (created as { data?: { id?: string; comment?: { id?: string } } }).data;
+  const id = d?.id ?? d?.comment?.id ?? null;
+  const recent = ((await twgJson(exec, ['jira', 'workitem', 'comment', 'query', '--issue-id', key, '--first', '10', '--order-by=-created'])) as {
+    data?: Comment[];
+  }).data ?? [];
+  // By the id twg gave back; failing that, the newest comment made since the write.
+  const note = id !== null ? recent.find((c) => c.id === id) : recent.find((c) => Date.parse(c.created ?? '') >= since);
+  if (!note) throw new Error(`the note on ${key} was sent, but can't be found to read back: check ${key} in Jira now, it may be public`);
+  if (note.jsdPublic === false) return `internal note ${note.id ?? ''} added, read back as internal`;
   throw new Error(
-    `THE NOTE ON ${key} CAME BACK PUBLIC (comment ${created.id}, jsdPublic ${String(isPublic)}). ${state}. The customer may have had it by email: tell the Customer Care owner.`,
+    `THE NOTE ON ${key} CAME BACK PUBLIC (comment ${note.id ?? '?'}, jsdPublic ${String(note.jsdPublic)}). twg can't make a comment internal: ` +
+      `make it internal in Jira now, or delete it. The customer may have had it by email: tell the Customer Care owner.`,
   );
 }
 
 async function workedOnByLabs(exec: Exec, key: string): Promise<string> {
-  const has = async (): Promise<boolean> =>
-    (((await jiraApi(exec, 'GET', `/issue/${key}?fields=${LABS_FIELD}`)).body as IssueBody).fields[LABS_FIELD] ?? []).some((o) => o.id === LABS_YES);
-  if (await has()) return 'Worked on by Labs was already yes';
-  await jiraApi(exec, 'PUT', `/issue/${key}`, { update: { [LABS_FIELD]: [{ add: { id: LABS_YES } }] } });
-  if (!(await has())) throw new Error(`Worked on by Labs was set on ${key}, but doesn't read back as yes`);
+  const options = async (): Promise<string[]> => ((await getIssue(exec, key, LABS_FIELD))[LABS_FIELD] ?? []).map((o) => o.id ?? '');
+  const before = await options();
+  if (before.includes(LABS_YES)) return 'Worked on by Labs was already yes';
+  // A multi-select is set whole: keep what it had, and add yes.
+  const value = [...before.filter((id) => id !== ''), LABS_YES].map((id) => ({ id }));
+  await twgJson(exec, ['jira', 'workitem', 'update', '--id', key, '--fields-json', JSON.stringify({ [LABS_FIELD]: value })]);
+  if (!(await options()).includes(LABS_YES)) throw new Error(`Worked on by Labs was set on ${key}, but doesn't read back as yes`);
   return 'Worked on by Labs set to yes';
 }

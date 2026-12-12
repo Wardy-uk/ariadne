@@ -3,6 +3,7 @@
 
 import { type JiraWrite, type Job, type PendingApproval, type Stage, type StepName, nextJiraWrite, waitsOnYou } from '../core/job.js';
 import type { StepRun } from '../store/store.js';
+import type { KnownRepo } from './request.js';
 
 export const COLUMNS: { stage: Stage; label: string }[] = [
   { stage: 'queued', label: 'Queued' },
@@ -22,6 +23,7 @@ export type WaitItem =
   | { kind: 'open-pr' }
   | { kind: 'findings-remain'; openFindings: number }
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
+  | { kind: 'repo-found'; repo: string; why: string }
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite };
@@ -52,6 +54,8 @@ export function waitLabel(item: WaitItem): string {
       return 'Waiting on you: findings';
     case 'pr-found':
       return 'Waiting on you: earlier PR';
+    case 'repo-found':
+      return 'Waiting on you: start in the repo found?';
     case 'stopped':
       return 'Stopped';
     case 'jira-write':
@@ -200,3 +204,22 @@ export function formatDuration(ms: number): string {
   if (min < 60) return `${min} min`;
   return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, '0')}`;
 }
+
+/**
+ * The known repo an investigation's `Repo:` line names: by its name, or the name in a clone URL (`.../_git/<name>`,
+ * `.../<name>.git`), case ignored. Null if none, or more than one.
+ */
+export function matchRepo(found: string, repos: KnownRepo[]): KnownRepo | null {
+  const name = (found.trim().replace(/[\\/]+$/, '').split(/[\\/:]/).pop() ?? '').replace(/\.git$/i, '').toLowerCase();
+  const folder = (p: string): string => (p.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? '').toLowerCase();
+  const hits = repos.filter((r) => r.name.toLowerCase() === name || folder(r.path) === name);
+  return hits.length === 1 ? (hits[0] ?? null) : null;
+}
+
+/** A clone URL the app can clone: https or ssh. */
+export function isCloneUrl(text: string): boolean {
+  return /^(https:\/\/|git@|ssh:\/\/)\S+$/.test(text.trim());
+}
+
+/** What the repo dropdown sends for "Not sure: investigate first". */
+export const INVESTIGATE = 'investigate';

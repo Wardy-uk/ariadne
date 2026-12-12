@@ -122,6 +122,11 @@ export interface StepPermissionInput {
   protectedTrunks: string[] | null;
   /** The job's request: the sites it links to may be fetched without a card. */
   request: string;
+  /**
+   * An investigation's understand: the repos it may search, read-only. They get Read rules, never `--add-dir`: in
+   * acceptEdits an added folder could be edited without a card. Edits there are denied outright.
+   */
+  searchRepos?: string[] | undefined;
 }
 
 export interface Permissions {
@@ -143,8 +148,10 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     // (approvals.ts isTicketRead) and every other twg command raises a card.
     // understand reads customer-written NT text, so it is the step most exposed to injected instructions: it may read
     // and nothing more. Any other command raises a card.
-    case 'understand':
-      return { allow: READ_ONLY, ask: NEVER_TRUST, deny: [] };
+    case 'understand': {
+      const repos = (input.searchRepos ?? []).map((r) => `${absoluteRulePath(r)}/**`);
+      return { allow: [...READ_ONLY, ...repos.map((r) => `Read(${r})`)], ask: NEVER_TRUST, deny: repos.map((r) => `Edit(${r})`) };
+    }
     // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
     // screenshot its own mockup).
     case 'plan':

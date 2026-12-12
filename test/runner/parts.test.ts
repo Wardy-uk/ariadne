@@ -300,9 +300,15 @@ describe('permissions and repo settings', () => {
       'twg jira workitem get ND-905 --fields summary,status,issuelinks -o json',
       'twg jira workitem get ND-905 --fields summary,status,priority,assignee,issuelinks,description -o json --output-summary none',
       'twg jira workitem comment query --issue-id NT-12 --first 8 --order-by=-created -o json --output-summary none',
+      // --issue-id anywhere among the flags, or with =.
+      'twg jira workitem comment query --first 8 --order-by=-created --issue-id NT-12 -o json',
+      'twg jira workitem comment query --issue-id=NT-12 --first 8',
+      // Code search, for an investigation: read-only.
+      'twg search-code search "scheduled report email" --max-results 10 -o json --output-summary none',
+      'twg search-code file src/report.ts --repo members-hub',
       'twg help jira',
     ]) {
-      expect(isTicketRead('Bash', { command })).toBe(true);
+      expect(isTicketRead('Bash', { command }), command).toBe(true);
     }
     for (const command of [
       'twg jira workitem edit ND-905 --summary x',
@@ -318,8 +324,12 @@ describe('permissions and repo settings', () => {
       'twg jira workitem comment query --issue-id ND-905 | sh',
       'twg jira workitem comment query --issue-id ND-905 && twg jira workitem comment delete --id 1 --issue-id ND-905',
       'twg jira workitem get --issue-id ND-905',
+      'twg jira workitem comment query --first 8',
+      'twg jira workitem comment query --issue-id ND-905x',
+      'twg search-code search "$(rm -rf x)"',
+      'twg search-code search report; rm -rf x',
     ]) {
-      expect(isTicketRead('Bash', { command })).toBe(false);
+      expect(isTicketRead('Bash', { command }), command).toBe(false);
     }
     expect(isTicketRead('PowerShell', { command: 'twg jira workitem get ND-905' })).toBe(false);
   });

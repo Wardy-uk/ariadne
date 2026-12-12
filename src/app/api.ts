@@ -69,12 +69,18 @@ export interface WorkLoopApi {
    * serving the ticket's product. Returns why not, or null.
    */
   upNextStart(key: string, repoPath: string, remember: boolean): Promise<string | null>;
+  /** An investigation found the ticket's repo: start the ticket there as a new job, and end the investigation. */
+  investigateStart(jobId: string, repoPath: string): Promise<string | null>;
+  /** A folder Nick picks in the system's folder dialog, or null if he cancels. */
+  pickFolder(): Promise<string | null>;
+  /** Adds a repo Nick has already cloned to repos.json, as business or personal, and opens it once for trust. */
+  registerRepo(folder: string, kind: RepoKind): Promise<{ ok: boolean; text: string }>;
   /** Up next: hide the ticket for 24 hours. */
   upNextSkip(key: string): Promise<void>;
   /** Up next: hide the ticket for good. */
   upNextNotMine(key: string): Promise<void>;
   /** Clones a repo under the work root, adds it to repos.json as business or personal, and opens it once for trust. */
-  addRepo(url: string, kind: RepoKind): Promise<{ ok: boolean; text: string }>;
+  addRepo(url: string, kind: RepoKind, parent: string | null): Promise<{ ok: boolean; text: string }>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -96,6 +102,9 @@ export const CHANNELS = {
   upNextSkip: 'work-loop:up-next-skip',
   upNextNotMine: 'work-loop:up-next-not-mine',
   addRepo: 'work-loop:add-repo',
+  investigateStart: 'work-loop:investigate-start',
+  pickFolder: 'work-loop:pick-folder',
+  registerRepo: 'work-loop:register-repo',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
 } as const;

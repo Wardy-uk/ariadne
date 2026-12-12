@@ -8,10 +8,11 @@ import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems 
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { WaitPanel } from './WaitPanel.js';
+import type { KnownRepo } from '../request.js';
 
 const STATE_LABEL: Record<StepState, string> = { done: 'Done', running: 'Running', waiting: 'Waiting on you', stopped: 'Stopped', later: 'Not yet' };
 
-export function JobScreen({ job, version, back }: { job: Job; version: number; back: () => void }) {
+export function JobScreen({ job, repos, version, back }: { job: Job; repos: KnownRepo[]; version: number; back: () => void }) {
   const [details, setDetails] = useState<JobDetails | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
   const [showFile, setShowFile] = useState<string | null>(null);
@@ -151,6 +152,7 @@ export function JobScreen({ job, version, back }: { job: Job; version: number; b
               key={item.kind === 'approval' ? item.approval.id : item.kind}
               job={job}
               item={item}
+              repos={repos}
               onOpen={() => setShowFile('plan.md')}
             />
           ))}

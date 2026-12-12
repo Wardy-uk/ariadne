@@ -55,3 +55,20 @@ several files, or with real risk, gets more. Never a spec longer than the change
    - Include only the edge cases this change could plausibly get wrong, not every input you can think of.
    - The reviewer sees only `done-when.md`, the request and the diff. It never sees `brief.md`, so `done-when.md` must
      stand on its own.
+
+## If the job is an investigation
+
+The context says so when the engineer doesn't know the repo yet. Then you are in a folder that holds only
+`.work-loop/`: there is no repo, and you change no code anywhere. Don't write `brief.md` or `done-when.md`: the job
+that does the work writes those.
+
+1. Read the ticket and its linked tickets under the rules above.
+2. Find where the problem lives. Search the repos the context lists with Grep and Glob, read-only. Where the site has
+   Atlassian code search, `twg search-code search "<words>" --max-results 10 -o json --output-summary none` searches
+   the rest; if it says code search is not enabled, carry on without it.
+3. End with exactly one of these, then end your turn:
+   - `.work-loop/found.md`, two lines: `Repo: <its name from the list, or its clone URL if it isn't listed>` and
+     `Why: <one line: what in that repo the ticket is about>`.
+   - `.work-loop/stop.md`, one line saying why it isn't a code job: for example an automated report email, a data
+     fix, or a question for support to answer.
+   - `.work-loop/question.md`, as in the rules above, if only the engineer can tell.

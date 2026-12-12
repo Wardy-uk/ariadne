@@ -116,14 +116,17 @@ function reply(res: ServerResponse, decision: Decision): void {
  * A plain ticket read, which the app allows without a card. Every step asks before any twg command (twg writes to
  * Jira too), and ask beats allow, so a rule can't let the reads through. One twg read or help command, with words and
  * flags only: no operator, substitution, redirect or newline can join another command to it. The reads are a ticket
- * (`get <KEY>`) and its comments (`comment query --issue-id <KEY>`: that command takes no positional key). Anything
- * else is a card.
+ * (`get <KEY>`), its comments (`comment query` with `--issue-id <KEY>` among its flags: that command takes no
+ * positional key), and code search (`search-code`, read-only, for an investigation). Anything else is a card.
  */
 export function isTicketRead(tool: string, input: Record<string, unknown>): boolean {
-  return tool === 'Bash' && TICKET_READ.test(String(input.command ?? ''));
+  const command = String(input.command ?? '');
+  if (tool !== 'Bash' || !TICKET_READ.test(command)) return false;
+  return !command.startsWith('twg jira workitem comment query') || / --issue-id[ =][A-Z][A-Z0-9]*-\d+( |$)/.test(command);
 }
 
-const TICKET_READ = /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|jira workitem comment query --issue-id [A-Z][A-Z0-9]*-\d+|help)(?: [\w.,:=/@"'-]+)*$/;
+const TICKET_READ =
+  /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|jira workitem comment query|search-code (?:search|file|dir|scan|overview)|help)(?: [\w.,:=/@"'-]+)*$/;
 
 /** A card: what the tool wants, the step's own words for it when it gave some, and why it had to ask. */
 export function cardFor(id: string, tool: string, input: Record<string, unknown>): PendingApproval {

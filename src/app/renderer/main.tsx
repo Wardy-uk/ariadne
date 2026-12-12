@@ -53,7 +53,7 @@ function App() {
           {board.running} running · <span className={board.waitingOnYou > 0 ? 'hot' : ''}>{board.waitingOnYou} waiting on you</span>
         </span>
       </header>
-      {job ? <JobScreen job={job} version={version} back={() => setJobId(null)} /> : <Board state={state} now={now} open={setJobId} />}
+      {job ? <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} /> : <Board state={state} now={now} open={setJobId} />}
     </>
   );
 }

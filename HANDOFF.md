@@ -6,7 +6,7 @@ Design.md`. Their "Already decided" lists stand: don't reopen them.
 
 ## Where it stands
 
-- Branch `nick/phase-1`, local only; nothing pushed. 216 tests (`npm test`, about 90 s), type check clean.
+- Branch `nick/phase-1`, local only; nothing pushed. 240 tests (`npm test`, about 2 min), type check clean.
 - Slices 1 (machine), 2 (session runner), 3 (method plugin) and 4 (desktop app) are built. `docs/claude-cli.md` holds
   every probed CLI fact; `method/README.md` holds the method's contract with the app.
 - **Slice 4's check passed (11–12 Dec):** Nick started a job from the box, answered its question on the card,
@@ -172,11 +172,22 @@ the **Up next pool is his own ND tickets, then unassigned, then the rest of his 
 - Part 4: understand reads tickets under the t2 cost rules: named fields, never an NT's description, at most the 8
   most recent comments, links always, each ticket once.
 
-**Not yet tried for real:** any Jira write (each needs Nick's approval), a clone, the trust tab.
-**Gap to settle:** a step's plain `twg jira workitem get` is let through with no card (`isTicketRead` in
-`approvals.ts`, another session's change), but understand's comment read (`twg jira workitem comment query`) is not,
-so it raises a card each time until that rule covers it.
-**twg** is 1.3.3 and warns that 1.4.4 is the minimum: Nick to run `twg upgrade`.
+**twg is 1.5.0, which has no `api` command** (ND-615's first claim read failed on it). The Jira writes and read-backs
+now use twg's own commands (see `src/runner/jira.ts`); every read was run for real against ND-615 on 12 Dec, no writes.
+`twg jira workitem comment update` has no `--internal`, so a note that reads back public can't be made internal by the
+app: the write fails loudly for Nick to fix in Jira. Not seen yet: what `comment create` prints (the read-back finds
+the note by its id if twg gives one, else by the newest comment since the write).
+
+**Not yet tried for real:** any Jira write (each needs Nick's approval), a clone, the trust tab, an investigation.
+
+**Investigate first (12 Dec):** Up next's repo list has "Not sure: investigate first". It starts an `investigate` job:
+understand only, in `<data>/work/investigate/<job>` (no repo, no worktree, kept as the record), reading the ticket and
+searching the known repos read-only. It ends with `found.md` (Start there, or Add a repo), `stop.md` ("not a code
+job"), or a question. twg's code search is let through as a read, but the site has no Code Search (403,
+TWG_CODE_SEARCH_NOT_ENABLED), so for now it searches only the repos in repos.json.
+
+**Add a repo (12 Dec, from ND-615):** clones under the work folder or into a folder Nick chooses, always with
+`-c core.longpaths=true`, or adds a checkout he already has (leadpro-admin was added to repos.json by hand).
 
 ### The slice 5 check (Nick)
 

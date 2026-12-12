@@ -25,7 +25,10 @@ const api: WorkLoopApi = {
   upNextStart: (key, repoPath, remember) => ipcRenderer.invoke(CHANNELS.upNextStart, key, repoPath, remember),
   upNextSkip: (key) => ipcRenderer.invoke(CHANNELS.upNextSkip, key),
   upNextNotMine: (key) => ipcRenderer.invoke(CHANNELS.upNextNotMine, key),
-  addRepo: (url, kind) => ipcRenderer.invoke(CHANNELS.addRepo, url, kind),
+  addRepo: (url, kind, parent) => ipcRenderer.invoke(CHANNELS.addRepo, url, kind, parent),
+  investigateStart: (jobId, repoPath) => ipcRenderer.invoke(CHANNELS.investigateStart, jobId, repoPath),
+  pickFolder: () => ipcRenderer.invoke(CHANNELS.pickFolder),
+  registerRepo: (folder, kind) => ipcRenderer.invoke(CHANNELS.registerRepo, folder, kind),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
 };

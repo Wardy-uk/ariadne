@@ -100,8 +100,18 @@ describe('reading a ticket in understand', () => {
 describe('the ticket reads understand names', () => {
   it('are each one the app lets through without a card, as written', async () => {
     const { isTicketRead } = await import('../../src/runner/approvals.js');
-    const reads = (skill('understand').match(/`twg [^`]+`/g) ?? []).map((c) => c.slice(1, -1).replace('<NT-KEY>', 'NT-12').replace('<KEY>', 'ND-905'));
-    expect(reads).toHaveLength(3);
+    const reads = (skill('understand').match(/`twg [^`]+`/g) ?? []).map((c) => c.slice(1, -1).replace('<NT-KEY>', 'NT-12').replace('<KEY>', 'ND-905').replace('<words>', 'report email'));
+    expect(reads).toHaveLength(4);
     for (const command of reads) expect(isTicketRead('Bash', { command }), command).toBe(true);
+  });
+});
+
+describe('an investigation in understand', () => {
+  it('ends with found.md, stop.md or a question, and writes no brief', () => {
+    const text = skill('understand');
+    expect(text).toContain('## If the job is an investigation');
+    expect(text).toContain('`Repo: <its name from the list, or its clone URL if it isn');
+    expect(text).toContain('`Why: <one line');
+    expect(text).toContain("Don't write `brief.md` or `done-when.md`");
   });
 });

@@ -14,7 +14,12 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
 // that stopped, so nothing is pushed or opened twice.
 export type StepName = 'understand' | 'plan' | 'build' | 'review' | 'fix' | 'recheck' | 'open-pr' | 'check-pr';
 
-export type JobKind = 'ticket' | 'build';
+/**
+ * - ticket: a ticket's fix, in the repo picked; build: plain words, in the repo picked;
+ * - investigate: a ticket whose repo Nick doesn't know yet. Only understand runs, with no repo and no worktree (its
+ *   `repoPath` and `baseBranch` are empty). It ends with the repo it's in, "not a code job", or a question.
+ */
+export type JobKind = 'ticket' | 'build' | 'investigate';
 
 /** Something only Nick can settle. While a job has one, it waits on him. */
 export type Wait =
@@ -23,7 +28,9 @@ export type Wait =
   | { kind: 'open-pr' }
   | { kind: 'findings-remain'; openFindings: number }
   /** A PR step stopped, and the check found its work already (partly) done: carry on, or start again? */
-  | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean };
+  | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
+  /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
+  | { kind: 'repo-found'; repo: string; why: string };
 
 /** A tool permission prompt from a running session, shown as an approval card. */
 export interface PendingApproval {

@@ -1,9 +1,10 @@
 // Up next: one suggestion from the ND queue, with its reason, and Start / Skip / Not mine. It only suggests.
-// Below it, Add a repo clones one under the work root.
+// Below it, Add a repo clones one, or adds one already cloned.
 
 import { useState } from 'react';
 import type { AppState } from '../api.js';
-import type { RepoKind } from '../../runner/repos.js';
+import { INVESTIGATE } from '../board.js';
+import { AddRepo } from './AddRepo.js';
 
 export function UpNextColumn({ state }: { state: AppState }) {
   const { suggestion, readAt, reading, error, product } = state.upNext;
@@ -14,7 +15,7 @@ export function UpNextColumn({ state }: { state: AppState }) {
   const key = suggestion?.candidate.key ?? null;
   // The repo the ticket's product names is offered first; Nick can pick another.
   const repo = picked || state.upNext.repoPath || '';
-  const rememberable = product !== null && repo !== '' && repo !== state.upNext.repoPath;
+  const rememberable = product !== null && repo !== '' && repo !== INVESTIGATE && repo !== state.upNext.repoPath;
 
   const act = async (run: () => Promise<string | null | void>): Promise<void> => {
     setBusy(true);
@@ -49,6 +50,7 @@ export function UpNextColumn({ state }: { state: AppState }) {
             <span>Repo</span>
             <select value={repo} onChange={(e) => setPicked(e.target.value)}>
               <option value="">Pick the repo</option>
+              <option value={INVESTIGATE}>Not sure: investigate first</option>
               {state.repos.map((r) => (
                 <option key={r.path} value={r.path}>
                   {r.name}
@@ -63,7 +65,7 @@ export function UpNextColumn({ state }: { state: AppState }) {
           )}
           <div className="buttons">
             <button type="button" className="primary" disabled={busy || !repo} onClick={() => void act(() => window.workLoop.upNextStart(key, repo, rememberable && remember))}>
-              Start
+              {repo === INVESTIGATE ? 'Investigate' : 'Start'}
             </button>
             <button type="button" disabled={busy} onClick={() => void act(() => window.workLoop.upNextSkip(key))}>
               Skip
@@ -84,55 +86,3 @@ export function UpNextColumn({ state }: { state: AppState }) {
   );
 }
 
-function AddRepo() {
-  const [open, setOpen] = useState(false);
-  const [url, setUrl] = useState('');
-  const [kind, setKind] = useState<RepoKind | ''>('');
-  const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
-
-  if (!open) {
-    return (
-      <button type="button" className="link small" onClick={() => setOpen(true)}>
-        Add a repo
-      </button>
-    );
-  }
-  const add = async (): Promise<void> => {
-    if (kind === '') return;
-    setBusy(true);
-    setSaid(null);
-    const result = await window.workLoop.addRepo(url, kind);
-    setBusy(false);
-    setSaid(result);
-    if (result.ok) {
-      setUrl('');
-      setKind('');
-    }
-  };
-  return (
-    <div className="card">
-      <label className="field">
-        <span>Clone URL</span>
-        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://… or git@…" />
-      </label>
-      <label className="field">
-        <span>Business repo or personal?</span>
-        <select value={kind} onChange={(e) => setKind(e.target.value as RepoKind | '')}>
-          <option value="">Choose</option>
-          <option value="business">Business</option>
-          <option value="personal">Personal</option>
-        </select>
-      </label>
-      <div className="buttons">
-        <button type="button" className="primary" disabled={busy || !url.trim() || kind === ''} onClick={() => void add()}>
-          {busy ? 'Cloning…' : 'Clone'}
-        </button>
-        <button type="button" disabled={busy} onClick={() => setOpen(false)}>
-          Close
-        </button>
-      </div>
-      {said && <p className={said.ok ? 'muted' : 'error'}>{said.text}</p>}
-    </div>
-  );
-}

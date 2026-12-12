@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Job } from '../../src/core/job.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { processImage } from '../../src/runner/processes.js';
+import { absoluteRulePath } from '../../src/runner/permissions.js';
 import { METHOD_DIR } from '../../src/runner/prompts.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
@@ -385,18 +386,17 @@ describe('the trunk guard', () => {
 
 describe('Jira writes for a ticket job', () => {
   it('drafts the claim from the ticket, writes nothing until Nick approves, then writes each one he approves', async () => {
+    // twg's own commands, as twg 1.5.0 has them. Only `update` writes here; every other call reads.
     const api: string[] = [];
+    let assignee: { accountId: string } | null = null;
     const jiraExec: Exec = async (file, args, opts) => {
       if (file !== 'twg') return realExec(file, args, opts);
-      const path = (args.find((a) => a.startsWith('/ex/jira/')) ?? '').replace(/^.*\/rest\/api\/3/, '');
-      const method = args[args.indexOf('-X') + 1] ?? '';
-      api.push(`${method} ${path}`);
-      const bodies: Record<string, unknown> = {
-        'GET /myself': { accountId: 'acc-nick', displayName: 'Nick Ward' },
-        'GET /issue/ND-7?fields=status,assignee,issuelinks': { key: 'ND-7', fields: { status: { name: 'To Do' }, assignee: null, issuelinks: [{ inwardIssue: { key: 'NT-9' } }] } },
-      };
-      const status = method === 'GET' ? 200 : 204;
-      return { code: 0, stdout: JSON.stringify({ data: { status, body: bodies[`${method} ${path}`] ?? null } }), stderr: '' };
+      const command = args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ');
+      api.push(command);
+      if (command === 'user get') return { code: 0, stdout: JSON.stringify({ data: { accountId: 'acc-nick', name: 'Nick Ward' } }), stderr: '' };
+      if (command === 'jira workitem update') assignee = { accountId: args[args.indexOf('--assignee') + 1] ?? '' };
+      const issue = { key: 'ND-7', status: { name: 'To Do' }, assignee, issuelinks: [{ inwardIssue: { key: 'NT-9' } }] };
+      return { code: 0, stdout: JSON.stringify({ data: command.startsWith('jira workitem get') ? [issue] : {} }), stderr: '' };
     };
     const runner = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec: jiraExec });
     await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
@@ -408,12 +408,12 @@ describe('Jira writes for a ticket job', () => {
       'claim-3 internal-note NT-9 proposed',
       'claim-4 labs NT-9 proposed',
     ]);
-    expect(api.filter((c) => !c.startsWith('GET'))).toEqual([]);
+    expect(api.filter((c) => c === 'jira workitem update')).toEqual([]);
 
     expect(runner.dispatch('job-1', { type: 'JiraWriteApproved', id: 'claim-1' })).toBeNull();
     await until('the assignment written', () => jobOf().jiraWrites[0]?.state === 'done');
-    expect(api.filter((c) => !c.startsWith('GET'))).toEqual(['PUT /issue/ND-7/assignee']);
-    expect(jobOf().jiraWrites[0]?.result).toBe('assigned');
+    expect(api.filter((c) => c === 'jira workitem update')).toEqual(['jira workitem update']);
+    expect(jobOf().jiraWrites[0]?.result).toBe('assigned, read back');
   });
 });
 
@@ -687,5 +687,38 @@ describe('approvals', () => {
       body: JSON.stringify({ tool_name: 'Bash', tool_input: { command: 'ls' } }),
     });
     expect(await res.json()).toMatchObject({ behavior: 'deny' });
+  });
+});
+
+describe('investigating first', () => {
+  it('runs understand in a plain folder, searching the known repos read-only, and waits with the repo it found', async () => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { name: 'scratch' } }));
+    const found = { '.work-loop/found.md': 'Repo: scratch\nWhy: the greeting is built there\n' };
+    const runner = await startRunner({ understand: [{ write: found }] });
+    await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it.', kind: 'investigate', ticketKey: 'ND-7', repoPath: '', baseBranch: '' });
+    await until('the repo found', () => jobOf().waiting?.kind === 'repo-found');
+    expect(jobOf().waiting).toEqual({ kind: 'repo-found', repo: 'scratch', why: 'the greeting is built there' });
+    expect(jobOf().jiraWrites).toEqual([]);
+
+    const run = runsOf('understand')[0];
+    // Not a worktree: a folder of its own under the work root, with no git in it.
+    expect(run?.cwd.replace(/\\/g, '/')).toContain('/work/investigate/job-1');
+    expect(existsSync(join(run?.cwd ?? '', '.git'))).toBe(false);
+    expect(run?.prompt).toContain("This job is an investigation: Nick doesn't know the repo yet.");
+    expect(run?.prompt).toContain(`scratch (${repo})`);
+    const rules = settingsOf(run).permissions;
+    const repoRule = `${absoluteRulePath(repo)}/**`;
+    expect(rules.allow).toContain(`Read(${repoRule})`);
+    expect(rules.deny).toContain(`Edit(${repoRule})`);
+    expect(rules.allow).not.toContain('Bash');
+  });
+
+  it('closes as not a code job when it writes stop.md, and keeps its folder as the record', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'An automated report email, not code.' } }] });
+    await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it.', kind: 'investigate', ticketKey: 'ND-7', repoPath: '', baseBranch: '' });
+    await until('the job to close', () => jobOf().closed !== null);
+    expect(jobOf().closed?.reason).toBe('not a code job: An automated report email, not code.');
+    expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
   });
 });

@@ -32,6 +32,8 @@ export interface PromptContext {
   ticketKey: string | null;
   baseCommit: string;
   commands: RepoCommands;
+  /** Set for an investigation: there is no repo yet, and these are the repos it may search. */
+  investigate?: { repos: { name: string; path: string }[] } | null;
 }
 
 function commandsLine(commands: RepoCommands): string {
@@ -46,12 +48,15 @@ function commandsLine(commands: RepoCommands): string {
  * `message` is Nick's answer. Otherwise `message` is the app's or Nick's extra input, if any.
  */
 export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string | null, question: string | null): string {
-  const context = [
-    `The request: ${c.request}`,
-    ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []),
-    `The base commit: ${c.baseCommit}`,
-    commandsLine(c.commands),
-  ];
+  const repoLines = c.investigate
+    ? [
+        "This job is an investigation: Nick doesn't know the repo yet. There is no repo and no worktree here, only the handover folder.",
+        c.investigate.repos.length === 0
+          ? 'The repos the app knows: none yet.'
+          : `The repos the app knows, to search read-only: ${c.investigate.repos.map((r) => `${r.name} (${r.path})`).join('; ')}.`,
+      ]
+    : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands)];
+  const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines];
   const parts = [`/${METHOD_PLUGIN}:${step}`, `The job's context, from the work-loop app:\n${context.join('\n')}`];
   if (question !== null && message !== null) {
     parts.push(`You asked Nick:\n${question.trim()}\n\nNick's answer:\n${message}`);

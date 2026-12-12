@@ -125,26 +125,52 @@ export function addRepoEntry(dataDir: string, repoPath: string, entry: RepoConfi
   saveAll(dataDir, all);
 }
 
-/** The folder a clone gets: its name from the URL (`.../_git/<name>`, `.../<name>.git`), under the work root. */
-export function cloneTarget(dataDir: string, url: string): { name: string; path: string } {
+/**
+ * The folder a clone gets: its name from the URL (`.../_git/<name>`, `.../<name>.git`), in the folder Nick chose, or
+ * under the work root.
+ */
+export function cloneTarget(dataDir: string, url: string, parent?: string): { name: string; path: string } {
   const name = url.replace(/[\\/]+$/, '').split(/[\\/:]/).pop()?.replace(/\.git$/, '') ?? '';
   if (!/^[A-Za-z0-9._-]+$/.test(name) || name.startsWith('.')) throw new Error(`can't tell the repo's name from ${url}`);
-  return { name, path: join(workRoot(dataDir), 'repos', name).replace(/\\/g, '/') };
+  return { name, path: join(parent ?? join(workRoot(dataDir), 'repos'), name).replace(/\\/g, '/') };
 }
 
 /**
- * Clones a repo under the work root and adds it to repos.json with the guardrails for its kind. git uses Nick's own
- * credentials (its credential manager); the app holds none. Returns the clone's path.
+ * Clones a repo, into the folder Nick chose or under the work root, and adds it to repos.json with the guardrails for
+ * its kind. git uses Nick's own credentials (its credential manager); the app holds none. `core.longpaths` is set in
+ * the clone: a deep repo's checkout fails on Windows' 260-character limit without it. Returns the clone's path.
  */
-export async function cloneRepo(exec: Exec, dataDir: string, url: string, kind: RepoKind): Promise<{ name: string; path: string }> {
+export async function cloneRepo(
+  exec: Exec,
+  dataDir: string,
+  url: string,
+  kind: RepoKind,
+  parent?: string,
+): Promise<{ name: string; path: string }> {
   if (!/^(https:\/\/|git@|ssh:\/\/)\S+$/.test(url)) throw new Error("give the repo's https or ssh clone URL");
-  const target = cloneTarget(dataDir, url);
-  if (existsSync(target.path)) throw new Error(`${target.path} is already there`);
+  if (parent !== undefined && !existsSync(parent)) throw new Error(`${parent} isn't there`);
+  const target = cloneTarget(dataDir, url, parent);
+  if (existsSync(target.path)) throw new Error(`${target.path} is already there: add it as a repo already cloned`);
   if (entryKey(loadAll(dataDir), target.path) !== null) throw new Error(`${target.path} is already in repos.json`);
   // `--` so a URL can never be read as an option.
-  await run(exec, 'git', ['clone', '--', url, target.path]);
+  await run(exec, 'git', ['clone', '-c', 'core.longpaths=true', '--', url, target.path]);
   addRepoEntry(dataDir, target.path, { name: target.name, ...guardrailsFor(kind) });
   return target;
+}
+
+/**
+ * Adds a repo Nick has already cloned to repos.json, with the guardrails for its kind. The folder must be the top of
+ * a git checkout. Returns its name and path.
+ */
+export async function registerRepo(exec: Exec, dataDir: string, folder: string, kind: RepoKind): Promise<{ name: string; path: string }> {
+  const path = resolve(folder).replace(/\\/g, '/');
+  if (!existsSync(path)) throw new Error(`${path} isn't there`);
+  if (entryKey(loadAll(dataDir), path) !== null) throw new Error(`${path} is already in repos.json`);
+  const top = await run(exec, 'git', ['rev-parse', '--show-toplevel'], path).catch(() => '');
+  if (repoKey(top) !== repoKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
+  const name = path.split('/').pop() ?? path;
+  addRepoEntry(dataDir, path, { name, ...guardrailsFor(kind) });
+  return { name, path };
 }
 
 /** The repos in repos.json, by the name Nick uses for each. */

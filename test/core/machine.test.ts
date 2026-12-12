@@ -714,3 +714,43 @@ describe('Jira writes', () => {
     expect(waitsOnYou(job)).toBe(false);
   });
 });
+
+describe('investigating first', () => {
+  const investigation = (): Job => newJob({ kind: 'investigate', repoPath: '', baseBranch: '' });
+
+  it('runs understand with no Jira writes: investigating is not claiming the ticket', () => {
+    const t = drive(investigation(), { type: 'SlotGranted' });
+    expect(t.effects).toEqual([{ type: 'RunStep', step: 'understand', session: { mode: 'new' }, message: null }]);
+    expect(t.job.jiraWrites).toEqual([]);
+  });
+
+  it('ends one of three ways: the repo it is in, not a code job, or a question', () => {
+    const running = drive(investigation(), { type: 'SlotGranted' }, started('understand', 'A')).job;
+
+    const found = drive(running, finished('understand', { foundRepo: { repo: 'members-hub', why: 'the report is built there' } })).job;
+    expect(found.waiting).toEqual({ kind: 'repo-found', repo: 'members-hub', why: 'the report is built there' });
+    expect(waitsOnYou(found)).toBe(true);
+
+    const notCode = drive(running, finished('understand', { stopReason: 'an automated report email, not code' })).job;
+    expect(notCode.stage).toBe('done');
+    expect(notCode.closed?.reason).toBe('not a code job: an automated report email, not code');
+
+    const asked = drive(running, { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'Which product?' } }).job;
+    expect(asked.waiting).toEqual({ kind: 'question', text: 'Which product?' });
+  });
+
+  it('stops when it ends with none of the three, and never moves on to plan or build', () => {
+    const running = drive(investigation(), { type: 'SlotGranted' }, started('understand', 'A')).job;
+    const t = drive(running, finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }));
+    expect(t.job.stopped?.reason).toContain('found.md');
+    expect(t.effects.some((e) => e.type === 'RunStep')).toBe(false);
+  });
+
+  it('closes once Nick carries the ticket on in the repo it found, naming the new job', () => {
+    const found = drive(investigation(), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { foundRepo: { repo: 'hub', why: 'x' } })).job;
+    const t = drive(found, { type: 'InvestigationHandedOn', jobId: 'nd-123-abc', repoName: 'hub' });
+    expect(t.job.closed?.reason).toBe("investigated: it's in hub; carried on as nd-123-abc");
+    expect(t.effects[0]).toEqual({ type: 'CloseJob', approvals: [] });
+    expect(transition(investigation(), { type: 'InvestigationHandedOn', jobId: 'x', repoName: 'hub' }, T1).rejected).toBe('no investigation result is waiting');
+  });
+});

@@ -1,9 +1,9 @@
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Exec } from '../../src/runner/exec.js';
-import { addRepoEntry, cloneRepo, cloneTarget, rememberProduct, reposForProduct, workRoot } from '../../src/runner/repos.js';
+import { addRepoEntry, cloneRepo, cloneTarget, registerRepo, rememberProduct, reposForProduct, workRoot } from '../../src/runner/repos.js';
 
 let dir: string;
 
@@ -56,7 +56,7 @@ describe('adding a repo', () => {
       return { code: 0, stdout: '', stderr: '' };
     };
     const repo = await cloneRepo(exec, dir, 'https://github.com/someone/tally.git', 'personal');
-    expect(calls).toEqual([['git', 'clone', '--', 'https://github.com/someone/tally.git', repo.path]]);
+    expect(calls).toEqual([['git', 'clone', '-c', 'core.longpaths=true', '--', 'https://github.com/someone/tally.git', repo.path]]);
     expect(reposJson()[repo.path]).toEqual({ name: 'tally', protectTrunk: false, askOnStartup: false });
   });
 
@@ -69,5 +69,36 @@ describe('adding a repo', () => {
     await expect(cloneRepo(exec, dir, '--upload-pack=evil', 'business')).rejects.toThrow('https or ssh clone URL');
     await expect(cloneRepo(exec, dir, 'C:/some/folder', 'business')).rejects.toThrow('https or ssh clone URL');
     expect(ran).toBe(false);
+  });
+});
+
+describe('a folder Nick chooses', () => {
+  const ok: Exec = async () => ({ code: 0, stdout: '', stderr: '' });
+
+  it('clones into the folder Nick chose, by the name in the URL', async () => {
+    const parent = join(dir, 'Claude').replace(/\\/g, '/');
+    mkdirSync(parent);
+    const repo = await cloneRepo(ok, dir, 'https://dev.azure.com/o/p/_git/leadpro-admin', 'business', parent);
+    expect(repo).toEqual({ name: 'leadpro-admin', path: `${parent}/leadpro-admin` });
+    expect(reposJson()[repo.path]).toEqual({ name: 'leadpro-admin', protectTrunk: true, askOnStartup: true });
+  });
+
+  it('registers a checkout already there, at the top of its repo, once', async () => {
+    const folder = join(dir, 'leadpro-admin');
+    mkdirSync(folder);
+    const top: Exec = async (_file, _args, opts) => ({ code: 0, stdout: String(opts?.cwd ?? '').replace(/\\/g, '/'), stderr: '' });
+    const repo = await registerRepo(top, dir, folder, 'business');
+    expect(repo.name).toBe('leadpro-admin');
+    expect(reposJson()[repo.path]).toEqual({ name: 'leadpro-admin', protectTrunk: true, askOnStartup: true });
+    await expect(registerRepo(top, dir, folder, 'business')).rejects.toThrow('already in repos.json');
+  });
+
+  it('refuses a folder that is not the top of a git checkout', async () => {
+    const folder = join(dir, 'notes');
+    mkdirSync(folder);
+    const notGit: Exec = async () => ({ code: 128, stdout: '', stderr: 'fatal: not a git repository' });
+    await expect(registerRepo(notGit, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
+    const inside: Exec = async () => ({ code: 0, stdout: dir.replace(/\\/g, '/'), stderr: '' });
+    await expect(registerRepo(inside, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
   });
 });

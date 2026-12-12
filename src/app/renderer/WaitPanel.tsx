@@ -5,10 +5,12 @@ import { useState } from 'react';
 import type { Job, Verdict } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { type WaitItem, waitLabel } from '../board.js';
+import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
+import { RepoFound } from './RepoFound.js';
 
-export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onOpen?: () => void }) {
+export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitItem; repos: KnownRepo[]; onOpen?: () => void }) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -107,6 +109,9 @@ export function WaitPanel({ job, item, onOpen }: { job: Job; item: WaitItem; onO
           </div>
         </>
       );
+      break;
+    case 'repo-found':
+      body = <RepoFound job={job} repo={item.repo} why={item.why} repos={repos} />;
       break;
     case 'stopped':
       body = (

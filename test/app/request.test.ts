@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { jobFromBox, ticketKeyIn } from '../../src/app/request.js';
+import { isCloneUrl, matchRepo } from '../../src/app/board.js';
+import { investigationOf, jobFromBox, ticketKeyIn } from '../../src/app/request.js';
 
 const repos = [
   { name: 'neuro', path: 'C:/r/nuero' },
@@ -59,5 +60,32 @@ describe('a ticket key in the text', () => {
   it('is found as people type it, upper-cased, and utf-8 is not one', () => {
     expect(ticketKeyIn('please look at nd-905 today')).toBe('ND-905');
     expect(ticketKeyIn('the file is utf-8')).toBeNull();
+  });
+});
+
+describe('investigating first', () => {
+  it('makes a job with no repo for a ticket', () => {
+    expect(investigationOf('Read ND-917, find the problem and fix it.', 'ND-917', () => 'nd-917-abc')).toEqual({
+      id: 'nd-917-abc',
+      request: 'Read ND-917, find the problem and fix it.',
+      kind: 'investigate',
+      ticketKey: 'ND-917',
+      repoPath: '',
+      baseBranch: '',
+    });
+  });
+
+  it('matches the repo found to a known one by name, folder or clone URL, and only when one matches', () => {
+    const repos = [
+      { name: 'hub', path: 'C:/r/members-hub' },
+      { name: 'leadpro-admin', path: 'C:/r/leadpro-admin' },
+    ];
+    expect(matchRepo('Hub', repos)?.path).toBe('C:/r/members-hub');
+    expect(matchRepo('members-hub', repos)?.path).toBe('C:/r/members-hub');
+    expect(matchRepo('https://dev.azure.com/o/p/_git/leadpro-admin', repos)?.name).toBe('leadpro-admin');
+    expect(matchRepo('git@github.com:o/leadpro-admin.git', repos)?.name).toBe('leadpro-admin');
+    expect(matchRepo('yomdel', repos)).toBeNull();
+    expect(isCloneUrl('https://dev.azure.com/o/p/_git/yomdel')).toBe(true);
+    expect(isCloneUrl('yomdel')).toBe(false);
   });
 });

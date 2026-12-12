@@ -29,6 +29,7 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
                     key={item.kind === 'approval' ? item.approval.id : item.kind}
                     job={job}
                     item={item}
+                    repos={state.repos}
                     onOpen={() => open(job.id)}
                   />
                 ))}

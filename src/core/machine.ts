@@ -66,6 +66,8 @@ export interface StepCheck {
   visibleChange?: boolean | null;
   /** From stop.md: understand found the request doesn't belong in this repo, or Nick told it to stop. */
   stopReason?: string | null;
+  /** From found.md: the repo an investigation found the ticket is in, and why it thinks so. */
+  foundRepo?: { repo: string; why: string } | null;
   planExists?: boolean;
   /** Whether the worktree differs from the job's base. */
   hasChanges?: boolean;
@@ -98,6 +100,8 @@ export type JobEvent =
   | { type: 'FindingsDecision'; choice: 'fix-again' | 'open-pr-anyway' }
   | { type: 'PrFoundDecision'; choice: 'carry-on' | 'start-again' }
   | { type: 'PrMerged' }
+  /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
+  | { type: 'InvestigationHandedOn'; jobId: string; repoName: string }
   | { type: 'BaseChanged'; branch: string }
   | { type: 'Resume' }
   /** Nick ends the job from its card or `ctl cancel`. */
@@ -123,6 +127,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
   switch (event.type) {
     case 'SlotGranted':
       if (job.stage !== 'queued' || job.running || job.stopped) return reject(job, 'job is not waiting for a slot');
+      // Investigating isn't claiming the ticket: its Jira writes come with the job that does the work.
+      if (job.kind === 'investigate') return runStep(job, 'understand', { mode: 'new' }, null, at);
       return withJira(runStep(job, 'understand', { mode: 'new' }, null, at), 'claim');
 
     case 'SessionStarted': {
@@ -208,6 +214,10 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'PrMerged':
       if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
       return withJira(ok({ ...moveStage(job, 'done', at), step: null, waiting: null }), 'merged');
+
+    case 'InvestigationHandedOn':
+      if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
+      return close(job, `investigated: it's in ${event.repoName}; carried on as ${event.jobId}`, at);
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
@@ -350,6 +360,11 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
   const check = outcome.check;
   switch (step) {
     case 'understand':
+      if (job.kind === 'investigate') {
+        if (check.stopReason) return close(job, `not a code job: ${check.stopReason}`, at);
+        if (check.foundRepo) return wait(job, { kind: 'repo-found', ...check.foundRepo });
+        return stop(job, 'the investigation ended without found.md, stop.md or a question');
+      }
       if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
       if (check.briefExists !== true) return stop(job, 'understand ended without writing brief.md');
       if (check.doneWhenExists !== true) return stop(job, 'understand ended without writing done-when.md');
@@ -476,6 +491,8 @@ export function describeWait(waiting: Wait): string {
       return waiting.prUrl !== null
         ? `a PR is already open (${waiting.prUrl}): carry on with it, or start again?`
         : 'the branch is already pushed: carry on and open the PR from it, or start again?';
+    case 'repo-found':
+      return `it's in ${waiting.repo}: start there?`;
   }
 }
 

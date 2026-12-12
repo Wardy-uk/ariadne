@@ -46,6 +46,11 @@ export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | 
   return { id: id(ticketKey), request, kind: ticketKey ? 'ticket' : 'build', ticketKey, repoPath: repo };
 }
 
+/** A ticket Nick doesn't know the repo for yet: an investigation, with no repo. */
+export function investigationOf(request: string, ticketKey: string, id = newJobId): JobInput & { baseBranch: string } {
+  return { id: id(ticketKey), request, kind: 'investigate', ticketKey, repoPath: '', baseBranch: '' };
+}
+
 /** The ticket key the text names, upper-cased, or null. */
 export function ticketKeyIn(text: string): string | null {
   return TICKET_KEY.exec(text)?.[1]?.toUpperCase() ?? null;

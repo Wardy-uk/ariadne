@@ -15,13 +15,13 @@ import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js
 import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { ticketProduct } from '../runner/jira.js';
-import { cloneRepo, knownRepos, rememberProduct, reposForProduct } from '../runner/repos.js';
+import { cloneRepo, knownRepos, registerRepo, rememberProduct, reposForProduct } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
-import { type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
-import { jobFromBox, ticketKeyIn } from './request.js';
+import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
+import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 if (!app.requestSingleInstanceLock()) {
@@ -251,8 +251,16 @@ function handle(): void {
   ipcMain.handle(CHANNELS.upNextStart, async (_e, key: unknown, repoPath: unknown, remember: unknown): Promise<string | null> => {
     const ticket = upNext.find(text(key));
     if (!ticket) return 'That ticket is no longer in Up next: refresh it.';
-    // A ticket job never falls back to a repo: the ticket's product names it, or Nick picks it.
-    if (!text(repoPath)) return 'Pick the repo this ticket is about.';
+    // A ticket job never falls back to a repo: the ticket's product names it, Nick picks it, or he investigates first.
+    if (!text(repoPath)) return 'Pick the repo this ticket is about, or investigate first.';
+    if (text(repoPath) === INVESTIGATE) {
+      try {
+        await runner.add(investigationOf(ticketRequest(ticket), ticket.key));
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
     const input = jobFromBox(ticketRequest(ticket), knownRepos(dataDir), text(repoPath));
     if (typeof input === 'string') return input;
     try {
@@ -265,14 +273,20 @@ function handle(): void {
     }
   });
 
-  ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown): Promise<{ ok: boolean; text: string }> => {
-    if (kind !== 'business' && kind !== 'personal') return { ok: false, text: 'Say whether it is a business repo or a personal one.' };
+  /** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
+  const trustTab = (repo: { name: string; path: string }): void => {
+    const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+    tab.on('error', () => {});
+    tab.unref();
+  };
+  const KIND_MISSING = { ok: false, text: 'Say whether it is a business repo or a personal one.' };
+
+  ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (kind !== 'business' && kind !== 'personal') return KIND_MISSING;
     try {
-      const repo = await cloneRepo(exec, dataDir, text(url).trim(), kind);
+      const repo = await cloneRepo(exec, dataDir, text(url).trim(), kind, text(parent) || undefined);
       changed();
-      const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
-      tab.on('error', () => {});
-      tab.unref();
+      trustTab(repo);
       return {
         ok: true,
         text: `Cloned ${repo.name} into ${repo.path} as a ${kind} repo. A terminal tab has opened there: accept Claude Code's folder trust, then close it.`,
@@ -280,6 +294,41 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
+  });
+
+  ipcMain.handle(CHANNELS.registerRepo, async (_e, folder: unknown, kind: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (kind !== 'business' && kind !== 'personal') return KIND_MISSING;
+    try {
+      const repo = await registerRepo(exec, dataDir, text(folder), kind);
+      changed();
+      trustTab(repo);
+      return {
+        ok: true,
+        text: `Added ${repo.name} (${repo.path}) as a ${kind} repo. A terminal tab has opened there: if Claude Code asks about folder trust, accept it, then close the tab.`,
+      };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
+  });
+
+  ipcMain.handle(CHANNELS.pickFolder, async (): Promise<string | null> => {
+    const options: Electron.OpenDialogOptions = { properties: ['openDirectory'] };
+    const picked = window ? await dialog.showOpenDialog(window, options) : await dialog.showOpenDialog(options);
+    return picked.canceled ? null : (picked.filePaths[0] ?? null);
+  });
+
+  ipcMain.handle(CHANNELS.investigateStart, async (_e, jobId: unknown, repoPath: unknown): Promise<string | null> => {
+    const job = store.getJob(text(jobId));
+    if (!job || job.kind !== 'investigate' || job.waiting?.kind !== 'repo-found') return 'That investigation is no longer waiting.';
+    const input = jobFromBox(job.request, knownRepos(dataDir), text(repoPath) || null);
+    if (typeof input === 'string') return input;
+    try {
+      await runner.add(input);
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    const name = knownRepos(dataDir).find((r) => r.path === input.repoPath)?.name ?? input.repoPath;
+    return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name });
   });
 
   ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): string | null => {

@@ -9,7 +9,7 @@ import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
 import { HANDOVER_DIR, hasChanges } from './worktree.js';
 
-export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'summary.md' | 'findings.md' | 'question.md' | 'stop.md';
+export type HandoverFile = 'brief.md' | 'done-when.md' | 'plan.md' | 'summary.md' | 'findings.md' | 'question.md' | 'stop.md' | 'found.md';
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);
@@ -42,6 +42,13 @@ export function parseOpenFindings(findings: string): number | null {
   return value === null ? null : Number(value);
 }
 
+/** An investigation's found.md: `Repo: <name or clone URL>` and `Why: <one line>`. Null without a Repo line. */
+export function parseFound(found: string): { repo: string; why: string } | null {
+  const repo = lastMatch(found, /^[\s*_>-]*repo[\s*_]*:[\s*_]*(.+?)[\s*_]*$/gim);
+  const why = lastMatch(found, /^[\s*_>-]*why[\s*_]*:[\s*_]*(.+?)[\s*_]*$/gim);
+  return repo ? { repo: repo.replace(/^`|`$/g, ''), why: why ?? '' } : null;
+}
+
 function lastMatch(text: string, pattern: RegExp): string | null {
   let last: string | null = null;
   for (const m of text.matchAll(pattern)) last = m[1] ?? null;
@@ -54,7 +61,9 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
     case 'understand': {
       const brief = readHandover(w.worktree, 'brief.md');
       const stop = readHandover(w.worktree, 'stop.md');
+      const found = readHandover(w.worktree, 'found.md');
       return {
+        foundRepo: found === null ? null : parseFound(found),
         stopReason: stop === null ? null : stop.trim().replace(/\s+/g, ' ').slice(0, 300) || 'no reason given',
         briefExists: brief !== null,
         doneWhenExists: readHandover(w.worktree, 'done-when.md') !== null,
