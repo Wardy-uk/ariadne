@@ -40,6 +40,33 @@ input, select { height: 40px; box-sizing: border-box; }
 .brand { border: 0; background: none; font-weight: 700; font-size: 16px; padding: 0; }
 .nav { border: 0; background: none; padding: 0; color: var(--muted); }
 .brand[aria-current='page'], .nav[aria-current='page'] { color: var(--accent); }
+/* The banner: one line high on every screen; more chips than fit scroll sideways, it never grows taller. */
+.banner { display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 24px; overflow-x: auto; overflow-y: hidden; white-space: nowrap; background: var(--panel); border-bottom: 1px solid var(--line); }
+.banner-note { color: var(--muted); font-size: 12px; }
+.chip {
+  --edge: var(--line);
+  flex: none; display: inline-flex; align-items: center; gap: 8px;
+  height: 24px; min-height: 0; padding: 0 8px 0 6px;
+  border: 1px solid var(--line); border-left: 3px solid var(--edge); border-radius: 6px;
+  background: var(--bg); font-size: 12px;
+}
+.chip:hover { border-color: var(--accent); border-left-color: var(--edge); }
+.chip.running { --edge: var(--accent); }
+.chip.waiting { --edge: var(--wait-line); background: var(--wait-bg); }
+.chip.failed { --edge: var(--stop-text); background: var(--stop-bg); }
+.chip.idle { --edge: var(--line); }
+.chip-title { display: inline-block; max-width: 28ch; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.dots { display: inline-flex; align-items: center; gap: 3px; }
+.dot { width: 6px; height: 6px; border-radius: 50%; box-sizing: border-box; border: 1px solid var(--edge); }
+.dot.passed { background: var(--edge); }
+.dot.current { width: 9px; height: 9px; background: var(--edge); box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--edge); }
+.chip.idle .dot { border-color: var(--muted); }
+.chip.idle .dot.passed, .chip.idle .dot.current { background: var(--muted); }
+.chip.idle .dot.current { box-shadow: 0 0 0 2px var(--panel), 0 0 0 3px var(--muted); }
+.chip.running .dot.current { animation: chip-pulse 1.6s ease-in-out infinite; }
+@keyframes chip-pulse { 50% { opacity: 0.35; } }
+@media (prefers-reduced-motion: reduce) { .chip.running .dot.current { animation: none; } }
+
 .page { max-width: 1600px; margin: 0 auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 18px; }
 
 .about { max-width: 720px; }
