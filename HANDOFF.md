@@ -211,7 +211,12 @@ the note by its id if twg gives one, else by the newest comment since the write)
 understand only, in `<data>/work/investigate/<job>` (no repo, no worktree, kept as the record), reading the ticket and
 searching the known repos read-only. It ends with `found.md` (Start there, or Add a repo), `stop.md` ("not a code
 job"), or a question. twg's code search is let through as a read, but the site has no Code Search (403,
-TWG_CODE_SEARCH_NOT_ENABLED), so for now it searches only the repos in repos.json.
+TWG_CODE_SEARCH_NOT_ENABLED). So it also searches GitHub (ND-615): `gh search repos` and `gh search code` in the
+Wardy-uk and PropertyTechnology orgs (`GITHUB_ORGS`), on Nick's own gh login, with no card (`isGitHubSearch`; `gh`
+stays on the never-trust list). A match in a repo that isn't in repos.json goes into found.md as its clone URL, and
+the card opens Add a repo with it filled in. Azure DevOps (the on-prem TFS, `tfs.briefyourmarket.com/BYM2020`) isn't
+searched yet: its own job. Not yet tried for real: investigate ND-615 with leadpro-admin taken out of a test copy of
+repos.json, and expect found.md to name `https://github.com/PropertyTechnology/leadpro-admin.git`.
 
 **Add a repo (12 Dec, from ND-615):** clones under the work folder or into a folder Nick chooses, always with
 `-c core.longpaths=true`, or adds a checkout he already has (leadpro-admin was added to repos.json by hand).
