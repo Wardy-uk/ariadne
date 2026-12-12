@@ -41,6 +41,7 @@ import {
   knownRepos,
   loadRepoConfig,
   recipeOf,
+  repoKey,
   repoNameOf,
   resolveTrunk,
   withBase,
@@ -162,8 +163,13 @@ export class Runner {
   private prTimer: NodeJS.Timeout | null = null;
   /** A watch round is going: the next tick waits for the one after it. */
   private watching = false;
-  /** restart-self is waiting for the running steps to end: no queued job starts meanwhile. */
-  private restarting = false;
+  /**
+   * The job whose restart-self is waiting for the running steps to end, or null: no queued job starts meanwhile. Only
+   * that job's deploy ends the hold.
+   */
+  private restartHeldBy: string | null = null;
+  /** The deploy running or queued last for each checkout (by `repoKey`): the next one waits for it. */
+  private readonly deploys = new Map<string, Promise<void>>();
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
@@ -463,7 +469,7 @@ export class Runner {
 
   private schedule(): void {
     // While restart-self waits for the running steps to end, nothing new starts, so the wait ends.
-    if (this.scheduling || this.halted || this.restarting) return;
+    if (this.scheduling || this.halted || this.restartHeldBy !== null) return;
     this.scheduling = true;
     try {
       for (const job of jobsToStart(this.store.allJobs(), this.opts.slots ?? DEFAULT_SLOTS)) {
@@ -521,7 +527,7 @@ export class Runner {
         this.planDeploy(after, effect.sha);
         return;
       case 'Deploy':
-        void this.deploy(after.id, effect.sha);
+        this.queueDeploy(after, effect.sha);
         return;
     }
   }
@@ -619,16 +625,15 @@ export class Runner {
         onProgress: (steps, waitingFor) => {
           if (!this.halted) this.dispatch(jobId, { type: 'DeployProgress', steps, waitingFor, sha: at, log });
         },
-        restartSelf: (waiting) => this.holdForRestart(waiting),
+        restartSelf: (waiting) => this.holdForRestart(jobId, waiting),
       });
       if (this.halted) return;
       if (ended(result.ok, result.steps, result.error) === null && result.restart) {
         try {
           this.opts.restartApp?.(job.repoPath);
         } catch (err) {
-          this.restarting = false;
           this.opts.notify?.(jobId, `couldn't restart ARIADNE: ${err instanceof Error ? err.message : String(err)}`);
-          this.schedule();
+          this.releaseRestart(jobId);
         }
         return;
       }
@@ -638,20 +643,41 @@ export class Runner {
       const steps = (this.store.getJob(jobId)?.deploy?.steps ?? []).map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
       ended(false, steps, error);
     }
-    // A restart that didn't happen lets the queue start again.
-    if (this.restarting) {
-      this.restarting = false;
-      this.schedule();
-    }
+    // A restart that didn't happen lets the queue start again. Only this deploy's own hold: another job's deploy
+    // ending while a restart waits leaves that restart's hold on.
+    this.releaseRestart(jobId);
   }
 
   /**
-   * restart-self's wait: holds the queue, then resolves once no job has a step running. Refused in the dev host, which
-   * has no way to start the app again.
+   * Starts a job's deploy once any other deploy of the same checkout has ended, so two merges of one repo never run
+   * their recipes side by side (git's index lock, overlapping builds, an older commit finishing last).
    */
-  private async holdForRestart(waiting: (count: number) => void): Promise<void> {
+  private queueDeploy(job: Job, sha: string | null): void {
+    const key = repoKey(job.repoPath);
+    const before = this.deploys.get(key) ?? Promise.resolve();
+    const tracked: Promise<void> = before
+      .catch(() => {})
+      .then(() => (this.halted ? undefined : this.deploy(job.id, sha)))
+      .finally(() => {
+        if (this.deploys.get(key) === tracked) this.deploys.delete(key);
+      });
+    this.deploys.set(key, tracked);
+  }
+
+  /** Ends restart-self's hold on the queue, if this job's deploy is the one holding it. */
+  private releaseRestart(jobId: string): void {
+    if (this.restartHeldBy !== jobId) return;
+    this.restartHeldBy = null;
+    this.schedule();
+  }
+
+  /**
+   * restart-self's wait: holds the queue for this job's deploy, then resolves once no job has a step running. Refused
+   * in the dev host, which has no way to start the app again.
+   */
+  private async holdForRestart(jobId: string, waiting: (count: number) => void): Promise<void> {
     if (!this.opts.restartApp) throw new Error('restart-self runs only in the app, not the dev host: restart ARIADNE by hand');
-    this.restarting = true;
+    this.restartHeldBy = jobId;
     for (;;) {
       if (this.halted) throw new Error('the app is stopping');
       const running = this.store.allJobs().filter((j) => j.running).length;

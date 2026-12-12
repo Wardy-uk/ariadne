@@ -1234,6 +1234,63 @@ describe('after the merge', () => {
     expect(job('job-3').stage).toBe('queued');
   });
 
+  it('another deploy ending while restart-self waits does not let a queued job start', async () => {
+    // The other deploy is another repo's (say neuro's): deploys of one checkout wait for each other, so one in
+    // ARIADNE's own checkout would queue behind the restart.
+    const other = join(root, 'other-repo');
+    mkdirSync(other);
+    writeFileSync(join(other, 'record.cjs'), readFileSync(join(repo, 'record.cjs')));
+    const settings = (otherConfig: object): void => {
+      mkdirSync(join(root, 'data'), { recursive: true });
+      writeFileSync(
+        join(root, 'data', 'repos.json'),
+        JSON.stringify({ [repo]: { name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: [{ type: 'restart-self' }] }, [other]: otherConfig }),
+      );
+    };
+    settings({ name: 'neuro', deployAfterMerge: 'off' });
+    seedAtPr('merged');
+    seedAtPr('other', { prUrl: `${PR}5`, repoPath: other });
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const restarts: string[] = [];
+    const runner = await start({ restartPollMs: 50, restartApp: (checkout) => restarts.push(checkout) }, { understand: [{ sleepMs: 60_000 }] });
+    await addJob(runner);
+    await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+
+    await runner.watchPrs();
+    expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+    await until('the restart to wait on the running step', () => job('merged').deploy?.waitingFor === 1);
+
+    // Meanwhile another merged job's ordinary deploy runs and ends (its recipe read now, from the changed settings).
+    settings({ name: 'neuro', deployAfterMerge: 'auto', deploy: [RECORD] });
+    expect(runner.dispatch('other', { type: 'PrMerged', sha: SHA })).toBeNull();
+    await until('the other deploy to finish', () => job('other').deploy?.state === 'done');
+    expect(existsSync(join(other, 'ran.txt'))).toBe(true);
+
+    // restart-self is still waiting, so a new job must stay queued.
+    expect(job('merged').deploy?.state).toBe('running');
+    await runner.add({ id: 'job-3', request: 'Another change', kind: 'build', repoPath: repo });
+    await new Promise((r) => setTimeout(r, 400));
+    expect(restarts).toEqual([]);
+    expect(job('job-3').stage).toBe('queued');
+  });
+
+  it('two merges of one repo seen in the same round never run their recipes at once in its checkout', async () => {
+    // A step that notes if another deploy is mid-run in the same checkout.
+    writeFileSync(
+      join(repo, 'slow.cjs'),
+      "const fs = require('fs'); if (fs.existsSync('busy')) fs.appendFileSync('overlap.txt', process.argv[2] + '\\n'); fs.writeFileSync('busy', ''); setTimeout(() => fs.rmSync('busy'), 1500);\n",
+    );
+    repoSettings({ deployAfterMerge: 'auto', deploy: [{ type: 'run', command: 'node slow.cjs <sha>' }] });
+    const OTHER = '1234567890abcdef1234567890abcdef12345678';
+    seedAtPr('job-1');
+    seedAtPr('job-2', { prUrl: `${PR}8` });
+    prs = { [PR]: { state: 'MERGED', sha: SHA }, [`${PR}8`]: { state: 'MERGED', sha: OTHER } };
+    const runner = await start();
+    await runner.watchPrs();
+    await until('both deploys to end', () => ['job-1', 'job-2'].every((id) => ['done', 'failed'].includes(job(id).deploy?.state ?? '')));
+    expect(existsSync(join(repo, 'overlap.txt'))).toBe(false);
+  });
+
   it('restart-self in the dev host (no restartApp) fails with why and waits', async () => {
     repoSettings({ deployAfterMerge: 'auto', deploy: [{ type: 'restart-self' }] });
     seedAtPr('job-1');
