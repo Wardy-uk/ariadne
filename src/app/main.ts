@@ -19,10 +19,16 @@ import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposFo
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
-import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
+import { APP_NAME, trayMenu, trayTooltip } from './about.js';
+import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
 import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
 import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
+
+// productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
+// %APPDATA%\ARIADNE: an older copy still running would then not block this one, and both would run the jobs. Keep it
+// at work-loop until the internal rename moves it on purpose. It must be set before the lock.
+app.setPath('userData', join(app.getPath('appData'), 'work-loop'));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -34,7 +40,7 @@ let claude: ClaudeCommand;
 try {
   claude = resolveClaude(childEnv(process.env));
 } catch (err) {
-  dialog.showErrorBox('Work Loop', err instanceof Error ? err.message : String(err));
+  dialog.showErrorBox(APP_NAME, err instanceof Error ? err.message : String(err));
   process.exit(1);
 }
 
@@ -160,7 +166,7 @@ function updateTray(): void {
   const running = jobs.filter((j) => j.running).length;
   const waiting = jobs.filter(waitsOnYou).length;
   tray.setImage(trayIcon(waiting > 0));
-  tray.setToolTip(`Work Loop: ${running} running, ${waiting} waiting on you`);
+  tray.setToolTip(trayTooltip(running, waiting));
 }
 
 function showWindow(): BrowserWindow {
@@ -173,7 +179,7 @@ function showWindow(): BrowserWindow {
   const w = new BrowserWindow({
     width: 1440,
     height: 940,
-    title: 'Work Loop',
+    title: APP_NAME,
     backgroundColor: '#0e1217',
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -193,11 +199,20 @@ function showWindow(): BrowserWindow {
   return w;
 }
 
-function showJob(jobId: string): void {
+/** Shows the window, then tells it something: once it has loaded, if it is still loading (or was just made). */
+function showAndSend(channel: string, ...args: unknown[]): void {
   const w = showWindow();
-  const send = (): void => w.webContents.send(CHANNELS.showJob, jobId);
+  const send = (): void => w.webContents.send(channel, ...args);
   if (w.webContents.isLoading()) w.webContents.once('did-finish-load', send);
   else send();
+}
+
+function showJob(jobId: string): void {
+  showAndSend(CHANNELS.showJob, jobId);
+}
+
+function showAbout(): void {
+  showAndSend(CHANNELS.showAbout);
 }
 
 function quit(): void {
@@ -265,6 +280,7 @@ function handle(): void {
   ipcMain.handle(CHANNELS.upNextRefresh, () => upNext.refresh());
   ipcMain.handle(CHANNELS.upNextSkip, (_e, key: unknown) => upNext.skip(text(key)));
   ipcMain.handle(CHANNELS.upNextNotMine, (_e, key: unknown) => upNext.notMine(text(key)));
+  ipcMain.handle(CHANNELS.upNextAllowOthers, () => upNext.allowOthers());
   ipcMain.handle(CHANNELS.upNextStart, async (_e, key: unknown, repoPath: unknown, remember: unknown): Promise<string | null> => {
     const ticket = upNext.find(text(key));
     if (!ticket) return 'That ticket is no longer in Up next: refresh it.';
@@ -379,6 +395,8 @@ function handle(): void {
     };
   });
 
+  ipcMain.handle(CHANNELS.about, (): AboutInfo => ({ version: app.getVersion(), claude: { file: claude.file, version: claude.version ?? null } }));
+
   ipcMain.handle(CHANNELS.openSession, (_e, jobId: unknown): string => openSession(text(jobId)));
 
   ipcMain.handle(CHANNELS.openFolder, (_e, jobId: unknown): string => openFolder(text(jobId)));
@@ -405,13 +423,7 @@ void app.whenReady().then(async () => {
   await runner.start();
   writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
   tray = new Tray(trayIcon(false));
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open Work Loop', click: () => showWindow() },
-      { type: 'separator' },
-      { label: 'Quit Work Loop', click: () => quit() },
-    ]),
-  );
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());
   updateTray();
   showWindow();

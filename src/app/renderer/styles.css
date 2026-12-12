@@ -40,6 +40,13 @@ input, select { height: 40px; box-sizing: border-box; }
 .brand { border: 0; background: none; font-weight: 700; font-size: 16px; padding: 0; }
 .page { max-width: 1600px; margin: 0 auto; padding: 18px 24px 32px; display: flex; flex-direction: column; gap: 18px; }
 
+.about { max-width: 720px; }
+.about h1 { font-size: 20px; margin: 0; }
+.about dl { display: flex; flex-direction: column; gap: 10px; margin: 0; }
+.about dt { font-weight: 700; }
+.about dd { margin: 2px 0 0; }
+.about .story { font-style: italic; }
+
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
 .field .fixed { height: 40px; display: flex; align-items: center; }

@@ -1,4 +1,4 @@
-# Handoff: DevOps Work Loop, phase 1 closed (12 Dec); phase 2 starts in a new session
+# Handoff: ARIADNE (formerly DevOps Work Loop), phase 1 closed (12 Dec); phase 2 starts in a new session
 
 Written 11–12 Dec 2026. Read this, then `CLAUDE.md`, then `.claude/memory/mistakes.md` and `patterns.md`. The spec is
 the vault's `Projects/DevOps Work Loop/Phase 1 handoff — engine, method and desktop app.md` and `DevOps Work Loop —

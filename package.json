@@ -1,8 +1,9 @@
 {
   "name": "work-loop",
+  "productName": "ARIADNE",
   "version": "0.1.0",
   "private": true,
-  "description": "DevOps Work Loop: runs dev jobs as short headless Claude Code sessions and shows them on a board.",
+  "description": "ARIADNE (Agentic Review, Implementation And Delivery, Nurtur Edition): runs dev jobs as short headless Claude Code sessions and shows them on a board.",
   "type": "module",
   "scripts": {
     "test": "vitest run",

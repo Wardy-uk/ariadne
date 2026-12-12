@@ -25,12 +25,15 @@ const api: WorkLoopApi = {
   upNextStart: (key, repoPath, remember) => ipcRenderer.invoke(CHANNELS.upNextStart, key, repoPath, remember),
   upNextSkip: (key) => ipcRenderer.invoke(CHANNELS.upNextSkip, key),
   upNextNotMine: (key) => ipcRenderer.invoke(CHANNELS.upNextNotMine, key),
+  upNextAllowOthers: () => ipcRenderer.invoke(CHANNELS.upNextAllowOthers),
   addRepo: (url, kind, parent) => ipcRenderer.invoke(CHANNELS.addRepo, url, kind, parent),
   investigateStart: (jobId, repoPath) => ipcRenderer.invoke(CHANNELS.investigateStart, jobId, repoPath),
   pickFolder: () => ipcRenderer.invoke(CHANNELS.pickFolder),
   registerRepo: (folder, kind) => ipcRenderer.invoke(CHANNELS.registerRepo, folder, kind),
+  about: () => ipcRenderer.invoke(CHANNELS.about),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
+  onShowAbout: (listener) => listen(CHANNELS.showAbout, listener),
 };
 
 contextBridge.exposeInMainWorld('workLoop', api);
