@@ -101,6 +101,15 @@ describe('the board', () => {
     const board = boardOf([job({ kind: 'build', ticketKey: null })], Date.parse(AT));
     expect(board.columns[0]?.cards[0]?.key).toBe('neuro');
   });
+
+  it('shows a new repo in Queued and in Waiting on you, asking to make the remote', () => {
+    const waiting = { kind: 'create-remote', state: 'asking', error: null, name: 'demo', host: 'github', owner: 'Wardy-uk', repoKind: 'personal', starter: 'empty' } as const;
+    const board = boardOf([job({ kind: 'build', ticketKey: null, repoPath: 'C:/data/work/repos/demo', waiting })], Date.parse(AT));
+    expect(board.columns[0]?.cards[0]).toMatchObject({ key: 'demo', now: 'New repo: waiting on you to make the remote', badges: ['Waiting on you: create the remote?'] });
+    expect(board.waiting[0]?.items).toEqual([waiting]);
+    const failed = boardOf([job({ waiting: { ...waiting, state: 'failed', error: 'no' } })], Date.parse(AT));
+    expect(failed.columns[0]?.cards[0]?.badges).toEqual(['Waiting on you: creating the remote failed']);
+  });
 });
 
 describe('the job screen', () => {

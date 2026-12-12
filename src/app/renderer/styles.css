@@ -61,6 +61,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .start .grow input { font-size: 15px; }
 .start button { height: 40px; }
 .start .wide { flex-basis: 100%; margin: 0; }
+.start .new-repo { flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 
 .waiting h2 { color: var(--wait-text); }
 .waiting-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(420px, 1fr)); gap: 10px; }

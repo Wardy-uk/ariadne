@@ -1,7 +1,7 @@
 // What the window may ask the app's main process for, through the preload's `window.workLoop`. The main process
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
-import type { Job } from '../core/job.js';
+import type { Job, NewRepoSpec } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { SessionPlace, StepActivity } from '../runner/runner.js';
@@ -60,6 +60,7 @@ export const ANSWERS = [
   'PrMerged',
   'JiraWriteApproved',
   'JiraWriteSkipped',
+  'CreateRemoteAnswered',
   // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
   'Clear',
 ] as const;
@@ -69,6 +70,11 @@ export interface WorkLoopApi {
   state(): Promise<AppState>;
   /** Starts a job from the box. Returns why not, or null. */
   start(text: string, repoPath: string | null): Promise<string | null>;
+  /**
+   * "New repo…": makes the repo locally with a starter commit on main, then adds the job, waiting on the card that
+   * asks before anything remote is made. Returns why not, or null.
+   */
+  startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
   /** Returns why the answer doesn't apply, or null. */
   answer(jobId: string, answer: Answer): Promise<string | null>;
   approve(approvalId: string, allow: boolean): Promise<string | null>;
@@ -117,6 +123,7 @@ export interface WorkLoopApi {
 export const CHANNELS = {
   state: 'work-loop:state',
   start: 'work-loop:start',
+  startNewRepo: 'work-loop:start-new-repo',
   answer: 'work-loop:answer',
   approve: 'work-loop:approve',
   tell: 'work-loop:tell',

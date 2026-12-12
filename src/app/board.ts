@@ -1,7 +1,17 @@
 // What the board and the job screen show, worked out from the jobs. Pure, so the window's React code only draws
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
-import { type JiraWrite, type Job, type PendingApproval, type Stage, type StepName, nextJiraWrite, prStillOpen, waitsOnYou } from '../core/job.js';
+import {
+  type CreateRemoteWait,
+  type JiraWrite,
+  type Job,
+  type PendingApproval,
+  type Stage,
+  type StepName,
+  nextJiraWrite,
+  prStillOpen,
+  waitsOnYou,
+} from '../core/job.js';
 import type { StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
 
@@ -25,6 +35,7 @@ export type WaitItem =
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
+  | CreateRemoteWait
   | { kind: 'stopped'; reason: string }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite };
@@ -59,6 +70,9 @@ export function waitLabel(item: WaitItem): string {
       return 'Waiting on you: Jira claim, then the build';
     case 'repo-found':
       return 'Waiting on you: start in the repo found?';
+    case 'create-remote':
+      if (item.state === 'creating') return 'Creating the remote…';
+      return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
     case 'stopped':
       return 'Stopped';
     case 'jira-write':
@@ -144,6 +158,9 @@ function cardOf(job: Job, now: number): CardView {
 
 function nowLine(job: Job): string {
   if (job.stage === 'done') return 'Done';
+  if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {
+    return job.waiting.state === 'creating' ? 'New repo: making the remote' : 'New repo: waiting on you to make the remote';
+  }
   if (job.stage === 'queued') return 'Waiting for a free slot';
   if (job.stage === 'pr' && job.step === null) return job.prUrl ? 'PR open' : 'At the PR';
   if (job.step === null) return '';

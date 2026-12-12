@@ -2,7 +2,7 @@
 // folder, and Cancel.
 
 import { useEffect, useState } from 'react';
-import { type Job, ranWithoutAsking } from '../../core/job.js';
+import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
@@ -164,6 +164,15 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               onOpen={() => setShowFile('plan.md')}
             />
           ))}
+          {/* Not a wait on Nick: the app is at work, so it isn't in waitItems. */}
+          {job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating' && (
+            <section className="wait">
+              <h3>Creating the remote…</h3>
+              <p>
+                Making {job.waiting.owner}/{job.waiting.name} on {hostName(job.waiting.host)} and pushing main. The job starts once it's there.
+              </p>
+            </section>
+          )}
 
           <MessageBox job={job} />
 

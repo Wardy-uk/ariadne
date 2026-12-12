@@ -46,6 +46,17 @@ export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | 
   return { id: id(ticketKey), request, kind: ticketKey ? 'ticket' : 'build', ticketKey, repoPath: repo };
 }
 
+/**
+ * The box's job for "New repo…": its repo doesn't exist yet, so there is none to pick. A ticket key in the text still
+ * makes it a ticket job. Returns what is missing, as jobFromBox does.
+ */
+export function newRepoJobOf(text: string, id = newJobId): Omit<JobInput, 'repoPath'> | string {
+  const request = text.trim();
+  if (!request) return 'Type what the new repo is for: it goes in its AGENTS.md as its purpose.';
+  const ticketKey = ticketKeyIn(request);
+  return { id: id(ticketKey), request, kind: ticketKey ? 'ticket' : 'build', ticketKey };
+}
+
 /** A ticket Nick doesn't know the repo for yet: an investigation, with no repo. */
 export function investigationOf(request: string, ticketKey: string, id = newJobId): JobInput & { baseBranch: string } {
   return { id: id(ticketKey), request, kind: 'investigate', ticketKey, repoPath: '', baseBranch: '' };
