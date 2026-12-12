@@ -26,8 +26,9 @@ note's "To confirm" list.
   wait), so colleagues see the ticket picked up before work starts. And `isRepoCommandWithEnv` (`repos.ts`)
   recognises a repo command with variables set before it, e.g. `WALL_REPORT=1 node backend/scripts/run-tests.js
   <file>`: Claude Code's allow rules see past only a few known-safe variables, and a `*` rule for it would match any
-  program. **It still has to be called where prompts are decided:** the other session's `decide` in `runner.ts`
-  (uncommitted when this was written) is that place, before the safety check. Until then that command raises a card.
+  program. `decide` in `runner.ts` calls it (8a453ea) after the static rules and before the safety check: such a
+  command runs with no card and no check, logged as "ran without asking, because a repo command with variables set
+  before it". Not yet seen in a real job.
 
 ## Where it stands
 
