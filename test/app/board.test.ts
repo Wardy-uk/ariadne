@@ -26,6 +26,40 @@ const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
   ...over,
 });
 
+describe('cleared jobs', () => {
+  const doneCol = (jobs: Job[]): string[] => boardOf(jobs, Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards.map((c) => c.id) ?? [];
+
+  it('a cleared job is in no column and not in Waiting on you, even with a wait left in its data', () => {
+    const cleared = job({ id: 'gone', stage: 'done', cleared: { at: AT, auto: false }, stopped: { reason: 'stale' }, waiting: { kind: 'question', text: '?' } });
+    expect(waitsOnYou(cleared)).toBe(false);
+    expect(waitItems(cleared)).toEqual([]);
+    const kept = job({ id: 'kept', stage: 'done' });
+    const board = boardOf([cleared, kept], Date.parse(AT));
+    expect(board.columns.flatMap((c) => c.cards.map((k) => k.id))).toEqual(['kept']);
+    expect(board.waiting).toEqual([]);
+    expect(board.waitingOnYou).toBe(0);
+    expect(doneCol([cleared, kept])).toEqual(['kept']);
+  });
+
+  it('lists the cleared jobs, most recently cleared first, so their job screens can still be opened', () => {
+    const early = job({ id: 'early', ticketKey: null, stage: 'done', cleared: { at: '2026-12-01T10:00:00.000Z', auto: true } });
+    const late = job({ id: 'late', stage: 'done', cleared: { at: '2026-12-11T10:00:00.000Z', auto: false } });
+    const kept = job({ id: 'kept', stage: 'done' });
+    expect(boardOf([early, kept, late], Date.parse(AT)).cleared).toEqual([
+      { id: 'late', key: 'ND-1', title: 'Fix the export', at: '2026-12-11T10:00:00.000Z', auto: false },
+      { id: 'early', key: 'neuro', title: 'Fix the export', at: '2026-12-01T10:00:00.000Z', auto: true },
+    ]);
+    expect(boardOf([kept], Date.parse(AT)).cleared).toEqual([]);
+  });
+
+  it('a done card says whether its PR is still open, for Clear to ask first', () => {
+    const open = job({ id: 'open', stage: 'done', closed: { reason: 'cancelled by Nick' }, prUrl: 'https://x/pr/1' });
+    const merged = job({ id: 'merged', stage: 'done', prUrl: 'https://x/pr/2' });
+    const cards = boardOf([open, merged], Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards ?? [];
+    expect(cards.map((c) => [c.id, c.prOpen])).toEqual([['open', true], ['merged', false]]);
+  });
+});
+
 describe('waiting on you', () => {
   const cases: Job[] = [
     job(),
@@ -58,7 +92,7 @@ describe('the board', () => {
     const board = boardOf([j], Date.parse(AT) + 12 * 60_000);
     const plan = board.columns.find((c) => c.stage === 'plan');
     expect(plan?.cards).toEqual([
-      { id: 'j1', key: 'ND-1', title: 'Fix the export', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, badges: ['Waiting on you: plan'] },
+      { id: 'j1', key: 'ND-1', title: 'Fix the export', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, badges: ['Waiting on you: plan'], prOpen: false },
     ]);
     expect(board.columns.map((c) => c.cards.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
   });

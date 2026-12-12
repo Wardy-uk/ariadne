@@ -13,6 +13,7 @@ import {
   type Wait,
   hasGap,
   nextJiraWrite,
+  prStillOpen,
   stageOf,
 } from './job.js';
 
@@ -50,6 +51,8 @@ export type Effect =
    * remove its worktrees through safe-remove. The branch and the job's record stay.
    */
   | { type: 'CloseJob'; approvals: string[] }
+  /** A done job was cleared from the board: remove any worktree it still has through safe-remove. The record stays. */
+  | { type: 'RemoveWorktrees' }
   /** Read the job's ticket and propose the moment's Jira writes. Ends with JiraWritesProposed or JiraReadFailed. */
   | { type: 'ProposeJira'; moment: JiraMoment }
   /** Make one Jira write Nick approved, and read it back. Ends with JiraWriteEnded. */
@@ -103,6 +106,10 @@ export type JobEvent =
   | { type: 'Resume' }
   /** Nick ends the job from its card or `ctl cancel`. */
   | { type: 'Cancel' }
+  /** Nick clears a done job from the board. `anyway`: he has answered "its PR is still open: clear anyway?" with yes. */
+  | { type: 'Clear'; anyway?: boolean }
+  /** The runner clears a done job that has been in Done more than 7 days. Never one with an open PR. */
+  | { type: 'AutoClear' }
   | { type: 'AppRestarted' }
   /** The app restarted, and the job's repo asks before anything carries on (repos.json `askOnStartup`). */
   | { type: 'Interrupted' }
@@ -227,6 +234,21 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // Killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
       if (job.running && job.step === 'open-pr') return reject(job, 'the PR is being opened: cancel once that ends');
       return close(job, 'cancelled by Nick', at);
+
+    case 'Clear': {
+      const refusal = clearRefusal(job);
+      if (refusal !== null) return reject(job, refusal);
+      if (prStillOpen(job) && event.anyway !== true) return reject(job, PR_OPEN_QUESTION);
+      return clear(job, false, at);
+    }
+
+    case 'AutoClear': {
+      const refusal = clearRefusal(job);
+      if (refusal !== null) return reject(job, refusal);
+      if (prStillOpen(job)) return reject(job, 'its PR is still open: only Nick clears it');
+      if (Date.parse(at) - Date.parse(job.stageSince) <= AUTO_CLEAR_MS) return reject(job, 'it has been in Done 7 days or less');
+      return clear(job, true, at);
+    }
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
@@ -480,6 +502,29 @@ function close(job: Job, reason: string, at: string): Transition {
     jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),
   };
   return ok(closed, [{ type: 'CloseJob', approvals: job.approvals.map((a) => a.id) }, notify(job, `ended: ${reason}`)]);
+}
+
+/** What Clear asks before it clears a done job whose PR the app's record says is still open. */
+export const PR_OPEN_QUESTION = 'its PR is still open: clear anyway?';
+
+/** A done job clears itself once it has been in Done longer than this. */
+export const AUTO_CLEAR_MS = 7 * 24 * 60 * 60 * 1000;
+
+/** Why a job can't be cleared, by Nick or by the app, or null. The open PR is checked by each event apart. */
+function clearRefusal(job: Job): string | null {
+  if (job.stage !== 'done') return 'only a done job can be cleared';
+  if (job.cleared !== null) return 'it is already cleared';
+  // A merged job's Jira writes land in Done with it. Clearing would hide them for good, so they come first.
+  if (job.jiraWrites.some((w) => w.state !== 'done' && w.state !== 'skipped')) return 'it still waits on you: answer its Jira writes first';
+  return null;
+}
+
+/** Clears a done job from the board. Its stage, PR link, Jira writes and the rest of its record stay as they are. */
+function clear(job: Job, auto: boolean, at: string): Transition {
+  return ok({ ...job, cleared: { at, auto } }, [
+    { type: 'RemoveWorktrees' },
+    notify(job, auto ? 'cleared from the board after 7 days in Done' : 'cleared from the board'),
+  ]);
 }
 
 function moveStage(job: Job, stage: Stage, at: string): Job {

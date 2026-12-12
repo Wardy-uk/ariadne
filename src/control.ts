@@ -3,7 +3,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
-import { type ClaudeStep, type JobEvent, describeWait } from './core/machine.js';
+import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import type { Runner } from './runner/runner.js';
 import type { UpNext } from './runner/upnext.js';
@@ -54,8 +54,27 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
             `  read ${v.readAt ?? 'never'}`,
           ].join('\n');
         }
-        case 'jobs':
-          return store.allJobs().map(describe).join('\n') || 'no jobs';
+        case 'jobs': {
+          // Cleared jobs are off the board; `jobs --all` lists them too.
+          const all = arg(0) === '--all';
+          return store.allJobs().filter((j) => all || j.cleared === null).map(describe).join('\n') || 'no jobs';
+        }
+        case 'clear': {
+          // `clear <job> [--anyway]`, or `clear --done` for every done job that can go.
+          if (arg(0) === '--done') {
+            const done = store.allJobs().filter((j) => j.stage === 'done' && j.cleared === null);
+            const kept = done.flatMap((j) => {
+              const refused = runner.dispatch(j.id, { type: 'Clear' });
+              return refused === null ? [] : [`  ${j.id} (${j.request.slice(0, 60)}): ${refused}`];
+            });
+            const cleared = done.length - kept.length;
+            return [`cleared ${cleared} done job(s)`, ...(kept.length > 0 ? ['not cleared:', ...kept] : [])].join('\n');
+          }
+          if (!arg(0)) return 'usage: clear <job> [--anyway] | clear --done';
+          const refused = runner.dispatch(arg(0), { type: 'Clear', anyway: arg(1) === '--anyway' });
+          if (refused === PR_OPEN_QUESTION) return `${arg(0)}: ${refused} (yes: clear ${arg(0)} --anyway)`;
+          return refused ?? `cleared ${arg(0)}: off the board, its worktrees are being removed; the record stays`;
+        }
         case 'runs':
           return store
             .runsFor(arg(0))
@@ -116,7 +135,7 @@ export function control(runner: Runner, store: Store, quit: () => void, upNext?:
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, jobs, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, resume, cancel, merged, hold, release, quit';
+          return 'commands: new, ticket, base, jobs, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, resume, cancel, clear, merged, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -133,6 +152,7 @@ function describe(job: Job): string {
   for (const a of job.approvals) lines.push(`    approval ${a.id}: ${a.summary}`);
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
+  if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   for (const w of job.jiraWrites) lines.push(`    jira ${w.id} ${w.state}: ${w.title}${w.result ? ` (${w.result})` : ''}`);
   return lines.join('\n');

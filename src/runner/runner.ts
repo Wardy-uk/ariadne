@@ -36,6 +36,9 @@ import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareRevi
 /** How many of a step's last tool calls the safety check on a card sees. */
 const RECENT_CALLS = 12;
 
+/** How often the app looks for done jobs old enough to clear themselves. */
+const AUTO_CLEAR_EVERY_MS = 60 * 60 * 1000;
+
 export interface RunnerOptions {
   store: Store;
   /** Worktrees and per-step settings files go here. Keep it outside any folder with a CLAUDE.md. */
@@ -61,6 +64,8 @@ export interface RunnerOptions {
   nodePath?: string;
   /** Put a safety check's advice on each approval card: a quick claude call per card (verdict.ts). The app turns it on. */
   assessApprovals?: boolean;
+  /** How often to look for done jobs old enough to clear themselves. Default: hourly. Tests set it short. */
+  autoClearEveryMs?: number;
 }
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
@@ -100,6 +105,10 @@ export class Runner {
   private readonly moving = new Map<string, Promise<void>>();
   /** The step each job is carrying out, Claude's or the app's: closing a job waits for it to end. */
   private readonly stepping = new Map<string, Promise<void>>();
+  /** A worktree removal in progress per job (a closed or cleared job's). */
+  private readonly removing = new Map<string, Promise<void>>();
+  /** Runs autoClear every hour while the app is up. */
+  private clearTimer: NodeJS.Timeout | null = null;
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
@@ -171,6 +180,10 @@ export class Runner {
       }
     }
     this.schedule();
+    // Done jobs older than 7 days clear themselves: now, and every hour while the app is up.
+    this.autoClear();
+    this.clearTimer = setInterval(() => this.autoClear(), this.opts.autoClearEveryMs ?? AUTO_CLEAR_EVERY_MS);
+    this.clearTimer.unref();
   }
 
   /** Reads the job's ticket and drafts the moment's Jira writes, for Nick to approve one by one. */
@@ -214,6 +227,7 @@ export class Runner {
   /** Quits: ends running steps. They carry on from their sessions when the app starts again. */
   stop(): void {
     this.halted = true;
+    this.stopClearTimer();
     for (const live of this.live.values()) live.claude?.kill();
     this.server.close();
   }
@@ -221,7 +235,13 @@ export class Runner {
   /** Stops as a crash would: running steps are left running. Only for testing a restart. */
   halt(): void {
     this.halted = true;
+    this.stopClearTimer();
     this.server.close();
+  }
+
+  private stopClearTimer(): void {
+    if (this.clearTimer !== null) clearInterval(this.clearTimer);
+    this.clearTimer = null;
   }
 
   /**
@@ -303,6 +323,7 @@ export class Runner {
     const job = this.store.getJob(jobId);
     if (!job) return `no job ${jobId}`;
     if (job.closed) return `the job ended (${job.closed.reason}) and its worktrees were removed`;
+    if (job.cleared) return 'the job was cleared from the board and its worktrees were removed';
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
     // At the PR, the step left on the job is the reviewer's, but the code is the builder's.
@@ -375,6 +396,9 @@ export class Runner {
       case 'CloseJob':
         void this.closeJob(after, effect.approvals);
         return;
+      case 'RemoveWorktrees':
+        void this.removeWorktrees(after);
+        return;
       case 'MoveBase':
         this.moving.set(after.id, this.moveBase(after, effect.branch));
         return;
@@ -408,12 +432,40 @@ export class Runner {
       live.cancelled = true;
       live.claude?.kill();
     }
-    await this.stepping.get(job.id);
-    await this.moving.get(job.id);
-    const w = this.store.getWorkspace(job.id);
-    // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
-    if (!w || job.kind === 'investigate') return;
-    for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
+    await this.removeWorktrees(job);
+  }
+
+  /**
+   * Removes the job's worktree and its reviewer's copy, those still there, through safe-remove, once any step or base
+   * move of the job has ended. One removal per job at a time, so a Clear straight after a Cancel waits for it.
+   */
+  private removeWorktrees(job: Job): Promise<void> {
+    const removal = (async () => {
+      await this.removing.get(job.id);
+      await this.stepping.get(job.id);
+      await this.moving.get(job.id);
+      const w = this.store.getWorkspace(job.id);
+      // An investigation's folder is not a worktree: it holds only its handover files, kept as its record.
+      if (!w || job.kind === 'investigate') return;
+      for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
+    })();
+    const tracked = removal.finally(() => {
+      if (this.removing.get(job.id) === tracked) this.removing.delete(job.id);
+    });
+    this.removing.set(job.id, tracked);
+    return tracked;
+  }
+
+  /** Clears every done job in Done more than 7 days. The machine says which may go (AutoClear's rules). */
+  autoClear(): void {
+    for (const job of this.store.allJobs()) {
+      if (job.stage === 'done' && job.cleared === null) this.dispatch(job.id, { type: 'AutoClear' });
+    }
+  }
+
+  /** Done when any worktree removal started so far has ended. For tests and the control commands. */
+  async settled(jobId: string): Promise<void> {
+    await this.removing.get(jobId);
   }
 
   /** Removes a worktree through safe-remove if it is there. A failure is told, never thrown: the job goes on. */
