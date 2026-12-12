@@ -1,6 +1,21 @@
 import { describe, expect, it } from 'vitest';
-import { boardOf, cardState, conflictOf, deployStatus, formatDuration, prViewOf, stepsOf, waitItems, waitLabel } from '../../src/app/board.js';
-import { type Deploy, type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import { healthOf } from '../../src/app/banner.js';
+import {
+  PR_OPENED_SHOW_MS,
+  boardOf,
+  cardState,
+  conflictOf,
+  deployStatus,
+  formatDuration,
+  nowLine,
+  openingPr,
+  prViewOf,
+  stepsOf,
+  waitItems,
+  waitLabel,
+} from '../../src/app/board.js';
+import { type Deploy, type Job, type StepName, createJob, waitsOnYou } from '../../src/core/job.js';
+import { type JobEvent, transition } from '../../src/core/machine.js';
 import { displayTitle } from '../../src/core/title.js';
 import type { StepRun } from '../../src/store/store.js';
 
@@ -314,5 +329,92 @@ describe('the job screen', () => {
 
   it('writes durations the way the card shows them', () => {
     expect([40_000, 6 * 60_000, 65 * 60_000].map(formatDuration)).toEqual(['40 s', '6 min', '1 h 05']);
+  });
+});
+
+// The bug Nick saw: two jobs wait at Open the PR, side by side. Clicking the first started its step, so it no longer
+// waited on him and left Waiting on you; the second job's identical panel slid into its place, so the click looked
+// like it did nothing, and a second click opened the other job's PR.
+describe('Open the PR, clicked in Waiting on you', () => {
+  const T = Date.parse(AT);
+  const iso = (ms: number): string => new Date(ms).toISOString();
+  const step = (j: Job, event: JobEvent, at = T + 5 * 60_000): Job => {
+    const t = transition(j, event, iso(at));
+    expect(t.rejected, `${event.type} was rejected`).toBeNull();
+    return t.job;
+  };
+  const finished = (s: StepName, check: object = {}): JobEvent => ({ type: 'StepEnded', step: s, outcome: { kind: 'finished', check } });
+  /** A build job driven through the machine to the open-pr wait. */
+  const atOpenPr = (id: string, createdAt: number): Job =>
+    [
+      { type: 'SlotGranted' },
+      finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }),
+      finished('build', { hasChanges: true }),
+      finished('review', { findingsExists: true, openFindings: 0 }),
+    ].reduce<Job>(
+      (j, e) => step(j, e as JobEvent, createdAt + 60_000),
+      createJob({ id, request: `Change ${id}`, kind: 'build', ticketKey: null, repoPath: 'C:/r/neuro', baseBranch: 'main' }, iso(createdAt)),
+    );
+  const older = atOpenPr('job-a', T);
+  const newer = atOpenPr('job-b', T + 60_000);
+  const opening = step(older, { type: 'OpenPrApproved' });
+  const PR = 'https://github.com/x/y/pull/7';
+  const openedAt = T + 6 * 60_000;
+  const opened = step(opening, finished('open-pr', { prUrl: PR }), openedAt);
+  const strip = (jobs: Job[], now: number, dismissed?: ReadonlySet<string>) =>
+    boardOf(jobs, now, dismissed).waiting.map((w) => [w.job.id, w.items.map((i) => ('prUrl' in i ? `${i.kind} ${i.prUrl}` : i.kind))]);
+
+  it('keeps the clicked job in its place, opening its PR, with the other job after it (the cause)', () => {
+    expect(waitItems(older)).toEqual([{ kind: 'open-pr' }]);
+    expect(strip([newer, opening], T + 5 * 60_000)).toEqual([
+      ['job-a', ['opening-pr']],
+      ['job-b', ['open-pr']],
+    ]);
+  });
+
+  it("doesn't count the opening job as waiting on you: not in the header's count, nor the banner's", () => {
+    expect(waitsOnYou(opening)).toBe(false);
+    expect(waitItems(opening)).toEqual([]);
+    expect(boardOf([opening, newer], T + 5 * 60_000).waitingOnYou).toBe(1);
+    expect(healthOf([opening, newer], {}, T + 5 * 60_000).text).toContain('1 waiting on you');
+    expect(boardOf([opening], T + 5 * 60_000).waitingOnYou).toBe(0);
+  });
+
+  it('labels it, and says "Opening the PR…" on its card and its job screen, with no Open the PR button', () => {
+    expect(waitLabel({ kind: 'opening-pr' })).toBe('Opening the PR…');
+    expect(nowLine(opening)).toBe('Opening the PR…');
+    const card = boardOf([opening], T + 5 * 60_000).columns.find((c) => c.stage === 'pr')?.cards[0];
+    expect(card).toMatchObject({ now: 'Opening the PR…', wait: null, state: 'running' });
+    expect(openingPr(opening)).toBe(true);
+    expect(openingPr(older)).toBe(false);
+    expect(openingPr(opened)).toBe(false);
+  });
+
+  it('shows the PR link in the same place once it opens, for two minutes or until dismissed, never counted', () => {
+    expect(strip([opened, newer], openedAt + 60_000)).toEqual([
+      ['job-a', [`pr-opened ${PR}`]],
+      ['job-b', ['open-pr']],
+    ]);
+    expect(boardOf([opened, newer], openedAt + 60_000).waitingOnYou).toBe(1);
+    expect(waitLabel({ kind: 'pr-opened', prUrl: PR })).toBe('PR opened');
+    expect(strip([opened, newer], openedAt + PR_OPENED_SHOW_MS + 1)).toEqual([['job-b', ['open-pr']]]);
+    expect(strip([opened, newer], openedAt + 60_000, new Set(['job-a']))).toEqual([['job-b', ['open-pr']]]);
+    // A cleared job shows nothing, even just after its PR opened.
+    expect(strip([{ ...opened, cleared: { at: iso(openedAt), auto: false } }], openedAt + 1)).toEqual([]);
+  });
+
+  it('shows why in words, in the same place, when the push or the PR fails', () => {
+    const failed = step(opening, { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'git push failed: rejected' } });
+    const [first] = boardOf([failed, newer], T + 6 * 60_000).waiting;
+    expect(first?.job.id).toBe('job-a');
+    expect(first?.items).toEqual([{ kind: 'stopped', reason: 'open-pr failed: git push failed: rejected' }]);
+    expect(first?.items[0] && waitLabel(first.items[0])).toBe('Stopped');
+  });
+
+  it('leaves the rest as it was: one job at the wait asks, and an answer off the wait is refused', () => {
+    const board = boardOf([older], T + 5 * 60_000);
+    expect(board.waiting.map((w) => w.items)).toEqual([[{ kind: 'open-pr' }]]);
+    expect(board.waitingOnYou).toBe(1);
+    expect(transition(opening, { type: 'OpenPrApproved' }, iso(T)).rejected).toBe('no PR is waiting to be opened');
   });
 });

@@ -28,7 +28,9 @@ export function Board({
   openProject: (name: string) => void;
   reload: () => void;
 }) {
-  const board = boardOf(state.jobs, now);
+  // The "PR opened" panels Nick has dismissed, kept while the window is open; each also goes 2 minutes after its PR opened.
+  const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
+  const board = boardOf(state.jobs, now, dismissed);
   return (
     <main className="page">
       <StartBox state={state} reload={reload} openProject={openProject} />
@@ -51,6 +53,7 @@ export function Board({
                     item={item}
                     repos={state.repos}
                     onOpen={() => open(job.id)}
+                    onDismiss={() => setDismissed((d) => new Set(d).add(job.id))}
                   />
                 ))}
               </div>

@@ -4,13 +4,26 @@
 import { useState } from 'react';
 import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { type WaitItem, deployFailedLine, waitLabel } from '../board.js';
+import { type StripItem, deployFailedLine, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
 import { RepoFound } from './RepoFound.js';
 
-export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitItem; repos: KnownRepo[]; onOpen?: () => void }) {
+/** `onDismiss`: takes a "PR opened" panel away (Waiting on you only). */
+export function WaitPanel({
+  job,
+  item,
+  repos,
+  onOpen,
+  onDismiss,
+}: {
+  job: Job;
+  item: StripItem;
+  repos: KnownRepo[];
+  onOpen?: () => void;
+  onDismiss?: () => void;
+}) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -76,6 +89,23 @@ export function WaitPanel({ job, item, repos, onOpen }: { job: Job; item: WaitIt
         <>
           <p>The independent review passed. The app pushes the branch and opens the PR.</p>
           <div className="actions">{button('Open the PR', () => answer({ type: 'OpenPrApproved' }), true)}</div>
+        </>
+      );
+      break;
+    // Not waits on Nick: the block stays where he clicked while the app works, then shows the link for a while.
+    case 'opening-pr':
+      body = <p>The app is pushing the branch and opening the PR. Its link shows here once it's open.</p>;
+      break;
+    case 'pr-opened':
+      body = (
+        <>
+          <p className="pr-line">
+            <span>PR:</span>
+            <button type="button" className="link pr-link" onClick={() => void window.workLoop.openPr(item.prUrl)}>
+              {item.prUrl}
+            </button>
+          </p>
+          {onDismiss && <div className="actions">{button('Dismiss', onDismiss)}</div>}
         </>
       );
       break;
