@@ -7,11 +7,11 @@ import { JobId } from './JobId.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
-export function Board({ state, now, open }: { state: AppState; now: number; open: (jobId: string) => void }) {
+export function Board({ state, now, open, reload }: { state: AppState; now: number; open: (jobId: string) => void; reload: () => void }) {
   const board = boardOf(state.jobs, now);
   return (
     <main className="page">
-      <StartBox state={state} />
+      <StartBox state={state} reload={reload} />
 
       {board.waiting.length > 0 && (
         <section aria-labelledby="waiting-h" className="waiting">
@@ -71,7 +71,7 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
   );
 }
 
-function StartBox({ state }: { state: AppState }) {
+function StartBox({ state, reload }: { state: AppState; reload: () => void }) {
   const [text, setText] = useState('');
   const [repo, setRepo] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -103,9 +103,15 @@ function StartBox({ state }: { state: AppState }) {
         <span>New job: a ticket, or plain words</span>
         <input value={text} onChange={(e) => setText(e.target.value)} placeholder="Read ND-1244, find the problem and fix it" />
       </label>
-      <label className="field">
-        <span>Repo</span>
-        <select value={repo} onChange={(e) => setRepo(e.target.value)}>
+      {/* A div, not a label: a button inside the label would also focus the select. */}
+      <div className="field">
+        <span>
+          <label htmlFor="start-repo">Repo</label>{' '}
+          <button type="button" className="link small" onClick={reload} title="Read repos.json again">
+            refresh
+          </button>
+        </span>
+        <select id="start-repo" value={repo} onChange={(e) => setRepo(e.target.value)}>
           <option value="">Named in the request</option>
           {state.repos.map((r) => (
             <option key={r.path} value={r.path}>
@@ -113,7 +119,7 @@ function StartBox({ state }: { state: AppState }) {
             </option>
           ))}
         </select>
-      </label>
+      </div>
       <div className="field">
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
@@ -122,6 +128,7 @@ function StartBox({ state }: { state: AppState }) {
         Start job
       </button>
       {error && <p className="error wide">{error}</p>}
+      {state.reposError && <p className="error wide">{state.reposError}</p>}
     </form>
   );
 }

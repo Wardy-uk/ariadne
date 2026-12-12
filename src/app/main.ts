@@ -15,7 +15,7 @@ import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js
 import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { ticketProduct } from '../runner/jira.js';
-import { cloneRepo, knownRepos, registerRepo, rememberProduct, reposForProduct } from '../runner/repos.js';
+import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
@@ -90,8 +90,19 @@ const upNext = new UpNext({
   busyKeys: () => busyKeys(store.allJobs()),
   onChange: () => changed(),
   productOf: (key) => ticketProduct(exec, key),
-  reposFor: (product) => reposForProduct(dataDir, product),
+  // A repos.json that doesn't parse (half-saved, or broken by hand) must not take the window's state down with it.
+  reposFor: (product) => {
+    try {
+      return reposForProduct(dataDir, product);
+    } catch {
+      return [];
+    }
+  },
 });
+/** The window's repo list: the last one that parsed, while repos.json doesn't. */
+const repos = repoList(dataDir);
+/** Closes the repos.json watch. */
+let unwatchRepos = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
 const command = control(runner, store, quit, upNext);
@@ -179,6 +190,8 @@ function showWindow(): BrowserWindow {
     w.hide();
   });
   w.on('closed', () => (window = null));
+  // The window rereads its state (repos.json included) whenever it gets focus: the fallback for a missed watch event.
+  w.on('focus', () => changed());
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   void w.loadFile(join(root, 'dist', 'app', 'index.html'));
@@ -204,6 +217,7 @@ function showAbout(): void {
 
 function quit(): void {
   quitting = true;
+  unwatchRepos();
   runner.stop();
   store.close();
   tray?.destroy();
@@ -239,7 +253,10 @@ function openFolder(jobId: string): string {
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 function handle(): void {
-  ipcMain.handle(CHANNELS.state, (): AppState => ({ jobs: store.allJobs(), repos: knownRepos(dataDir), upNext: upNext.view() }));
+  ipcMain.handle(CHANNELS.state, (): AppState => {
+    const list = repos();
+    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view() };
+  });
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
     let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
@@ -399,6 +416,8 @@ app.on('window-all-closed', () => {});
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   handle();
+  // A repo added to repos.json by hand or by another tool shows in the window with no restart.
+  unwatchRepos = watchRepos(dataDir, changed);
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();

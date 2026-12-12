@@ -1,6 +1,6 @@
 // The window: My agents, one job, or About. All state comes from the main process; this only draws it.
 
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { APP_NAME } from '../about.js';
 import type { AppState, WorkLoopApi } from '../api.js';
@@ -26,14 +26,16 @@ function App() {
   const [view, setView] = useState<View>(BOARD);
   const [now, setNow] = useState(Date.now());
 
+  // Rereads the whole state, repos.json included: on the app's changed signal, and from the box's refresh link.
+  const load = useCallback((): void => {
+    void window.workLoop.state().then((s) => {
+      setState(s);
+      setVersion((v) => v + 1);
+      setNow(Date.now());
+    });
+  }, []);
+
   useEffect(() => {
-    const load = (): void => {
-      void window.workLoop.state().then((s) => {
-        setState(s);
-        setVersion((v) => v + 1);
-        setNow(Date.now());
-      });
-    };
     load();
     const offChanged = window.workLoop.onChanged(load);
     const offShow = window.workLoop.onShowJob((jobId) => setView({ kind: 'job', jobId }));
@@ -45,7 +47,7 @@ function App() {
       offAbout();
       clearInterval(tick);
     };
-  }, []);
+  }, [load]);
 
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
@@ -71,7 +73,7 @@ function App() {
       ) : job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={toBoard} />
       ) : (
-        <Board state={state} now={now} open={(jobId) => setView({ kind: 'job', jobId })} />
+        <Board state={state} now={now} open={(jobId) => setView({ kind: 'job', jobId })} reload={load} />
       )}
     </>
   );
