@@ -62,6 +62,12 @@ Job ${k.id}`} onClick={() => open(k.id)}>
                   <span className="card-line card-title">{k.title}</span>
                   <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
                   {k.wait && <span className="card-line card-wait">{k.wait}</span>}
+                  {!k.wait && k.conflicts && k.conflicts.length > 0 && (
+                    <span className="card-line card-files">
+                      Conflicts: {k.conflicts.slice(0, 3).join(', ')}
+                      {k.conflicts.length > 3 ? ` +${k.conflicts.length - 3} more` : ''}
+                    </span>
+                  )}
                 </button>
                 {c.stage === 'done' && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
               </div>

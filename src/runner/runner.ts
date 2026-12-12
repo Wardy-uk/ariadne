@@ -29,11 +29,22 @@ import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
 import { type RepoCommands, guardrailsOf, isRepoCommandWithEnv, knownRepos, loadRepoConfig, resolveTrunk, withBase, workRoot } from './repos.js';
-import { checkPr, openPr } from './pr.js';
+import { checkPr, openPr, readPrMerge } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
-import { HANDOVER_DIR, type WorktreeTools, createWorktree, moveBase, prepareReviewWorktree, removeWorktree } from './worktree.js';
+import {
+  HANDOVER_DIR,
+  type WorktreeTools,
+  createWorktree,
+  endUpdate,
+  moveBase,
+  prepareReviewWorktree,
+  pushJobBranch,
+  removeWorktree,
+  startMerge,
+  undoMerge,
+} from './worktree.js';
 
 /** How many of a step's last tool calls the safety check on a card sees, and What's happening keeps. */
 export const RECENT_CALLS = 12;
@@ -48,6 +59,13 @@ export interface StepActivity {
   /** Its last tool calls, oldest first, each a line as a card shows it, with when it came in. */
   calls: { at: string; text: string }[];
 }
+
+/** At most one read of a PR's merge state per job in this time, unless forced. */
+const PR_MERGE_EVERY_MS = 60_000;
+/** After the host answers "unknown" (still working it out), read again in this time. */
+const PR_MERGE_RECHECK_MS = 30_000;
+/** How many times in a row an "unknown" is read again by itself. */
+const PR_MERGE_RECHECKS = 5;
 
 /** How often the app looks for done jobs old enough to clear themselves. */
 const AUTO_CLEAR_EVERY_MS = 60 * 60 * 1000;
@@ -83,6 +101,10 @@ export interface RunnerOptions {
   onRepoReady?: (repo: { name: string; path: string }) => void;
   /** How often to look for done jobs old enough to clear themselves. Default: hourly. Tests set it short. */
   autoClearEveryMs?: number;
+  /** The least time between two reads of a PR's merge state, unless forced. Default: a minute. */
+  prMergeEveryMs?: number;
+  /** How long after an "unknown" merge state the app reads again. Default: 30 s. Tests set it short. */
+  prMergeRecheckMs?: number;
 }
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
@@ -126,6 +148,8 @@ export class Runner {
   private readonly stepping = new Map<string, Promise<void>>();
   /** A worktree removal in progress per job (a closed or cleared job's). */
   private readonly removing = new Map<string, Promise<void>>();
+  /** Each job's last read of its PR's merge state: when it started, and the read while it is going. */
+  private readonly mergeReads = new Map<string, { at: number; going: Promise<void> | null }>();
   /** Runs autoClear every hour while the app is up. */
   private clearTimer: NodeJS.Timeout | null = null;
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
@@ -359,8 +383,9 @@ export class Runner {
     if (job.cleared) return 'the job was cleared from the board and its worktrees were removed';
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
-    // At the PR, the step left on the job is the reviewer's, but the code is the builder's.
-    const atPr = job.stage === 'pr' || job.stage === 'done';
+    // At the PR, the step left on the job is the reviewer's, but the code is the builder's. Bring up to date's own
+    // session is the one to open while it waits on Nick.
+    const atPr = (job.stage === 'pr' && job.step !== 'update') || job.stage === 'done';
     const sessionId = atPr ? (job.sessions.builder ?? job.sessions.author) : (job.stepSessionId ?? job.sessions.builder ?? job.sessions.author);
     if (!w || sessionId === null) return 'no session has started yet';
     const isReview = !atPr && sessionId === job.stepSessionId && (job.step === 'review' || job.step === 'recheck');
@@ -411,7 +436,8 @@ export class Runner {
   }
 
   private carryOut(before: Job, after: Job, effect: Effect): void {
-    if (effect.type === 'RunStep' || effect.type === 'OpenPr' || effect.type === 'CheckPr' || effect.type === 'CloseJob') {
+    const startsWork = ['RunStep', 'OpenPr', 'CheckPr', 'AbortMerge', 'CloseJob'];
+    if (startsWork.includes(effect.type)) {
       this.endLeftovers(after.id);
     }
     switch (effect.type) {
@@ -450,10 +476,73 @@ export class Runner {
       case 'WriteJira':
         void this.writeJira(after.id, effect.write);
         return;
+      case 'ReadPrMerge':
+        void this.readPrMerge(after.id, { force: true });
+        return;
+      case 'AbortMerge':
+        this.track(
+          after.id,
+          this.appStep(after.id, 'leave-update', async (w) => {
+            await undoMerge(this.exec, w);
+            return {};
+          }),
+        );
+        return;
       case 'CreateRemote':
         void this.createRemote(after.id);
         return;
     }
+  }
+
+  /**
+   * Reads whether the job's PR can merge, while it is at the PR with no step on it, and gives the machine what the host
+   * said (PrMergeRead). Only reads. One read per job at a time, and none within a minute of the last unless forced: the
+   * job screen asks on every redraw, and a read's own result redraws it. After "unknown", it reads again by itself.
+   * A failed read is told, and the last state stays.
+   */
+  readPrMerge(jobId: string, opts: { force?: boolean; recheck?: number } = {}): Promise<void> {
+    const idle = Promise.resolve();
+    if (this.halted) return idle;
+    const job = this.store.getJob(jobId);
+    if (!job || job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return idle;
+    const last = this.mergeReads.get(jobId);
+    if (last?.going) return last.going;
+    if (!opts.force && last && Date.now() - last.at < (this.opts.prMergeEveryMs ?? PR_MERGE_EVERY_MS)) return idle;
+    const w = this.store.getWorkspace(jobId);
+    if (!w || !existsSync(w.worktree)) return idle;
+    const prUrl = job.prUrl;
+    const recheck = opts.recheck ?? 0;
+    const entry: { at: number; going: Promise<void> | null } = { at: Date.now(), going: null };
+    entry.going = (async () => {
+      try {
+        const read = await readPrMerge(this.exec, w, prUrl);
+        if (this.halted) return;
+        this.dispatch(jobId, { type: 'PrMergeRead', state: read.state, files: read.files });
+        if (read.state === 'unknown' && recheck < PR_MERGE_RECHECKS) {
+          const again = setTimeout(() => void this.readPrMerge(jobId, { force: true, recheck: recheck + 1 }), this.opts.prMergeRecheckMs ?? PR_MERGE_RECHECK_MS);
+          again.unref();
+        }
+      } catch (err) {
+        if (!this.halted) this.opts.notify?.(jobId, `couldn't read whether the PR can merge: ${err instanceof Error ? err.message : String(err)}`);
+      } finally {
+        entry.going = null;
+      }
+    })();
+    this.mergeReads.set(jobId, entry);
+    return entry.going;
+  }
+
+  /** Reads the merge state of every job at an open PR, throttled as readPrMerge is. */
+  readPrMerges(): void {
+    for (const job of this.store.allJobs()) {
+      if (job.stage === 'pr' && job.prUrl !== null && job.cleared === null) void this.readPrMerge(job.id);
+    }
+  }
+
+  /** Nick's "It is merged": the PR's merge state is read fresh first, and the machine refuses it while it conflicts. */
+  async markMerged(jobId: string): Promise<string | null> {
+    await this.readPrMerge(jobId, { force: true });
+    return this.dispatch(jobId, { type: 'PrMerged' });
   }
 
   /** Makes a new repo's remote, pushes main and adds it to repos.json; then the app opens it for trust, and the job starts. */
@@ -585,7 +674,12 @@ export class Runner {
       if (refusal !== null) throw new Error(refusal);
       await this.moving.get(jobId);
       const job = this.mustGetJob(jobId);
-      const w = await this.workspace(job);
+      const known = await this.workspace(job);
+      // Bring up to date: the app starts the merge (fetch and merge are on the never-trust list), and the step runs
+      // against the trunk commit it merges, so `<base>` and the check at its end use it. A resumed step's merge is kept.
+      // A merge-state read still going fetches in the same repo: it ends first, so two fetches don't meet.
+      if (e.step === 'update') await this.mergeReads.get(jobId)?.going;
+      const w = e.step === 'update' ? { ...known, baseCommit: await startMerge(this.exec, known) } : known;
       let resume = e.session.mode === 'resume';
       const sessionId = e.session.mode === 'resume' ? e.session.sessionId : randomUUID();
       if (!resume) {
@@ -682,6 +776,14 @@ export class Runner {
         if (this.halted) return;
       }
       outcome = await this.outcomeOf(e.step, result, live, stepDir);
+      if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled) {
+        // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
+        // here the job's diff is against the trunk it merged.
+        await pushJobBranch(this.exec, w);
+        await endUpdate(this.exec, w);
+        this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
+        outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
+      }
       if (isReview && outcome.kind === 'finished') {
         copyHandover(dir, w.worktree, 'findings.md');
         // The reviewer's copy is thrown away once its findings are back, as the skill tells it. A question or a stop
@@ -727,7 +829,7 @@ export class Runner {
 
   private async appStep(
     jobId: string,
-    step: 'open-pr' | 'check-pr',
+    step: 'open-pr' | 'check-pr' | 'leave-update',
     work: (w: Workspace, job: Job) => Promise<StepCheck>,
   ): Promise<void> {
     let outcome: StepOutcome;

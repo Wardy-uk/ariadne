@@ -156,9 +156,12 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     }
     // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
     // screenshot its own mockup).
+    // Bring up to date takes fix's rules: the app fetches, merges and pushes, so those stay on the never-trust list,
+    // and trunkGuard (added in stepPermissions) still denies a trunk push or a PR merge in a protected repo.
     case 'plan':
     case 'build':
     case 'fix':
+    case 'update':
       return { allow: [...READ_ONLY, 'Bash'], ask: ASK, deny: [] };
     case 'review':
     case 'recheck': {

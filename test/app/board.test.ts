@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { boardOf, cardState, formatDuration, stepsOf, waitItems } from '../../src/app/board.js';
+import { boardOf, cardState, conflictOf, formatDuration, prViewOf, stepsOf, waitItems } from '../../src/app/board.js';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
 import { displayTitle } from '../../src/core/title.js';
 import type { StepRun } from '../../src/store/store.js';
@@ -93,7 +93,7 @@ describe('the board', () => {
     const board = boardOf([j], Date.parse(AT) + 12 * 60_000);
     const plan = board.columns.find((c) => c.stage === 'plan');
     expect(plan?.cards).toEqual([
-      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting', prOpen: false },
+      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting', prOpen: false, conflicts: null },
     ]);
     expect(board.columns.map((c) => c.cards.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
   });
@@ -101,7 +101,7 @@ describe('the board', () => {
   it('shows a long request as a short title, never the request itself (check 6)', () => {
     const request = `${'Board cards show the whole request, so a long request turns a card into a wall of text. '.repeat(5)}Fix it.`;
     const card = boardOf([job({ kind: 'build', ticketKey: null, request })], Date.parse(AT)).columns[0]?.cards[0];
-    expect(Object.keys(card ?? {}).sort()).toEqual(['id', 'inStageMs', 'now', 'prOpen', 'repo', 'state', 'title', 'wait']);
+    expect(Object.keys(card ?? {}).sort()).toEqual(['conflicts', 'id', 'inStageMs', 'now', 'prOpen', 'repo', 'state', 'title', 'wait']);
     expect(card?.title.length).toBeLessThan(60);
     expect(card?.title).toMatch(/\w…$/);
     expect(JSON.stringify(card)).not.toContain(request);
@@ -163,6 +163,43 @@ describe('a title in the strip and on the job screen (check 5)', () => {
   });
 });
 
+describe('a PR that conflicts with its trunk', () => {
+  const prCard = (j: Job) => boardOf([j], Date.parse(AT)).columns.find((c) => c.stage === 'pr')?.cards[0];
+  const atPr = (prMerge: Job['prMerge']): Job => job({ stage: 'pr', prUrl: 'https://x/pr/1', prMerge });
+  const read = (state: 'mergeable' | 'conflicts' | 'unknown', files: string[] = []): Job['prMerge'] => ({ state, files, at: AT });
+
+  it('says "Conflicts with main" on the card, with the files, and the job screen offers Bring up to date and no "It is merged"', () => {
+    const j = atPr(read('conflicts', ['src/a.ts', 'b.md']));
+    expect(prCard(j)).toMatchObject({ now: 'Conflicts with main', conflicts: ['src/a.ts', 'b.md'], wait: null });
+    expect(prViewOf(j)).toEqual({ conflict: { trunk: 'main', files: ['src/a.ts', 'b.md'] }, merged: false, bringUpToDate: true, leaveUpdate: false });
+    // The trunk is the job's own.
+    expect(prCard({ ...j, baseBranch: 'live' })?.now).toBe('Conflicts with live');
+  });
+
+  it('shows what it showed before the read while the host says unknown, and when it can merge', () => {
+    for (const prMerge of [null, read('unknown'), read('mergeable')]) {
+      const j = atPr(prMerge);
+      expect(prCard(j)).toMatchObject({ now: 'PR open', conflicts: null });
+      expect(prViewOf(j)).toEqual({ conflict: null, merged: true, bringUpToDate: false, leaveUpdate: false });
+    }
+  });
+
+  it('while Bring up to date runs, shows the step and neither button; once it asks or stops, offers Leave it as it was', () => {
+    const conflicting = atPr(read('conflicts', ['a.txt']));
+    const running = { ...conflicting, step: 'update' as const, running: true };
+    expect(prCard(running)).toMatchObject({ now: 'Bring up to date: running', conflicts: null });
+    expect(prViewOf(running)).toEqual({ conflict: null, merged: false, bringUpToDate: false, leaveUpdate: false });
+    const asked = { ...conflicting, step: 'update' as const, waiting: { kind: 'question' as const, text: 'Which?' } };
+    expect(prViewOf(asked)).toMatchObject({ merged: false, bringUpToDate: false, leaveUpdate: true });
+    expect(prViewOf({ ...conflicting, step: 'update' as const, stopped: { reason: 'x' } }).leaveUpdate).toBe(true);
+  });
+
+  it('no conflict shows away from an open PR', () => {
+    expect(conflictOf(job({ stage: 'done', prUrl: 'https://x/pr/1', prMerge: read('conflicts', ['a']) }))).toBeNull();
+    expect(prViewOf(job()).merged).toBe(false);
+  });
+});
+
 describe('the job screen', () => {
   it('shows the steps in order, skipping the plan when nobody will see the change, and fix rounds once reached', () => {
     const j = job({ stage: 'review', step: 'review', running: true, visibleChange: false });
@@ -193,6 +230,24 @@ describe('the job screen', () => {
   it('marks a stopped step, and a question as waiting', () => {
     expect(stepsOf(job({ step: 'understand', stopped: { reason: 'x' } }), []).at(0)?.state).toBe('stopped');
     expect(stepsOf(job({ step: 'understand', waiting: { kind: 'question', text: 'q' } }), []).at(0)?.state).toBe('waiting');
+  });
+
+  it('lists Bring up to date after the PR step, as a fresh session, only once it has run or is running', () => {
+    const atPr = job({ stage: 'pr', prUrl: 'https://x/pr/1', visibleChange: false });
+    const runs = [run('understand'), run('build'), run('review')];
+    expect(stepsOf(atPr, runs).map((s) => s.step)).toEqual(['understand', 'build', 'review', 'open-pr']);
+    const updating = { ...atPr, step: 'update' as const, running: true };
+    expect(stepsOf(updating, runs).map((s) => [s.step, s.state])).toEqual([
+      ['understand', 'done'],
+      ['build', 'done'],
+      ['review', 'done'],
+      ['open-pr', 'done'],
+      ['update', 'running'],
+    ]);
+    expect(stepsOf(updating, runs).at(-1)).toMatchObject({ name: 'Bring up to date', session: 'fresh session' });
+    expect(stepsOf(atPr, [...runs, run('update')]).at(-1)).toMatchObject({ step: 'update', state: 'done' });
+    const asked = { ...atPr, step: 'update' as const, waiting: { kind: 'question' as const, text: '?' } };
+    expect(stepsOf(asked, runs).at(-1)?.state).toBe('waiting');
   });
 
   it('writes durations the way the card shows them', () => {

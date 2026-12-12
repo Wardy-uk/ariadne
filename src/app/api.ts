@@ -63,7 +63,11 @@ export const ANSWERS = [
   'FindingsDecision',
   'PrFoundDecision',
   'Resume',
+  // Read fresh before the machine takes it (Runner.markMerged).
   'PrMerged',
+  // A PR that conflicts with its trunk: run Bring up to date, or leave one that asked or stopped as it was.
+  'BringUpToDate',
+  'LeaveUpdate',
   'JiraWriteApproved',
   'JiraWriteSkipped',
   'CreateRemoteAnswered',

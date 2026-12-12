@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { METHOD_DIR, METHOD_PLUGIN, skillFile } from '../../src/runner/prompts.js';
 
-const STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const;
+const STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck', 'update'] as const;
 const skill = (step: (typeof STEPS)[number]): string => readFileSync(skillFile(METHOD_DIR, step), 'utf8');
 
 describe('the method plugin', () => {
@@ -86,6 +86,34 @@ describe('the method plugin', () => {
       expect(skill(step)).toContain('A test that also fails on the base commit was already failing');
       expect(skill(step)).toContain('`testFile` command');
     }
+  });
+});
+
+describe('Bring up to date', () => {
+  /** The skill's text with its line wraps taken out. */
+  const flat = (): string => skill('update').replace(/\s+/g, ' ');
+
+  it('finishes the merge the app started, keeping both sides, tests and commits it, and writes update.md', () => {
+    const text = flat();
+    expect(text).toContain('the app fetched the trunk and began merging it');
+    expect(text).toContain("Resolve the conflicts keeping both sides' intent");
+    expect(text).toContain("Run the repo's typecheck and test commands from the context");
+    expect(text).toContain('Commit the merge with `git commit --no-edit`');
+    expect(text).toContain('Write `.work-loop/update.md`');
+    expect(text).toContain('one entry per conflicted file, its path and how you resolved it');
+  });
+
+  it("asks, and doesn't push, when it can't settle a conflict or the checks fail", () => {
+    const text = flat();
+    expect(text).toContain("If you can't resolve a conflict with confidence");
+    expect(text).toContain('or the tests or typecheck fail after the merge');
+    expect(text).toContain("Don't commit a merge you aren't sure of. Nothing is pushed until the merge is committed.");
+    expect(text).toContain('Never push');
+    expect(text).toContain('Never merge again, rebase, or run `git merge --abort`');
+  });
+
+  it('is in the README table the app reads by', () => {
+    expect(readFileSync(join(METHOD_DIR, 'README.md'), 'utf8')).toContain('| `update.md` | update (Bring up to date) |');
   });
 });
 

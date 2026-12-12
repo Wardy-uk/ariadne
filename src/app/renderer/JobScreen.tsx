@@ -5,8 +5,8 @@ import { useEffect, useState } from 'react';
 import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
-import type { JobDetails } from '../api.js';
-import { type StepState, formatDuration, repoName, stepsOf, waitItems } from '../board.js';
+import type { Answer, JobDetails } from '../api.js';
+import { type StepState, formatDuration, prViewOf, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -102,19 +102,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
               </li>
             ))}
           </ol>
-          {job.prUrl && (
-            <p>
-              PR:{' '}
-              <button type="button" className="link" onClick={() => void window.workLoop.openPr(job.prUrl ?? '')}>
-                {job.prUrl}
-              </button>
-              {job.stage === 'pr' && (
-                <button type="button" onClick={() => void window.workLoop.answer(job.id, { type: 'PrMerged' })}>
-                  It is merged
-                </button>
-              )}
-            </p>
-          )}
+          {job.prUrl && <PrLine job={job} />}
 
           {(details?.approvals.length ?? 0) > 0 && (
             <>
@@ -209,10 +197,72 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
   );
 }
 
+/**
+ * The PR link and what can be done with it: "It is merged", or, while it conflicts with its trunk, the files and Bring
+ * up to date. Leave it as it was undoes a Bring up to date that asked or stopped. Each says why if the app refuses it.
+ */
+function PrLine({ job }: { job: Job }) {
+  const [said, setSaid] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const view = prViewOf(job);
+  const answer = async (a: Answer): Promise<void> => {
+    setBusy(true);
+    setSaid(await window.workLoop.answer(job.id, a));
+    setBusy(false);
+  };
+  return (
+    <>
+      <p>
+        PR:{' '}
+        <button type="button" className="link" onClick={() => void window.workLoop.openPr(job.prUrl ?? '')}>
+          {job.prUrl}
+        </button>
+        {view.merged && (
+          <button type="button" disabled={busy} onClick={() => void answer({ type: 'PrMerged' })}>
+            It is merged
+          </button>
+        )}
+      </p>
+      {view.conflict && (
+        <section className="wait stopped" aria-label="The PR conflicts">
+          <h3>Conflicts with {view.conflict.trunk}</h3>
+          {view.conflict.files.length > 0 ? (
+            <ul className="activity">
+              {view.conflict.files.map((f) => (
+                <li key={f}>{f}</li>
+              ))}
+            </ul>
+          ) : (
+            <p className="meta">The host says it conflicts; the app couldn't list the files.</p>
+          )}
+          <p>
+            Bring up to date merges {view.conflict.trunk} into the job's branch, settles the conflicts, runs the checks and
+            pushes the branch. It asks you if it can't settle one, and pushes nothing then.
+          </p>
+          <div className="actions">
+            <button type="button" className="primary" disabled={busy} onClick={() => void answer({ type: 'BringUpToDate' })}>
+              Bring up to date
+            </button>
+          </div>
+        </section>
+      )}
+      {view.leaveUpdate && (
+        <div className="actions">
+          <button type="button" disabled={busy} onClick={() => void answer({ type: 'LeaveUpdate' })}>
+            Leave it as it was
+          </button>
+          <span className="meta">Undoes the merge in the worktree. Nothing is pushed; the PR stays as it is.</span>
+        </div>
+      )}
+      {said && <p className="error">{said}</p>}
+    </>
+  );
+}
+
 function MessageBox({ job }: { job: Job }) {
   const [text, setText] = useState('');
   const [result, setResult] = useState<string | null>(null);
-  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr';
+  const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr' && job.step !== 'leave-update';
 
   const send = async (): Promise<void> => {
     const why = await window.workLoop.tell(job.id, text);

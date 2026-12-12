@@ -14,7 +14,7 @@ import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
 import { exec } from '../runner/exec.js';
-import { type HandoverFile, readHandover } from '../runner/handover.js';
+import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
@@ -53,7 +53,6 @@ const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'shar
 mkdirSync(dataDir, { recursive: true });
 const store = new Store(join(dataDir, 'jobs.sqlite'));
 const token = randomBytes(16).toString('hex');
-const HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md'];
 
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
@@ -219,7 +218,11 @@ function showWindow(): BrowserWindow {
   });
   w.on('closed', () => (window = null));
   // The window rereads its state (repos.json included) whenever it gets focus: the fallback for a missed watch event.
-  w.on('focus', () => changed());
+  // Every open PR's merge state is read again too (throttled), so a card shows a PR that has come to conflict.
+  w.on('focus', () => {
+    runner.readPrMerges();
+    changed();
+  });
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   void w.loadFile(join(root, 'dist', 'app', 'index.html'));
@@ -420,9 +423,11 @@ function handle(): void {
     return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name });
   });
 
-  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): string | null => {
+  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): Promise<string | null> | string | null => {
     const a = answer as Answer | null;
     if (!a || !(ANSWERS as readonly string[]).includes(a.type)) return 'not an answer the window may send';
+    // "It is merged" is taken only after a fresh read of whether the PR can merge.
+    if (a.type === 'PrMerged') return runner.markMerged(text(jobId));
     return runner.dispatch(text(jobId), a);
   });
 
@@ -433,9 +438,12 @@ function handle(): void {
   ipcMain.handle(CHANNELS.details, (_e, jobId: unknown): JobDetails | null => {
     const id = text(jobId);
     if (!store.getJob(id)) return null;
+    // The job screen asks for details when it opens and on every redraw: at an open PR, read whether it can still
+    // merge. Throttled in the runner, so the read's own redraw doesn't read again.
+    void runner.readPrMerge(id);
     const worktree = runner.worktreeOf(id);
     const handover = worktree
-      ? HANDOVER.flatMap((file) => {
+      ? SHOWN_HANDOVER.flatMap((file) => {
           const t = readHandover(worktree, file);
           return t === null ? [] : [{ file, text: t }];
         })
