@@ -1,17 +1,35 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Exec } from '../../src/runner/exec.js';
-import { addRepoEntry, cloneRepo, cloneTarget, isRepoCommandWithEnv, registerRepo, rememberProduct, reposForProduct, workRoot } from '../../src/runner/repos.js';
+import {
+  addRepoEntry,
+  cloneRepo,
+  cloneTarget,
+  isRepoCommandWithEnv,
+  readKnownRepos,
+  registerRepo,
+  rememberProduct,
+  repoList,
+  reposForProduct,
+  watchRepos,
+  workRoot,
+} from '../../src/runner/repos.js';
+
+// fs.watch on Windows can be slow to report.
+vi.setConfig({ testTimeout: 20_000 });
 
 let dir: string;
+/** Watches a test started, closed after it even if it fails, so none keeps the run alive. */
+const closers: (() => void)[] = [];
 
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'work-loop-repos-'));
 });
 
 afterEach(() => {
+  for (const close of closers.splice(0)) close();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -100,6 +118,125 @@ describe('a folder Nick chooses', () => {
     await expect(registerRepo(notGit, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
     const inside: Exec = async () => ({ code: 0, stdout: dir.replace(/\\/g, '/'), stderr: '' });
     await expect(registerRepo(inside, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
+  });
+});
+
+describe('watching repos.json', () => {
+  const file = (): string => join(dir, 'repos.json');
+  const start = (): { calls: () => number; close: () => void } => {
+    let calls = 0;
+    const close = watchRepos(dir, () => calls++);
+    closers.push(close);
+    return { calls: () => calls, close };
+  };
+  const waitForCall = (calls: () => number, moreThan: number): Promise<void> =>
+    vi.waitFor(() => expect(calls()).toBeGreaterThan(moreThan), { timeout: 5_000, interval: 50 });
+  const pause = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+  const watches = (): number => process.getActiveResourcesInfo().filter((r) => r === 'FSEventWrap').length;
+
+  it('calls back when a new entry is written to repos.json', async () => {
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {} }));
+    const w = start();
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {}, 'C:/r/tally': { name: 'tally' } }));
+    await waitForCall(w.calls, 0);
+  });
+
+  it('calls back when repos.json is replaced by a rename, as editors save, and again on the next edit', async () => {
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {} }));
+    const w = start();
+    writeFileSync(`${file()}.tmp`, JSON.stringify({ 'C:/r/hub': {}, 'C:/r/tally': {} }));
+    renameSync(`${file()}.tmp`, file());
+    await waitForCall(w.calls, 0);
+    // Let the rename's events settle, so the next call can only come from the next edit.
+    await pause(300);
+    const before = w.calls();
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {} }));
+    await waitForCall(w.calls, before);
+  });
+
+  it('calls back when repos.json did not exist when the watch started and is then created', async () => {
+    const w = start();
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {} }));
+    await waitForCall(w.calls, 0);
+  });
+
+  it('ignores the other files in the data folder', async () => {
+    const w = start();
+    writeFileSync(join(dir, 'jobs.sqlite'), 'x');
+    writeFileSync(join(dir, 'control.json'), '{}');
+    writeFileSync(join(dir, 'repos.json.tmp'), '{}');
+    await pause(500);
+    expect(w.calls()).toBe(0);
+    // The watch was running all along: repos.json itself still calls back.
+    writeFileSync(file(), '{}');
+    await waitForCall(w.calls, 0);
+  });
+
+  it('stops once closed, and leaves no watch open', async () => {
+    // Counted while this watch is open: an earlier test's watch may still be closing (a handle closes asynchronously).
+    const w = start();
+    const open = watches();
+    expect(open).toBeGreaterThan(0);
+    w.close();
+    w.close();
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {} }));
+    await pause(500);
+    expect(w.calls()).toBe(0);
+    await vi.waitFor(() => expect(watches()).toBeLessThan(open), { timeout: 2_000, interval: 50 });
+  });
+
+  it('gives a no-op close for a folder that is not there', () => {
+    const close = watchRepos(join(dir, 'missing'), () => {});
+    expect(() => close()).not.toThrow();
+  });
+});
+
+describe('reading repos.json for the window', () => {
+  const file = (): string => join(dir, 'repos.json');
+
+  it('gives no repos when there is no repos.json', () => {
+    expect(readKnownRepos(dir)).toEqual({ repos: [] });
+  });
+
+  it('returns a file that does not parse as an error, without throwing, and the repos once it is fixed', () => {
+    writeFileSync(file(), '{ "C:/r/hub": { "name": "hub" ');
+    const broken = readKnownRepos(dir);
+    expect(broken).toEqual({ error: expect.stringMatching(/^repos\.json doesn't parse: /) as string });
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': { name: 'hub' } }));
+    expect(readKnownRepos(dir)).toEqual({ repos: [{ name: 'hub', path: 'C:/r/hub' }] });
+  });
+
+  it('returns JSON that is not an object of repos as an error', () => {
+    for (const text of ['null', '[]', '"hub"', '3']) {
+      writeFileSync(file(), text);
+      expect('error' in readKnownRepos(dir), text).toBe(true);
+    }
+  });
+
+  it('returns an entry that is not an object, or a name that is not a string, as an error naming the entry', () => {
+    for (const entry of [null, [], 'hub', 3, { name: 3 }, { name: { first: 'hub' } }]) {
+      writeFileSync(file(), JSON.stringify({ 'C:/r/hub': {}, 'C:/r/tally': entry }));
+      const read = readKnownRepos(dir);
+      expect(read, JSON.stringify(entry)).toEqual({ error: expect.stringContaining('the entry for C:/r/tally') as string });
+    }
+  });
+
+  it('keeps the last list that parsed while repos.json is broken, and clears the error on the next good save', () => {
+    const list = repoList(dir);
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': { name: 'hub' } }));
+    expect(list()).toEqual({ repos: [{ name: 'hub', path: 'C:/r/hub' }], error: null });
+    writeFileSync(file(), '{ "C:/r/hub": ');
+    const broken = list();
+    expect(broken.repos).toEqual([{ name: 'hub', path: 'C:/r/hub' }]);
+    expect(broken.error).toMatch(/^repos\.json doesn't parse: /);
+    writeFileSync(file(), JSON.stringify({ 'C:/r/hub': { name: 'hub' }, 'C:/r/tally': {} }));
+    expect(list()).toEqual({
+      repos: [
+        { name: 'hub', path: 'C:/r/hub' },
+        { name: 'tally', path: 'C:/r/tally' },
+      ],
+      error: null,
+    });
   });
 });
 

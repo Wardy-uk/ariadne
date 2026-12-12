@@ -73,7 +73,7 @@ export async function moveBase(exec: Exec, repo: string, w: Workspace, trunk: st
 export async function prepareReviewWorktree(t: WorktreeTools, w: Workspace, path: string, fresh: boolean): Promise<void> {
   await run(t.exec, 'git', ['add', '-A'], w.worktree);
   if ((await run(t.exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
-    await run(t.exec, 'git', ['commit', '-m', 'Work in progress, committed by the work-loop app for review'], w.worktree);
+    await run(t.exec, 'git', ['commit', '-m', 'Work in progress, committed by ARIADNE for review'], w.worktree);
   }
   const head = await run(t.exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
   if (existsSync(path) && fresh) await removeWorktree(t, path);

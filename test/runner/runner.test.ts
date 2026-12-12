@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Job } from '../../src/core/job.js';
+import { type Job, type Wait, createJob, waitsOnYou } from '../../src/core/job.js';
+import { describeWait } from '../../src/core/machine.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { processImage } from '../../src/runner/processes.js';
 import { absoluteRulePath } from '../../src/runner/permissions.js';
@@ -558,6 +559,28 @@ describe("the card's message box", () => {
   });
 });
 
+describe("What's happening", () => {
+  it("records each tool call of a running step with its time, tells the window, keeps the last 12, and forgets them once the step ends", async () => {
+    const heard: string[] = [];
+    const tools = Array.from({ length: 14 }, (_, i) => ({ name: 'Bash', input: { command: `echo ${i + 1}` } }));
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ tools, sleepMs: 2000 }] }, { onActivity: (id) => heard.push(id) });
+    const from = new Date().toISOString();
+    await addJob(runner);
+    await until('the last tool call recorded', () => runner.activity()['job-1']?.calls.at(-1)?.text === 'Bash: echo 14');
+    const to = new Date().toISOString();
+
+    const seen = runner.activity()['job-1'];
+    expect(seen?.calls.map((c) => c.text)).toEqual(tools.slice(2).map((t) => `Bash: ${t.input.command}`));
+    for (const c of seen?.calls ?? []) expect(c.at >= from && c.at <= to).toBe(true);
+    // The last call was the last event (the fake sleeps after it), so the last sign of life is its time.
+    expect(seen?.lastEventAt).toBe(seen?.calls.at(-1)?.at);
+    expect(heard.filter((id) => id === 'job-1').length).toBeGreaterThanOrEqual(14);
+
+    await until('the build ending', () => !jobOf().running);
+    expect(runner.activity()['job-1']).toBeUndefined();
+  });
+});
+
 describe('carrying a session on by hand', () => {
   it("gives the step's folder and session once no step runs, and the reviewer's own folder for a review", async () => {
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ ask: 'Is greet.txt meant to be empty?' }] });
@@ -625,6 +648,100 @@ describe('ending a job early', () => {
     expect(jobOf().closed?.reason).toBe('understand stopped it: ND-905 is about the members hub, not this repo.');
     await until('the worktree removed', () => removes().length === 1);
     expect(runsOf('build')).toEqual([]);
+  });
+});
+
+describe('clearing done jobs', () => {
+  const removes = (): string[][] =>
+    existsSync(join(state, 'removes.log')) ? readFileSync(join(state, 'removes.log'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as string[]) : [];
+  const DAY = 24 * 60 * 60 * 1000;
+
+  /** Takes job-1 through review to the PR gate, then records its PR as opened and merged (the PR itself is gh's). */
+  async function mergedJob(runner: Runner): Promise<void> {
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    const store = stores[stores.length - 1] as Store;
+    store.saveJob({ ...jobOf(), waiting: null, prUrl: 'https://example/pr/1' });
+    expect(runner.dispatch('job-1', { type: 'PrMerged' })).toBeNull();
+    expect(jobOf().stage).toBe('done');
+  }
+
+  it("Clear removes a merged job's worktree and its reviewer's copy through safe-remove, and keeps the record", async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] });
+    await mergedJob(runner);
+    const jobDir = resolve(workspaceOf()?.worktree ?? '');
+    expect(existsSync(jobDir)).toBe(true);
+    // A reviewer's copy left behind (a review that stopped), on the job's branch beside its worktree.
+    execFileSync('git', ['worktree', 'add', '-q', '--detach', `${jobDir}-review`], { cwd: repo });
+    const before = removes().length;
+
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    await runner.settled('job-1');
+    expect(existsSync(jobDir)).toBe(false);
+    expect(existsSync(`${jobDir}-review`)).toBe(false);
+    expect(removes().slice(before)).toEqual([
+      [`${jobDir}-review`, '--worktree', '--force'],
+      [jobDir, '--worktree', '--force'],
+    ]);
+    expect(jobOf()).toMatchObject({ stage: 'done', prUrl: 'https://example/pr/1', closed: null, cleared: { auto: false } });
+    expect((stores[0] as Store).runsFor('job-1').map((r) => r.step)).toEqual(['understand', 'build', 'review']);
+
+    // Cleared once: a second Clear changes nothing and removes nothing.
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBe('it is already cleared');
+    await runner.settled('job-1');
+    expect(removes().length).toBe(before + 2);
+  });
+
+  it('a cancelled job, its worktree already removed, clears with nothing more to remove', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ sleepMs: 60_000 }] });
+    await addJob(runner);
+    await until('the build running', () => jobOf().step === 'build' && runsOf('build').length === 1);
+    expect(runner.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+    await runner.settled('job-1');
+    expect(removes().length).toBe(1);
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    await runner.settled('job-1');
+    expect(removes().length).toBe(1);
+    expect(jobOf().cleared).not.toBeNull();
+  });
+
+  it("an investigation's folder is its record: Clear leaves it", async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'An automated report email, not code.' } }] });
+    await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it.', kind: 'investigate', ticketKey: 'ND-7', repoPath: '', baseBranch: '' });
+    await until('the job to close', () => jobOf().closed !== null);
+    await runner.settled('job-1');
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    await runner.settled('job-1');
+    expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
+    expect(removes()).toEqual([]);
+  });
+
+  it('at startup and then on its timer, clears done jobs more than 7 days in Done, marked automatic', async () => {
+    const T = Date.parse('2026-12-01T09:00:00.000Z');
+    const done = (id: string, daysAgo: number): Job => ({
+      ...createJob({ id, request: `done ${id}`, kind: 'build', repoPath: repo, baseBranch: 'main' }, new Date(T - 30 * DAY).toISOString()),
+      stage: 'done',
+      stageSince: new Date(T - daysAgo * DAY).toISOString(),
+    });
+    const seed = new Store(join(root, 'jobs.sqlite'));
+    seed.saveJob(done('old', 8));
+    seed.saveJob(done('recent', 6));
+    seed.saveJob({ ...done('open-pr', 30), closed: { reason: 'cancelled by Nick' }, prUrl: 'https://example/pr/2' });
+    seed.close();
+
+    let now = T;
+    await startRunner({}, { now: () => new Date(now).toISOString(), autoClearEveryMs: 50 });
+    const store = stores[0] as Store;
+    expect(store.getJob('old')?.cleared).toEqual({ at: new Date(T).toISOString(), auto: true });
+    expect(store.getJob('recent')?.cleared).toBeNull();
+    expect(store.getJob('open-pr')?.cleared).toBeNull();
+
+    // Two days on, the timer clears the one that has now been in Done 8 days. The open PR is never cleared by itself.
+    now = T + 2 * DAY;
+    await until('the timer to clear the recent job', () => store.getJob('recent')?.cleared !== null);
+    expect(store.getJob('recent')?.cleared).toEqual({ at: new Date(now).toISOString(), auto: true });
+    expect(store.getJob('open-pr')?.cleared).toBeNull();
+    expect(store.allJobs().map((j) => j.id).sort()).toEqual(['old', 'open-pr', 'recent']);
   });
 });
 
@@ -782,5 +899,104 @@ describe('investigating first', () => {
     await until('the job to close', () => jobOf().closed !== null);
     expect(jobOf().closed?.reason).toBe('not a code job: An automated report email, not code.');
     expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
+  });
+});
+
+describe('a new repo', () => {
+  const IDENTITY = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };
+  const spec = { name: 'demo', host: 'github', owner: 'Wardy-uk', repoKind: 'personal', starter: 'empty' } as const;
+  let calls: string[][];
+  let ghFails: string | null;
+  const remote = (): string => join(root, 'demo-remote.git').replace(/\\/g, '/');
+
+  /** Real git with a test identity; gh faked: a local bare repo stands in for the one it makes, added as origin. */
+  const newRepoExec: Exec = async (file, args, opts) => {
+    calls.push([file, ...args]);
+    if (file === 'gh') {
+      if (ghFails !== null) return { code: 1, stdout: '', stderr: ghFails };
+      execFileSync('git', ['init', '-q', '--bare', '-b', 'main', remote()]);
+      execFileSync('git', ['remote', 'add', 'origin', remote()], { cwd: opts?.cwd });
+      return { code: 0, stdout: 'https://github.com/Wardy-uk/demo\n', stderr: '' };
+    }
+    return realExec(file, args, { ...opts, env: { ...(opts?.env ?? process.env), ...IDENTITY } });
+  };
+  const remoteCalls = (): string[][] => calls.filter((c) => c[0] === 'gh' || c[0] === 'az' || (c[0] === 'cmd.exe' && c[3] === 'az') || (c[0] === 'git' && c[1] === 'push'));
+  const reposJsonFile = (): string => join(root, 'data', 'repos.json');
+  let ready: { name: string; path: string }[];
+
+  beforeEach(() => {
+    calls = [];
+    ghFails = null;
+    ready = [];
+  });
+
+  const start = (): Promise<Runner> =>
+    startRunner({ understand: [{ ask: 'Which file?' }] }, { exec: newRepoExec, onRepoReady: (r) => ready.push(r) });
+  const addNewRepo = (r: Runner) => r.addNewRepo({ id: 'job-1', request: 'Build a thing', kind: 'build', ticketKey: null }, spec);
+
+  it('makes the repo locally and waits on the card, with no step started and nothing remote', async () => {
+    const runner = await start();
+    const job = await addNewRepo(runner);
+    expect(job.repoPath).toBe(`${join(root, 'data', 'work', 'repos', 'demo').replace(/\\/g, '/')}`);
+    expect(job.baseBranch).toBe('main');
+    expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: job.repoPath, encoding: 'utf8' }).trim()).toBe('1');
+    await new Promise((r) => setTimeout(r, 300));
+    expect(jobOf().waiting).toEqual({ kind: 'create-remote', state: 'asking', error: null, ...spec });
+    expect(describeWait(jobOf().waiting as Wait)).toBe('Create Wardy-uk/demo on GitHub (private) and push main?');
+    expect(waitsOnYou(jobOf())).toBe(true);
+    expect(jobOf().stage).toBe('queued');
+    expect(logged()).toEqual([]);
+    expect(remoteCalls()).toEqual([]);
+  });
+
+  it('Yes makes the private repo with gh, pushes main, adds it to repos.json as personal, opens it for trust, then starts', async () => {
+    const runner = await start();
+    const job = await addNewRepo(runner);
+    expect(runner.dispatch('job-1', { type: 'CreateRemoteAnswered', yes: true })).toBeNull();
+    await until('understand to start', () => runsOf('understand').length === 1);
+    expect(calls.filter((c) => c[0] === 'gh')).toEqual([['gh', 'repo', 'create', 'Wardy-uk/demo', '--private', '--source', job.repoPath, '--remote', 'origin']]);
+    expect(calls.some((c) => c[0] === 'git' && c.slice(1).join(' ') === 'push -u origin main')).toBe(true);
+    const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: job.repoPath, encoding: 'utf8' }).trim();
+    expect(execFileSync('git', ['rev-parse', 'main'], { cwd: remote(), encoding: 'utf8' }).trim()).toBe(head);
+    expect(JSON.parse(readFileSync(reposJsonFile(), 'utf8'))).toEqual({
+      [job.repoPath]: { name: 'demo', trunk: 'main', protectTrunk: false, askOnStartup: false },
+    });
+    expect(ready).toEqual([{ name: 'demo', path: job.repoPath }]);
+    // The job started from the remote's main, in a worktree of the new repo.
+    expect(workspaceOf()?.baseCommit).toBe(head);
+    expect(jobOf().waiting?.kind).not.toBe('create-remote');
+  });
+
+  it('No ends the job, keeps the local repo and its commit, and makes nothing remote', async () => {
+    const runner = await start();
+    const job = await addNewRepo(runner);
+    expect(runner.dispatch('job-1', { type: 'CreateRemoteAnswered', yes: false })).toBeNull();
+    expect(jobOf().stage).toBe('done');
+    expect(jobOf().closed?.reason).toBe(`kept the local repo at ${job.repoPath}; nothing was made on GitHub`);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(execFileSync('git', ['rev-list', '--count', 'HEAD'], { cwd: job.repoPath, encoding: 'utf8' }).trim()).toBe('1');
+    expect(existsSync(join(job.repoPath, 'AGENTS.md'))).toBe(true);
+    expect(existsSync(reposJsonFile())).toBe(false);
+    expect(remoteCalls()).toEqual([]);
+    expect(logged()).toEqual([]);
+  });
+
+  it('a failed gh keeps the card with the error, adds nothing and starts nothing; Yes again carries on', async () => {
+    const runner = await start();
+    await addNewRepo(runner);
+    ghFails = 'GraphQL: Name already exists on this account';
+    runner.dispatch('job-1', { type: 'CreateRemoteAnswered', yes: true });
+    await until('the try to fail', () => jobOf().waiting?.kind === 'create-remote' && (jobOf().waiting as { state: string }).state === 'failed');
+    expect((jobOf().waiting as { error: string }).error).toContain('Name already exists on this account');
+    expect(waitsOnYou(jobOf())).toBe(true);
+    expect(existsSync(reposJsonFile())).toBe(false);
+    expect(ready).toEqual([]);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(logged()).toEqual([]);
+
+    ghFails = null;
+    expect(runner.dispatch('job-1', { type: 'CreateRemoteAnswered', yes: true })).toBeNull();
+    await until('understand to start', () => runsOf('understand').length === 1);
+    expect(existsSync(reposJsonFile())).toBe(true);
   });
 });

@@ -15,14 +15,21 @@ import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js
 import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { ticketProduct } from '../runner/jira.js';
-import { cloneRepo, knownRepos, registerRepo, rememberProduct, reposForProduct } from '../runner/repos.js';
+import { newRepoSpec } from '../runner/newrepo.js';
+import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
-import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
+import { APP_NAME, trayMenu, trayTooltip } from './about.js';
+import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails } from './api.js';
 import { INVESTIGATE, type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
-import { investigationOf, jobFromBox, ticketKeyIn } from './request.js';
+import { investigationOf, jobFromBox, newRepoJobOf, ticketKeyIn } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
+
+// productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
+// %APPDATA%\ARIADNE: an older copy still running would then not block this one, and both would run the jobs. Keep it
+// at work-loop until the internal rename moves it on purpose. It must be set before the lock.
+app.setPath('userData', join(app.getPath('appData'), 'work-loop'));
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -34,7 +41,7 @@ let claude: ClaudeCommand;
 try {
   claude = resolveClaude(childEnv(process.env));
 } catch (err) {
-  dialog.showErrorBox('Work Loop', err instanceof Error ? err.message : String(err));
+  dialog.showErrorBox(APP_NAME, err instanceof Error ? err.message : String(err));
   process.exit(1);
 }
 
@@ -75,7 +82,11 @@ const runner: Runner = new Runner({
     noticeWaits(job);
     changed();
   },
+  // A step's tool calls and events redraw What's happening; changed() sends at most one redraw per 100 ms.
+  onActivity: () => changed(),
   extraRoute: controlRoute(token, (line) => command(line)),
+  // A new repo's remote is made and it is in repos.json: open it once for folder trust before its job starts.
+  onRepoReady: (repo) => trustTab(repo),
 });
 const upNext = new UpNext({
   exec,
@@ -84,8 +95,19 @@ const upNext = new UpNext({
   busyKeys: () => busyKeys(store.allJobs()),
   onChange: () => changed(),
   productOf: (key) => ticketProduct(exec, key),
-  reposFor: (product) => reposForProduct(dataDir, product),
+  // A repos.json that doesn't parse (half-saved, or broken by hand) must not take the window's state down with it.
+  reposFor: (product) => {
+    try {
+      return reposForProduct(dataDir, product);
+    } catch {
+      return [];
+    }
+  },
 });
+/** The window's repo list: the last one that parsed, while repos.json doesn't. */
+const repos = repoList(dataDir);
+/** Closes the repos.json watch. */
+let unwatchRepos = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
 const command = control(runner, store, quit, upNext);
@@ -96,6 +118,13 @@ function findNode(): string {
   } catch {
     return 'node';
   }
+}
+
+/** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
+function trustTab(repo: { name: string; path: string }): void {
+  const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+  tab.on('error', () => {});
+  tab.unref();
 }
 
 /** A desktop notification when a job starts waiting on something new. Uses waitsOnYou, through waitItems. */
@@ -114,6 +143,8 @@ function noticeWaits(job: Job): void {
 function waitKey(item: WaitItem): string {
   if (item.kind === 'approval') return `approval:${item.approval.id}`;
   if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
+  // A failed try is news; Yes moving the card to "creating" is not.
+  if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   return item.kind;
 }
 
@@ -149,7 +180,7 @@ function updateTray(): void {
   const running = jobs.filter((j) => j.running).length;
   const waiting = jobs.filter(waitsOnYou).length;
   tray.setImage(trayIcon(waiting > 0));
-  tray.setToolTip(`Work Loop: ${running} running, ${waiting} waiting on you`);
+  tray.setToolTip(trayTooltip(running, waiting));
 }
 
 function showWindow(): BrowserWindow {
@@ -162,7 +193,7 @@ function showWindow(): BrowserWindow {
   const w = new BrowserWindow({
     width: 1440,
     height: 940,
-    title: 'Work Loop',
+    title: APP_NAME,
     backgroundColor: '#0e1217',
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -173,6 +204,8 @@ function showWindow(): BrowserWindow {
     w.hide();
   });
   w.on('closed', () => (window = null));
+  // The window rereads its state (repos.json included) whenever it gets focus: the fallback for a missed watch event.
+  w.on('focus', () => changed());
   w.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   void w.loadFile(join(root, 'dist', 'app', 'index.html'));
@@ -180,15 +213,25 @@ function showWindow(): BrowserWindow {
   return w;
 }
 
-function showJob(jobId: string): void {
+/** Shows the window, then tells it something: once it has loaded, if it is still loading (or was just made). */
+function showAndSend(channel: string, ...args: unknown[]): void {
   const w = showWindow();
-  const send = (): void => w.webContents.send(CHANNELS.showJob, jobId);
+  const send = (): void => w.webContents.send(channel, ...args);
   if (w.webContents.isLoading()) w.webContents.once('did-finish-load', send);
   else send();
 }
 
+function showJob(jobId: string): void {
+  showAndSend(CHANNELS.showJob, jobId);
+}
+
+function showAbout(): void {
+  showAndSend(CHANNELS.showAbout);
+}
+
 function quit(): void {
   quitting = true;
+  unwatchRepos();
   runner.stop();
   store.close();
   tray?.destroy();
@@ -224,7 +267,10 @@ function openFolder(jobId: string): string {
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 function handle(): void {
-  ipcMain.handle(CHANNELS.state, (): AppState => ({ jobs: store.allJobs(), repos: knownRepos(dataDir), upNext: upNext.view() }));
+  ipcMain.handle(CHANNELS.state, (): AppState => {
+    const list = repos();
+    return { jobs: store.allJobs(), repos: list.repos, reposError: list.error, upNext: upNext.view() };
+  });
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
     let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
@@ -239,6 +285,18 @@ function handle(): void {
     if (typeof input === 'string') return input;
     try {
       await runner.add(input);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.startNewRepo, async (_e, box: unknown, spec: unknown): Promise<string | null> => {
+    const input = newRepoJobOf(text(box));
+    if (typeof input === 'string') return input;
+    try {
+      // Checked here as well as in the window: nothing is made from a spec the window didn't check.
+      await runner.addNewRepo(input, newRepoSpec(spec));
       return null;
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
@@ -274,12 +332,6 @@ function handle(): void {
     }
   });
 
-  /** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
-  const trustTab = (repo: { name: string; path: string }): void => {
-    const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
-    tab.on('error', () => {});
-    tab.unref();
-  };
   const KIND_MISSING = { ok: false, text: 'Say whether it is a business repo or a personal one.' };
 
   ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<{ ok: boolean; text: string }> => {
@@ -363,6 +415,12 @@ function handle(): void {
     };
   });
 
+  ipcMain.handle(CHANNELS.dashboard, (_e, since: unknown): DashboardData => {
+    const from = Number.isNaN(Date.parse(text(since))) ? new Date().toISOString() : new Date(text(since)).toISOString();
+    return { runs: [...store.runsEndedSince(from), ...store.unfinishedRuns()], activity: runner.activity() };
+  });
+  ipcMain.handle(CHANNELS.about, (): AboutInfo => ({ version: app.getVersion(), claude: { file: claude.file, version: claude.version ?? null } }));
+
   ipcMain.handle(CHANNELS.openSession, (_e, jobId: unknown): string => openSession(text(jobId)));
 
   ipcMain.handle(CHANNELS.openFolder, (_e, jobId: unknown): string => openFolder(text(jobId)));
@@ -382,18 +440,14 @@ app.on('window-all-closed', () => {});
 void app.whenReady().then(async () => {
   Menu.setApplicationMenu(null);
   handle();
+  // A repo added to repos.json by hand or by another tool shows in the window with no restart.
+  unwatchRepos = watchRepos(dataDir, changed);
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
   writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
   tray = new Tray(trayIcon(false));
-  tray.setContextMenu(
-    Menu.buildFromTemplate([
-      { label: 'Open Work Loop', click: () => showWindow() },
-      { type: 'separator' },
-      { label: 'Quit Work Loop', click: () => quit() },
-    ]),
-  );
+  tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());
   updateTray();
   showWindow();

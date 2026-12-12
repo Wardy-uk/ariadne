@@ -27,7 +27,7 @@ export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string 
   const out: Omit<DraftWrite, 'id'>[] = [];
   const nt = (note: string, done: string): void => {
     for (const key of facts.nts) {
-      out.push({ ticket: key, kind: 'internal-note', value: `${note}\n\n(Work loop, ${today}: ${done}.)`, comment: null, title: `Internal note on ${key}` });
+      out.push({ ticket: key, kind: 'internal-note', value: `${note}\n\n(ARIADNE, ${today}: ${done}.)`, comment: null, title: `Internal note on ${key}` });
       out.push({ ticket: key, kind: 'labs', value: 'yes', comment: null, title: `Worked on by Labs = yes on ${key}` });
     }
   };

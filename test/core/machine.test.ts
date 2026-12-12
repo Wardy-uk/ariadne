@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
+import { type CreateRemoteWait, type JiraWrite, type Job, type Wait, createJob, prStillOpen, waitsOnYou } from '../../src/core/job.js';
 import type { DraftWrite } from '../../src/core/jira.js';
-import { type Effect, type JobEvent, FIX_MESSAGE, transition } from '../../src/core/machine.js';
+import { AUTO_CLEAR_MS, type Effect, type JobEvent, FIX_MESSAGE, PR_OPEN_QUESTION, describeWait, transition } from '../../src/core/machine.js';
 import { jobsToStart } from '../../src/core/scheduler.js';
 
 const T0 = '2026-12-11T09:00:00.000Z';
@@ -236,6 +236,15 @@ describe('PR', () => {
     expect(job.prUrl).toBe('https://example/pr/1');
     expect(job.stage).toBe('pr');
     expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it("records when the PR opened, from the event's time, and has no time before it", () => {
+    const before = drive(newJob(), ...awaitingPr, { type: 'OpenPrApproved' }).job;
+    expect(newJob().prOpenedAt).toBeNull();
+    expect(before.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    const t = transition(before, finished('open-pr', { prUrl: 'https://example/pr/1' }), T2);
+    expect(t.job.prOpenedAt).toBe(T2);
   });
 
   it('stops with a reason when no PR link came back', () => {
@@ -513,6 +522,13 @@ describe('resuming a PR step that stopped', () => {
     expect(effects.some((e) => e.type === 'OpenPr')).toBe(false);
   });
 
+  it('taking over a PR found records the time it was taken over as when it opened', () => {
+    const found = drive(newJob(), ...checking, finished('check-pr', { branchPushed: true, prUrl: 'https://example/pr/7' })).job;
+    expect(found.prOpenedAt).toBeNull();
+    const T2 = '2026-12-11T11:30:00.000Z';
+    expect(transition(found, { type: 'PrFoundDecision', choice: 'carry-on' }, T2).job.prOpenedAt).toBe(T2);
+  });
+
   it('carrying on with only the branch pushed opens the PR without pushing again', () => {
     const { effects } = drive(newJob(), ...checking,
       finished('check-pr', { branchPushed: true, prUrl: null }), { type: 'PrFoundDecision', choice: 'carry-on' });
@@ -708,6 +724,112 @@ describe('Jira writes', () => {
   });
 });
 
+describe('clearing a done job', () => {
+  const awaitingPr = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 0 })];
+  const prOpened = [...awaitingPr, { type: 'OpenPrApproved' }, finished('open-pr', { prUrl: 'https://x/pr/1' })] as JobEvent[];
+  /** A build job (no Jira writes) taken to a merge. */
+  const merged = (): Job => drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened, { type: 'PrMerged' }).job;
+  /** A build job cancelled at the PR: the app's record says its PR is still open. */
+  const cancelledAtPr = (): Job => drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened, { type: 'Cancel' }).job;
+  const DAY = 24 * 60 * 60 * 1000;
+  const later = (ms: number): string => new Date(Date.parse(T1) + ms).toISOString();
+
+  it('marks a merged done job cleared, with when, asks for its worktrees to go, and keeps the rest of its record', () => {
+    const before = merged();
+    expect(prStillOpen(before)).toBe(false);
+    const t = transition(before, { type: 'Clear' }, T1);
+    expect(t.rejected).toBeNull();
+    expect(t.job.cleared).toEqual({ at: T1, auto: false });
+    expect(t.effects[0]).toEqual({ type: 'RemoveWorktrees' });
+    expect(t.effects.map((e) => e.type)).toEqual(['RemoveWorktrees', 'Notify']);
+    expect({ ...t.job, cleared: null }).toEqual(before);
+    expect(waitsOnYou(t.job)).toBe(false);
+  });
+
+  it('refuses a job that is not done, and leaves it unchanged', () => {
+    const queued = newJob();
+    const running = drive(newJob(), { type: 'SlotGranted' }).job;
+    const atPr = drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened).job;
+    const stopped = drive(newJob(), { type: 'SlotGranted' }, finished('understand', {})).job;
+    expect(stopped.stopped).not.toBeNull();
+    for (const job of [queued, running, atPr, stopped]) {
+      for (const event of [{ type: 'Clear' }, { type: 'Clear', anyway: true }, { type: 'AutoClear' }] as JobEvent[]) {
+        const t = transition(job, event, later(30 * DAY));
+        expect(t.rejected).toBe('only a done job can be cleared');
+        expect(t.job).toBe(job);
+        expect(t.effects).toEqual([]);
+      }
+    }
+  });
+
+  it('clearing a job already cleared changes nothing', () => {
+    const cleared = drive(merged(), { type: 'Clear' }).job;
+    const t = transition(cleared, { type: 'Clear' }, later(DAY));
+    expect(t.rejected).toBe('it is already cleared');
+    expect(t.job).toBe(cleared);
+    expect(transition(cleared, { type: 'AutoClear' }, later(30 * DAY)).rejected).toBe('it is already cleared');
+  });
+
+  it('asks before clearing a job whose PR is still open, and clears it anyway once told to', () => {
+    const job = cancelledAtPr();
+    expect(job.stage).toBe('done');
+    expect(prStillOpen(job)).toBe(true);
+    const asked = transition(job, { type: 'Clear' }, T1);
+    expect(asked.rejected).toBe('its PR is still open: clear anyway?');
+    expect(PR_OPEN_QUESTION).toBe('its PR is still open: clear anyway?');
+    expect(asked.job).toBe(job);
+    expect(asked.effects).toEqual([]);
+    const anyway = transition(job, { type: 'Clear', anyway: true }, T1);
+    expect(anyway.rejected).toBeNull();
+    expect(anyway.job.cleared).toEqual({ at: T1, auto: false });
+    expect(anyway.job.prUrl).toBe('https://x/pr/1');
+  });
+
+  it('a job cancelled before any PR has none open, so it clears with no question', () => {
+    const job = drive(newJob({ kind: 'build', ticketKey: null }), { type: 'Cancel' }).job;
+    expect(prStillOpen(job)).toBe(false);
+    expect(transition(job, { type: 'Clear' }, T1).rejected).toBeNull();
+  });
+
+  it('a Jira write still proposed, writing or failed keeps a done job on the board, by hand or automatically', () => {
+    const write = (state: JiraWrite['state']): JiraWrite => ({ id: 'merged-1', ticket: 'ND-123', kind: 'transition', value: 'Done', comment: null, title: 'Move ND-123 to Done', state, result: null });
+    for (const state of ['proposed', 'writing', 'failed'] as const) {
+      const job: Job = { ...merged(), jiraWrites: [write('done'), write(state)] };
+      for (const event of [{ type: 'Clear' }, { type: 'Clear', anyway: true }, { type: 'AutoClear' }] as JobEvent[]) {
+        const t = transition(job, event, later(30 * DAY));
+        expect(t.rejected).toBe('it still waits on you: answer its Jira writes first');
+        expect(t.job).toBe(job);
+      }
+    }
+    for (const state of ['done', 'skipped'] as const) {
+      expect(transition({ ...merged(), jiraWrites: [write(state)] }, { type: 'Clear' }, T1).rejected).toBeNull();
+    }
+  });
+
+  it('a ticket job merged lands in Done with its merged writes, and those block Clear until answered', () => {
+    const job = drive(newJob(), ...prOpened, { type: 'JiraWritesProposed', moment: 'pr', writes: [] }, { type: 'PrMerged' }).job;
+    expect(job.stage).toBe('done');
+    expect(transition(job, { type: 'Clear' }, T1).rejected).toBe('it still waits on you: answer its Jira writes first');
+  });
+
+  it('clears itself once more than 7 days in Done, marked automatic; not at 6 or exactly 7 days', () => {
+    const job = merged();
+    expect(job.stageSince).toBe(T1);
+    expect(transition(job, { type: 'AutoClear' }, later(6 * DAY)).rejected).toBe('it has been in Done 7 days or less');
+    expect(transition(job, { type: 'AutoClear' }, later(AUTO_CLEAR_MS)).rejected).toBe('it has been in Done 7 days or less');
+    const t = transition(job, { type: 'AutoClear' }, later(AUTO_CLEAR_MS + 1));
+    expect(t.rejected).toBeNull();
+    expect(t.job.cleared).toEqual({ at: later(AUTO_CLEAR_MS + 1), auto: true });
+    expect(t.effects.map((e) => e.type)).toEqual(['RemoveWorktrees', 'Notify']);
+  });
+
+  it('never clears an open PR by itself, at any age', () => {
+    const t = transition(cancelledAtPr(), { type: 'AutoClear' }, later(365 * DAY));
+    expect(t.rejected).toBe('its PR is still open: only Nick clears it');
+    expect(t.job.cleared).toBeNull();
+  });
+});
+
 describe('investigating first', () => {
   const investigation = (): Job => newJob({ kind: 'investigate', repoPath: '', baseBranch: '' });
 
@@ -799,5 +921,113 @@ describe('the claim before the build', () => {
     const build = drive(newJob({ kind: 'build', ticketKey: null }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }));
     expect(build.job.running).toBe(true);
     expect(build.job.step).toBe('build');
+  });
+});
+
+describe('a new repo', () => {
+  const spec = { name: 'demo', host: 'github', owner: 'Wardy-uk', repoKind: 'personal', starter: 'empty' } as const;
+  const asking: CreateRemoteWait = { kind: 'create-remote', state: 'asking', error: null, ...spec };
+  const newRepoJob = (waiting: Wait = asking, id = 'job-1'): Job =>
+    newJob({ id, kind: 'build', ticketKey: null, request: 'Build a thing', repoPath: 'C:/data/work/repos/demo', waiting });
+  const yes: JobEvent = { type: 'CreateRemoteAnswered', yes: true };
+  const no: JobEvent = { type: 'CreateRemoteAnswered', yes: false };
+
+  it('starts waiting on the card, which asks before anything remote is made, and the scheduler does not start it', () => {
+    const job = newRepoJob();
+    expect(job.stage).toBe('queued');
+    expect(waitsOnYou(job)).toBe(true);
+    expect(describeWait(job.waiting as Wait)).toBe('Create Wardy-uk/demo on GitHub (private) and push main?');
+    expect(jobsToStart([job, newJob({ id: 'other' })], 3).map((j) => j.id)).toEqual(['other']);
+    expect(transition(job, { type: 'SlotGranted' }, T1).rejected).toBe('job is not waiting for a slot');
+  });
+
+  it('Yes makes the remote; once it is made the wait clears and the job is queued for a slot', () => {
+    const creating = drive(newRepoJob(), yes);
+    expect(creating.effects).toEqual([{ type: 'CreateRemote' }]);
+    expect(creating.job.waiting).toEqual({ ...asking, state: 'creating' });
+    expect(jobsToStart([creating.job])).toEqual([]);
+    const made = drive(creating.job, { type: 'RemoteCreated', ok: true });
+    expect(made.job.waiting).toBeNull();
+    expect(made.job.stage).toBe('queued');
+    expect(waitsOnYou(made.job)).toBe(false);
+    expect(jobsToStart([made.job]).map((j) => j.id)).toEqual(['job-1']);
+    expect(drive(made.job, { type: 'SlotGranted' }).effects[0]).toMatchObject({ type: 'RunStep', step: 'understand' });
+  });
+
+  it('No ends the job, keeping the local repo, with nothing made remote', () => {
+    const { job, effects } = drive(newRepoJob(), no);
+    expect(job.stage).toBe('done');
+    expect(job.closed?.reason).toBe('kept the local repo at C:/data/work/repos/demo; nothing was made on GitHub');
+    expect(effects.map((e) => e.type)).toEqual(['CloseJob', 'Notify']);
+    expect(waitsOnYou(job)).toBe(false);
+  });
+
+  it('a failed try keeps the card, with why, and Yes tries again', () => {
+    const failed = drive(newRepoJob(), yes, { type: 'RemoteCreated', ok: false, error: 'gh: name already exists' });
+    expect(failed.job.waiting).toEqual({ ...asking, state: 'failed', error: 'gh: name already exists' });
+    expect(waitsOnYou(failed.job)).toBe(true);
+    expect(jobsToStart([failed.job])).toEqual([]);
+    const again = drive(failed.job, yes);
+    expect(again.effects).toEqual([{ type: 'CreateRemote' }]);
+    expect(again.job.waiting).toEqual({ ...asking, state: 'creating' });
+  });
+
+  it('takes the answer only while the card is on the job, and not while the remote is being made', () => {
+    const plain = newJob();
+    expect(transition(plain, yes, T1).rejected).toBe('no new repo is waiting on its remote');
+    const question = drive(plain, { type: 'SlotGranted' }, started('understand', 'A'), {
+      type: 'StepEnded',
+      step: 'understand',
+      outcome: { kind: 'question', text: 'q' },
+    }).job;
+    expect(transition(question, no, T1).rejected).toBe('no new repo is waiting on its remote');
+    const creating = drive(newRepoJob(), yes).job;
+    expect(transition(creating, yes, T1).rejected).toBe('the remote is already being made');
+    expect(transition(creating, no, T1).rejected).toBe('the remote is already being made');
+    const closed = drive(newRepoJob(), no).job;
+    expect(transition(closed, yes, T1).rejected).toBe('no new repo is waiting on its remote');
+  });
+
+  it('takes RemoteCreated only while the remote is being made', () => {
+    expect(transition(newRepoJob(), { type: 'RemoteCreated', ok: true }, T1).rejected).toBe('no remote is being made');
+    expect(transition(newJob(), { type: 'RemoteCreated', ok: true }, T1).rejected).toBe('no remote is being made');
+  });
+
+  it('a restart while the remote was being made hands it back as failed, for Nick to check, then Yes', () => {
+    const creating = drive(newRepoJob(), yes).job;
+    for (const type of ['AppRestarted', 'Interrupted'] as const) {
+      const { job, effects } = drive(creating, { type });
+      expect(job.waiting).toMatchObject({ kind: 'create-remote', state: 'failed' });
+      expect((job.waiting as CreateRemoteWait).error).toContain('check GitHub, then Yes');
+      expect(effects).toEqual([]);
+    }
+  });
+
+  it('Cancel ends it before the remote is made, but not while it is being made; the base stays main', () => {
+    expect(drive(newRepoJob(), { type: 'Cancel' }).job.closed?.reason).toBe('cancelled by Nick');
+    const creating = drive(newRepoJob(), yes).job;
+    expect(transition(creating, { type: 'Cancel' }, T1).rejected).toBe('the remote is being made: cancel once that ends');
+    expect(transition(newRepoJob(), { type: 'BaseChanged', branch: 'develop' }, T1).rejected).toContain('only main');
+  });
+
+  it('names Azure DevOps and the project for an Azure DevOps repo', () => {
+    const ado = newRepoJob({ ...asking, host: 'azure-devops', owner: 'nurtur/BYM' });
+    expect(describeWait(ado.waiting as Wait)).toBe('Create BYM/demo on Azure DevOps and push main?');
+    expect(drive(ado, no).job.closed?.reason).toContain('nothing was made on Azure DevOps');
+  });
+
+  it('does not wait on Nick while the app is making the remote', () => {
+    const creating = drive(newRepoJob(), yes).job;
+    expect(creating.waiting).toMatchObject({ kind: 'create-remote', state: 'creating' });
+    expect(waitsOnYou(creating)).toBe(false);
+  });
+
+  it('No after a failed try does not say nothing was made remote: the remote may be there', () => {
+    // gh made the repo, then the push failed: the card is back as failed, and Nick answers No.
+    const failed = drive(newRepoJob(), yes, { type: 'RemoteCreated', ok: false, error: 'git push: connection reset' }).job;
+    expect(drive(failed, no).job.closed?.reason).not.toContain('nothing was made');
+    // Likewise after a restart mid-create, which hands the card back as failed.
+    const restarted = drive(newRepoJob(), yes, { type: 'AppRestarted' }).job;
+    expect(drive(restarted, no).job.closed?.reason).not.toContain('nothing was made');
   });
 });
