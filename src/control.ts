@@ -6,10 +6,11 @@ import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, describeWait } from './core/machine.js';
 import type { ExtraRoute } from './runner/approvals.js';
 import type { Runner } from './runner/runner.js';
+import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
 
 /** Returns a function that runs one command line, as typed, and returns what to print. */
-export function control(runner: Runner, store: Store, quit: () => void): (line: string) => Promise<string> {
+export function control(runner: Runner, store: Store, quit: () => void, upNext?: UpNext): (line: string) => Promise<string> {
   return async (line) => {
     const words = line.split(/\s+/);
     // `new --base <branch> ...` / `ticket --base <branch> ...`: start from that branch instead of the repo's trunk.
@@ -30,6 +31,20 @@ export function control(runner: Runner, store: Store, quit: () => void): (line: 
           const input = { id, request, kind: ticketKey ? ('ticket' as const) : ('build' as const), ticketKey, repoPath: repo };
           const job = await runner.add(base === undefined ? input : { ...input, baseBranch: base });
           return `added ${id}, base ${job.baseBranch} (change it with: base ${id} <branch>)`;
+        }
+        case 'upnext': {
+          // `upnext`, `upnext refresh`, `upnext skip <KEY>`, `upnext not-mine <KEY>`. Start one with `ticket`.
+          if (!upNext) return 'Up next runs in the app, not the dev host';
+          if (arg(0) === 'refresh') await upNext.refresh();
+          else if (arg(0) === 'skip') upNext.skip(arg(1));
+          else if (arg(0) === 'not-mine') upNext.notMine(arg(1));
+          const v = upNext.view();
+          const s = v.suggestion;
+          return [
+            s ? `${s.candidate.key} ${s.candidate.summary}\n  ${s.reason}` : v.reading ? 'reading Jira…' : 'nothing to suggest',
+            ...(v.error ? [`  note: ${v.error}`] : []),
+            `  read ${v.readAt ?? 'never'}`,
+          ].join('\n');
         }
         case 'jobs':
           return store.allJobs().map(describe).join('\n') || 'no jobs';

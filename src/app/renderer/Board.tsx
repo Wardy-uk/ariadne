@@ -4,6 +4,7 @@ import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { boardOf, formatDuration, jobTitle } from '../board.js';
 import { JobId } from './JobId.js';
+import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 
 export function Board({ state, now, open }: { state: AppState; now: number; open: (jobId: string) => void }) {
@@ -32,6 +33,7 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
       )}
 
       <section aria-label="Board" className="board">
+        <UpNextColumn state={state} />
         {board.columns.map((c) => (
           <div key={c.stage} className="column">
             <h2>

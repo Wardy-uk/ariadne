@@ -9,11 +9,14 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
+import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
+import { exec } from '../runner/exec.js';
 import { type HandoverFile, readHandover } from '../runner/handover.js';
 import { knownRepos } from '../runner/repos.js';
 import { Runner } from '../runner/runner.js';
+import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { ANSWERS, type Answer, type AppState, CHANNELS, type JobDetails } from './api.js';
 import { type WaitItem, jobTitle, waitItems, waitLabel } from './board.js';
@@ -72,7 +75,10 @@ const runner: Runner = new Runner({
   },
   extraRoute: controlRoute(token, (line) => command(line)),
 });
-const command = control(runner, store, quit);
+const upNext = new UpNext({ exec, store, dataDir, busyKeys: () => busyKeys(store.allJobs()), onChange: () => changed() });
+/** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
+const UP_NEXT_EVERY_MS = 30 * 60_000;
+const command = control(runner, store, quit, upNext);
 
 function findNode(): string {
   try {
@@ -206,10 +212,28 @@ function openFolder(jobId: string): string {
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
 
 function handle(): void {
-  ipcMain.handle(CHANNELS.state, (): AppState => ({ jobs: store.allJobs(), repos: knownRepos(dataDir) }));
+  ipcMain.handle(CHANNELS.state, (): AppState => ({ jobs: store.allJobs(), repos: knownRepos(dataDir), upNext: upNext.view() }));
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown): Promise<string | null> => {
     const input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null);
+    if (typeof input === 'string') return input;
+    try {
+      await runner.add(input);
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+  });
+
+  ipcMain.handle(CHANNELS.upNextRefresh, () => upNext.refresh());
+  ipcMain.handle(CHANNELS.upNextSkip, (_e, key: unknown) => upNext.skip(text(key)));
+  ipcMain.handle(CHANNELS.upNextNotMine, (_e, key: unknown) => upNext.notMine(text(key)));
+  ipcMain.handle(CHANNELS.upNextStart, async (_e, key: unknown, repoPath: unknown): Promise<string | null> => {
+    const ticket = upNext.find(text(key));
+    if (!ticket) return 'That ticket is no longer in Up next: refresh it.';
+    // A ticket job never falls back to a repo: Nick picks it until the app reads it from the ticket.
+    if (!text(repoPath)) return 'Pick the repo this ticket is about.';
+    const input = jobFromBox(ticketRequest(ticket), knownRepos(dataDir), text(repoPath));
     if (typeof input === 'string') return input;
     try {
       await runner.add(input);
@@ -284,4 +308,6 @@ void app.whenReady().then(async () => {
   tray.on('click', () => showWindow());
   updateTray();
   showWindow();
+  void upNext.refresh();
+  setInterval(() => void upNext.refresh(), UP_NEXT_EVERY_MS);
 });

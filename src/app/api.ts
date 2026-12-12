@@ -5,12 +5,14 @@ import type { Job } from '../core/job.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { SessionPlace } from '../runner/runner.js';
+import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
 import type { KnownRepo } from './request.js';
 
 export interface AppState {
   jobs: Job[];
   repos: KnownRepo[];
+  upNext: UpNextView;
 }
 
 export interface JobDetails {
@@ -57,6 +59,14 @@ export interface WorkLoopApi {
   /** Ends the job: stops its step, removes its worktrees, keeps its record. Returns why not, or null. */
   cancel(jobId: string): Promise<string | null>;
   openPr(url: string): Promise<void>;
+  /** Up next: read the ND queues again. */
+  upNextRefresh(): Promise<void>;
+  /** Up next: start a ticket job on the suggestion, in the repo Nick picked. Returns why not, or null. */
+  upNextStart(key: string, repoPath: string): Promise<string | null>;
+  /** Up next: hide the ticket for 24 hours. */
+  upNextSkip(key: string): Promise<void>;
+  /** Up next: hide the ticket for good. */
+  upNextNotMine(key: string): Promise<void>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -73,6 +83,10 @@ export const CHANNELS = {
   openFolder: 'work-loop:open-folder',
   cancel: 'work-loop:cancel',
   openPr: 'work-loop:open-pr',
+  upNextRefresh: 'work-loop:up-next-refresh',
+  upNextStart: 'work-loop:up-next-start',
+  upNextSkip: 'work-loop:up-next-skip',
+  upNextNotMine: 'work-loop:up-next-not-mine',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
 } as const;

@@ -3,6 +3,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { Job, StepName } from '../core/job.js';
+import type { Dismissal } from '../core/upnext.js';
 
 /** Where a job's work happens. The runner's business, not the machine's. */
 export interface Workspace {
@@ -67,6 +68,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS approvals (
         id TEXT PRIMARY KEY, job_id TEXT NOT NULL, step TEXT NOT NULL, tool TEXT NOT NULL, summary TEXT NOT NULL,
         asked_at TEXT NOT NULL, answered_at TEXT, answer TEXT);
+      CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -147,6 +149,16 @@ export class Store {
       answeredAt: r.answered_at ?? null,
       answer: r.answer ?? null,
     }));
+  }
+
+  /** Up next's Skip or Not mine for a ticket. A later one replaces it. */
+  dismiss(d: Dismissal, at: string): void {
+    this.db.prepare('INSERT OR REPLACE INTO dismissals (key, kind, until, at) VALUES (?, ?, ?, ?)').run(d.key, d.kind, d.until, at);
+  }
+
+  dismissals(): Dismissal[] {
+    const rows = this.db.prepare('SELECT key, kind, until FROM dismissals').all() as { key: string; kind: string; until: string | null }[];
+    return rows.map((r) => ({ key: r.key, kind: r.kind as Dismissal['kind'], until: r.until }));
   }
 
   endRun(

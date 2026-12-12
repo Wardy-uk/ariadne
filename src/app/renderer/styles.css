@@ -63,7 +63,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .quote { background: rgba(255, 255, 255, 0.7); border-radius: 6px; padding: 8px 10px; }
 .actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
 
-.board { display: grid; grid-template-columns: repeat(7, minmax(180px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
+.board { display: grid; grid-template-columns: repeat(8, minmax(180px, 1fr)); gap: 10px; overflow-x: auto; align-items: start; }
 .column { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px; display: flex; flex-direction: column; gap: 8px; min-height: 200px; }
 .count { color: var(--muted); font-weight: 400; }
 .card { display: flex; flex-direction: column; align-items: stretch; gap: 4px; padding: 10px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); text-align: left; min-height: 0; }
@@ -99,3 +99,6 @@ input, select { height: 40px; box-sizing: border-box; }
 .findings pre { max-height: 360px; overflow: auto; }
 .activity { list-style: none; padding: 0; margin: 0; font-size: 13px; display: flex; flex-direction: column; gap: 4px; }
 .activity time { color: var(--muted); margin-right: 6px; }
+
+.up-next .buttons { display: flex; gap: 6px; flex-wrap: wrap; }
+.small { font-size: 12px; }
