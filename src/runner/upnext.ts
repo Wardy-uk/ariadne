@@ -3,7 +3,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type Candidate, type Suggestion, TIERS, type Tier, pickNext, skipUntil } from '../core/upnext.js';
+import { type Candidate, type Suggestion, type UpNextPick, TIERS, type Tier, pickNext, skipUntil } from '../core/upnext.js';
 import type { Store } from '../store/store.js';
 import type { Exec } from './exec.js';
 import { overdueNt, searchTickets } from './twg.js';
@@ -11,11 +11,17 @@ import { overdueNt, searchTickets } from './twg.js';
 const ORDER = 'ORDER BY priority DESC, Rank ASC';
 const READY = 'status in ("To Do", "TO SCOPE / TRIAGE")';
 
+/**
+ * Up next only ever suggests work for Squad BAU in Chapter C (DevOps), Nick's own included. Chapter is
+ * customfield_15392; Squad is filtered by its name, as its id isn't recorded (a wrong name fails the read loudly).
+ */
+export const SCOPE = '"Squad" = "BAU" AND cf[15392] = "Chapter C (DevOps)"';
+
 /** Each tier's JQL. Override any of them in `<data>/upnext.json` as `{ "queues": { "<tier>": "<jql>" } }`. */
 export const DEFAULT_QUEUES: Record<Tier, string> = {
-  mine: `project = ND AND statusCategory != Done AND assignee = currentUser() AND status not in ("To Peer Review", "Passed Testing", "To Developer Test") ${ORDER}`,
-  unassigned: `project = ND AND statusCategory != Done AND assignee is EMPTY AND ${READY} ${ORDER}`,
-  chapter: `project = ND AND statusCategory != Done AND assignee != currentUser() AND cf[15392] = "Chapter C (DevOps)" AND ${READY} ${ORDER}`,
+  mine: `project = ND AND ${SCOPE} AND statusCategory != Done AND assignee = currentUser() AND status not in ("To Peer Review", "Passed Testing", "To Developer Test") ${ORDER}`,
+  unassigned: `project = ND AND ${SCOPE} AND statusCategory != Done AND assignee is EMPTY AND ${READY} ${ORDER}`,
+  chapter: `project = ND AND ${SCOPE} AND statusCategory != Done AND assignee != currentUser() AND ${READY} ${ORDER}`,
 };
 
 /** How many tickets each tier reads: the best by priority and ND's order, never the whole queue. */
@@ -30,6 +36,11 @@ export function loadQueues(dataDir: string): Record<Tier, string> {
 
 export interface UpNextView {
   suggestion: Suggestion | null;
+  /**
+   * None of Nick's own is left, and this many tickets not assigned to him are waiting: Up next asks before
+   * suggesting them (`allowOthers`). 0 when it isn't asking.
+   */
+  askOthers: number;
   /** When Jira was last read, or null before the first read. */
   readAt: string | null;
   reading: boolean;
@@ -62,6 +73,11 @@ export class UpNext {
   private error: string | null = null;
   private readonly products = new Map<string, string | null>();
   private readonly productReads = new Set<string>();
+  /**
+   * Nick's yes to tickets not assigned to him. It lasts only while none of his own is open: the first pick that
+   * finds one of his clears it, so the next time his run out Up next asks again. Held in memory, never saved.
+   */
+  private othersAllowed = false;
 
   constructor(private readonly opts: UpNextOptions) {}
 
@@ -70,13 +86,14 @@ export class UpNext {
   }
 
   view(): UpNextView {
-    const suggestion = this.pick();
+    const { suggestion, othersWaiting } = this.pick();
     const key = suggestion?.candidate.key ?? null;
     if (key !== null) this.readProduct(key);
     const product = key === null ? null : (this.products.get(key) ?? null);
     const repos = product && this.opts.reposFor ? this.opts.reposFor(product) : [];
     return {
       suggestion,
+      askOthers: othersWaiting,
       readAt: this.readAt,
       reading: this.reading !== null,
       error: this.error,
@@ -98,8 +115,16 @@ export class UpNext {
       });
   }
 
-  private pick(): Suggestion | null {
-    return pickNext(this.candidates, this.opts.store.dismissals(), this.opts.busyKeys(), this.now());
+  private pick(): UpNextPick {
+    const picked = pickNext(this.candidates, this.opts.store.dismissals(), this.opts.busyKeys(), this.now(), this.othersAllowed);
+    if (picked.suggestion?.candidate.tier === 'mine') this.othersAllowed = false;
+    return picked;
+  }
+
+  /** Nick said yes to tickets not assigned to him. Re-ranks what is held; Jira isn't read again. */
+  allowOthers(): void {
+    this.othersAllowed = true;
+    this.opts.onChange();
   }
 
   /** Reads the queues from Jira. A read already going is shared, not repeated. */
@@ -131,6 +156,8 @@ export class UpNext {
       this.candidates = found.map(({ linkedNt, ...c }) => ({ ...c, overdueNt: linkedNt.find((k) => overdue.has(k)) ?? null }));
       this.readAt = this.now().toISOString();
       this.error = note;
+      // A read that finds one of Nick's own ends the yes to others, even before the window shows it.
+      this.pick();
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
     }
@@ -159,8 +186,9 @@ export class UpNext {
   private dismiss(key: string, kind: 'skip' | 'not-mine'): void {
     const now = this.now();
     this.opts.store.dismiss({ key, kind, until: kind === 'skip' ? skipUntil(now) : null }, now.toISOString());
-    // Re-ranked from what is held; Jira is read again only once nothing is left.
-    if (this.pick() === null) void this.refresh();
+    // Re-ranked from what is held; Jira is read again only once nothing is left. An ask isn't nothing: others are held.
+    const { suggestion, othersWaiting } = this.pick();
+    if (suggestion === null && othersWaiting === 0) void this.refresh();
     else this.opts.onChange();
   }
 }

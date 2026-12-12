@@ -79,6 +79,8 @@ export interface WorkLoopApi {
   upNextSkip(key: string): Promise<void>;
   /** Up next: hide the ticket for good. */
   upNextNotMine(key: string): Promise<void>;
+  /** Up next: none of Nick's own is left, and he said yes to suggesting tickets not assigned to him. */
+  upNextAllowOthers(): Promise<void>;
   /** Clones a repo under the work root, adds it to repos.json as business or personal, and opens it once for trust. */
   addRepo(url: string, kind: RepoKind, parent: string | null): Promise<{ ok: boolean; text: string }>;
   onChanged(listener: () => void): () => void;
@@ -101,6 +103,7 @@ export const CHANNELS = {
   upNextStart: 'work-loop:up-next-start',
   upNextSkip: 'work-loop:up-next-skip',
   upNextNotMine: 'work-loop:up-next-not-mine',
+  upNextAllowOthers: 'work-loop:up-next-allow-others',
   addRepo: 'work-loop:add-repo',
   investigateStart: 'work-loop:investigate-start',
   pickFolder: 'work-loop:pick-folder',
