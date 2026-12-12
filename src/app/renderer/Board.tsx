@@ -17,17 +17,23 @@ export function Board({ state, now, open }: { state: AppState; now: number; open
         <section aria-labelledby="waiting-h" className="waiting">
           <h2 id="waiting-h">Waiting on you</h2>
           <div className="waiting-grid">
-            {board.waiting.flatMap(({ job, items }) =>
-              items.map((item) => (
-                <div key={`${job.id}-${item.kind === 'approval' ? item.approval.id : item.kind}`} className="waiting-item">
-                  <button type="button" className="link" onClick={() => open(job.id)}>
-                    {jobTitle(job)}
-                  </button>
-                  <JobId id={job.id} />
-                  <WaitPanel job={job} item={item} onOpen={() => open(job.id)} />
-                </div>
-              )),
-            )}
+            {/* One block per job: a job asking two things at once (two fetches in parallel) shows its request once. */}
+            {board.waiting.map(({ job, items }) => (
+              <div key={job.id} className="waiting-item">
+                <button type="button" className="link" onClick={() => open(job.id)}>
+                  {jobTitle(job)}
+                </button>
+                <JobId id={job.id} />
+                {items.map((item) => (
+                  <WaitPanel
+                    key={item.kind === 'approval' ? item.approval.id : item.kind}
+                    job={job}
+                    item={item}
+                    onOpen={() => open(job.id)}
+                  />
+                ))}
+              </div>
+            ))}
           </div>
         </section>
       )}
