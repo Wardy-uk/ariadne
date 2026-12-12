@@ -106,6 +106,26 @@ describe('the ticket reads understand names', () => {
   });
 });
 
+describe('the GitHub searches understand names', () => {
+  it('are each one the app lets through without a card, as written, in both orgs', async () => {
+    const { isGitHubSearch, GITHUB_ORGS } = await import('../../src/runner/approvals.js');
+    const text = skill('understand');
+    const searches = (text.match(/`gh search [^`]+`/g) ?? []).map((c) => c.slice(1, -1).replace('<words>', 'leadpro-admin'));
+    expect(searches).toHaveLength(2);
+    for (const command of searches) {
+      expect(isGitHubSearch('Bash', { command }), command).toBe(true);
+      for (const org of GITHUB_ORGS) expect(command).toContain(`--owner ${org}`);
+    }
+    expect(searches.some((c) => c.startsWith('gh search code '))).toBe(true);
+    expect(searches.some((c) => c.startsWith('gh search repos '))).toBe(true);
+  });
+
+  it("puts a match in a repo that isn't listed into found.md as its clone URL", () => {
+    expect(skill('understand')).toContain("A match in a repo that isn't in the list goes into found.md as `Repo: <its clone URL>`");
+    expect(skill('understand')).toContain('`https://github.com/<org>/<repo>.git`');
+  });
+});
+
 describe('an investigation in understand', () => {
   it('ends with found.md, stop.md or a question, and writes no brief', () => {
     const text = skill('understand');

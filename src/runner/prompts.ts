@@ -4,6 +4,7 @@
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { ClaudeStep } from '../core/machine.js';
+import { GITHUB_ORGS } from './approvals.js';
 import type { RunInit } from './claude.js';
 import { COMMAND_KINDS, type RepoCommands, repoKey } from './repos.js';
 
@@ -54,6 +55,7 @@ export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string |
         c.investigate.repos.length === 0
           ? 'The repos the app knows: none yet.'
           : `The repos the app knows, to search read-only: ${c.investigate.repos.map((r) => `${r.name} (${r.path})`).join('; ')}.`,
+        `GitHub, to search read-only with \`gh search\` (no card): the ${GITHUB_ORGS.join(' and ')} orgs.`,
       ]
     : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands)];
   const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines];

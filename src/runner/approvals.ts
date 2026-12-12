@@ -1,8 +1,8 @@
 // Permission prompts become approval cards. Each step runs with a PermissionRequest hook (hook/permission-request.mjs)
 // that posts the prompt here and blocks until Nick answers. Tested: a hook may block for as long as its `timeout`;
 // if it overruns, Claude Code denies the tool and carries on. So the app always answers first: after `timeoutMs`
-// it denies, and the runner ends the step as a question instead (see Runner). A plain ticket read is allowed at once
-// (isTicketRead), with no card. Every other prompt is first decided by the runner (the safety check, and asking.ts's
+// it denies, and the runner ends the step as a question instead (see Runner). A plain ticket read (isTicketRead) and a
+// GitHub search in Nick's orgs (isGitHubSearch) are allowed at once, with no card. Every other prompt is first decided by the runner (the safety check, and asking.ts's
 // rules on what must reach Nick), and only becomes a card when it can't be.
 
 import { randomUUID } from 'node:crypto';
@@ -83,7 +83,7 @@ export class ApprovalServer {
     }
     const tool = input.tool_name ?? 'unknown tool';
     const toolInput = input.tool_input ?? {};
-    if (isTicketRead(tool, toolInput)) return reply(res, { behavior: 'allow' });
+    if (isTicketRead(tool, toolInput) || isGitHubSearch(tool, toolInput)) return reply(res, { behavior: 'allow' });
     const approval = cardFor(randomUUID().slice(0, 8), tool, toolInput);
     let gone = false;
     res.on('close', () => {
@@ -142,6 +142,52 @@ export function isTicketRead(tool: string, input: Record<string, unknown>): bool
 
 const TICKET_READ =
   /^twg (?:jira workitem get [A-Z][A-Z0-9]*-\d+|jira workitem comment query|search-code (?:search|file|dir|scan|overview)|help)(?: [\w.,:=/@"'-]+)*$/;
+
+/** The GitHub orgs an investigation may search, read-only and with no card (isGitHubSearch). GitHub ignores case. */
+export const GITHUB_ORGS = ['Wardy-uk', 'PropertyTechnology'] as const;
+
+/**
+ * A GitHub search in GITHUB_ORGS, which the app allows without a card. `gh` stays on the never-trust list (it merges
+ * PRs too), so, as for twg, a rule can't let a search through. One `gh search code` or `gh search repos`, with words and
+ * flags only (the same characters as a ticket read: nothing can be joined to it), and:
+ * - at least one `--owner`, and every owner one of GITHUB_ORGS. `--owner` takes a comma list, so each name is checked;
+ * - only the flags below, each with its value (checked against `gh search code --help` and `gh search repos --help`,
+ *   gh 2.x). No `--repo`/`-R` or `--web`/`-w`, nor anything else;
+ * - no `owner:`, `org:`, `user:` or `repo:` qualifier in the words: GitHub ORs repeated qualifiers, so one would widen
+ *   the search past the orgs.
+ * Quotes are taken out before the words are read, as the shell would (`"--owner=x"` is a flag to gh).
+ */
+export function isGitHubSearch(tool: string, input: Record<string, unknown>): boolean {
+  const command = String(input.command ?? '');
+  if (tool !== 'Bash' || !GITHUB_SEARCH.test(command)) return false;
+  const words = command.split(' ').slice(3).map((w) => w.replace(/["']/g, ''));
+  if (words.some((w) => WIDENS.test(w))) return false;
+  const orgs = new Set(GITHUB_ORGS.map((o) => o.toLowerCase()));
+  let owners = 0;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i] as string;
+    if (!word.startsWith('-')) continue;
+    const eq = word.indexOf('=');
+    const flag = eq === -1 ? word : word.slice(0, eq);
+    if (!SEARCH_FLAGS.has(flag)) return false;
+    const value = eq === -1 ? words[++i] : word.slice(eq + 1);
+    if (value === undefined || value === '' || value.startsWith('-')) return false;
+    if (flag === '--owner') {
+      for (const owner of value.split(',')) {
+        if (!orgs.has(owner.toLowerCase())) return false;
+        owners++;
+      }
+    }
+  }
+  return owners > 0;
+}
+
+const GITHUB_SEARCH = /^gh search (?:code|repos)(?: [\w.,:=/@"'-]+)*$/;
+
+/** Flags a search may take, each with a value: none of them widens it or does anything but shape the results. */
+const SEARCH_FLAGS = new Set(['--owner', '--json', '--limit', '-L', '--language', '--filename', '--extension', '--match', '--sort', '--order']);
+
+const WIDENS = /(?:^|[^a-z])(?:owner|org|user|repo):/i;
 
 /**
  * A job's prompts in numbers, for `ctl approvals`: the cards Nick saw and what he said, and what ran without asking and

@@ -88,4 +88,18 @@ describe('investigating first', () => {
     expect(isCloneUrl('https://dev.azure.com/o/p/_git/yomdel')).toBe(true);
     expect(isCloneUrl('yomdel')).toBe(false);
   });
+
+  it('offers to clone a GitHub repo an investigation found that the app does not know, with its URL filled in', async () => {
+    // ND-615: leadpro-admin found by gh search, but not in repos.json. RepoFound opens Add a repo with initialUrl
+    // when matchRepo is null and isCloneUrl is true.
+    const { parseFound } = await import('../../src/runner/handover.js');
+    const others = [{ name: 'hub', path: 'C:/r/members-hub' }];
+    for (const url of ['https://github.com/PropertyTechnology/leadpro-admin.git', 'https://github.com/PropertyTechnology/leadpro-admin']) {
+      const found = parseFound(`Repo: ${url}\nWhy: the admin site's Node version`);
+      expect(found?.repo).toBe(url);
+      expect(matchRepo(url, others), url).toBeNull();
+      expect(isCloneUrl(url), url).toBe(true);
+      expect(matchRepo(url, [...others, { name: 'leadpro-admin', path: 'C:/r/leadpro-admin' }])?.name, url).toBe('leadpro-admin');
+    }
+  });
 });
