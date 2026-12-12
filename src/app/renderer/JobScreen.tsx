@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { type Job, ranWithoutAsking } from '../../core/job.js';
+import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import { type StepState, formatDuration, jobTitle, repoName, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
@@ -72,9 +73,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
         </p>
       )}
       {details && (
-        <p className="meta">
-          Steps run with claude {details.claude.version ?? '(version unknown)'} at {details.claude.file}
-        </p>
+        <p className="meta">{claudeLine(details.claude)}</p>
       )}
 
       <div className="job-body">

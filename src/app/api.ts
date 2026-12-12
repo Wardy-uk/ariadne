@@ -30,6 +30,14 @@ export interface JobDetails {
   claude: { file: string; version: string | null };
 }
 
+/** What the About screen shows that only the main process knows. */
+export interface AboutInfo {
+  /** Electron's app.getVersion(): package.json's version. */
+  version: string;
+  /** The claude the app found at startup, which runs every step and every resume. */
+  claude: { file: string; version: string | null };
+}
+
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
 export const ANSWERS = [
   'QuestionAnswered',
@@ -83,9 +91,13 @@ export interface WorkLoopApi {
   upNextAllowOthers(): Promise<void>;
   /** Clones a repo under the work root, adds it to repos.json as business or personal, and opens it once for trust. */
   addRepo(url: string, kind: RepoKind, parent: string | null): Promise<{ ok: boolean; text: string }>;
+  /** The app's version and the claude it runs, for the About screen. */
+  about(): Promise<AboutInfo>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
+  /** The tray asked to show the About screen. */
+  onShowAbout(listener: () => void): () => void;
 }
 
 export const CHANNELS = {
@@ -110,4 +122,6 @@ export const CHANNELS = {
   registerRepo: 'work-loop:register-repo',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
+  about: 'work-loop:about',
+  showAbout: 'work-loop:show-about',
 } as const;
