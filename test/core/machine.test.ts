@@ -1059,3 +1059,111 @@ describe('a new repo', () => {
     expect(drive(restarted, no).job.closed?.reason).not.toContain('nothing was made');
   });
 });
+
+describe('a planning job', () => {
+  const planning = (): Job =>
+    newJob({
+      kind: 'plan-phase',
+      ticketKey: null,
+      repoPath: '',
+      baseBranch: '',
+      request: 'Plan a phase of ARIADNE from C:/vault/brief.md',
+      planning: { project: 'ARIADNE', brief: 'C:/vault/brief.md' },
+    });
+  const planned = (check: object = { planExists: true, phasePlanError: null }) => drive(planning(), { type: 'SlotGranted' }, started('plan-phase', 'P'), finished('plan-phase', check));
+  const atGate = (): Job => planned().job;
+  const approve: JobEvent = { type: 'PlanApproved' };
+
+  it('runs only plan-phase, in the author session, with no Jira, branch or PR', () => {
+    const t = drive(planning(), { type: 'SlotGranted' });
+    expect(t.effects).toEqual([{ type: 'RunStep', step: 'plan-phase', session: { mode: 'new' }, message: null }]);
+    expect(t.job.stage).toBe('plan');
+    expect(drive(t.job, started('plan-phase', 'P')).job.sessions.author).toBe('P');
+    expect(atGate().jiraWrites).toEqual([]);
+  });
+
+  it('waits at the phase gate when plan.md checks out', () => {
+    const job = atGate();
+    expect(job.waiting).toEqual({ kind: 'approve-phase', state: 'asking', error: null });
+    expect(waitsOnYou(job)).toBe(true);
+    expect(describeWait(job.waiting as Wait)).toBe('approve the phase plan');
+  });
+
+  it("doesn't reach the gate without plan.md, or with one that can't be added: it stops with why, and Resume tells the step", () => {
+    expect(planned({ planExists: false }).job.stopped?.reason).toBe('plan-phase ended without writing plan.md');
+    const bad = planned({ planExists: true, phasePlanError: 'A is already a planned job in ARIADNE: give it a new id' }).job;
+    expect(bad.waiting).toBeNull();
+    expect(bad.stopped?.reason).toBe("plan.md can't be added to the project: A is already a planned job in ARIADNE: give it a new id");
+    const resumed = drive(bad, { type: 'Resume' });
+    expect(resumed.effects[0]).toMatchObject({ type: 'RunStep', step: 'plan-phase', session: { mode: 'resume', sessionId: 'P' } });
+    expect((resumed.effects[0] as { message: string }).message).toContain('A is already a planned job in ARIADNE');
+  });
+
+  it('Approve adds the phase (the app is at work, not waiting on Nick), then the job is done', () => {
+    const adding = drive(atGate(), approve);
+    expect(adding.effects).toEqual([{ type: 'AddPhase' }]);
+    expect(adding.job.waiting).toEqual({ kind: 'approve-phase', state: 'adding', error: null });
+    expect(waitsOnYou(adding.job)).toBe(false);
+    expect(transition(adding.job, approve, T1).rejected).toBe('the phase is already being added');
+    expect(transition(adding.job, { type: 'Cancel' }, T1).rejected).toBe('the phase is being added: cancel once that ends');
+    const done = drive(adding.job, { type: 'PhaseAdded', ok: true }).job;
+    expect([done.stage, done.closed, done.waiting, done.step]).toEqual(['done', null, null, null]);
+    expect(waitsOnYou(done)).toBe(false);
+  });
+
+  it('a write that fails keeps the gate, failed with why; Approve tries again', () => {
+    const failed = drive(atGate(), approve, { type: 'PhaseAdded', ok: false, error: 'B is already a planned job in ARIADNE' }).job;
+    expect(failed.waiting).toEqual({ kind: 'approve-phase', state: 'failed', error: 'B is already a planned job in ARIADNE' });
+    expect(waitsOnYou(failed)).toBe(true);
+    expect(failed.stage).toBe('plan');
+    expect(drive(failed, approve).effects).toEqual([{ type: 'AddPhase' }]);
+  });
+
+  it('a restart while adding hands the gate back as failed, to approve again', () => {
+    for (const type of ['AppRestarted', 'Interrupted'] as const) {
+      const job = drive(atGate(), approve, { type }).job;
+      expect(job.waiting).toEqual({ kind: 'approve-phase', state: 'failed', error: 'the app restarted while adding the phase: Approve to try again' });
+    }
+  });
+
+  it('Send back reruns plan-phase on the same session with the note, and it returns to the gate', () => {
+    const back = drive(atGate(), { type: 'PlanRejected', feedback: 'Put C0 behind the NOVA add-repo step' });
+    expect(back.effects).toEqual([{ type: 'RunStep', step: 'plan-phase', session: { mode: 'resume', sessionId: 'P' }, message: 'Put C0 behind the NOVA add-repo step' }]);
+    expect(back.job.running).toBe(true);
+    const again = drive(back.job, finished('plan-phase', { planExists: true, phasePlanError: null })).job;
+    expect(again.waiting).toEqual({ kind: 'approve-phase', state: 'asking', error: null });
+  });
+
+  it('refuses Send back with an empty note, or while the phase is being added', () => {
+    expect(transition(atGate(), { type: 'PlanRejected', feedback: '  ' }, T1).rejected).toBe('say what to change: the note goes to the planning step');
+    const adding = drive(atGate(), approve).job;
+    expect(transition(adding, { type: 'PlanRejected', feedback: 'x' }, T1).rejected).toBe('the phase is being added: send it back once that ends');
+  });
+
+  it('has no base to change', () => {
+    expect(transition(planning(), { type: 'BaseChanged', branch: 'dev' }, T1).rejected).toBe('a planning job has no repo, so no base');
+  });
+});
+
+describe("a planned job's questions, asked before it starts", () => {
+  const waiting = (): Job =>
+    newJob({ kind: 'build', ticketKey: null, request: 'Do C4\n\nDone when: it renders', waiting: { kind: 'question', text: 'Before C4 starts: which three?' } });
+
+  it('the scheduler does not start it until answered', () => {
+    expect(jobsToStart([waiting()], 3)).toEqual([]);
+    expect(waitsOnYou(waiting())).toBe(true);
+  });
+
+  it('answering puts the answer into its request and queues it, with nothing run yet', () => {
+    const t = drive(waiting(), { type: 'QuestionAnswered', answer: 'Nick, Sam and Lee' });
+    expect(t.job.request).toBe("Do C4\n\nDone when: it renders\n\nNick's answers before the start:\nNick, Sam and Lee");
+    expect([t.job.waiting, t.job.stage, t.job.step, t.job.running]).toEqual([null, 'queued', null, false]);
+    expect(t.effects.map((e) => e.type)).toEqual(['Notify']);
+    expect(jobsToStart([t.job], 3)).toHaveLength(1);
+    expect(drive(t.job, { type: 'SlotGranted' }).effects[0]).toMatchObject({ type: 'RunStep', step: 'understand' });
+  });
+
+  it('refuses an empty answer', () => {
+    expect(transition(waiting(), { type: 'QuestionAnswered', answer: ' ' }, T1).rejected).toBe('the answer is empty');
+  });
+});

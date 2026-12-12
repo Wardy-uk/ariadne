@@ -298,6 +298,23 @@ describe('permissions and repo settings', () => {
     expect(review.blockReadsOutsideWorkingDirectories).toBe(true);
   });
 
+  it("lets a planning job read the brief's folder and the repos, edit none of them, and run no command without a card", async () => {
+    const { stepPermissions } = await import('../../src/runner/permissions.js');
+    const p = stepPermissions('plan-phase', {
+      jobWorktree: 'C:/d/work/plan/job-1',
+      commands: {},
+      protectedTrunks: null,
+      request: 'Plan a phase of ARIADNE from C:/vault/Projects/brief.md',
+      searchRepos: ['C:/r/ariadne', 'C:/vault/Projects'],
+    });
+    expect(p.allow).toEqual(expect.arrayContaining(['Read', 'Grep', 'Glob', 'Read(//c/r/ariadne/**)', 'Read(//c/vault/Projects/**)']));
+    expect(p.deny).toEqual(['Edit(//c/r/ariadne/**)', 'Edit(//c/vault/Projects/**)']);
+    expect(p.allow).not.toContain('Bash');
+    expect(p.allow.filter((r) => r.startsWith('Bash(')).every((r) => /^Bash\((git (status|diff|log|show|ls-files|rev-parse|blame|grep|describe|cat-file|branch --show-current)|ls|cat|head|tail|wc|grep|rg|pwd|echo|sort|uniq|diff|tree|which|file|stat|cut|basename|dirname|realpath|date)\b/.test(r))).toBe(true);
+    expect(p.ask).toEqual(expect.arrayContaining(['Bash(git push *)', 'Bash(rm *)', 'Bash(gh *)', 'Bash(npm install *)']));
+    expect(p.blockReadsOutsideWorkingDirectories).toBeUndefined();
+  });
+
   it('gives understand a card for anything but reading: ssh, python3, and any twg command but a ticket read', async () => {
     const { stepPermissions } = await import('../../src/runner/permissions.js');
     const { isTicketRead } = await import('../../src/runner/approvals.js');
@@ -589,6 +606,28 @@ describe('the method plugin', () => {
       expect(prompt).not.toContain('PropertyTechnology');
       expect(prompt).not.toContain('gh search');
     }
+  });
+
+  it("gives a planning job its project, brief and the known repos; for an existing project, its goal and planned ids", async () => {
+    const { stepPrompt } = await import('../../src/runner/prompts.js');
+    const c = { request: 'Plan a phase of ARIADNE from C:/vault/brief.md', ticketKey: null, baseCommit: '', commands: {} };
+    const repos = [
+      { name: 'ariadne', path: 'C:/r/ariadne' },
+      { name: 'neuro', path: 'C:/r/neuro' },
+    ];
+    const fresh = stepPrompt('plan-phase', { ...c, planning: { project: 'ARIADNE', brief: 'C:/vault/brief.md', existing: null, repos } }, null, null);
+    expect(fresh.split('\n')[0]).toBe('/work-loop:plan-phase');
+    expect(fresh).toContain('The project: ARIADNE. It is new: give it a goal');
+    expect(fresh).toContain('The brief: C:/vault/brief.md');
+    expect(fresh).toContain('ariadne (C:/r/ariadne); neuro (C:/r/neuro)');
+    expect(fresh).toContain('change no repo');
+    expect(fresh).not.toContain('The base commit');
+
+    const existing = { goal: 'Build the rest of itself', phases: [{ name: 'One', jobs: [{ id: 'B1', repo: 'ariadne', state: 'merged' }, { id: 'A1', repo: 'neuro', state: 'offered' }] }] };
+    const more = stepPrompt('plan-phase', { ...c, planning: { project: 'ARIADNE', brief: 'C:/vault/brief.md', existing, repos } }, null, null);
+    expect(more).toContain('The project: ARIADNE, which exists. Its goal: Build the rest of itself');
+    expect(more).toContain("new ids mustn't reuse these");
+    expect(more).toContain('- One: B1 (ariadne, merged); A1 (neuro, offered)');
   });
 
   it('counts as loaded only from its own folder', async () => {

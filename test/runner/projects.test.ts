@@ -1,9 +1,11 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { type Job, createJob } from '../../src/core/job.js';
-import { type AddJob, Projects, readProjects } from '../../src/runner/projects.js';
+import { transition } from '../../src/core/machine.js';
+import { jobsToStart } from '../../src/core/scheduler.js';
+import { type AddJob, type KnownRepoName, Projects, addPhase, parsePhasePlan, readProjects } from '../../src/runner/projects.js';
 import { Store } from '../../src/store/store.js';
 
 let dir: string;
@@ -69,8 +71,8 @@ function fakeAdd(opts: { hold?: boolean; fail?: string } = {}) {
 }
 
 let ids = 0;
-function projects(add: AddJob): Projects {
-  return new Projects({ dataDir: dir, store, add, repos: () => REPOS, now: () => new Date('2026-12-12T10:00:00Z'), newId: () => `job-${++ids}` });
+function projects(add: AddJob, repos: () => KnownRepoName[] = () => REPOS): Projects {
+  return new Projects({ dataDir: dir, store, add, repos, now: () => new Date('2026-12-12T10:00:00Z'), newId: () => `job-${++ids}` });
 }
 
 /** The job saved for a planned job. */
@@ -307,5 +309,298 @@ describe('keep going', () => {
     await p.tick();
     expect(started(calls)).toEqual(['A', 'C']);
     expect(p.view('Test')!.phases[0]!.jobs[0]!.error).toBe("can't find the trunk");
+  });
+});
+
+/** A plan.md as a planning step writes it: the list for Nick, then the one json block. */
+const planMd = (body: object, lead = '# Phase plan\n\n| Id | Repo |\n|---|---|\n| D | r2 |\n\n'): string =>
+  `${lead}\`\`\`json\n${JSON.stringify(body, null, 2)}\n\`\`\`\n`;
+const phaseOf = (jobs: object[], name = 'Three', goal?: string): object => ({ ...(goal ? { goal } : {}), phase: { name, jobs } });
+const D = { id: 'D', request: 'Do D', repo: 'r2', dependsOn: ['B'], doneWhen: 'D is done' };
+const E = { id: 'E', request: 'Do E', repo: 'r1', dependsOn: ['D'], doneWhen: 'E is done' };
+
+/** The test project as the app reads it, or null. */
+const testOf = () => readProjects(dir, REPOS).projects.find((p) => p.name === 'Test') ?? null;
+
+describe("a planning job's plan.md", () => {
+  it('is accepted when its one json block is a valid phase: new ids, which may depend on the project\'s', () => {
+    writeProject('test.json', testProject());
+    const plan = parsePhasePlan(planMd(phaseOf([D, E])), testOf(), REPOS);
+    if (typeof plan === 'string') throw new Error(plan);
+    expect(plan.phase.name).toBe('Three');
+    expect(plan.phase.jobs.map((j) => [j.id, j.repo, j.dependsOn])).toEqual([
+      ['D', 'r2', ['B']],
+      ['E', 'r1', ['D']],
+    ]);
+  });
+
+  it('is refused, with the reason, when it would not load or would clash with the project', () => {
+    writeProject('test.json', testProject());
+    const check = (text: string): string => {
+      const r = parsePhasePlan(text, testOf(), REPOS);
+      return typeof r === 'string' ? r : 'accepted';
+    };
+    expect(check('# Plan\n\nNo block here.\n')).toMatch(/no ```json block/);
+    expect(check(planMd(phaseOf([D])) + planMd(phaseOf([E])))).toMatch(/2 ```json blocks: keep exactly one/);
+    expect(check('```json\n{ "phase": { "name": "Three", \n```\n')).toMatch(/doesn't parse/);
+    expect(check(planMd(phaseOf([{ ...D, id: 'A' }])))).toMatch(/A is already a planned job in Test/);
+    expect(check(planMd(phaseOf([{ ...D, dependsOn: ['Q'] }])))).toMatch(/D: it depends on Q, which isn't in this project/);
+    expect(check(planMd(phaseOf([{ ...D, repo: 'r9' }])))).toMatch(/D: no repo called r9 in repos.json/);
+    expect(check(planMd(phaseOf([{ ...D, dependsOn: ['E'] }, E])))).toMatch(/loop: (D → E → D|E → D → E)/);
+    expect(check(planMd(phaseOf([D], 'One')))).toMatch(/already has a phase called One/);
+    expect(check(planMd(phaseOf([])))).toMatch(/no jobs/);
+    expect(check(planMd(phaseOf([{ id: 'D', repo: 'r2' }])))).toMatch(/needs "request" as text/);
+    // A new project needs its goal.
+    expect(parsePhasePlan(planMd(phaseOf([{ ...D, dependsOn: [] }])), null, REPOS)).toMatch(/new project needs a "goal"/);
+  });
+});
+
+describe('a project file written before planning', () => {
+  it('loads exactly as before: no new fields, no new problems, the same states', () => {
+    writeProject('test.json', testProject());
+    const p = testOf()!;
+    // toEqual with no kind, questions, done or cloneUrl: the file's jobs read back as they were written.
+    expect(p.phases[0]!.jobs[0]).toEqual({ id: 'A', request: 'Do A', repo: 'r1', dependsOn: [], doneWhen: 'A is done', repoPath: R1, problem: null });
+    expect(Object.keys(p.phases[0]!.jobs[0]!).sort()).toEqual(['dependsOn', 'doneWhen', 'id', 'problem', 'repo', 'repoPath', 'request']);
+    const view = projects(fakeAdd().add).view('Test')!;
+    expect(view.phases.flatMap((ph) => ph.jobs).map((j) => [j.id, j.state, j.kind, j.questions, j.done, j.problem])).toEqual([
+      ['A', 'offered', 'job', [], null, null],
+      ['C', 'offered', 'job', [], null, null],
+      ['B', 'waiting', 'job', [], null, null],
+    ]);
+  });
+});
+
+describe('adding an approved phase to the project', () => {
+  const projectFiles = (): string[] => readdirSync(join(dir, 'projects')).sort();
+
+  it("appends it to the project's file, keeping what else the file has", () => {
+    writeProject('test.json', testProject({ extra: { note: 'kept' } }));
+    expect(addPhase(dir, 'test', planMd(phaseOf([D, E])), REPOS)).toEqual({ file: 'test.json', added: true });
+    const raw = JSON.parse(readFileSync(join(dir, 'projects', 'test.json'), 'utf8')) as { note: string; phases: { name: string }[] };
+    expect(raw.note).toBe('kept');
+    expect(raw.phases.map((p) => p.name)).toEqual(['One', 'Two', 'Three']);
+    expect(testOf()!.phases[2]!.jobs.map((j) => [j.id, j.problem])).toEqual([
+      ['D', null],
+      ['E', null],
+    ]);
+    // Nothing temporary is left in the folder.
+    expect(projectFiles()).toEqual(['test.json']);
+  });
+
+  it('makes the file, with its goal, for a new project', () => {
+    const plan = planMd(phaseOf([{ ...D, dependsOn: [] }, E], 'First', 'Prove planning'));
+    expect(addPhase(dir, 'Brand New', plan, REPOS)).toEqual({ file: 'brand-new.json', added: true });
+    const made = readProjects(dir, REPOS).projects[0]!;
+    expect([made.name, made.goal, made.phases.map((p) => p.name)]).toEqual(['Brand New', 'Prove planning', ['First']]);
+  });
+
+  it('run again with the phase already there, writes nothing twice', () => {
+    writeProject('test.json', testProject());
+    addPhase(dir, 'Test', planMd(phaseOf([D, E])), REPOS);
+    const after = readFileSync(join(dir, 'projects', 'test.json'), 'utf8');
+    expect(addPhase(dir, 'Test', planMd(phaseOf([D, E])), REPOS)).toEqual({ file: 'test.json', added: false });
+    expect(readFileSync(join(dir, 'projects', 'test.json'), 'utf8')).toBe(after);
+  });
+
+  it('refuses a plan that now clashes with the file, and leaves the file byte for byte', () => {
+    writeProject('test.json', testProject());
+    const before = readFileSync(join(dir, 'projects', 'test.json'), 'utf8');
+    expect(() => addPhase(dir, 'Test', planMd(phaseOf([{ ...D, id: 'B' }])), REPOS)).toThrow(/B is already a planned job in Test/);
+    expect(() => addPhase(dir, 'Test', planMd(phaseOf([{ ...D, repo: 'r9' }])), REPOS)).toThrow(/no repo called r9/);
+    expect(readFileSync(join(dir, 'projects', 'test.json'), 'utf8')).toBe(before);
+    expect(projectFiles()).toEqual(['test.json']);
+  });
+
+  it("refuses when the project's file doesn't load, and changes nothing", () => {
+    writeProject('test.json', { name: 'Test', goal: 'x', phases: 'not a list' });
+    expect(() => addPhase(dir, 'Test', planMd(phaseOf([{ ...D, dependsOn: [] }])), REPOS)).toThrow(/test.json doesn't load/);
+    expect(JSON.parse(readFileSync(join(dir, 'projects', 'test.json'), 'utf8'))).toEqual({ name: 'Test', goal: 'x', phases: 'not a list' });
+  });
+});
+
+describe("a planned job's questions", () => {
+  const withQuestions = () => {
+    const body = testProject();
+    (body.phases[0]!.jobs[0] as Record<string, unknown>).questions = ['Which three pilot it?', 'A new page, or a tab?'];
+    return body;
+  };
+
+  it('are not asked while it is offered; started, its job waits on them and the scheduler does not start it', async () => {
+    writeProject('test.json', withQuestions());
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    const a = p.view('Test')!.phases[0]!.jobs[0]!;
+    expect([a.state, a.questions]).toEqual(['offered', ['Which three pilot it?', 'A new page, or a tab?']]);
+    expect(store.allJobs()).toEqual([]);
+
+    expect(await p.start('Test', 'A', false)).toBeNull();
+    const text = 'Before A starts, the plan leaves this to you:\n1. Which three pilot it?\n2. A new page, or a tab?\nYour answer goes into its request.';
+    expect(calls[0]).toMatchObject({ waiting: { kind: 'question', text } });
+    expect(jobOf('A').waiting).toEqual({ kind: 'question', text });
+    expect(jobsToStart(store.allJobs(), 3)).toEqual([]);
+    // C has none: it is added as before, with no wait.
+    expect(await p.start('Test', 'C', false)).toBeNull();
+    expect(calls[1]).not.toHaveProperty('waiting');
+    expect(jobsToStart(store.allJobs(), 3).map((j) => j.project?.plannedId)).toEqual(['C']);
+  });
+
+  it('keep going starts it too, waiting on its questions, and its repo stays busy until it is answered and ends', async () => {
+    writeProject('test.json', withQuestions());
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    p.setKeepGoing('Test', true);
+    await p.tick();
+    expect(started(calls)).toEqual(['A', 'C']);
+    expect(jobOf('A').waiting?.kind).toBe('question');
+  });
+
+  it('answered, go into its request, and the job queues to start', async () => {
+    writeProject('test.json', withQuestions());
+    const { add } = fakeAdd();
+    await projects(add).start('Test', 'A', false);
+    const t = transition(jobOf('A'), { type: 'QuestionAnswered', answer: 'Nick, Sam and Lee; a tab.' }, '2026-12-12T11:00:00Z');
+    expect(t.rejected).toBeNull();
+    expect(t.job.waiting).toBeNull();
+    expect(t.job.request).toBe("Do A\n\nDone when: A is done\n\nNick's answers before the start:\nNick, Sam and Lee; a tab.");
+    expect(t.effects.some((e) => e.type === 'RunStep')).toBe(false);
+    expect(jobsToStart([t.job], 3).map((j) => j.id)).toEqual([t.job.id]);
+  });
+});
+
+describe('an Add a repo step', () => {
+  const withNova = () => {
+    const body = testProject();
+    body.phases.push({
+      name: 'Nova',
+      jobs: [
+        { id: 'N0', kind: 'add-repo', repo: 'nova', cloneUrl: 'https://github.com/Wardy-uk/NOVA.git', dependsOn: [] } as never,
+        { id: 'N1', request: 'Do N1', repo: 'nova', dependsOn: [], doneWhen: 'N1 is done' },
+      ],
+    });
+    return body;
+  };
+  const NOVA = { name: 'nova', path: 'C:/r/nova' };
+
+  it('lets a job on a repo not in repos.json wait on it, with no problem; it is offered, never started', async () => {
+    writeProject('test.json', withNova());
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    const state = (id: string) => p.view('Test')!.phases.flatMap((ph) => ph.jobs).find((j) => j.id === id)!;
+    expect([state('N0').state, state('N0').kind, state('N0').cloneUrl, state('N0').problem]).toEqual(['offered', 'add-repo', 'https://github.com/Wardy-uk/NOVA.git', null]);
+    expect([state('N1').state, state('N1').waitsOn, state('N1').problem]).toEqual(['waiting', ['N0'], null]);
+    p.setKeepGoing('Test', true);
+    await p.tick();
+    expect(started(calls)).toEqual(['A', 'C']);
+    expect(await p.start('Test', 'N0', false)).toMatch(/N0 is Add a repo: add nova with Add a repo/);
+    expect(await p.start('Test', 'N1', true)).toMatch(/can't start until nova is added/);
+    expect(started(calls)).toEqual(['A', 'C']);
+  });
+
+  it('counts as merged once repos.json has the repo, and its job is then offered', () => {
+    writeProject('test.json', withNova());
+    const p = projects(fakeAdd().add, () => [...REPOS, NOVA]);
+    const state = (id: string) => p.view('Test')!.phases.flatMap((ph) => ph.jobs).find((j) => j.id === id)!.state;
+    expect([state('N0'), state('N1')]).toEqual(['merged', 'offered']);
+  });
+
+  it('with no Add a repo step, an unknown repo is still a problem', () => {
+    const body = withNova();
+    body.phases[2]!.jobs.shift();
+    writeProject('test.json', body);
+    expect(testOf()!.phases[2]!.jobs[0]!.problem).toMatch(/no repo called nova in repos.json/);
+  });
+});
+
+describe('a planned job done outside the project', () => {
+  it('counts as merged for its dependants, and is never offered or started', async () => {
+    const body = testProject();
+    (body.phases[0]!.jobs[0] as Record<string, unknown>).done = 'merged by hand before the plan';
+    writeProject('test.json', body);
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    const view = p.view('Test')!;
+    const jobs = view.phases.flatMap((ph) => ph.jobs);
+    expect(jobs.map((j) => [j.id, j.state])).toEqual([
+      ['A', 'merged'],
+      ['C', 'offered'],
+      ['B', 'offered'],
+    ]);
+    expect(jobs[0]!.done).toBe('merged by hand before the plan');
+    expect(view.phases[0]!.progress).toEqual({ name: 'One', planned: 1, running: 0, merged: 1 });
+    p.setKeepGoing('Test', true);
+    await p.tick();
+    expect(started(calls)).toEqual(['C', 'B']);
+    expect(await p.start('Test', 'A', true)).toMatch(/A was done outside the project/);
+  });
+});
+
+describe('importing the ARIADNE build-jobs note', () => {
+  // test/fixtures/plan-phase/ariadne-build-jobs.plan.md: the plan a planning run makes of
+  // Projects/DevOps Work Loop/ARIADNE — build jobs (deploy, projects, phase 2).md, imported as written.
+  const fixture = readFileSync(resolve('test/fixtures/plan-phase/ariadne-build-jobs.plan.md'), 'utf8');
+  const ARIADNE_REPOS = [
+    { name: 'ariadne', path: 'C:/Users/NickW/Claude/work-loop' },
+    { name: 'neuro', path: 'C:/Users/NickW/Claude/nuero' },
+  ];
+
+  it('is accepted as a new project, every job with its repo and dependencies, B1 and B2 done, NOVA behind Add a repo', () => {
+    const plan = parsePhasePlan(fixture, null, ARIADNE_REPOS);
+    if (typeof plan === 'string') throw new Error(plan);
+    const byId = new Map(plan.phase.jobs.map((j) => [j.id, j]));
+    expect([...byId.keys()].sort()).toEqual(['A1', 'A2', 'B1', 'B2', 'B3', 'C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9', 'add-nova'].sort());
+    const deps = Object.fromEntries(plan.phase.jobs.map((j) => [j.id, [j.repo, ...j.dependsOn]]));
+    expect(deps).toEqual({
+      A1: ['neuro'],
+      B1: ['ariadne'],
+      B2: ['ariadne', 'B1'],
+      A2: ['ariadne', 'B2'],
+      C1: ['ariadne', 'A2'],
+      B3: ['ariadne', 'C1'],
+      'add-nova': ['NOVA'],
+      C0: ['NOVA', 'add-nova'],
+      C2: ['NOVA', 'C0'],
+      C3: ['NOVA', 'C2'],
+      C4: ['NOVA', 'C3'],
+      C5: ['ariadne', 'B3', 'C3'],
+      C6: ['NOVA', 'C4'],
+      C7: ['ariadne', 'C5', 'C6'],
+      C8: ['NOVA', 'C6'],
+      C9: ['ariadne', 'C7', 'C8'],
+    });
+    expect(plan.phase.jobs.filter((j) => j.done !== undefined).map((j) => j.id)).toEqual(['B1', 'B2']);
+    expect(byId.get('add-nova')).toMatchObject({ kind: 'add-repo', cloneUrl: 'https://github.com/Wardy-uk/NOVA.git' });
+    // Each job's done-when as the note gives it, and the context line written out in the C requests.
+    expect(byId.get('C3')?.doneWhen).toBe(
+      "route tests with a fake database cover each route, ownership and the rejection rule; the build passes. (Needs C2's tables applied for a live check, which is Nick's step.)",
+    );
+    for (const id of ['C0', 'C1', 'C2', 'C3', 'C4', 'C5', 'C6', 'C7', 'C8', 'C9']) {
+      expect(byId.get(id)?.request).toMatch(/^Context: read the Phase 2 handoff at `C:\\Users\\NickW\\Documents\\Nicks knowledge base\\Projects\\DevOps Work Loop\\Phase 2 handoff — NOVA team board\.md`/);
+    }
+  });
+
+  it("attaches decisions 1 and 2 to C4, decision 3 to C0, and none to any other job", () => {
+    const plan = parsePhasePlan(fixture, null, ARIADNE_REPOS);
+    if (typeof plan === 'string') throw new Error(plan);
+    const asks = Object.fromEntries(plan.phase.jobs.filter((j) => j.questions).map((j) => [j.id, j.questions]));
+    expect(Object.keys(asks).sort()).toEqual(['C0', 'C4']);
+    expect(asks.C4).toHaveLength(2);
+    expect(asks.C4?.[0]).toMatch(/Which three pilot it\?/);
+    expect(asks.C4?.[1]).toMatch(/a new NOVA page, or a tab on an existing DevOps page\?/);
+    expect(asks.C0).toHaveLength(1);
+    expect(asks.C0?.[0]).toMatch(/Where do NOVA job PRs go\?/);
+  });
+
+  it('once added, loads with no problem on any job: A1, A2 and Add NOVA offered, the NOVA lane waiting on it', () => {
+    addPhase(dir, 'ARIADNE', fixture, ARIADNE_REPOS);
+    const { projects: list, errors } = readProjects(dir, ARIADNE_REPOS);
+    expect(errors).toEqual([]);
+    expect(list[0]!.phases[0]!.jobs.filter((j) => j.problem !== null)).toEqual([]);
+    const p = projects(fakeAdd().add, () => ARIADNE_REPOS);
+    const view = p.view('ARIADNE')!;
+    const state = Object.fromEntries(view.phases[0]!.jobs.map((j) => [j.id, j.state]));
+    expect(Object.entries(state).filter(([, s]) => s === 'offered').map(([id]) => id).sort()).toEqual(['A1', 'A2', 'add-nova']);
+    expect([state.B1, state.B2, state.C0, state.C4]).toEqual(['merged', 'merged', 'waiting', 'waiting']);
+    expect(view.phases[0]!.jobs.find((j) => j.id === 'C0')?.waitsOn).toEqual(['add-nova']);
   });
 });

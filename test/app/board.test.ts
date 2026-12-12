@@ -27,6 +27,22 @@ const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
   ...over,
 });
 
+describe('a planning job on the board', () => {
+  const planning = (over: Partial<Job> = {}): Job =>
+    job({ kind: 'plan-phase', ticketKey: null, repoPath: '', baseBranch: '', title: 'Plan ARIADNE: brief', planning: { project: 'ARIADNE', brief: 'C:/v/brief.md' }, ...over });
+
+  it("shows the project it plans for a repo, and its gate as the phase plan; adding isn't waiting on Nick", () => {
+    const gate = planning({ stage: 'plan', step: 'plan-phase', waiting: { kind: 'approve-phase', state: 'asking', error: null } });
+    const card = boardOf([gate], Date.parse(AT)).columns.find((c) => c.stage === 'plan')?.cards[0];
+    expect(card?.repo).toBe('plans ARIADNE');
+    expect(card?.wait).toBe('Waiting on you: phase plan');
+    const adding = planning({ stage: 'plan', step: 'plan-phase', waiting: { kind: 'approve-phase', state: 'adding', error: null } });
+    expect(waitItems(adding)).toEqual([]);
+    expect(boardOf([adding], Date.parse(AT)).columns.find((c) => c.stage === 'plan')?.cards[0]?.now).toBe('Adding the phase to the project');
+    expect(stepsOf(gate, []).map((s) => [s.name, s.state])).toEqual([['Plan the phase', 'waiting']]);
+  });
+});
+
 describe('cleared jobs', () => {
   const doneCol = (jobs: Job[]): string[] => boardOf(jobs, Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards.map((c) => c.id) ?? [];
 

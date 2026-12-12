@@ -65,7 +65,7 @@ const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1];
 const pluginDir = arg('--plugin-dir');
 const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
 const handover = existsSync('.work-loop') ? readdirSync('.work-loop').sort() : [];
-log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings') });
+log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir') });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });

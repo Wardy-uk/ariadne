@@ -10,6 +10,7 @@ import { describeWait } from '../../src/core/machine.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { processImage } from '../../src/runner/processes.js';
 import { absoluteRulePath } from '../../src/runner/permissions.js';
+import { Projects } from '../../src/runner/projects.js';
 import { METHOD_DIR } from '../../src/runner/prompts.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
@@ -103,6 +104,7 @@ interface LoggedRun {
   cwd: string;
   handover: string[];
   settings: string;
+  addDir?: boolean;
   decision?: { behavior: string };
 }
 
@@ -899,6 +901,112 @@ describe('investigating first', () => {
     await until('the job to close', () => jobOf().closed !== null);
     expect(jobOf().closed?.reason).toBe('not a code job: An automated report email, not code.');
     expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
+  });
+});
+
+describe('planning a phase', () => {
+  /** A plan.md as the planning step writes it: the list, then the one json block. */
+  const planMd = (jobs: object[], goal = 'Greet people'): string =>
+    `# Phase plan\n\nThe jobs, in order.\n\n\`\`\`json\n${JSON.stringify({ goal, phase: { name: 'Greeter', jobs } }, null, 2)}\n\`\`\`\n`;
+  const job = (id: string, dependsOn: string[] = [], repo = 'scratch') => ({ id, request: `Do ${id}`, repo, dependsOn, doneWhen: `${id} is done` });
+  /** A small plain brief, cut into three jobs: G2 needs G1; G3 stands alone. */
+  const THREE = { '.work-loop/plan.md': planMd([job('G1'), job('G2', ['G1']), job('G3')]) };
+  const TWO = { '.work-loop/plan.md': planMd([job('G1'), job('G2', ['G1'])]) };
+
+  let brief: string;
+  beforeEach(() => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { name: 'scratch' } }));
+    mkdirSync(join(root, 'vault', 'Projects'), { recursive: true });
+    brief = join(root, 'vault', 'Projects', 'Greeter brief.md');
+    writeFileSync(brief, 'Add a greeting: a greet command, its test, and a README line.\n');
+  });
+
+  const addPlanning = (r: Runner) =>
+    r.add({ id: 'job-1', request: `Plan a phase of Greeter from ${brief}`, kind: 'plan-phase', ticketKey: null, repoPath: '', baseBranch: '', planning: { project: 'Greeter', brief } });
+  const atGate = () => jobOf().waiting?.kind === 'approve-phase' && (jobOf().waiting as { state: string }).state === 'asking';
+  const projectView = () => {
+    const store = stores[stores.length - 1] as Store;
+    return new Projects({ dataDir: join(root, 'data'), store, add: () => Promise.reject(new Error('not in this test')) }).view('Greeter');
+  };
+
+  it('reads in a plain folder, writes plan.md and waits at the gate; Approve adds its jobs to the project, independent ones offered', async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: THREE }] });
+    await addPlanning(runner);
+    await until('the phase gate', atGate);
+    expect(jobOf().stage).toBe('plan');
+    expect(jobOf().jiraWrites).toEqual([]);
+
+    const run = runsOf('plan-phase')[0];
+    expect(run?.cwd.replace(/\\/g, '/')).toContain('/work/plan/job-1');
+    expect(existsSync(join(run?.cwd ?? '', '.git'))).toBe(false);
+    expect(run?.prompt).toContain('The project: Greeter. It is new');
+    expect(run?.prompt).toContain(`The brief: ${brief}`);
+    expect(run?.prompt).toContain(`scratch (${repo})`);
+    expect(run?.addDir).toBe(false);
+    const rules = settingsOf(run).permissions;
+    expect(rules.allow).toEqual(expect.arrayContaining([`Read(${absoluteRulePath(repo)}/**)`, `Read(${absoluteRulePath(join(root, 'vault', 'Projects'))}/**)`]));
+    expect(rules.deny).toEqual(expect.arrayContaining([`Edit(${absoluteRulePath(repo)}/**)`, `Edit(${absoluteRulePath(join(root, 'vault', 'Projects'))}/**)`]));
+    expect(rules.allow).not.toContain('Bash');
+    // Nothing is in the project until Nick approves.
+    expect(projectView()).toBeNull();
+
+    expect(runner.dispatch('job-1', { type: 'PlanApproved' })).toBeNull();
+    await until('the job to be done', () => jobOf().stage === 'done');
+    expect(jobOf().closed).toBeNull();
+    expect(existsSync(join(root, 'data', 'projects', 'greeter.json'))).toBe(true);
+    const view = projectView();
+    expect(view?.goal).toBe('Greet people');
+    expect(view?.phases[0]?.jobs.map((j) => [j.id, j.state])).toEqual([
+      ['G1', 'offered'],
+      ['G2', 'waiting'],
+      ['G3', 'offered'],
+    ]);
+    // Planning changed no repo: the scratch repo has no worktree and nothing new.
+    expect(execFileSync('git', ['worktree', 'list'], { cwd: repo, encoding: 'utf8' }).trim().split('\n')).toHaveLength(1);
+    expect(execFileSync('git', ['status', '--short'], { cwd: repo, encoding: 'utf8' }).trim()).toBe('');
+  });
+
+  it('Send back reruns the step on its session with the note, back to the gate; then Approve adds what it wrote then', async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: TWO }, { write: THREE }] });
+    await addPlanning(runner);
+    await until('the phase gate', atGate);
+    expect(runner.dispatch('job-1', { type: 'PlanRejected', feedback: '' })).toMatch(/say what to change/);
+    expect(runner.dispatch('job-1', { type: 'PlanRejected', feedback: 'The README line is its own job' })).toBeNull();
+    await until('the second run', () => runsOf('plan-phase').length === 2);
+    await until('the phase gate again', atGate);
+    const [first, second] = runsOf('plan-phase');
+    expect(second?.resume).toBe(true);
+    expect(second?.sessionId).toBe(first?.sessionId);
+    expect(second?.prompt).toContain('Message:\nThe README line is its own job');
+    expect(projectView()).toBeNull();
+
+    runner.dispatch('job-1', { type: 'PlanApproved' });
+    await until('the job to be done', () => jobOf().stage === 'done');
+    expect(projectView()?.phases[0]?.jobs.map((j) => j.id)).toEqual(['G1', 'G2', 'G3']);
+  });
+
+  it("stops with the reason when plan.md can't be added, and never reaches the gate", async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: { '.work-loop/plan.md': planMd([job('G1', [], 'nowhere')]) } }] });
+    await addPlanning(runner);
+    await until('the stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toBe("plan.md can't be added to the project: G1: no repo called nowhere in repos.json");
+    expect(jobOf().waiting).toBeNull();
+    expect(existsSync(join(root, 'data', 'projects', 'greeter.json'))).toBe(false);
+  });
+
+  it('a write that fails keeps the gate with why, and writes nothing', async () => {
+    const runner = await startRunner({ 'plan-phase': [{ write: THREE }] });
+    await addPlanning(runner);
+    await until('the phase gate', atGate);
+    // Meanwhile a project file called greeter.json appears, for another project: the app won't write over it.
+    mkdirSync(join(root, 'data', 'projects'), { recursive: true });
+    writeFileSync(join(root, 'data', 'projects', 'greeter.json'), '{ "name": "Someone else", ');
+    runner.dispatch('job-1', { type: 'PlanApproved' });
+    await until('the failed write', () => (jobOf().waiting as { state?: string } | null)?.state === 'failed');
+    expect((jobOf().waiting as { error: string }).error).toMatch(/greeter.json is already in the projects folder/);
+    expect(waitsOnYou(jobOf())).toBe(true);
+    expect(readFileSync(join(root, 'data', 'projects', 'greeter.json'), 'utf8')).toBe('{ "name": "Someone else", ');
   });
 });
 
