@@ -5,6 +5,9 @@
 //     "phases": [ { "name": "Engine", "jobs": [
 //       { "id": "A", "request": "Add the project model", "repo": "work-loop", "dependsOn": [], "doneWhen": "..." } ] } ] }
 //
+// A planned job may also carry `questions`, `done`, or `"kind": "add-repo"` with `cloneUrl` (core/project.ts). A
+// planning job's plan.md is checked with the same phase rules (parsePhasePlan) and added on approve (addPhase).
+//
 // Keep going and Skips are kept in the store, never read from the file: writing a project file can't turn keep going
 // on. Keep going only ever adds a job; the job then stops at every gate (plan, PR, merge, Jira, cards) as any job does.
 
