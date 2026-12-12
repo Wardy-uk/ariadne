@@ -12,7 +12,10 @@ import type { KnownRepo } from './request.js';
 
 export interface AppState {
   jobs: Job[];
+  /** The repos in repos.json, or the last ones that parsed while it doesn't. */
   repos: KnownRepo[];
+  /** Why repos.json can't be read or doesn't parse, or null. */
+  reposError: string | null;
   upNext: UpNextView;
 }
 
