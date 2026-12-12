@@ -274,6 +274,29 @@ input, select { height: 40px; box-sizing: border-box; }
 .panel .planned-text summary, .plan-group .planned-text summary { font-family: inherit; color: inherit; }
 .planned-text details[open] { flex-basis: 100%; }
 .planned-text details .request { margin: 0 0 4px 16px; line-height: 1.4; color: var(--muted); }
+/* MoSCoW: each phase's jobs in bands, Must first; Won't closed by default and greyed. */
+.band-head { margin: 8px 0 2px; font-size: 12px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.4px; color: var(--muted); border-top: 2px solid transparent; }
+.panel details.band-wont, .plan-group details.band-wont { border-top: 0; padding: 0; }
+.band-wont > summary { cursor: pointer; }
+.planned-job.wont { opacity: 0.55; }
+.planned-job[draggable='true'] { cursor: grab; }
+/* Where a dragged job will land: a line above the row it goes before, or under the band's heading. */
+.planned-job.drop-over, .band-head.drop-over { border-top: 2px solid var(--accent); }
+.planned-move { flex: none; display: inline-flex; flex-direction: column; width: 18px; }
+.planned-move .step-button { min-height: 0; height: 15px; width: 18px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 9px; line-height: 15px; }
+.planned-move .step-button:disabled { opacity: 0.3; cursor: default; }
+.moscow { flex: none; display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.moscow-menu { display: inline-flex; gap: 4px; }
+.moscow-tag { flex: none; box-sizing: border-box; min-height: 0; height: 22px; margin-top: 4px; padding: 0 8px; border-radius: 999px; border: 1px solid; font-size: 11px; font-weight: 600; line-height: 20px; }
+span.moscow-tag { display: inline-block; }
+.moscow-tag.must { color: #8f1f1f; background: #fdecec; border-color: #e09a9a; }
+.moscow-tag.should { color: #7a4b00; background: #fff6e6; border-color: #e0b060; }
+.moscow-tag.could { color: #1f4f8f; background: #e8f0fc; border-color: #9ab8e0; }
+.moscow-tag.wont { color: var(--muted); background: #eef0f3; border-color: var(--line); }
+.moscow-tag[aria-pressed='true'] { outline: 2px solid currentColor; outline-offset: 1px; }
+.row-said { flex-basis: 100%; line-height: 1.4; }
+.row-ask { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.row-ask button { min-height: 0; height: 26px; }
 /* Plans: a closed group per project; its heading is one row. */
 .plan-group { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 8px 14px; }
 .plan-group > summary { display: flex; align-items: center; gap: 14px; cursor: pointer; list-style: none; min-height: 32px; }

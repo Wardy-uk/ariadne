@@ -14,7 +14,7 @@ import { isProjectJob, moreLabel, projectLineOf, projectLinesOf } from '../../sr
 import { Board } from '../../src/app/renderer/Board.js';
 import { Plans } from '../../src/app/renderer/Plans.js';
 import { ProjectScreen } from '../../src/app/renderer/ProjectScreen.js';
-import { Projects } from '../../src/app/renderer/Projects.js';
+import { Projects, RowSaid } from '../../src/app/renderer/Projects.js';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
 import type { PlannedView, ProjectView } from '../../src/core/project.js';
 import { TITLE_MAX, plannedTitle, shortTitle } from '../../src/core/title.js';
@@ -43,6 +43,8 @@ const planned = (id: string, over: Partial<PlannedView> = {}): PlannedView => ({
   jobId: null,
   jobStage: null,
   endedReason: null,
+  moscow: 'should',
+  movable: true,
   ...over,
 });
 
@@ -56,12 +58,12 @@ function ariadne(over: Partial<ProjectView> = {}): ProjectView {
     phases: [
       {
         name: 'Engine',
-        progress: { name: 'Engine', planned: 0, running: 0, merged: 3 },
+        progress: { name: 'Engine', planned: 0, running: 0, merged: 3, wont: 0 },
         jobs: ['A1', 'A2', 'A3'].map((id) => planned(id, { state: 'merged', jobId: `job-${id}`, jobStage: 'done' })),
       },
       {
         name: 'Projects',
-        progress: { name: 'Projects', planned: 4, running: 1, merged: 4 },
+        progress: { name: 'Projects', planned: 4, running: 1, merged: 4, wont: 0 },
         jobs: [
           planned('B1', { state: 'offered', request: B1_REQUEST }),
           planned('B2', { state: 'waiting', dependsOn: ['B1'], waitsOn: ['B1'] }),
@@ -89,7 +91,7 @@ function big(name: string, n = 22): ProjectView {
       waitsOn: i > 2 ? [`${name[0]}2`] : [],
     }),
   );
-  return { name, goal: `Goal of ${name}`, file: `${name}.json`, keepGoing: false, phases: [{ name: 'Only', progress: { name: 'Only', planned: n - 2, running: 1, merged: 1 }, jobs }] };
+  return { name, goal: `Goal of ${name}`, file: `${name}.json`, keepGoing: false, phases: [{ name: 'Only', progress: { name: 'Only', planned: n - 2, running: 1, merged: 1, wont: 0 }, jobs }] };
 }
 
 const job = (id: string, over: Partial<Job> = {}): Job => ({
@@ -434,5 +436,147 @@ describe('the Plans screen (checks 12 to 14)', () => {
     const html = plans(projectsView([], [{ file: 'broken.json', reason: "doesn't parse" }]));
     expect(html).toContain('No projects yet: start one from New project.');
     expect(html).toContain('broken.json: doesn&#x27;t parse');
+  });
+});
+
+describe('MoSCoW on the project screen and the main row', () => {
+  const screen = (project: ProjectView): string =>
+    renderToStaticMarkup(createElement(ProjectScreen, { project, jobs: [], open: () => {}, back: () => {} }));
+  /**
+   * One phase "Bands": S1 Should, C1 Could, M1 Must (running), W1 and W2 Won't (offered), M2 Must (offered), listed so.
+   * A second phase "Later" has only a Should.
+   */
+  const rated = (): ProjectView => ({
+    name: 'Rated',
+    goal: 'Prove bands',
+    file: 'rated.json',
+    keepGoing: false,
+    phases: [
+      {
+        name: 'Bands',
+        progress: { name: 'Bands', planned: 3, running: 1, merged: 0, wont: 2 },
+        jobs: [
+          planned('S1', { moscow: 'should' }),
+          planned('C1', { moscow: 'could' }),
+          planned('M1', { moscow: 'must', state: 'running', jobId: 'job-m1', jobStage: 'building', movable: false }),
+          planned('W1', { moscow: 'wont' }),
+          planned('W2', { moscow: 'wont' }),
+          planned('M2', { moscow: 'must' }),
+        ],
+      },
+      { name: 'Later', progress: { name: 'Later', planned: 1, running: 0, merged: 0, wont: 0 }, jobs: [planned('L1')] },
+    ],
+  });
+  /** The markup of one phase, from its heading to the next phase's. */
+  const phaseOf = (html: string, name: string): string => {
+    const at = html.indexOf(`<strong>${name}</strong>`);
+    const next = html.indexOf('<div class="phase">', at);
+    return html.slice(at, next === -1 ? undefined : next);
+  };
+  const rowOf = (html: string, id: string): string => {
+    const at = html.indexOf(`<span class="planned-id">${id}</span>`);
+    return html.slice(html.lastIndexOf('<li', at), html.indexOf('</li>', at));
+  };
+
+  it("groups each phase's jobs by band, Must first, each band headed with its count (check 11)", () => {
+    const html = phaseOf(screen(rated()), 'Bands');
+    const heads = [...html.matchAll(/class="band-head[^"]*"[^>]*>([^<]+)</g)].map((m) => m[1]);
+    expect(heads).toEqual(['Must · 2', 'Should · 1', 'Could · 1', 'Won&#x27;t · 2']);
+    const ids = [...html.matchAll(/<span class="planned-id">([^<]+)<\/span>/g)].map((m) => m[1]);
+    expect(ids).toEqual(['M1', 'M2', 'S1', 'C1', 'W1', 'W2']);
+  });
+
+  it('shows each row its rating as a coloured tag, a button on a movable row and plain on a running one (check 11)', () => {
+    const html = screen(rated());
+    for (const [id, m, label] of [['S1', 'should', 'Should'], ['C1', 'could', 'Could'], ['M2', 'must', 'Must'], ['W1', 'wont', 'Won&#x27;t']] as const) {
+      expect(rowOf(html, id), id).toMatch(new RegExp(`<button type="button" class="moscow-tag ${m}"[^>]*>${label}</button>`));
+    }
+    expect(rowOf(html, 'M1')).toContain('<span class="moscow-tag must">Must</span>');
+    expect(rowOf(html, 'M1')).not.toContain('class="step-button"');
+    expect(rowOf(html, 'M1')).toContain('draggable="false"');
+    expect(rowOf(html, 'S1')).toContain('draggable="true"');
+    const css = read('src', 'app', 'renderer', 'styles.css');
+    for (const m of ['must', 'should', 'could', 'wont']) expect(css).toContain(`.moscow-tag.${m} {`);
+  });
+
+  it("puts the Won't band last, closed, its rows greyed with Start and no offered badge or Skip (checks 5, 11)", () => {
+    const html = phaseOf(screen(rated()), 'Bands');
+    const tag = /<details class="band band-wont"[^>]*>/.exec(html)?.[0] ?? '';
+    expect(tag).not.toBe('');
+    expect(tag).not.toMatch(/\bopen\b/);
+    const band = html.slice(html.indexOf(tag));
+    expect(band).toMatch(/^<details class="band band-wont"><summary class="band-head"[^>]*>Won&#x27;t · 2<\/summary>/);
+    for (const id of ['W1', 'W2']) {
+      const row = rowOf(html, id);
+      expect(band, id).toContain(`<span class="planned-id">${id}</span>`);
+      expect(row).toMatch(/^<li class="planned-job offered wont"/);
+      expect(row).toContain('>Start</button>');
+      expect(row).not.toContain('>Skip</button>');
+      expect(row).not.toContain('>offered<');
+    }
+    expect(rowOf(html, 'M2')).toContain('>Skip</button>');
+    expect(read('src', 'app', 'renderer', 'styles.css')).toMatch(/\.planned-job\.wont \{ opacity: [0-9.]+; \}/);
+    // A phase with no Won'ts has no Won't band (until a drag is under way).
+    expect(phaseOf(screen(rated()), 'Later')).not.toContain('band-wont');
+  });
+
+  it("the phase line counts Won'ts apart (check 6)", () => {
+    const html = screen(rated());
+    expect(html).toContain("3 planned · 1 running · 0 merged · 2 won&#x27;t");
+    expect(html).toContain('Phase 1 · 0 of 6 merged, 2 won&#x27;t');
+  });
+
+  it("the main row's next job follows the working order and is never a Won't (check 5)", () => {
+    // M1 is running, so M2 (Must, listed last) comes before S1 (Should, listed first).
+    expect(projectLineOf(rated(), []).next?.id).toBe('M2');
+    const onlyWont = rated();
+    onlyWont.phases = [{ ...onlyWont.phases[0]!, jobs: onlyWont.phases[0]!.jobs.filter((j) => j.moscow === 'wont') }];
+    expect(projectLineOf(onlyWont, []).next).toBeNull();
+    expect(projectLineOf(rated(), []).phase).toBe('Bands · 0 of 6 merged, 2 won\'t');
+  });
+
+  it('has ▲ / ▼ on each movable row, off at the very top and bottom, sending the same move as a drag (check 10)', () => {
+    const html = screen(rated());
+    const tagOf = (h: string, id: string, dir: string): string => new RegExp(`<button(?:(?!<button)[^>])*aria-label="Move ${id} ${dir}"[^>]*>`).exec(h)?.[0] ?? '';
+    expect(tagOf(html, 'M2', 'up')).not.toBe('');
+    expect(tagOf(html, 'M2', 'down')).not.toBe('');
+    // M1 (running) is above M2, so M2 can still go up; a running row has no buttons at all.
+    expect(tagOf(html, 'M2', 'up')).not.toContain('disabled');
+    expect(tagOf(html, 'M1', 'up')).toBe('');
+    // The very top (a Must first in the first phase) and the very bottom (a Could last in the last phase): off.
+    const ends = screen({ ...rated(), phases: [{ name: 'Only', progress: rated().phases[1]!.progress, jobs: [planned('T', { moscow: 'must' }), planned('U', { moscow: 'could' })] }] });
+    expect(tagOf(ends, 'T', 'up')).toContain('disabled=""');
+    expect(tagOf(ends, 'T', 'down')).not.toContain('disabled');
+    expect(tagOf(ends, 'U', 'down')).toContain('disabled=""');
+    expect(tagOf(ends, 'U', 'up')).not.toContain('disabled');
+    // Each sends a step, which the main process turns into the drop it means (stepTarget) and checks with moveOf, as a drag.
+    expect(PROJECTS_TSX).toContain('step={(dir) => void send(j.id, { step: dir })}');
+    expect(PROJECTS_TSX).toContain('disabled={disabled || stepTarget(project, job.id, dir) === null}');
+    expect(PROJECTS_TSX).toContain('void send(id, { to: { phase, moscow, before } })');
+    expect(PROJECTS_TSX).toContain('choose={canMove ? (m) => void send(j.id, { rate: m }) : null}');
+    expect(PROJECTS_TSX).toContain('await window.workLoop.projectMove(project.name, id, move, confirmed)');
+    expect(read('src', 'app', 'main.ts')).toMatch(/CHANNELS\.projectMove[\s\S]{0,300}parseMove\(move\)[\s\S]{0,200}projects\.move\(/);
+  });
+
+  it("drags with plain HTML5 events: movable rows draggable, every row and band heading a drop target", () => {
+    expect(PROJECTS_TSX).toContain('draggable={canMove}');
+    expect(PROJECTS_TSX).toContain("e.dataTransfer.setData('text/plain', j.id)");
+    expect(PROJECTS_TSX).toMatch(/onDrop: \(e: DragEvent\) => \{/);
+    expect(PROJECTS_TSX).toContain('const { dropKey, ...head } = dropOn(phase.name, band, null);');
+    expect(PROJECTS_TSX).toContain('const { dropKey: rowKey, ...drop } = dropOn(phase.name, band, j.id);');
+  });
+
+  it("shows a refusal in red on its row, and a question with Yes (the same move, confirmed) and No (check 11)", () => {
+    const refused = renderToStaticMarkup(createElement(RowSaid, { said: { id: 'D9', text: 'D9 needs D2 first', ask: null }, yes: () => {}, no: () => {} }));
+    expect(refused).toBe('<span class="error small row-said">D9 needs D2 first</span>');
+    const ask = renderToStaticMarkup(
+      createElement(RowSaid, { said: { id: 'D10', text: "D11 (Must) depends on D10. Make D10 Won't anyway?", ask: { rate: 'wont' } }, yes: () => {}, no: () => {} }),
+    );
+    expect(ask).toContain('D11 (Must) depends on D10. Make D10 Won&#x27;t anyway?');
+    expect(ask).toContain('>Yes</button>');
+    expect(ask).toContain('>No</button>');
+    // It sits in the job's own row, and Yes sends the move again with confirmed.
+    expect(PROJECTS_TSX).toMatch(/\{said\?\.id === j\.id && \(\s*<RowSaid/);
+    expect(PROJECTS_TSX).toContain('yes={(move) => void send(j.id, move, true)}');
   });
 });

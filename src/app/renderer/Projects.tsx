@@ -1,13 +1,14 @@
 // Projects. On the main screen, one compact line per project (`ProjectLines`): its name, phase and progress, what is
 // running, how much waits on Nick, the next offered job with Start / Skip, and the keep going switch; at most three,
-// then "n more", which opens the box's Open project. The full plan (`ProjectPhases`: each phase, each planned job by
-// its short title with the whole request behind a click, and its actions) is drawn only on the project screen
-// (`ProjectBlock`) and the Plans screen. An offered job has Start / Skip, as Up next offers a ticket; one still waiting
-// on others has Start anyway. Keep going only starts jobs: every gate after that stays on the job's own card.
+// then "n more", which opens the box's Open project. The full plan (`ProjectPhases`: each phase grouped by MoSCoW band,
+// each planned job by its short title with the whole request behind a click, its rating tag, ▲ / ▼, and its actions;
+// movable jobs drag) is drawn only on the project screen (`ProjectBlock`) and the Plans screen. An offered job has
+// Start / Skip, as Up next offers a ticket; one still waiting on others has Start anyway; a Won't has Start only. Keep
+// going only starts jobs: every gate after that stays on the job's own card.
 
-import { useState } from 'react';
-import type { PlannedView, ProjectView } from '../../core/project.js';
-import { phaseLine, progressLine } from '../../core/project.js';
+import { type DragEvent, useState } from 'react';
+import type { Moscow, PlannedView, ProjectMove, ProjectView } from '../../core/project.js';
+import { MOSCOW_LABEL, MOSCOW_ORDER, phaseLine, progressLine, stepTarget } from '../../core/project.js';
 import { plannedTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { COLUMNS } from '../board.js';
@@ -149,9 +150,62 @@ export function ProjectBlock({ project, open }: { project: ProjectView; open: (j
   );
 }
 
-/** The whole plan: each phase with its progress, each planned job by its short title, and its actions. */
+/** What the last move said, on its row: why it was refused, or a question with Yes (the same move, confirmed) and No. */
+export interface MoveSaid {
+  id: string;
+  text: string;
+  ask: ProjectMove | null;
+}
+
+/**
+ * The whole plan: each phase with its progress, its jobs grouped by band (Must, Should, Could, then Won't, closed by
+ * default), each planned job by its short title, its rating tag and its actions. A job that can move (not running,
+ * merged or done elsewhere) can be dragged onto a row (it goes before it, taking its band) or a band's heading (the
+ * band's end), in any phase, or stepped with ▲ / ▼; the tag changes its rating. Each is saved to the file at once, and
+ * a refusal or a question shows on the job's row until the next action here.
+ */
 export function ProjectPhases({ project, open }: { project: ProjectView; open: (jobId: string) => void }) {
   const { busy, why, act } = useAct();
+  const [moving, setMoving] = useState(false);
+  const [said, setSaid] = useState<MoveSaid | null>(null);
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
+  const idle = !busy && !moving;
+
+  const send = async (id: string, move: ProjectMove, confirmed = false): Promise<void> => {
+    setSaid(null);
+    setMoving(true);
+    const answer = await window.workLoop.projectMove(project.name, id, move, confirmed);
+    setMoving(false);
+    if (answer === null) return;
+    setSaid(typeof answer === 'string' ? { id, text: answer, ask: null } : { id, text: answer.ask, ask: move });
+  };
+  const actHere: Act = (run) => {
+    setSaid(null);
+    return act(run);
+  };
+
+  /** A drop target: a row (the dragged job goes before it) or a band's heading (`before` null: the band's end). */
+  const dropOn = (phase: string, moscow: Moscow, before: string | null) => {
+    const key = `${phase}\n${moscow}\n${before ?? ''}`;
+    return {
+      dropKey: key,
+      onDragOver: (e: DragEvent) => {
+        if (dragging === null) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (over !== key) setOver(key);
+      },
+      onDrop: (e: DragEvent) => {
+        e.preventDefault();
+        const id = dragging;
+        setDragging(null);
+        setOver(null);
+        if (id !== null && id !== before) void send(id, { to: { phase, moscow, before } });
+      },
+    };
+  };
+
   return (
     <div className="phases">
       {project.phases.map((phase) => (
@@ -159,28 +213,174 @@ export function ProjectPhases({ project, open }: { project: ProjectView; open: (
           <p className="phase-head">
             <strong>{phase.name}</strong> <span className="muted">{progressLine(phase.progress)}</span>
           </p>
-          <ul className="planned">
-            {phase.jobs.map((j) => (
-              <li key={j.id} className={`planned-job ${j.state}`}>
-                <span className="planned-id">{j.id}</span>
-                <div className="grow planned-text">
-                  <PlannedText job={j} />
-                  <span className="muted">· {j.repo}</span>
-                  {j.questions.length > 0 && j.state !== 'merged' && (
-                    <span className="muted small" title={j.questions.join('\n')}>
-                      · asks first: {j.questions.join(' / ')}
-                    </span>
-                  )}
-                  {j.done !== null && <span className="muted small">· done: {j.done}</span>}
-                </div>
-                <PlannedActions project={project.name} job={j} busy={busy} act={act} open={open} />
-              </li>
-            ))}
-          </ul>
+          {MOSCOW_ORDER.map((band) => {
+            const rows = phase.jobs.filter((j) => j.moscow === band);
+            // An empty band shows only while a job is being dragged, so it can be dropped into.
+            if (rows.length === 0 && dragging === null) return null;
+            const { dropKey, ...head } = dropOn(phase.name, band, null);
+            const headClass = `band-head${over === dropKey ? ' drop-over' : ''}`;
+            const list = (
+              <ul className="planned">
+                {rows.map((j) => {
+                  const { dropKey: rowKey, ...drop } = dropOn(phase.name, band, j.id);
+                  const canMove = j.movable && idle;
+                  return (
+                    <li
+                      key={j.id}
+                      className={`planned-job ${j.state}${band === 'wont' ? ' wont' : ''}${over === rowKey ? ' drop-over' : ''}`}
+                      draggable={canMove}
+                      onDragStart={(e) => {
+                        e.dataTransfer.setData('text/plain', j.id);
+                        e.dataTransfer.effectAllowed = 'move';
+                        // After the drag has begun: changing the page inside dragstart (the empty bands appearing)
+                        // can make Chromium end the drag at once.
+                        setTimeout(() => {
+                          setSaid(null);
+                          setDragging(j.id);
+                        }, 0);
+                      }}
+                      onDragEnd={() => {
+                        setDragging(null);
+                        setOver(null);
+                      }}
+                      {...drop}
+                    >
+                      <MoveButtons project={project} job={j} disabled={!canMove} step={(dir) => void send(j.id, { step: dir })} />
+                      <span className="planned-id">{j.id}</span>
+                      <MoscowTag job={j} choose={canMove ? (m) => void send(j.id, { rate: m }) : null} />
+                      <div className="grow planned-text">
+                        <PlannedText job={j} />
+                        <span className="muted">· {j.repo}</span>
+                        {j.questions.length > 0 && j.state !== 'merged' && (
+                          <span className="muted small" title={j.questions.join('\n')}>
+                            · asks first: {j.questions.join(' / ')}
+                          </span>
+                        )}
+                        {j.done !== null && <span className="muted small">· done: {j.done}</span>}
+                        {said?.id === j.id && (
+                          <RowSaid
+                            said={said}
+                            yes={(move) => void send(j.id, move, true)}
+                            no={() => setSaid(null)}
+                          />
+                        )}
+                      </div>
+                      <PlannedActions project={project.name} job={j} busy={!idle} act={actHere} open={open} />
+                    </li>
+                  );
+                })}
+              </ul>
+            );
+            if (band === 'wont') {
+              // Won't is minimised: a closed band, opened by a click, closed again each time the screen opens. Its
+              // heading is still a drop target while closed.
+              return (
+                <details key={band} className="band band-wont">
+                  <summary className={headClass} {...head}>
+                    {bandLabel(band, rows.length)}
+                  </summary>
+                  {list}
+                </details>
+              );
+            }
+            return (
+              <div key={band} className={`band band-${band}`}>
+                <p className={headClass} {...head}>
+                  {bandLabel(band, rows.length)}
+                </p>
+                {list}
+              </div>
+            );
+          })}
         </div>
       ))}
       {why && <p className="error">{why}</p>}
     </div>
+  );
+}
+
+/** A band's heading: "Must · 3", "Won't · 2". */
+export function bandLabel(band: Moscow, n: number): string {
+  return `${MOSCOW_LABEL[band]} · ${n}`;
+}
+
+/** ▲ / ▼: one place up or down, as a drag there would (`stepTarget`); off at the very top or bottom. */
+function MoveButtons({ project, job, disabled, step }: { project: ProjectView; job: PlannedView; disabled: boolean; step: (dir: 'up' | 'down') => void }) {
+  if (!job.movable) return <span className="planned-move" />;
+  return (
+    <span className="planned-move">
+      {(['up', 'down'] as const).map((dir) => (
+        <button
+          key={dir}
+          type="button"
+          className="step-button"
+          aria-label={`Move ${job.id} ${dir}`}
+          title={`Move ${job.id} ${dir}`}
+          disabled={disabled || stepTarget(project, job.id, dir) === null}
+          onClick={() => step(dir)}
+        >
+          {dir === 'up' ? '▲' : '▼'}
+        </button>
+      ))}
+    </span>
+  );
+}
+
+/**
+ * A job's rating as a small coloured tag. On a job that can move, a click opens the four ratings to choose from; on a
+ * running, merged or done-elsewhere job it is only shown.
+ */
+export function MoscowTag({ job, choose }: { job: Pick<PlannedView, 'id' | 'moscow'>; choose: ((m: Moscow) => void) | null }) {
+  const [open, setOpen] = useState(false);
+  const label = MOSCOW_LABEL[job.moscow];
+  if (choose === null) return <span className={`moscow-tag ${job.moscow}`}>{label}</span>;
+  return (
+    <span className="moscow">
+      <button
+        type="button"
+        className={`moscow-tag ${job.moscow}`}
+        aria-expanded={open}
+        title={`${job.id} is ${label}: click to change`}
+        onClick={() => setOpen(!open)}
+      >
+        {label}
+      </button>
+      {open && (
+        <span className="moscow-menu" role="group" aria-label={`Rate ${job.id}`}>
+          {MOSCOW_ORDER.map((m) => (
+            <button
+              key={m}
+              type="button"
+              className={`moscow-tag ${m}`}
+              aria-pressed={m === job.moscow}
+              onClick={() => {
+                setOpen(false);
+                if (m !== job.moscow) choose(m);
+              }}
+            >
+              {MOSCOW_LABEL[m]}
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
+  );
+}
+
+/** A move's answer on its row: a refusal in red, or its question with Yes and No. */
+export function RowSaid({ said, yes, no }: { said: MoveSaid; yes: (move: ProjectMove) => void; no: () => void }) {
+  const ask = said.ask;
+  if (ask === null) return <span className="error small row-said">{said.text}</span>;
+  return (
+    <span className="row-said row-ask">
+      <span>{said.text}</span>
+      <button type="button" className="primary" onClick={() => yes(ask)}>
+        Yes
+      </button>
+      <button type="button" onClick={no}>
+        No
+      </button>
+    </span>
   );
 }
 
@@ -238,7 +438,13 @@ function PlannedActions({
   return (
     <span className="planned-actions">
       {job.error && <span className="error small">Start failed: {job.error}</span>}
-      {job.state === 'offered' && (
+      {/* A Won't is never offered, so it has no badge and no Skip, but Nick may still start it by hand. */}
+      {job.state === 'offered' && job.moscow === 'wont' && (
+        <button type="button" disabled={busy} onClick={() => void start(false)}>
+          Start
+        </button>
+      )}
+      {job.state === 'offered' && job.moscow !== 'wont' && (
         <>
           <span className="badge">offered</span>
           <button type="button" className="primary" disabled={busy} onClick={() => void start(false)}>

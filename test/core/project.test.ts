@@ -1,21 +1,29 @@
 import { describe, expect, it } from 'vitest';
 import { type Job, createJob } from '../../src/core/job.js';
 import {
+  type MoveOutcome,
+  type MoveTarget,
   type ResolvedPlanned,
   type ResolvedProject,
   beforePlanning,
   canStart,
   currentPhase,
   describeProject,
+  moscowOf,
+  moveOf,
   offersOf,
+  parseMove,
   phaseLine,
   plannedQuestion,
   plannedRequest,
   plannedState,
+  progressLine,
   progressOf,
   projectNamed,
+  rateTarget,
   skipKey,
   skippedKeys,
+  stepTarget,
   toAutoStart,
   viewOf,
 } from '../../src/core/project.js';
@@ -245,7 +253,7 @@ describe("what planning adds: questions, Add a repo steps and jobs done elsewher
     expect(stateOf(p, 'A')).toBe('merged');
     expect(ids(offersOf(p, [], none))).toEqual(['N0']);
     expect(canStart(p, 'A', [], true)).toBe('A was done outside the project: merged by hand');
-    expect(progressOf(p, [])[0]).toEqual({ name: 'One', planned: 3, running: 0, merged: 1 });
+    expect(progressOf(p, [])[0]).toEqual({ name: 'One', planned: 3, running: 0, merged: 1, wont: 0 });
   });
 
   it("offers an Add a repo step, never starts or auto-starts it, and holds its repo's jobs until the repo is known", () => {
@@ -276,7 +284,7 @@ describe("a project's current phase, for Open project and the project screen", (
   /** A view whose phases have these merged and total counts (the rest planned). */
   const counted = (...phases: [merged: number, total: number][]) => ({
     name: 'ARIADNE',
-    phases: phases.map(([merged, total], i) => ({ name: `P${i + 1}`, progress: { name: `P${i + 1}`, planned: total - merged, running: 0, merged } })),
+    phases: phases.map(([merged, total], i) => ({ name: `P${i + 1}`, progress: { name: `P${i + 1}`, planned: total - merged, running: 0, merged, wont: 0 } })),
   });
   const titled = (job: Job): string => job.title ?? job.id;
   const planJob = (project: string, over: Partial<Job> = {}): Job => ({
@@ -285,10 +293,10 @@ describe("a project's current phase, for Open project and the project screen", (
   });
 
   it('phase 1 all merged and phase 2 with 4 of 9 merged reads "Phase 2 · 4 of 9 merged"', () => {
-    expect(currentPhase(counted([3, 3], [4, 9]))).toEqual({ number: 2, name: 'P2', merged: 4, total: 9 });
+    expect(currentPhase(counted([3, 3], [4, 9]))).toEqual({ number: 2, name: 'P2', merged: 4, total: 9, wont: 0 });
     expect(phaseLine(counted([3, 3], [4, 9]))).toBe('Phase 2 · 4 of 9 merged');
     // Running jobs count in the total, not as merged.
-    expect(phaseLine({ phases: [{ name: 'X', progress: { name: 'X', planned: 1, running: 2, merged: 3 } }] })).toBe('Phase 1 · 3 of 6 merged');
+    expect(phaseLine({ phases: [{ name: 'X', progress: { name: 'X', planned: 1, running: 2, merged: 3, wont: 0 } }] })).toBe('Phase 1 · 3 of 6 merged');
   });
 
   it('is the first phase not all merged, the last once all are, and none with no phases', () => {
@@ -329,5 +337,322 @@ describe("a project's current phase, for Open project and the project screen", (
     expect(projectNamed(' Ariadne ', ['ARIADNE'])).toBe('ARIADNE');
     expect(projectNamed('Ariadne2', ['ARIADNE'])).toBeNull();
     expect(projectNamed('  ', ['ARIADNE'])).toBeNull();
+  });
+});
+
+describe('MoSCoW: bands, keep going and progress', () => {
+  /** One phase: X (Could, r1), Y (Should, r2), Z (Must, r3), listed in that order. */
+  const banded = (): ResolvedProject => ({
+    name: 'Test',
+    goal: 'Prove bands',
+    file: 'test.json',
+    phases: [
+      {
+        name: 'One',
+        jobs: [planned('X', 'C:/r/r1', [], { moscow: 'could' }), planned('Y', 'C:/r/r2', [], { moscow: 'should' }), planned('Z', 'C:/r/r3', [], { moscow: 'must' })],
+      },
+    ],
+  });
+  const picked = (list: { planned: ResolvedPlanned }[]) => list.map((p) => p.planned.id);
+
+  it('a job with no rating reads as should (check 1)', () => {
+    expect(moscowOf({})).toBe('should');
+    expect(moscowOf({ moscow: 'must' })).toBe('must');
+    expect(viewOf(project(), [], none, false).phases.flatMap((p) => p.jobs.map((j) => j.moscow))).toEqual(['should', 'should', 'should']);
+  });
+
+  it('keep going starts Must, then Should, then Could, whatever their list order (check 4)', () => {
+    expect(ids(offersOf(banded(), [], none))).toEqual(['Z', 'Y', 'X']);
+    expect(picked(toAutoStart([banded()], [], none, () => true, []))).toEqual(['Z', 'Y', 'X']);
+  });
+
+  it('within a band, on one repo, keep going starts the one listed first (check 4)', () => {
+    const p = banded();
+    p.phases[0]!.jobs.push(planned('S2', 'C:/r/r2', [], { moscow: 'should' }));
+    p.phases[0]!.jobs.unshift(planned('S1', 'C:/r/r2', [], { moscow: 'should' }));
+    // r2 has S1, Y and S2, all Should: S1 is listed first.
+    expect(picked(toAutoStart([p], [], none, () => true, []))).toEqual(['Z', 'S1', 'X']);
+    expect(ids(offersOf(p, [], none))).toEqual(['Z', 'S1', 'Y', 'S2', 'X']);
+  });
+
+  it('keeps the oldest phase first: a Must in phase 2 waits behind a Could in phase 1', () => {
+    const p = banded();
+    p.phases.push({ name: 'Two', jobs: [planned('M2', 'C:/r/r1', [], { moscow: 'must' })] });
+    expect(ids(offersOf(p, [], none))).toEqual(['Z', 'Y', 'X', 'M2']);
+    expect(picked(toAutoStart([p], [], none, () => true, []))).toEqual(['Z', 'Y', 'X']);
+  });
+
+  it("never offers or auto-starts a Won't, which Nick can still start by hand (check 5)", () => {
+    const p = banded();
+    p.phases[0]!.jobs.push(planned('W', 'C:/r/r4', [], { moscow: 'wont' }));
+    expect(plannedState(p, p.phases[0]!.jobs[3]!, [], none)).toBe('offered');
+    expect(ids(offersOf(p, [], none))).not.toContain('W');
+    expect(picked(toAutoStart([p], [], none, () => true, []))).not.toContain('W');
+    expect(canStart(p, 'W', [], false)).toBeNull();
+  });
+
+  /** Phase One: 10 jobs, J0..J7 merged, J8 and J9 Won't; phase Two: K, offered. */
+  const tenWithTwoWont = () => {
+    const p: ResolvedProject = {
+      name: 'Test',
+      goal: 'Prove progress',
+      file: 'test.json',
+      phases: [
+        {
+          name: 'One',
+          jobs: Array.from({ length: 10 }, (_, i) => planned(`J${i}`, `C:/r/j${i}`, [], i >= 8 ? { moscow: 'wont' } : {})),
+        },
+        { name: 'Two', jobs: [planned('K', 'C:/r/k')] },
+      ],
+    };
+    const jobs = Array.from({ length: 8 }, (_, i) => jobFor(`J${i}`, merged, `C:/r/j${i}`));
+    return { p, jobs };
+  };
+
+  it("counts Won'ts apart: 8 of 10 merged, 2 won't, and the next phase becomes current (check 6)", () => {
+    const { p, jobs } = tenWithTwoWont();
+    expect(progressOf(p, jobs)[0]).toEqual({ name: 'One', planned: 0, running: 0, merged: 8, wont: 2 });
+    const view = viewOf(p, jobs, none, false);
+    expect(progressLine(view.phases[0]!.progress)).toBe("0 planned · 0 running · 8 merged · 2 won't");
+    expect(currentPhase(view)).toEqual({ number: 2, name: 'Two', merged: 0, total: 1, wont: 0 });
+    expect(phaseLine({ phases: [view.phases[0]!] })).toBe("Phase 1 · 8 of 10 merged, 2 won't");
+    expect(beforePlanning({ name: 'Test', phases: [view.phases[0]!] }, [], (j) => j.id)).toEqual([]);
+  });
+
+  it("a Won't that is started counts as running, then merged, not as won't", () => {
+    const { p, jobs } = tenWithTwoWont();
+    expect(progressOf(p, [...jobs, jobFor('J8', { stage: 'building' }, 'C:/r/j8')])[0]).toMatchObject({ running: 1, merged: 8, wont: 1 });
+    expect(progressOf(p, [...jobs, jobFor('J8', merged, 'C:/r/j8')])[0]).toMatchObject({ running: 0, merged: 9, wont: 1 });
+  });
+
+  it("ctl project shows each job's rating and the phase's Won'ts", () => {
+    const { p, jobs } = tenWithTwoWont();
+    const text = describeProject(viewOf(p, jobs, none, false));
+    expect(text).toContain("One: 0 planned · 0 running · 8 merged · 2 won't");
+    expect(text).toMatch(/J9 {2}offered {2}no job {2}j9 {2}Won't/);
+    expect(text).toMatch(/K {2}offered {2}no job {2}k {2}Should/);
+  });
+});
+
+describe('moving planned jobs', () => {
+  /**
+   * Phase One: D2 (r1), D9 (r1, needs D2), D10 (r2, Must), D11 (r3, Must, needs D10), C1 (r4, Could, needs D10), F (r5).
+   * Phase Two: E1 (r1), E2 (r2, Could).
+   * Displayed: One: Must [D10 D11], Should [D2 D9 F], Could [C1]; Two: Should [E1], Could [E2].
+   */
+  const plan = (): ResolvedProject => ({
+    name: 'Test',
+    goal: 'Prove moves',
+    file: 'test.json',
+    phases: [
+      {
+        name: 'One',
+        jobs: [
+          planned('D2', 'C:/r/r1'),
+          planned('D9', 'C:/r/r1', ['D2']),
+          planned('D10', 'C:/r/r2', [], { moscow: 'must' }),
+          planned('D11', 'C:/r/r3', ['D10'], { moscow: 'must' }),
+          planned('C1', 'C:/r/r4', ['D10'], { moscow: 'could' }),
+          planned('F', 'C:/r/r5'),
+        ],
+      },
+      { name: 'Two', jobs: [planned('E1', 'C:/r/r1'), planned('E2', 'C:/r/r2', [], { moscow: 'could' })] },
+    ],
+  });
+  /** The phases as id:band lists, for comparing. */
+  const shape = (phases: { name: string; jobs: ResolvedPlanned[] }[]) => phases.map((p) => `${p.name}: ${p.jobs.map((j) => `${j.id}:${moscowOf(j)}`).join(' ')}`);
+  const okOf = (o: MoveOutcome) => {
+    if (!('ok' in o)) throw new Error(`not ok: ${JSON.stringify(o)}`);
+    return o.ok;
+  };
+
+  it('moves a job within its band, to another band (changing its rating) and to another phase, and leaves dependsOn alone (checks 2, 3)', () => {
+    const within = okOf(moveOf(plan(), [], 'F', { phase: 'One', moscow: 'should', before: 'D2' }, false));
+    expect(shape(within.phases)).toEqual(['One: F:should D2:should D9:should D10:must D11:must C1:could', 'Two: E1:should E2:could']);
+    expect([within.from, within.to]).toEqual([{ phase: 0, index: 5 }, { phase: 0, index: 0 }]);
+
+    const rated = okOf(moveOf(plan(), [], 'D2', rateTarget(plan(), 'D2', 'must')!, false));
+    expect(rated.moscow).toBe('must');
+    // The Must band's end, which in the list is after D11, the last Must.
+    expect(shape(rated.phases)[0]).toBe('One: D9:should D10:must D11:must D2:must C1:could F:should');
+
+    const across = okOf(moveOf(plan(), [], 'E1', { phase: 'One', moscow: 'could', before: null }, false));
+    expect(shape(across.phases)).toEqual(['One: D2:should D9:should D10:must D11:must C1:could F:should E1:could', 'Two: E2:could']);
+    expect(across.to).toEqual({ phase: 0, index: 6 });
+    for (const o of [within, rated, across]) {
+      const deps = Object.fromEntries(o.phases.flatMap((p) => p.jobs).map((j) => [j.id, j.dependsOn]));
+      expect(deps).toEqual({ D2: [], D9: ['D2'], D10: [], D11: ['D10'], C1: ['D10'], F: [], E1: [], E2: [] });
+    }
+  });
+
+  it('refuses D9 above D2, which it depends on, and D2 below D9, naming D9 (check 7)', () => {
+    expect(moveOf(plan(), [], 'D9', { phase: 'One', moscow: 'should', before: 'D2' }, false)).toEqual({ refused: 'D9 needs D2 first' });
+    expect(moveOf(plan(), [], 'D2', { phase: 'One', moscow: 'should', before: null }, false)).toEqual({ refused: 'D9 needs D2 first' });
+    // Into a higher band is above it in the working order too; into a later phase is below it.
+    expect(moveOf(plan(), [], 'D9', rateTarget(plan(), 'D9', 'must')!, false)).toEqual({ refused: 'D9 needs D2 first' });
+    expect(moveOf(plan(), [], 'D2', { phase: 'Two', moscow: 'should', before: null }, false)).toEqual({ refused: 'D9 needs D2 first' });
+    // Lowering D10 to Should puts it below D11 (a Must that needs it): refused too.
+    expect(moveOf(plan(), [], 'D10', rateTarget(plan(), 'D10', 'should')!, false)).toEqual({ refused: 'D11 needs D10 first' });
+  });
+
+  it('lets a job go above a dependency that has merged, and never refuses an order that was already broken', () => {
+    expect('ok' in moveOf(plan(), [jobFor('D2', merged)], 'D9', { phase: 'One', moscow: 'should', before: 'D2' }, false)).toBe(true);
+    const broken = plan();
+    broken.phases[0]!.jobs = [planned('D9', 'C:/r/r1', ['D2']), planned('D2', 'C:/r/r1'), planned('F', 'C:/r/r5')];
+    broken.phases[1]!.jobs = [];
+    // D9 already sits above D2: moving F above D9, or D9 to where it already is, breaks nothing new.
+    expect('ok' in moveOf(broken, [], 'F', { phase: 'One', moscow: 'should', before: 'D9' }, false)).toBe(true);
+    expect('ok' in moveOf(broken, [], 'D9', { phase: 'One', moscow: 'should', before: 'D2' }, false)).toBe(true);
+  });
+
+  it("making a job Won't while a Must or Should depends on it asks first, naming them; confirmed, it moves (check 8)", () => {
+    const asked = moveOf(plan(), [], 'D10', rateTarget(plan(), 'D10', 'wont')!, false);
+    expect(asked).toEqual({ ask: "D11 (Must) depends on D10. Make D10 Won't anyway?" });
+    const p = plan();
+    p.phases[1]!.jobs.push(planned('E3', 'C:/r/r6', ['D10']));
+    expect(moveOf(p, [], 'D10', rateTarget(p, 'D10', 'wont')!, false)).toEqual({ ask: "D11 (Must) and E3 (Should) depend on D10. Make D10 Won't anyway?" });
+    const yes = okOf(moveOf(plan(), [], 'D10', rateTarget(plan(), 'D10', 'wont')!, true));
+    expect(shape(yes.phases)[0]).toBe('One: D2:should D9:should D11:must C1:could F:should D10:wont');
+  });
+
+  it("making a job Won't with only Coulds (or nothing) depending on it saves without asking (check 8)", () => {
+    const p = plan();
+    p.phases[0]!.jobs[3] = planned('D11', 'C:/r/r3', ['D10'], { moscow: 'could' });
+    expect(okOf(moveOf(p, [], 'D10', rateTarget(p, 'D10', 'wont')!, false)).moscow).toBe('wont');
+    expect(okOf(moveOf(plan(), [], 'E1', rateTarget(plan(), 'E1', 'wont')!, false)).moscow).toBe('wont');
+    // Won'ts sit apart from the order rule: a job may depend on a Won't, and a Won't may leave its band.
+    const w = okOf(moveOf(p, [], 'D10', rateTarget(p, 'D10', 'wont')!, false));
+    const back: ResolvedProject = { ...p, phases: w.phases };
+    expect('ok' in moveOf(back, [], 'D10', { phase: 'One', moscow: 'should', before: 'D2' }, false)).toBe(true);
+  });
+
+  it('refuses to move or re-rate a running job, a merged one and one done elsewhere (check 9)', () => {
+    const p = plan();
+    p.phases[1]!.jobs.push(planned('X', 'C:/r/r9', [], { done: 'merged by hand' }));
+    const to = { phase: 'Two', moscow: 'could' as const, before: null };
+    expect(moveOf(p, [jobFor('D2', { stage: 'building' })], 'D2', to, false)).toEqual({ refused: 'D2 is running' });
+    expect(moveOf(p, [jobFor('D2', merged)], 'D2', to, false)).toEqual({ refused: 'D2 has merged' });
+    expect(moveOf(p, [], 'X', { phase: 'One', moscow: 'must', before: null }, false)).toEqual({ refused: 'X was done outside the project' });
+    expect(moveOf(p, [jobFor('D2', { stage: 'building' })], 'D2', rateTarget(p, 'D2', 'must')!, false)).toEqual({ refused: 'D2 is running' });
+    // The view marks them so, and an ended job can still move.
+    const view = viewOf(p, [jobFor('D2', merged), jobFor('D10', { stage: 'pr' }, 'C:/r/r2'), jobFor('E1', cancelled)], none, false);
+    const movable = Object.fromEntries(view.phases.flatMap((ph) => ph.jobs).map((j) => [j.id, j.movable]));
+    expect(movable).toMatchObject({ D2: false, D10: false, X: false, E1: true, D9: true });
+  });
+
+  it('refuses an unknown job, phase or place', () => {
+    expect(moveOf(plan(), [], 'Q', { phase: 'One', moscow: 'must', before: null }, false)).toEqual({ refused: 'Test has no planned job Q' });
+    expect(moveOf(plan(), [], 'D2', { phase: 'Nine', moscow: 'must', before: null }, false)).toEqual({ refused: 'Test has no phase called Nine' });
+    expect('refused' in moveOf(plan(), [], 'D2', { phase: 'One', moscow: 'must', before: 'D9' }, false)).toBe(true);
+  });
+
+  it('Up and Down are the same moves as the matching drops, crossing bands and phases at the edges (check 10)', () => {
+    const p = plan();
+    p.phases[1]!.jobs.unshift(planned('M2', 'C:/r/r7', [], { moscow: 'must' }));
+    // Displayed: One: Must [D10 D11], Should [D2 D9 F], Could [C1]; Two: Must [M2], Should [E1], Could [E2].
+    const same = (id: string, dir: 'up' | 'down', drop: MoveTarget) => {
+      const step = stepTarget(p, id, dir);
+      expect(step, `${id} ${dir}`).toEqual(drop);
+      expect(moveOf(p, [], id, step!, false)).toEqual(moveOf(p, [], id, drop, false));
+    };
+    // Within a band: F up goes before D9; D9 down goes to the band's end, after F.
+    same('F', 'up', { phase: 'One', moscow: 'should', before: 'D9' });
+    same('D9', 'down', { phase: 'One', moscow: 'should', before: null });
+    // At a band's top, up is the end of the band above (Should → Must); at its bottom, down is the next band's top.
+    same('D2', 'up', { phase: 'One', moscow: 'must', before: null });
+    same('F', 'down', { phase: 'One', moscow: 'could', before: 'C1' });
+    expect(okOf(moveOf(p, [], 'F', stepTarget(p, 'F', 'down')!, false)).moscow).toBe('could');
+    expect(okOf(moveOf(p, [], 'D2', stepTarget(p, 'D2', 'up')!, false)).moscow).toBe('must');
+    // At a phase's edge: C1 down goes to the top of phase Two, M2 up to the bottom of phase One (Could, not Won't).
+    same('C1', 'down', { phase: 'Two', moscow: 'must', before: 'M2' });
+    same('M2', 'up', { phase: 'One', moscow: 'could', before: null });
+    expect(shape(okOf(moveOf(p, [], 'C1', stepTarget(p, 'C1', 'down')!, false)).phases)[1]).toBe('Two: C1:must M2:must E1:should E2:could');
+    // A refused drop is refused the same by its step.
+    same('D9', 'up', { phase: 'One', moscow: 'should', before: 'D2' });
+    expect(moveOf(p, [], 'D9', stepTarget(p, 'D9', 'up')!, false)).toEqual({ refused: 'D9 needs D2 first' });
+    // The very top and bottom: nowhere to go.
+    expect(stepTarget(p, 'D10', 'up')).toBeNull();
+    expect(stepTarget(p, 'E2', 'down')).toBeNull();
+  });
+
+  it("an empty band is a place of its own: E1 up from phase Two's top band goes to its empty Must", () => {
+    expect(stepTarget(plan(), 'E1', 'up')).toEqual({ phase: 'Two', moscow: 'must', before: null });
+  });
+
+  it("Up and Down pass through the Won't band only for a job already Won't", () => {
+    const p = plan();
+    p.phases[0]!.jobs.push(planned('W', 'C:/r/r7', [], { moscow: 'wont' }));
+    expect(stepTarget(p, 'C1', 'down')).toEqual({ phase: 'Two', moscow: 'must', before: null });
+    expect(stepTarget(p, 'W', 'up')).toEqual({ phase: 'One', moscow: 'could', before: null });
+    expect(stepTarget(p, 'W', 'down')).toEqual({ phase: 'Two', moscow: 'must', before: null });
+  });
+
+  it('a step back undoes a step: a lone Should up to Must, then down, is a Should again', () => {
+    const p: ResolvedProject = { ...plan(), phases: [{ name: 'One', jobs: [planned('M', 'C:/r/a', [], { moscow: 'must' }), planned('S', 'C:/r/b'), planned('C', 'C:/r/c', [], { moscow: 'could' })] }] };
+    const up = okOf(moveOf(p, [], 'S', stepTarget(p, 'S', 'up')!, false));
+    expect(shape(up.phases)).toEqual(['One: M:must S:must C:could']);
+    const after: ResolvedProject = { ...p, phases: up.phases };
+    const down = okOf(moveOf(after, [], 'S', stepTarget(after, 'S', 'down')!, false));
+    expect(shape(down.phases)).toEqual(['One: M:must S:should C:could']);
+  });
+
+  it('a rating change is the end of the new band in its own phase, and nothing for the rating it has', () => {
+    expect(rateTarget(plan(), 'E1', 'must')).toEqual({ phase: 'Two', moscow: 'must', before: null });
+    expect(rateTarget(plan(), 'E1', 'should')).toBeNull();
+  });
+
+  it('a rating change goes just before the first job of the new band that needs it, so a click can be undone (finding 1)', () => {
+    // D9 (Should) needs D2. D2 to Must, then back to Should: it goes before D9, not to the band's end.
+    const up = okOf(moveOf(plan(), [], 'D2', rateTarget(plan(), 'D2', 'must')!, false));
+    const raised: ResolvedProject = { ...plan(), phases: up.phases };
+    expect(rateTarget(raised, 'D2', 'should')).toEqual({ phase: 'One', moscow: 'should', before: 'D9' });
+    const back = okOf(moveOf(raised, [], 'D2', rateTarget(raised, 'D2', 'should')!, false));
+    // Back where it started in the list.
+    expect(shape(back.phases)[0]).toBe('One: D2:should D9:should D10:must D11:must C1:could F:should');
+  });
+
+  it("a confirmed Won't can come back out of Won't past the jobs that need it, but never above its own dependency (finding 1)", () => {
+    // D10 (Must) is needed by D11 (Must) and C1 (Could). Made Won't, confirmed, then back to Should: allowed, though
+    // D11 sits above it, as it did while D10 was Won't.
+    const wont = okOf(moveOf(plan(), [], 'D10', rateTarget(plan(), 'D10', 'wont')!, true));
+    const out: ResolvedProject = { ...plan(), phases: wont.phases };
+    expect(okOf(moveOf(out, [], 'D10', rateTarget(out, 'D10', 'should')!, false)).moscow).toBe('should');
+    // ▲ from the top of Won't (to Could's end) is allowed the same way.
+    expect('ok' in moveOf(out, [], 'D10', stepTarget(out, 'D10', 'up')!, false)).toBe(true);
+    // D9 (needs D2) made Won't, then dragged out above D2: still refused.
+    const d9 = okOf(moveOf(plan(), [], 'D9', rateTarget(plan(), 'D9', 'wont')!, false));
+    const d9Out: ResolvedProject = { ...plan(), phases: d9.phases };
+    expect(moveOf(d9Out, [], 'D9', { phase: 'One', moscow: 'should', before: 'D2' }, false)).toEqual({ refused: 'D9 needs D2 first' });
+    expect(moveOf(d9Out, [], 'D9', rateTarget(d9Out, 'D9', 'must')!, false)).toEqual({ refused: 'D9 needs D2 first' });
+  });
+
+  it("a rating change goes before a job of the new band that waits on it through its Add a repo step (finding 2)", () => {
+    // N0 (Must) adds repo n; N1 (Should) is on n, so it needs N0 though its dependsOn is empty.
+    const p: ResolvedProject = {
+      name: 'Test',
+      goal: 'Prove moves',
+      file: 'test.json',
+      phases: [
+        {
+          name: 'One',
+          jobs: [
+            planned('N0', 'C:/r/n', [], { kind: 'add-repo', repo: 'n', repoPath: null, moscow: 'must' }),
+            planned('N1', 'C:/r/n', [], { repo: 'n', repoPath: null }),
+          ],
+        },
+      ],
+    };
+    expect(rateTarget(p, 'N0', 'should')).toEqual({ phase: 'One', moscow: 'should', before: 'N1' });
+    expect(okOf(moveOf(p, [], 'N0', rateTarget(p, 'N0', 'should')!, false)).moscow).toBe('should');
+  });
+
+  it('checks what the window sends', () => {
+    expect(parseMove({ step: 'up' })).toEqual({ step: 'up' });
+    expect(parseMove({ rate: 'wont' })).toEqual({ rate: 'wont' });
+    expect(parseMove({ to: { phase: 'One', moscow: 'could', before: null } })).toEqual({ to: { phase: 'One', moscow: 'could', before: null } });
+    expect(parseMove({ to: { phase: 'One', moscow: 'could', before: 'D2' } })).toEqual({ to: { phase: 'One', moscow: 'could', before: 'D2' } });
+    for (const bad of [null, 'up', { step: 'left' }, { rate: 'soon' }, { to: { phase: 1, moscow: 'must', before: null } }, { to: { phase: 'One', moscow: 'must' } }]) {
+      expect(parseMove(bad), JSON.stringify(bad)).toBeNull();
+    }
   });
 });

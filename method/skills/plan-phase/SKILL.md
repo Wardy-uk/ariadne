@@ -34,24 +34,33 @@ known repos, to size the jobs and name their repos.
 1. Read the brief, and the notes in its folder it links to when they help.
 2. **If the brief already lists its jobs** with a request, a repo, what each depends on and a done-when, import them as
    written and only fill gaps. Keep each job's id, request, repo and done-when word for word. Fill a gap only where the
-   brief leaves one: write out a shorthand the brief defines (such as a context line every request starts with), turn
-   a lane's order into `dependsOn` (each job depends on the one before it in its lane, plus any the brief names), and
-   draft a done-when a job lacks.
+   brief leaves one: write out a shorthand the brief defines (such as a context line every request starts with), put a
+   lane's order in list position (the jobs of a lane listed in the order the brief gives them), and draft a done-when a
+   job lacks. A lane's order is not a dependency: a job's `dependsOn` holds only the real needs the brief names.
 3. **If it is a plain brief**, cut it into job-sized pieces: one reviewable PR, roughly one slice each. Each job's
    request says what to change and why, in words a builder can act on with no other context than the request and its
-   repo; its done-when gives the checks a reviewer can prove. Order them with `dependsOn`, so a job waits only on what
-   it needs.
-4. **Decisions the brief leaves to the engineer** become `questions` on the first job that needs the answer, never on
+   repo; its done-when gives the checks a reviewer can prove. List them in your preferred order: list position is the
+   order, and the app starts them in it.
+4. **`dependsOn` is for a real need only**: the job can't be built, or would be wrong, before the other merges (for
+   example, it uses the other's API, or changes what the other adds). Never use `dependsOn` only to keep jobs one after
+   another: that is what list position is for, and the engineer can reorder by dragging. A job with no real need has
+   `"dependsOn": []`.
+5. **Give every job a `moscow` rating**: `must`, `should`, `could` or `wont`, from the brief's own priorities (must:
+   the phase fails without it; should: wanted, not vital; could: nice to have; wont: listed but not to be done now).
+   Where the brief says nothing about a job's priority, rate it `should`. The app offers Musts before Shoulds before
+   Coulds, and never starts a Won't by itself.
+6. **Decisions the brief leaves to the engineer** become `questions` on the first job that needs the answer, never on
    an earlier one and never all at the start. They are asked when that job is reached.
-5. **A repo not in the known list** gets an add-repo step before its jobs: `{ "id": …, "kind": "add-repo", "repo": …,
+7. **A repo not in the known list** gets an add-repo step before its jobs: `{ "id": …, "kind": "add-repo", "repo": …,
    "cloneUrl": … }`, with the clone URL if the brief gives one, and the jobs on that repo depend on it. The engineer
    adds the repo with Add a repo; the app never starts that step.
-6. **Jobs the brief says are already done** get `"done": "<why, in a few words>"`. They count as merged for the jobs
+8. **Jobs the brief says are already done** get `"done": "<why, in a few words>"`. They count as merged for the jobs
    that depend on them and are never offered.
-7. Ids are short and unique in the project: keep the brief's own (A1, B2…), and never reuse an id the project already
+9. Ids are short and unique in the project: keep the brief's own (A1, B2…), and never reuse an id the project already
    has. A job may depend on the project's earlier jobs by their ids. Repos are named as the known list names them.
-8. Write `.work-loop/plan.md`: first the list for the engineer to read (each job's id, repo, what it depends on, its
-   done-when and any questions, and anything you were unsure of), then exactly one ```json block the app reads:
+10. Write `.work-loop/plan.md`: first the list for the engineer to read, in your preferred order (each job's id, its
+   rating, repo, what it really depends on, its done-when and any questions, and anything you were unsure of), then
+   exactly one ```json block the app reads, its jobs in the same order:
 
    ```json
    {
@@ -59,16 +68,18 @@ known repos, to size the jobs and name their repos.
      "phase": {
        "name": "the phase's name",
        "jobs": [
-         { "id": "A1", "request": "…", "repo": "neuro", "dependsOn": [], "doneWhen": "…" },
-         { "id": "add-x", "kind": "add-repo", "repo": "X", "cloneUrl": "https://github.com/<org>/<repo>.git", "dependsOn": [] },
-         { "id": "X1", "request": "…", "repo": "X", "dependsOn": ["add-x"], "doneWhen": "…", "questions": ["…?"] },
-         { "id": "B1", "request": "…", "repo": "neuro", "dependsOn": [], "doneWhen": "…", "done": "merged before this plan" }
+         { "id": "A1", "request": "…", "repo": "neuro", "dependsOn": [], "doneWhen": "…", "moscow": "must" },
+         { "id": "A2", "request": "…", "repo": "neuro", "dependsOn": ["A1"], "doneWhen": "…", "moscow": "should" },
+         { "id": "add-x", "kind": "add-repo", "repo": "X", "cloneUrl": "https://github.com/<org>/<repo>.git", "dependsOn": [], "moscow": "must" },
+         { "id": "X1", "request": "…", "repo": "X", "dependsOn": ["add-x"], "doneWhen": "…", "questions": ["…?"], "moscow": "could" },
+         { "id": "B1", "request": "…", "repo": "neuro", "dependsOn": [], "doneWhen": "…", "done": "merged before this plan", "moscow": "should" }
        ]
      }
    }
    ```
 
    Only one json block: the app refuses plan.md with none or two, an id the project already has, a dependency that
-   isn't in the project, a repo that isn't known and has no add-repo step, or dependencies in a loop.
-9. The engineer reads the list at a gate, and approves it or sends it back with a note. Sent back, change plan.md as
+   isn't in the project, a repo that isn't known and has no add-repo step, a `moscow` other than the four, or
+   dependencies in a loop.
+11. The engineer reads the list at a gate, and approves it or sends it back with a note. Sent back, change plan.md as
    the note says.

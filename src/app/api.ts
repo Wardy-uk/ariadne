@@ -2,6 +2,7 @@
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
 import type { Job, NewRepoSpec } from '../core/job.js';
+import type { ProjectMove } from '../core/project.js';
 import type { JobEvent } from '../core/machine.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { ProjectsView } from '../runner/projects.js';
@@ -166,6 +167,11 @@ export interface WorkLoopApi {
   projectSkip(project: string, plannedId: string): Promise<string | null>;
   /** Nick's keep going switch for a project. The only way it is turned on. */
   projectKeepGoing(project: string, on: boolean): Promise<string | null>;
+  /**
+   * A drag, Up or Down, or a rating change on a planned job, saved to the project file at once. Null once saved, why
+   * not (shown on the row), or a question to ask first, sent again with `confirmed` on Yes.
+   */
+  projectMove(project: string, plannedId: string, move: ProjectMove, confirmed: boolean): Promise<string | { ask: string } | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -203,6 +209,7 @@ export const CHANNELS = {
   projectStart: 'work-loop:project-start',
   projectSkip: 'work-loop:project-skip',
   projectKeepGoing: 'work-loop:project-keep-going',
+  projectMove: 'work-loop:project-move',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
   about: 'work-loop:about',

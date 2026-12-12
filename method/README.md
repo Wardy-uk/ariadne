@@ -15,7 +15,7 @@ What the app reads back is fixed, and every skill must keep it:
 | `brief.md` | understand | first lines `Title: <under 60 characters>` and `Summary: <one line>`, for the card (a ticket job keeps its ticket's title); a last line `Visible change: yes` or `Visible change: no` |
 | `done-when.md` | understand | that it exists; it is all the reviewer gets beside the request and the diff |
 | `plan.md` | plan | that it exists |
-| `plan.md` | plan-phase | exactly one ```` ```json ```` block, `{ "goal"?, "phase": { "name", "jobs": [ … ] } }`: each job `id`, `request`, `repo`, `dependsOn`, `doneWhen`, and where they apply `questions`, `done`, or `"kind": "add-repo"` with `cloneUrl`. Checked with the project file's rules (`parsePhasePlan`) before the gate; added to the project's file on approve |
+| `plan.md` | plan-phase | exactly one ```` ```json ```` block, `{ "goal"?, "phase": { "name", "jobs": [ … ] } }`: each job `id`, `request`, `repo`, `dependsOn` (real needs only), `doneWhen`, `moscow` (must, should, could or wont; the list's order is the preferred order), and where they apply `questions`, `done`, or `"kind": "add-repo"` with `cloneUrl`. Checked with the project file's rules (`parsePhasePlan`) before the gate; added to the project's file on approve |
 | `summary.md` | build, fix | for the PR: a first line `# <title under 70 characters>`, then what changed |
 | `findings.md` | review, recheck | a last line `Open findings: N`; for the PR, the headings `## N. <what> (open\|cleared)` and a `Tests: <command> <result>` line |
 | `question.md` | any step | the question for the engineer; the step ends at once. The app clears it when it passes the answer on |

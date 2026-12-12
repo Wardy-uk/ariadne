@@ -41,6 +41,7 @@ const api: WorkLoopApi = {
   projectStart: (project, plannedId, anyway) => ipcRenderer.invoke(CHANNELS.projectStart, project, plannedId, anyway),
   projectSkip: (project, plannedId) => ipcRenderer.invoke(CHANNELS.projectSkip, project, plannedId),
   projectKeepGoing: (project, on) => ipcRenderer.invoke(CHANNELS.projectKeepGoing, project, on),
+  projectMove: (project, plannedId, move, confirmed) => ipcRenderer.invoke(CHANNELS.projectMove, project, plannedId, move, confirmed),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
   onShowAbout: (listener) => listen(CHANNELS.showAbout, listener),
