@@ -13,6 +13,7 @@ import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
+import { deployer } from '../runner/deploy.js';
 import { exec } from '../runner/exec.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
@@ -87,7 +88,7 @@ const runner: Runner = new Runner({
   },
   // A step's tool calls and events redraw What's happening; changed() sends at most one redraw per 100 ms.
   onActivity: () => changed(),
-  extraRoute: controlRoute(token, (line) => command(line)),
+  extraRoute: controlRoute(token, (line, say) => command(line, say)),
   // A new repo's remote is made and it is in repos.json: open it once for folder trust before its job starts.
   onRepoReady: (repo) => trustTab(repo),
 });
@@ -123,7 +124,8 @@ const projects: Projects = new Projects({
 });
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
-const command = control(runner, store, quit, upNext, projects);
+// `ctl deploy`: app code run here, not a step, so the step permission rules don't apply to it.
+const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }));
 
 function findNode(): string {
   try {

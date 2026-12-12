@@ -1,0 +1,45 @@
+{
+  "deployedSha": { "host": "pi5", "command": "git -C /mnt/data/nuero rev-parse HEAD" },
+  "steps": [
+    { "name": "fast-forward live", "type": "ff-trunk" },
+    { "name": "push to pi5", "type": "run", "command": "git push pi5:/mnt/data/nuero <sha>:refs/remotes/laptop/main" },
+    { "name": "merge on pi5", "type": "ssh", "host": "pi5", "command": "cd /mnt/data/nuero && git merge --ff-only laptop/main" },
+    {
+      "name": "check pi5 HEAD",
+      "type": "ssh",
+      "host": "pi5",
+      "command": "cd /mnt/data/nuero && git log --oneline -1 --abbrev=40",
+      "expect": "<sha>"
+    },
+    {
+      "name": "build frontend on pi5",
+      "type": "ssh",
+      "host": "pi5",
+      "when": ["frontend/"],
+      "command": "cd /mnt/data/nuero/frontend && PATH=/home/nickw/.nvm/versions/node/v22.22.2/bin:$PATH npm run build"
+    },
+    { "name": "build vesta", "type": "run", "when": ["vesta/", "shared/"], "command": "cd vesta && npm install && npx vite build" },
+    {
+      "name": "upload vesta to Netlify",
+      "type": "netlify",
+      "when": ["vesta/", "shared/"],
+      "folder": "vesta/dist",
+      "site": "53b1dc8a-064a-4bfb-ba7f-3389e5aea07b",
+      "check": "assets/index-*.js"
+    },
+    {
+      "name": "restart backend",
+      "type": "ssh",
+      "host": "pi5",
+      "when": ["backend/", "shared/", "!*.test.js", "!*.test.cjs", "!*.test.mjs", "!*.md", "!backend/test-support/"],
+      "command": "PATH=/home/nickw/.nvm/versions/node/v22.22.2/bin:$PATH pm2 restart neuro-backend --update-env"
+    },
+    {
+      "name": "check live version",
+      "type": "check-url",
+      "url": "https://neuro.nickward.co.uk/version.json",
+      "contains": "<sha7>",
+      "withinSeconds": 600
+    }
+  ]
+}
