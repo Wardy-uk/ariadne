@@ -8,6 +8,7 @@
 // - Per ticket the order is notes first, a transition last.
 
 import type { JiraMoment, JiraWrite } from './job.js';
+import { isOnPremTfs } from './tfs.js';
 
 export interface JiraFacts {
   me: { accountId: string; name: string };
@@ -46,13 +47,17 @@ export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string 
       move(ND_STATUS.claim, null);
       nt(`${me.name} (DevOps) has picked this up${under} and is investigating the cause now. Next update by [day and time].`, `picked up by ${me.name}`);
       break;
+    // On an on-premises TFS the link is TFS's create-PR page for the pushed branch, not a PR: said so, and left out of
+    // the note on the merge (by then it only makes a new PR).
     case 'pr':
-      move(ND_STATUS.pr, prUrl ? `PR for review: ${prUrl}` : null);
+      move(ND_STATUS.pr, prUrl ? (isOnPremTfs(prUrl) ? `Branch pushed to TFS for review: ${prUrl}` : `PR for review: ${prUrl}`) : null);
       break;
-    case 'merged':
-      nt(`The fix for this has been merged by ${me.name}${under}${prUrl ? `: ${prUrl}` : ''}. It reaches customers with [release and date].`, `fix merged by ${me.name}`);
+    case 'merged': {
+      const link = prUrl && !isOnPremTfs(prUrl) ? `: ${prUrl}` : '';
+      nt(`The fix for this has been merged by ${me.name}${under}${link}. It reaches customers with [release and date].`, `fix merged by ${me.name}`);
       move(ND_STATUS.merged, null);
       break;
+    }
   }
   return out.map((w, i) => ({ ...w, id: `${moment}-${i + 1}` }));
 }

@@ -7,6 +7,7 @@ import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
+import { isOnPremTfs, isPlainRemoteName, prHostOf } from '../core/tfs.js';
 import { type Exec, run } from './exec.js';
 
 export type { RepoKind };
@@ -43,6 +44,23 @@ export interface RepoConfig {
   deploy?: DeployRecipe;
   /** After a merge: `auto` deploys at once, `card` asks first, `off` does nothing. Missing: `card` for a business repo, `off` for a personal one. */
   deployAfterMerge?: DeployMode;
+  /**
+   * The name of the git remote PRs go to (never a URL), and the one a job's trunk, its PR's merge state and Bring up to
+   * date read. Missing: `origin`. Where PRs go (GitHub, cloud Azure DevOps, on-premises TFS) is read from that remote's
+   * URL each time, so a repo whose remote moves to GitHub goes back to GitHub's flow with nothing else changed. Deploys
+   * stay on origin. Add a repo sets it to `origin` for a TFS origin.
+   */
+  prRemote?: string;
+}
+
+/** The repo's PR remote: `prRemote`, or `origin`. Throws on a name git could read as an option or a path. */
+export function prRemoteOf(config: RepoConfig): string {
+  const remote: unknown = config.prRemote;
+  if (remote === undefined) return 'origin';
+  if (typeof remote !== 'string' || !isPlainRemoteName(remote)) {
+    throw new Error(`prRemote in repos.json is ${JSON.stringify(remote)}: it must be the name of one of the repo's git remotes, such as "origin"`);
+  }
+  return remote;
 }
 
 /** When a merged PR deploys. Missing: `card` where the trunk is protected (a business repo, as `guardrailsOf` reads it), else `off`. */
@@ -218,31 +236,93 @@ export async function cloneRepo(
   url: string,
   kind: RepoKind,
   parent?: string,
-): Promise<{ name: string; path: string }> {
-  if (!/^(https:\/\/|git@|ssh:\/\/)\S+$/.test(url)) throw new Error("give the repo's https or ssh clone URL");
+): Promise<AddedRepo> {
+  // Plain http only for an on-premises TFS, which some servers serve only on http.
+  if (!/^(https:\/\/|git@|ssh:\/\/)\S+$/.test(url) && !(/^http:\/\/\S+$/.test(url) && isOnPremTfs(url))) {
+    throw new Error("give the repo's https or ssh clone URL");
+  }
   if (parent !== undefined && !existsSync(parent)) throw new Error(`${parent} isn't there`);
   const target = cloneTarget(dataDir, url, parent);
   if (existsSync(target.path)) throw new Error(`${target.path} is already there: add it as a repo already cloned`);
   if (entryKey(loadAll(dataDir), target.path) !== null) throw new Error(`${target.path} is already in repos.json`);
   // `--` so a URL can never be read as an option.
   await run(exec, 'git', ['clone', '-c', 'core.longpaths=true', '--', url, target.path]);
-  addRepoEntry(dataDir, target.path, { name: target.name, ...guardrailsFor(kind) });
-  return target;
+  // A clone's origin is the URL it was cloned from.
+  const tfs = isOnPremTfs(url);
+  addRepoEntry(dataDir, target.path, { name: target.name, ...guardrailsFor(kind), ...(tfs ? { prRemote: 'origin' } : {}) });
+  return { ...target, ...(tfs ? { prRemote: 'origin' } : {}) };
+}
+
+/**
+ * A repo Add a repo just added. `prRemote` is set (to `origin`) when its origin is on an on-premises TFS, and written
+ * into its entry; `otherTfsRemote` names another of its remotes that is, which the app leaves to Nick (a repo mirrored
+ * the other way round would send its PRs to the wrong host).
+ */
+export interface AddedRepo {
+  name: string;
+  path: string;
+  prRemote?: string;
+  otherTfsRemote?: string;
+}
+
+/** The line Add a repo's message gains for a TFS repo, or null for any other. */
+export function tfsAddedLine(repo: AddedRepo): string | null {
+  if (repo.prRemote !== undefined) {
+    return `Its remote is on TFS, so its PRs open through TFS's create-PR page (prRemote: ${repo.prRemote}). Pushing uses your own git login to TFS.`;
+  }
+  if (repo.otherTfsRemote !== undefined) {
+    return `Its remote ${repo.otherTfsRemote} is on TFS, but origin isn't: for its PRs to go to TFS, add "prRemote": "${repo.otherTfsRemote}" to its entry in repos.json.`;
+  }
+  return null;
 }
 
 /**
  * Adds a repo Nick has already cloned to repos.json, with the guardrails for its kind. The folder must be the top of
- * a git checkout. Returns its name and path.
+ * a git checkout. Returns its name and path, and whether its PRs go to TFS.
  */
-export async function registerRepo(exec: Exec, dataDir: string, folder: string, kind: RepoKind): Promise<{ name: string; path: string }> {
+export async function registerRepo(exec: Exec, dataDir: string, folder: string, kind: RepoKind): Promise<AddedRepo> {
   const path = resolve(folder).replace(/\\/g, '/');
   if (!existsSync(path)) throw new Error(`${path} isn't there`);
   if (entryKey(loadAll(dataDir), path) !== null) throw new Error(`${path} is already in repos.json`);
   const top = await run(exec, 'git', ['rev-parse', '--show-toplevel'], path).catch(() => '');
   if (repoKey(top) !== repoKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
   const name = path.split('/').pop() ?? path;
-  addRepoEntry(dataDir, path, { name, ...guardrailsFor(kind) });
-  return { name, path };
+  const tfs = await tfsRemotes(exec, path);
+  const prRemote = tfs.includes('origin') ? 'origin' : undefined;
+  const other = prRemote === undefined ? tfs[0] : undefined;
+  addRepoEntry(dataDir, path, { name, ...guardrailsFor(kind), ...(prRemote ? { prRemote } : {}) });
+  return { name, path, ...(prRemote ? { prRemote } : {}), ...(other ? { otherTfsRemote: other } : {}) };
+}
+
+/** The repo's remotes on an on-premises TFS, origin first. Any remote that can't be read is left out. */
+async function tfsRemotes(exec: Exec, repoPath: string): Promise<string[]> {
+  const names = (await run(exec, 'git', ['remote'], repoPath).catch(() => ''))
+    .split(/\r?\n/)
+    .map((n) => n.trim())
+    .filter(isPlainRemoteName);
+  const out: string[] = [];
+  for (const remote of ['origin', ...names.filter((n) => n !== 'origin')]) {
+    const url = await remoteUrlOf(exec, repoPath, remote).catch(() => null);
+    if (url !== null && isOnPremTfs(url)) out.push(remote);
+  }
+  return out;
+}
+
+/**
+ * A remote's URL, by its name. `git remote get-url` gives it as git reaches it, with `insteadOf` rules applied; when
+ * that isn't a PR host the app knows, the URL as configured (`remote.<name>.url`) is read too, and taken if it is one,
+ * since an `insteadOf` rule may point a TFS URL at somewhere else (a mirror, or a test's local repo). Throws when the
+ * repo has no such remote.
+ */
+export async function remoteUrlOf(exec: Exec, repoPath: string, remote: string): Promise<string> {
+  if (!isPlainRemoteName(remote)) throw new Error(`"${remote}" isn't a git remote's name (prRemote in repos.json)`);
+  const r = await exec('git', ['remote', 'get-url', remote], { cwd: repoPath });
+  if (r.code !== 0 || r.stdout.trim() === '') throw new Error(`the repo has no remote "${remote}" (prRemote in repos.json)`);
+  const reached = r.stdout.trim();
+  if (prHostOf(reached) !== null) return reached;
+  const configured = await exec('git', ['config', '--get', `remote.${remote}.url`], { cwd: repoPath }).catch(() => null);
+  const url = configured?.code === 0 ? configured.stdout.trim() : '';
+  return url !== '' && prHostOf(url) !== null ? url : reached;
 }
 
 /** The repos in repos.json, by the name Nick uses for each. */
@@ -337,10 +417,11 @@ export function loadRepoConfig(dataDir: string, repoPath: string): RepoConfig {
   return {};
 }
 
-/** The trunk for a new job: the repo's configured trunk, or the branch origin's HEAD points at. */
-export async function resolveTrunk(exec: Exec, repoPath: string, config: RepoConfig): Promise<string> {
+/** The trunk for a new job: the repo's configured trunk, or the branch the remote's HEAD points at (origin by default). */
+export async function resolveTrunk(exec: Exec, repoPath: string, config: RepoConfig, remote = 'origin'): Promise<string> {
   if (config.trunk) return config.trunk;
-  const r = await exec('git', ['ls-remote', '--symref', 'origin', 'HEAD'], { cwd: repoPath });
+  await checkRemote(exec, repoPath, remote);
+  const r = await exec('git', ['ls-remote', '--symref', remote, 'HEAD'], { cwd: repoPath });
   const m = /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(r.stdout);
   if (r.code !== 0 || !m?.[1]) {
     throw new Error(`can't find the trunk of ${repoPath}: set "trunk" for it in repos.json (${(r.stderr || r.stdout).trim().slice(0, 200)})`);
@@ -348,8 +429,23 @@ export async function resolveTrunk(exec: Exec, repoPath: string, config: RepoCon
   return m[1];
 }
 
-/** Fetches the trunk from origin and returns the commit it is at. */
-export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string): Promise<string> {
-  await run(exec, 'git', ['fetch', 'origin', `+refs/heads/${trunk}:refs/remotes/origin/${trunk}`], repoPath);
-  return run(exec, 'git', ['rev-parse', `refs/remotes/origin/${trunk}`], repoPath);
+/** Where a remote's trunk is fetched to: `refs/remotes/<remote>/<trunk>`. */
+export function trunkRef(trunk: string, remote = 'origin'): string {
+  return `refs/remotes/${remote}/${trunk}`;
+}
+
+/**
+ * Fetches the trunk from the remote (origin by default) and returns the commit it is at. A remote other than origin is
+ * checked to be one of the repo's first: git would otherwise read an unknown name as a path. (Without origin, git's
+ * own fetch fails, saying so.)
+ */
+export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string, remote = 'origin'): Promise<string> {
+  await checkRemote(exec, repoPath, remote);
+  await run(exec, 'git', ['fetch', remote, `+refs/heads/${trunk}:${trunkRef(trunk, remote)}`], repoPath);
+  return run(exec, 'git', ['rev-parse', trunkRef(trunk, remote)], repoPath);
+}
+
+/** Throws, naming it, unless `remote` is a plain name and one of the repo's remotes. Origin is left to git. */
+async function checkRemote(exec: Exec, repoPath: string, remote: string): Promise<void> {
+  if (remote !== 'origin') await remoteUrlOf(exec, repoPath, remote);
 }

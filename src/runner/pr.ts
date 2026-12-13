@@ -1,31 +1,32 @@
-// The app's own PR steps. GitHub or Azure DevOps is decided per repo from its origin URL.
-// open-pr commits what the builder left uncommitted, pushes the branch and opens the PR.
+// The app's own PR steps. GitHub, cloud Azure DevOps or on-premises TFS is decided per repo from the URL of its PR
+// remote (repos.json `prRemote`, origin by default), each time it is used.
+// open-pr commits what the builder left uncommitted, pushes the branch and opens the PR (on TFS: only pushes, and gives
+// TFS's create-PR page, as neither az nor the REST API reaches an on-premises server with Windows login).
 // check-pr only reads: is the branch on the remote, and is a PR already open from it?
 // readPrMerge only reads too: can the open PR still merge into its trunk, and if not, which files conflict?
 
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { type Job, type PrChecks, type PrState, isGitHubPr, isSha } from '../core/job.js';
+import { type Job, type PrChecks, type PrState, isSha } from '../core/job.js';
+import { type PrHost, prHostOf, tfsCreatePrUrl } from '../core/tfs.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
 import { readHandover } from './handover.js';
-import { fetchTrunk } from './repos.js';
+import { fetchTrunk, remoteUrlOf, trunkRef } from './repos.js';
 
-export type PrHost = 'github' | 'azure-devops';
+export type { PrHost };
 
-export function hostOf(remoteUrl: string): PrHost | null {
-  if (isGitHubPr(remoteUrl)) return 'github';
-  if (/dev\.azure\.com|\.visualstudio\.com/i.test(remoteUrl)) return 'azure-devops';
-  return null;
+export function hostOf(url: string): PrHost | null {
+  return prHostOf(url);
 }
 
-async function remoteHost(exec: Exec, w: Workspace): Promise<PrHost> {
-  const r = await exec('git', ['remote', 'get-url', 'origin'], { cwd: w.worktree });
-  if (r.code !== 0) throw new Error('the repo has no origin remote to open a PR on');
-  const host = hostOf(r.stdout.trim());
-  if (host === null) throw new Error(`can't tell GitHub from Azure DevOps for origin ${r.stdout.trim()}`);
-  return host;
+/** The PR remote's host and its URL (as configured, when an `insteadOf` rule points it elsewhere). */
+export async function remoteHost(exec: Exec, w: Workspace, remote = 'origin'): Promise<{ host: PrHost; url: string }> {
+  const url = await remoteUrlOf(exec, w.worktree, remote);
+  const host = hostOf(url);
+  if (host === null) throw new Error(`can't tell GitHub from Azure DevOps or TFS for ${remote} ${url}`);
+  return { host, url };
 }
 
 /** The PR is built from the job's handover files. Any of them may be missing: the PR still opens. */
@@ -120,21 +121,30 @@ export function prBody(job: Job, openFindings: number, h: PrHandover): string {
   return parts.join('\n\n');
 }
 
-/** Opens the PR and returns its URL. */
-export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boolean, openFindings: number): Promise<string> {
-  const host = await remoteHost(exec, w);
+/** The PR's title and description, from the job's handover files. */
+export function prText(w: Workspace, job: Job, openFindings: number): { title: string; body: string } {
   const h: PrHandover = {
     summary: readHandover(w.worktree, 'summary.md'),
     doneWhen: readHandover(w.worktree, 'done-when.md'),
     findings: readHandover(w.worktree, 'findings.md'),
   };
-  const title = prTitle(job, h.summary);
+  return { title: prTitle(job, h.summary), body: prBody(job, openFindings, h) };
+}
+
+/**
+ * Opens the PR on the repo's PR remote (origin by default) and returns its URL. On an on-premises TFS it only pushes
+ * the branch, with git's own login, and returns TFS's create-PR page for it: no gh, no az, no API call.
+ */
+export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boolean, openFindings: number, remote = 'origin'): Promise<string> {
+  const { host, url: remoteUrl } = await remoteHost(exec, w, remote);
+  const { title, body } = prText(w, job, openFindings);
   await run(exec, 'git', ['add', '-A'], w.worktree);
   if ((await run(exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
     await run(exec, 'git', ['commit', '-m', title], w.worktree);
   }
-  if (pushBranch) await run(exec, 'git', ['push', '-u', 'origin', w.branch], w.worktree);
-  const body = prBody(job, openFindings, h);
+  if (pushBranch) await run(exec, 'git', ['push', '-u', remote, w.branch], w.worktree);
+
+  if (host === 'tfs') return tfsCreatePrUrl(remoteUrl, w.branch, w.baseBranch);
 
   if (host === 'github') {
     const out = await run(
@@ -164,11 +174,15 @@ export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boo
   }
 }
 
-export async function checkPr(exec: Exec, w: Workspace): Promise<{ branchPushed: boolean; prUrl: string | null }> {
-  const host = await remoteHost(exec, w);
-  const heads = await run(exec, 'git', ['ls-remote', '--heads', 'origin', w.branch], w.worktree);
+/**
+ * TFS can't be asked for an open PR, so there a pushed branch gives no link: the pr-found card then carries on with
+ * open-pr, without a push, which makes the create-PR link.
+ */
+export async function checkPr(exec: Exec, w: Workspace, remote = 'origin'): Promise<{ branchPushed: boolean; prUrl: string | null }> {
+  const { host } = await remoteHost(exec, w, remote);
+  const heads = await run(exec, 'git', ['ls-remote', '--heads', remote, w.branch], w.worktree);
   const branchPushed = heads !== '';
-  if (!branchPushed) return { branchPushed, prUrl: null };
+  if (!branchPushed || host === 'tfs') return { branchPushed, prUrl: null };
   if (host === 'github') {
     const out = await run(exec, 'gh', ['pr', 'list', '--head', w.branch, '--state', 'open', '--json', 'url'], w.worktree);
     const prs = JSON.parse(out || '[]') as { url: string }[];
@@ -240,13 +254,13 @@ export function parseMergeTree(stdout: string): string[] {
  * touches neither the worktree nor the index. Exit 1 means conflicts; exit 0 merges cleanly, so []. A failed fetch or
  * any other answer is null: couldn't tell, which is not the same as merging cleanly.
  */
-export async function conflictFiles(exec: Exec, w: Workspace): Promise<string[] | null> {
+export async function conflictFiles(exec: Exec, w: Workspace, remote = 'origin'): Promise<string[] | null> {
   try {
-    await fetchTrunk(exec, w.worktree, w.baseBranch);
+    await fetchTrunk(exec, w.worktree, w.baseBranch, remote);
   } catch {
     return null;
   }
-  const r = await exec('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', `refs/remotes/origin/${w.baseBranch}`], {
+  const r = await exec('git', ['merge-tree', '--write-tree', '--name-only', '--no-messages', 'HEAD', trunkRef(w.baseBranch, remote)], {
     cwd: w.worktree,
   }).catch(() => null);
   if (r?.code === 1) return parseMergeTree(r.stdout);
@@ -314,10 +328,16 @@ export interface PrReading {
 /**
  * Whether the job's PR can merge into its trunk, and on a conflict, the files; on GitHub, the PR's state and its
  * required checks too. Only reads: `gh pr view` and `gh pr checks`, or `az repos pr show`, then a fetch and an
- * in-memory merge in the local repo. Nothing is written to the host.
+ * in-memory merge in the local repo. Nothing is written to the host. On an on-premises TFS nothing is asked of the
+ * host at all: the fetch and the in-memory merge alone say it (files conflict, none merge, or couldn't tell).
  */
-export async function readPrMerge(exec: Exec, w: Workspace, prUrl: string): Promise<PrReading> {
-  const host = await remoteHost(exec, w);
+export async function readPrMerge(exec: Exec, w: Workspace, prUrl: string, remote = 'origin'): Promise<PrReading> {
+  const { host } = await remoteHost(exec, w, remote);
+  if (host === 'tfs') {
+    const files = await conflictFiles(exec, w, remote);
+    const state: MergeState = files === null ? 'unknown' : files.length > 0 ? 'conflicts' : 'mergeable';
+    return { state, files: files ?? [], pr: 'open', checks: null, locallyClean: false };
+  }
   let state: MergeState;
   let pr: PrState = 'open';
   let checks: PrChecks | null = null;
@@ -335,8 +355,36 @@ export async function readPrMerge(exec: Exec, w: Workspace, prUrl: string): Prom
     state = azureMergeState(JSON.parse(out || '{}') as { mergeStatus?: string });
   }
   if (state !== 'conflicts') return { state, files: [], pr, checks, locallyClean: false };
-  const files = await conflictFiles(exec, w);
+  const files = await conflictFiles(exec, w, remote);
   return { state, files: files ?? [], pr, checks, locallyClean: files !== null && files.length === 0 };
+}
+
+/**
+ * Whether a TFS job's branch has merged, read with git alone: fetch the trunk from the PR remote, then is the branch's
+ * commit (the worktree's HEAD) in it? If so, the merge commit is the first commit on the trunk's first-parent line
+ * that holds it: the merge commit of a `--no-ff` merge, or the branch commit itself after a fast-forward. A squash
+ * merge leaves the branch commit out of the trunk, so it never reads as merged (It is merged is Nick's way then).
+ * Throws when the fetch or a read fails.
+ */
+export async function tfsMergeOf(exec: Exec, w: Workspace, remote = 'origin'): Promise<{ merged: boolean; sha: string | null }> {
+  await fetchTrunk(exec, w.worktree, w.baseBranch, remote);
+  const trunk = trunkRef(w.baseBranch, remote);
+  const tip = await run(exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
+  const r = await exec('git', ['merge-base', '--is-ancestor', tip, trunk], { cwd: w.worktree });
+  if (r.code === 1) return { merged: false, sha: null };
+  if (r.code !== 0) throw new Error(`couldn't tell whether ${w.branch} is in ${w.baseBranch}: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
+  // Newest first: the trunk's first-parent commits that descend from the branch commit.
+  const line = (await run(exec, 'git', ['rev-list', '--first-parent', '--ancestry-path', `${tip}..${trunk}`], w.worktree))
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    .filter((l) => l !== '');
+  const oldest = line[line.length - 1];
+  if (oldest === undefined) return { merged: true, sha: tip };
+  // Its first parent is the branch commit: the branch commit is on the first-parent line itself (a fast-forward).
+  const firstParent = await run(exec, 'git', ['rev-parse', `${oldest}^1`], w.worktree).catch(() => '');
+  const sha = firstParent === tip ? tip : oldest;
+  if (!isSha(sha)) throw new Error(`git gave no merge commit for ${w.branch}`);
+  return { merged: true, sha };
 }
 
 /**

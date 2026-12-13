@@ -230,6 +230,7 @@ function parseJob(json: string): Job {
     closed: null,
     jiraWrites: [],
     prOpenedAt: null,
+    prDraft: null,
     cleared: null,
     title: null,
     summary: null,

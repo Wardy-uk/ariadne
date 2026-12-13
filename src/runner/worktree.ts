@@ -7,6 +7,7 @@
 
 import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { isPlainRemoteName } from '../core/tfs.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
 import { fetchTrunk } from './repos.js';
@@ -25,9 +26,16 @@ export interface WorktreeTools {
   env: NodeJS.ProcessEnv;
 }
 
-/** A new worktree on branch work-loop/<job>, from a fresh fetch of the trunk, set up. */
-export async function createWorktree(t: WorktreeTools, repo: string, worktree: string, jobId: string, trunk: string): Promise<Workspace> {
-  const baseCommit = await fetchTrunk(t.exec, repo, trunk);
+/** A new worktree on branch work-loop/<job>, from a fresh fetch of the trunk from the repo's PR remote, set up. */
+export async function createWorktree(
+  t: WorktreeTools,
+  repo: string,
+  worktree: string,
+  jobId: string,
+  trunk: string,
+  remote = 'origin',
+): Promise<Workspace> {
+  const baseCommit = await fetchTrunk(t.exec, repo, trunk, remote);
   const branch = `work-loop/${jobId}`;
   mkdirSync(dirname(worktree), { recursive: true });
   await run(t.exec, 'git', ['worktree', 'add', '-b', branch, worktree, baseCommit], repo);
@@ -58,8 +66,8 @@ export async function removeWorktree(t: WorktreeTools, path: string): Promise<vo
  * Moves the job's branch onto a fresh fetch of another trunk. Only before the build, when the branch holds no work:
  * the handover files are ignored by git, so they stay.
  */
-export async function moveBase(exec: Exec, repo: string, w: Workspace, trunk: string): Promise<Workspace> {
-  const baseCommit = await fetchTrunk(exec, repo, trunk);
+export async function moveBase(exec: Exec, repo: string, w: Workspace, trunk: string, remote = 'origin'): Promise<Workspace> {
+  const baseCommit = await fetchTrunk(exec, repo, trunk, remote);
   await run(exec, 'git', ['reset', '--hard', baseCommit], w.worktree);
   return { ...w, baseBranch: trunk, baseCommit };
 }
@@ -124,12 +132,12 @@ async function readRef(exec: Exec, worktree: string, ref: string): Promise<strin
  * committing, and returns the trunk commit being merged. Merge, never rebase: the branch is pushed with a PR open on it.
  * It never merges twice: a merge already in progress (a resumed step) is left as it is, with its resolutions so far,
  * and a trunk already in HEAD is not merged again. Conflicts are expected; the step settles them. Before it merges, it
- * marks where the branch was (`beforeUpdateRef`).
+ * marks where the branch was (`beforeUpdateRef`). The trunk comes from the repo's PR remote.
  */
-export async function startMerge(exec: Exec, w: Workspace): Promise<string> {
+export async function startMerge(exec: Exec, w: Workspace, remote = 'origin'): Promise<string> {
   const inProgress = await mergeHead(exec, w.worktree);
   if (inProgress !== null) return inProgress;
-  const trunk = await fetchTrunk(exec, w.worktree, w.baseBranch);
+  const trunk = await fetchTrunk(exec, w.worktree, w.baseBranch, remote);
   if (await isAncestor(exec, w.worktree, trunk, 'HEAD')) return trunk;
   await run(exec, 'git', ['update-ref', beforeUpdateRef(w), 'HEAD'], w.worktree);
   const r = await exec('git', ['merge', '--no-ff', '--no-commit', trunk], { cwd: w.worktree });
@@ -148,15 +156,16 @@ export async function mergeDone(exec: Exec, w: Workspace, trunkCommit: string): 
 }
 
 /**
- * Pushes the job's own branch to origin, by its full ref on both sides, with no force. Refuses any branch but
- * `work-loop/<job>`, and the trunk itself: nothing here pushes or merges the trunk.
+ * Pushes the job's own branch to the repo's PR remote (origin by default), by its full ref on both sides, with no
+ * force. Refuses any branch but `work-loop/<job>`, and the trunk itself: nothing here pushes or merges the trunk.
  */
-export async function pushJobBranch(exec: Exec, w: Workspace): Promise<void> {
+export async function pushJobBranch(exec: Exec, w: Workspace, remote = 'origin'): Promise<void> {
   if (!/^work-loop\/[\w-]+$/.test(w.branch) || w.branch === w.baseBranch) {
     throw new Error(`won't push ${w.branch}: only a job's own work-loop/<job> branch is pushed`);
   }
+  if (!isPlainRemoteName(remote)) throw new Error(`won't push to "${remote}": it isn't a git remote's name`);
   const ref = `refs/heads/${w.branch}`;
-  await run(exec, 'git', ['push', 'origin', `${ref}:${ref}`], w.worktree);
+  await run(exec, 'git', ['push', remote, `${ref}:${ref}`], w.worktree);
 }
 
 /**

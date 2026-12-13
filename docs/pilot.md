@@ -63,6 +63,13 @@ cloned** and pick its folder, and say whether it is a business repo or a persona
 guardrails (its trunk protected, and a job interrupted by a restart waits for you). ARIADNE then opens the repo once in
 Windows Terminal so Claude Code can ask you to trust the folder: answer yes there.
 
+**A repo on TFS.** If the repo's remote is on the on-premises TFS (a clone URL with `/_git/` in it, on a server that
+isn't dev.azure.com), Add a repo sees that and says so: there is nothing to edit. Its PRs are made on TFS's own page.
+When a job reaches the PR, ARIADNE pushes the job's branch to TFS with your own git login, as you push today, and the
+card shows **Open the PR in TFS**: it opens TFS's create-PR page with both branches filled in, beside the PR's title and
+description, each with a Copy button. ARIADNE sees the PR merged once the branch is in the trunk (a squash merge it
+can't see: use **It is merged** then). When a repo moves to GitHub, it goes back to GitHub's flow by itself.
+
 ## 7. Start a job from Up next
 
 **Up next** suggests one ticket at a time, for example `<KEY>-123`, with why it chose it. Pick the repo the work is in
