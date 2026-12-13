@@ -19,6 +19,8 @@ import {
   RAN_WITHOUT_ASKING,
   type StepName,
   createJob,
+  holdOn,
+  holdsOf,
   isGitHubPr,
 } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
@@ -329,8 +331,7 @@ export class Runner {
   heldOn(): SignInTool[] {
     const tools = new Set<SignInTool>();
     for (const job of this.store.allJobs()) {
-      const hold = job.signIn ?? null;
-      if (hold !== null && job.cleared === null) tools.add(hold.tool);
+      if (job.cleared === null) for (const hold of holdsOf(job)) tools.add(hold.tool);
     }
     return [...tools];
   }
@@ -342,7 +343,7 @@ export class Runner {
   signedIn(tool: SignInTool): number {
     let moved = 0;
     for (const job of this.store.allJobs()) {
-      if (job.signIn?.tool === tool && this.dispatch(job.id, { type: 'SignedIn', tool }) === null) moved++;
+      if (holdOn(job, tool) !== null && this.dispatch(job.id, { type: 'SignedIn', tool }) === null) moved++;
     }
     return moved;
   }

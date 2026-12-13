@@ -20,6 +20,8 @@ import {
   createRemoteQuestion,
   deployQuestion,
   hasGap,
+  holdOn,
+  holdsOf,
   isSha,
   hostName,
   nextJiraWrite,
@@ -590,7 +592,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const read = job.jiraWrites.find((w) => w.id === readId(event.moment));
       if (!read || read.state !== 'writing') return reject(job, `no read for the ${event.moment} writes is going`);
       const failed = replaceWrite(job, { ...read, state: 'failed', result: event.reason });
-      if (event.signIn) return ok({ ...failed, signIn: event.signIn }, [notify(job, `couldn't read Jira for the ${event.moment} writes: ${signInLine(event.signIn)}`)]);
+      if (event.signIn) return ok(withHold(failed, event.signIn), [notify(job, `couldn't read Jira for the ${event.moment} writes: ${signInLine(event.signIn)}`)]);
       return ok(failed, [notify(job, `couldn't read Jira for the ${event.moment} writes: ${event.reason}`)]);
     }
 
@@ -622,7 +624,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const ended = replaceWrite(job, { ...w, state: event.ok ? 'done' : 'failed', result: event.result });
       const hold = !event.ok && event.signIn ? event.signIn : null;
       return afterClaim(
-        ok(hold ? { ...ended, signIn: hold } : ended, [
+        ok(hold ? withHold(ended, hold) : ended, [
           notify(job, `${w.title}: ${event.ok ? 'done' : `FAILED: ${hold ? signInLine(hold) : event.result}`}`),
         ]),
         at,
@@ -630,9 +632,10 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'SignedIn': {
-      const hold = job.signIn ?? null;
-      if (hold === null || hold.tool !== event.tool) return reject(job, `the job isn't held on ${event.tool}'s sign-in`);
-      const freed: Job = { ...job, signIn: null };
+      const hold = holdOn(job, event.tool);
+      if (hold === null) return reject(job, `the job isn't held on ${event.tool}'s sign-in`);
+      // Only this tool's hold goes: another tool's, on the job's other wait, stays until that tool signs in.
+      const freed = clearHold(job, event.tool);
       const said = notify(job, `${hold.tool} is ${hold.missing ? 'installed' : 'signed in'} again: carrying on`);
       // open-pr stopped on gh's sign-in: gh couldn't have opened a PR while signed out, so there is none to look for
       // (Resume's check-pr would ask about the branch it pushed): open it again, pushing the branch again (no force).
@@ -661,8 +664,13 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
 /** Takes off a hold on one of `tools`, if the job has one: an answer by hand settles it. */
 function clearHold(job: Job, ...tools: SignInTool[]): Job {
-  const hold = job.signIn ?? null;
-  return hold !== null && tools.includes(hold.tool) ? { ...job, signIn: null } : job;
+  const holds = holdsOf(job);
+  return holds.some((h) => tools.includes(h.tool)) ? { ...job, signIn: holds.filter((h) => !tools.includes(h.tool)) } : job;
+}
+
+/** Puts on a hold, replacing only one on the same tool: a hold on another tool stays. */
+function withHold(job: Job, hold: SignInHold): Job {
+  return { ...job, signIn: [...holdsOf(job).filter((h) => h.tool !== hold.tool), hold] };
 }
 
 /**
@@ -826,7 +834,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
     const stopped = stop(job, `${step} failed: ${outcome.reason}`);
     if (!outcome.signIn) return stopped;
     // The hold sits beside the stop: the card shows the sign-in, and the step carries on once the tool is signed in.
-    return ok({ ...stopped.job, signIn: outcome.signIn }, [notify(job, `${step} stopped: ${signInLine(outcome.signIn)}`)]);
+    return ok(withHold(stopped.job, outcome.signIn), [notify(job, `${step} stopped: ${signInLine(outcome.signIn)}`)]);
   }
   if (outcome.kind === 'question') return wait(job, { kind: 'question', text: outcome.text });
 
@@ -969,7 +977,7 @@ function close(job: Job, reason: string, at: string): Transition {
     stopped: null,
     prMerge: null,
     mergeWhenReady: null,
-    signIn: null,
+    signIn: [],
     closed: { reason },
     // A write already going finishes; nothing more is written for a job that has ended without a merge.
     jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),

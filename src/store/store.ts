@@ -2,7 +2,7 @@
 // machine's model needs no mapping. Calls are synchronous: a dispatch reads, transitions and saves in one go.
 
 import { DatabaseSync } from 'node:sqlite';
-import type { Job, StepName } from '../core/job.js';
+import { type Job, type StepName, holdsOf } from '../core/job.js';
 import type { Dismissal } from '../core/upnext.js';
 
 /** Where a job's work happens. The runner's business, not the machine's. */
@@ -226,7 +226,7 @@ export class Store {
 
 /** A saved job, with fields added since it was saved filled in. */
 function parseJob(json: string): Job {
-  return {
+  const job = {
     closed: null,
     jiraWrites: [],
     prOpenedAt: null,
@@ -240,7 +240,9 @@ function parseJob(json: string): Job {
     mergeWhenReady: null,
     merging: null,
     mergeError: null,
-    signIn: null,
+    signIn: [],
     ...(JSON.parse(json) as Partial<Job>),
   } as Job;
+  // Always a list: none before holds, or a single hold as saved before lists.
+  return { ...job, signIn: holdsOf(job) };
 }

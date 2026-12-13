@@ -2,7 +2,7 @@
 // `npm run ctl -- <command>` (a localhost route that needs the running app's token, from <data>/control.json).
 
 import { randomBytes } from 'node:crypto';
-import { type Job, waitsOnYou } from './core/job.js';
+import { type Job, holdsOf, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
 import { signInLine } from './core/signin.js';
@@ -230,7 +230,7 @@ function describe(job: Job): string {
   if (job.waiting) lines.push(`    waiting: ${describeWait(job.waiting)}`);
   for (const a of job.approvals) lines.push(`    approval ${a.id}: ${a.summary}`);
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
-  if (job.signIn) lines.push(`    ${signInLine(job.signIn)} (Setup screen, or: setup)`);
+  for (const hold of holdsOf(job)) lines.push(`    ${signInLine(hold)} (Setup screen, or: setup)`);
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);

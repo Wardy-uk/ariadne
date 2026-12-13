@@ -112,9 +112,9 @@ describe('claude signed out on a step (check 7)', () => {
     signIn('signed-out');
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }] });
     await addJob(runner);
-    await until('the hold', () => jobOf().signIn !== null);
+    await until('the hold', () => (jobOf().signIn ?? []).length > 0);
     const held = jobOf();
-    expect(held.signIn).toEqual({ tool: 'claude', missing: false });
+    expect(held.signIn).toEqual([{ tool: 'claude', missing: false }]);
     expect(waitsOnYou(held)).toBe(true);
     expect(waitItems(held).map((i) => i.kind)).toEqual(['sign-in']);
     expect(shown(held)).toEqual({ wait: 'claude is signed out: sign in again', strip: ['claude is signed out: sign in again'] });
@@ -126,7 +126,7 @@ describe('claude signed out on a step (check 7)', () => {
     expect(runner.signedIn('claude')).toBe(1);
     await until('understand to run', () => runsOf('understand').length === 1);
     await until('the build after it', () => jobOf().step === 'build' || jobOf().step === 'review');
-    expect(jobOf().signIn).toBeNull();
+    expect(jobOf().signIn).toEqual([]);
     expect(runner.heldOn()).toEqual([]);
   });
 
@@ -134,7 +134,7 @@ describe('claude signed out on a step (check 7)', () => {
     const runner = await startRunner({ understand: [{ fail: 'something broke' }] });
     await addJob(runner);
     await until('the stop', () => jobOf().stopped !== null);
-    expect(jobOf().signIn).toBeNull();
+    expect(jobOf().signIn).toEqual([]);
   });
 });
 
@@ -143,8 +143,8 @@ describe('no claude at startup (check 12)', () => {
     let claude: ClaudeCommand | null = null;
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }] }, { claude: () => claude });
     await addJob(runner);
-    await until('the hold', () => jobOf().signIn !== null);
-    expect(jobOf().signIn).toEqual({ tool: 'claude', missing: true });
+    await until('the hold', () => (jobOf().signIn ?? []).length > 0);
+    expect(jobOf().signIn).toEqual([{ tool: 'claude', missing: true }]);
     expect(jobOf().stopped?.reason).toContain("claude isn't installed");
     expect(shown(jobOf()).wait).toBe("claude isn't installed: install it");
 
@@ -178,15 +178,15 @@ describe('Jira with twg signed out (check 8)', () => {
     const exec = twgFake(() => twgIn);
     const runner = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec, signInProbe: probeWith(exec) });
     await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
-    await until('the hold', () => jobOf().signIn !== null);
-    expect(jobOf().signIn).toEqual({ tool: 'twg', missing: false });
+    await until('the hold', () => (jobOf().signIn ?? []).length > 0);
+    expect(jobOf().signIn).toEqual([{ tool: 'twg', missing: false }]);
     expect(jobOf().jiraWrites[0]).toMatchObject({ kind: 'read', state: 'failed' });
     expect(shown(jobOf()).strip).toContain('twg is signed out: sign in again');
 
     twgIn = true;
     expect(runner.signedIn('twg')).toBe(1);
     await until('the claim drafted', () => jobOf().jiraWrites.some((w) => w.id === 'claim-1'));
-    expect(jobOf().signIn).toBeNull();
+    expect(jobOf().signIn).toEqual([]);
     // Drafted, not written: each still waits for its approval.
     expect(jobOf().jiraWrites.every((w) => w.state === 'proposed')).toBe(true);
   });
@@ -199,7 +199,7 @@ describe('Jira with twg signed out (check 8)', () => {
     const runner = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec, signInProbe: async () => 'ok' });
     await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
     await until('the read to fail', () => jobOf().jiraWrites[0]?.state === 'failed');
-    expect(jobOf().signIn).toBeNull();
+    expect(jobOf().signIn).toEqual([]);
   });
 });
 
@@ -224,8 +224,8 @@ describe('gh signed out on open-pr (check 9)', () => {
     await addJob(runner);
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
     expect(runner.dispatch('job-1', { type: 'OpenPrApproved' })).toBeNull();
-    await until('the hold', () => jobOf().signIn !== null);
-    expect(jobOf().signIn).toEqual({ tool: 'gh', missing: false });
+    await until('the hold', () => (jobOf().signIn ?? []).length > 0);
+    expect(jobOf().signIn).toEqual([{ tool: 'gh', missing: false }]);
     expect(jobOf().stopped?.reason).toContain('gh is signed out: sign in again');
     expect(shown(jobOf()).wait).toBe('gh is signed out: sign in again');
 
@@ -233,6 +233,6 @@ describe('gh signed out on open-pr (check 9)', () => {
     expect(runner.signedIn('gh')).toBe(1);
     await until('the PR', () => jobOf().prUrl !== null);
     expect(jobOf().prUrl).toBe('https://github.com/example/repo/pull/1');
-    expect(jobOf().signIn).toBeNull();
+    expect(jobOf().signIn).toEqual([]);
   });
 });

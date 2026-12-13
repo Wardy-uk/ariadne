@@ -13,6 +13,7 @@ import {
   deployQuestion,
   deployWaits,
   conflictOf,
+  holdOn,
   isGitHubPr,
   nextJiraWrite,
   prStillOpen,
@@ -63,17 +64,19 @@ export type WaitItem =
 /** What the job waits on Nick for: empty exactly when waitsOnYou(job) is false. */
 export function waitItems(job: Job): WaitItem[] {
   if (!waitsOnYou(job)) return [];
-  const hold = job.signIn ?? null;
   const items: WaitItem[] = job.approvals.map((approval) => ({ kind: 'approval', approval }));
   if (job.waiting) items.push(job.waiting);
   if (job.stopped) {
     const stopped = { kind: 'stopped' as const, reason: job.stopped.reason };
-    items.push(hold !== null && hold.tool !== 'twg' ? { kind: 'sign-in', hold, on: stopped } : stopped);
+    // A stop is held on claude or gh (never both: each stops the step it was running).
+    const hold = holdOn(job, 'claude') ?? holdOn(job, 'gh');
+    items.push(hold !== null ? { kind: 'sign-in', hold, on: stopped } : stopped);
   }
   const write = nextJiraWrite(job);
   if (write && (write.state === 'proposed' || write.state === 'failed')) {
     const item = { kind: 'jira-write' as const, write };
-    items.push(hold?.tool === 'twg' && write.state === 'failed' ? { kind: 'sign-in', hold, on: item } : item);
+    const hold = write.state === 'failed' ? holdOn(job, 'twg') : null;
+    items.push(hold !== null ? { kind: 'sign-in', hold, on: item } : item);
   }
   if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
   return items;
