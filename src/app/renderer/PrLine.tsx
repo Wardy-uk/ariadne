@@ -3,7 +3,7 @@
 import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { prViewOf } from '../board.js';
+import { prLinkLabel, prViewOf } from '../board.js';
 import { MergeControl } from './MergeControl.js';
 import { useHostWindow } from './apiContext.js';
 
@@ -27,7 +27,7 @@ export function PrLine({ job }: { job: Job }) {
   return (
     <>
       <p className="pr-line">
-        <span>PR:</span>
+        <span>{prLinkLabel(job.prUrl)}</span>
         <button type="button" className="link pr-link" onClick={() => void window.workLoop.openPr(job.prUrl ?? '')}>
           {job.prUrl}
         </button>

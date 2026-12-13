@@ -194,6 +194,9 @@ input, select { height: 40px; box-sizing: border-box; }
 .merge-control .merge-why { min-width: 0; overflow-wrap: anywhere; }
 .card .merge-control button { font-size: 12px; padding: 0 8px; min-height: 0; }
 .card .merge-control .meta { font-size: 12px; }
+.pr-draft { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; min-width: 0; }
+.pr-draft-title { margin: 0; overflow-wrap: anywhere; }
+.pr-draft-body { margin: 0; max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .clear-ask { display: flex; flex-wrap: wrap; flex-direction: column; gap: 4px; }
 .clear-ask button { font-size: 12px; padding: 0 8px; min-height: 0; }
 .clear-all { display: flex; flex-direction: column; gap: 8px; }

@@ -22,7 +22,8 @@ import { exec } from '../runner/exec.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
-import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
+import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
+import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
 import { Setup } from '../runner/setup.js';
@@ -582,9 +583,10 @@ function handle(): void {
       const repo = await cloneRepo(exec, dataDir, text(url).trim(), kind, text(parent) || undefined);
       changed();
       trustTab(repo);
+      const tfs = tfsAddedLine(repo);
       return {
         ok: true,
-        text: `Cloned ${repo.name} into ${repo.path} as a ${kind} repo. A terminal tab has opened there: accept Claude Code's folder trust, then close it.`,
+        text: `Cloned ${repo.name} into ${repo.path} as a ${kind} repo. A terminal tab has opened there: accept Claude Code's folder trust, then close it.${tfs ? ` ${tfs}` : ''}`,
       };
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
@@ -597,9 +599,10 @@ function handle(): void {
       const repo = await registerRepo(exec, dataDir, text(folder), kind);
       changed();
       trustTab(repo);
+      const tfs = tfsAddedLine(repo);
       return {
         ok: true,
-        text: `Added ${repo.name} (${repo.path}) as a ${kind} repo. A terminal tab has opened there: if Claude Code asks about folder trust, accept it, then close the tab.`,
+        text: `Added ${repo.name} (${repo.path}) as a ${kind} repo. A terminal tab has opened there: if Claude Code asks about folder trust, accept it, then close the tab.${tfs ? ` ${tfs}` : ''}`,
       };
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
@@ -677,8 +680,11 @@ function handle(): void {
 
   ipcMain.handle(CHANNELS.cancel, (_e, jobId: unknown): string | null => runner.dispatch(text(jobId), { type: 'Cancel' }));
 
+  // Any https link; plain http only for a job's own TFS PR link (some on-premises TFS serve only http).
   ipcMain.handle(CHANNELS.openPr, (_e, url: unknown) => {
-    if (/^https:\/\//.test(text(url))) void shell.openExternal(text(url));
+    const link = text(url);
+    const own = /^http:\/\//.test(link) ? store.allJobs().flatMap((j) => (j.prUrl === null ? [] : [j.prUrl])) : [];
+    if (opensInBrowser(link, own)) void shell.openExternal(link);
   });
 
   // Only the log on the job's own record, and only under <data>/logs/ (deployLogOf).
