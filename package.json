@@ -18,13 +18,15 @@
     "ctl": "tsx src/ctl.ts",
     "app:build": "node scripts/build-app.mjs",
     "engine:build": "node scripts/build-engine.mjs",
-    "app": "npm run app:build && electron ."
+    "app": "npm run app:build && electron .",
+    "dist": "npm run app:build && electron-builder --win --config electron-builder.cjs --publish never && node scripts/release-manifest.mjs"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "electron": "^45.7.0",
+    "electron-builder": "26.18.0",
     "esbuild": "^0.28.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

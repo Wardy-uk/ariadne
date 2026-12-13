@@ -1,0 +1,89 @@
+// The release: CI builds it from a v* tag (.github/workflows/release.yml), checks the tag against package.json's
+// version, smoke-checks the installer, and publishes with only the workflow's own built-in token. Nothing publishes
+// from a laptop, and no secret is needed on one. The release carries the manifest installed copies check downloads
+// against (scripts/release-manifest.mjs).
+
+import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import { MANIFEST_NAME, parseManifest } from '../../src/core/appupdate.js';
+
+const workflow = readFileSync('.github/workflows/release.yml', 'utf8');
+const pkg = JSON.parse(readFileSync('package.json', 'utf8')) as { scripts: Record<string, string> };
+/** The workflow without its comments. */
+const steps = workflow.replace(/^\s*#.*$/gm, '');
+
+describe('the release workflow', () => {
+  it('runs on a v* tag only, on Windows', () => {
+    expect(steps).toMatch(/on:\s+push:\s+tags: \['v\*'\]/);
+    expect(steps).not.toMatch(/pull_request|workflow_dispatch|branches:/);
+    expect(steps).toContain('runs-on: windows-latest');
+  });
+
+  it("refuses a tag that doesn't match package.json's version, before anything is built", () => {
+    expect(steps).toContain(`version="$(node -p "require('./package.json').version")"`);
+    expect(steps).toMatch(/if \[ "\$GITHUB_REF_NAME" != "v\$version" \]; then[\s\S]*?exit 1/);
+    expect(steps.indexOf('The tag matches')).toBeLessThan(steps.indexOf('npm run dist'));
+  });
+
+  it('names no secret: the one credential is the built-in token, given only to the publish step', () => {
+    expect(steps).not.toMatch(/secrets\./);
+    expect(steps.match(/\$\{\{\s*github\.token\s*\}\}/g)).toHaveLength(1);
+    expect(steps).not.toMatch(/CSC_LINK|CSC_KEY_PASSWORD|WIN_CSC|NPM_TOKEN|_PASSWORD|_KEY\b/);
+    const publish = steps.slice(steps.indexOf('- name: Publish the release'));
+    expect(publish).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(steps.slice(0, steps.indexOf('- name: Publish the release'))).not.toContain('GH_TOKEN');
+    expect(steps).toMatch(/permissions:\s+contents: write/);
+  });
+
+  it('tests, builds, smoke-checks the installer, then publishes it with its manifest', () => {
+    const order = ['npm ci', 'npm run typecheck', 'npm test', 'npm run dist', 'node scripts/installer-smoke.mjs', 'gh release create'].map((s) => steps.indexOf(s));
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+    expect(steps).toContain('"release/installer/ARIADNE-Setup-$version.exe"');
+    expect(steps).toContain(`"release/installer/${MANIFEST_NAME}"`);
+    expect(steps).toContain('--verify-tag');
+  });
+});
+
+describe('nothing publishes from a laptop', () => {
+  it('no npm script publishes a release', () => {
+    for (const [name, script] of Object.entries(pkg.scripts)) {
+      expect(script, name).not.toMatch(/--publish (always|onTag|onTagOrDraft)|-p always|gh release (create|upload|edit)|npm publish/);
+    }
+    expect(pkg.scripts['dist']).toContain('--publish never');
+  });
+
+  it('only the workflow creates a release', () => {
+    for (const file of ['scripts/release-manifest.mjs', 'scripts/installer-smoke.mjs', 'scripts/installer-smoke-lib.mjs', 'electron-builder.cjs']) {
+      expect(readFileSync(file, 'utf8'), file).not.toMatch(/release create|GH_TOKEN|GITHUB_TOKEN/);
+    }
+  });
+});
+
+describe("the release's manifest", () => {
+  it('records the version, the installer and its SHA-512, in the form installed copies read', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'manifest-'));
+    try {
+      writeFileSync(join(dir, 'ARIADNE-Setup-9.8.7.exe'), 'an installer');
+      const r = spawnSync(process.execPath, ['scripts/release-manifest.mjs', dir, '9.8.7'], { encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+      expect(parseManifest(readFileSync(join(dir, MANIFEST_NAME), 'utf8'))).toEqual({
+        version: '9.8.7',
+        file: 'ARIADNE-Setup-9.8.7.exe',
+        sha512: createHash('sha512').update('an installer').digest('hex'),
+      });
+      // No installer, no manifest.
+      expect(spawnSync(process.execPath, ['scripts/release-manifest.mjs', dir, '1.0.0'], { encoding: 'utf8' }).status).toBe(1);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('is written by npm run dist after the installer is built', () => {
+    expect(pkg.scripts['dist']).toMatch(/electron-builder [^&]*&& node scripts\/release-manifest\.mjs$/);
+  });
+});

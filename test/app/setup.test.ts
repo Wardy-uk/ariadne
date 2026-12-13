@@ -1,11 +1,14 @@
 // The Setup screen's words and buttons, when the window opens on it, and the header's link.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { readKnownRepos, repoList } from '../../src/runner/repos.js';
+import { Store } from '../../src/store/store.js';
 import type { AppState } from '../../src/app/api.js';
 import { WaitingOnYou } from '../../src/app/renderer/Board.js';
 import { JiraWritePanel } from '../../src/app/renderer/JiraWritePanel.js';
@@ -42,6 +45,40 @@ const confirmedAs = (a: Account, tool: ConfirmedAccount['tool'] = 'twg'): Confir
 const markup = (text: string): string => text.replace(/'/g, '&#x27;');
 
 const ticked = (): SetupRow[] => [row('claude', 'ok'), row('git', 'ok', '2.47.0'), row('gh', 'ok'), row('twg', 'ok')];
+
+describe('a fresh install, its first run (R1)', () => {
+  let data: string;
+  beforeEach(() => {
+    data = mkdtempSync(join(tmpdir(), 'ariadne-first-run-'));
+  });
+  afterEach(() => rmSync(data, { recursive: true, force: true }));
+
+  it('opens on the Setup screen: a fresh store has no account confirmed, so even with every tool signed in a row asks', () => {
+    const store = new Store(join(data, 'jobs.sqlite'));
+    try {
+      expect(store.confirmedAccounts()).toEqual([]);
+      const confirmedOf = (tool: SetupRow['tool']) => store.confirmedAccounts().find((c) => c.tool === tool) ?? null;
+      const rows: SetupRow[] = (['claude', 'git', 'gh', 'twg'] as const).map((tool) =>
+        row(tool, 'ok', tool === 'git' ? '2.47.0' : null, null, tool === 'git' ? null : { ...PILOT, id: `${tool}-1` }, confirmedOf(tool)),
+      );
+      expect(opensOnSetup(rows)).toBe(true);
+      // And before the first check comes back, nothing is ticked either.
+      expect(opensOnSetup((['claude', 'git', 'gh', 'twg'] as const).map((tool) => row(tool, null)))).toBe(true);
+    } finally {
+      store.close();
+    }
+  });
+
+  it('starts with an empty repo list: no repos.json in a new data folder, and none shipped', () => {
+    expect(readKnownRepos(data)).toEqual({ repos: [] });
+    expect(repoList(data)()).toEqual({ repos: [], error: null });
+    expect(existsSync(join(data, 'repos.json'))).toBe(false);
+    // The installer's files are the app's own: nothing from a data folder (test/scripts/installer.test.ts holds the rest).
+    const files = /files: \[([^\]]*)\]/.exec(read('electron-builder.cjs'))?.[1];
+    expect(files).toBeDefined();
+    expect(files).not.toMatch(/repos\.json|jobs\.sqlite|\.work-loop|projects/);
+  });
+});
 
 describe("a row's words and its one button (check 1)", () => {
   it('missing gives Install, signed out gives Sign in, signed in is ticked with no button', () => {

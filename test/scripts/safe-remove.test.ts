@@ -41,6 +41,53 @@ describe('the shipped safe-remove', () => {
     }
   });
 
+  describe("on an engineer's data folder holding a junction, as the uninstaller deletes it", () => {
+    let scratch: string;
+    let data: string;
+    let outside: string;
+    let link: string;
+    beforeEach(() => {
+      scratch = realpathSync(mkdtempSync(join(tmpdir(), 'safe-remove-data-')));
+      // A data folder as ARIADNE leaves it: a job folder whose node_modules links to a folder outside the data.
+      data = join(scratch, 'work-loop');
+      outside = join(scratch, 'another-checkout');
+      mkdirSync(join(outside, 'src'), { recursive: true });
+      writeFileSync(join(outside, 'src', 'keep.txt'), 'keep\n');
+      mkdirSync(join(data, 'work', 'jobs', 'job-1', 'node_modules'), { recursive: true });
+      writeFileSync(join(data, 'jobs.sqlite'), 'db');
+      writeFileSync(join(data, 'repos.json'), '{}');
+      link = join(data, 'work', 'jobs', 'job-1', 'node_modules', 'linked');
+      symlinkSync(outside, link, 'junction');
+    });
+    afterEach(() => {
+      if (existsSync(link)) {
+        try {
+          unlinkSync(link);
+        } catch {
+          rmdirSync(link);
+        }
+      }
+      rmSync(scratch, { recursive: true, force: true });
+    });
+
+    it('deletes the data folder and leaves the folder outside, and its files, untouched', () => {
+      // As build/installer.nsh runs it: the folder, no --worktree.
+      const r = safeRemove(data);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/unlinked .*linked/);
+      expect(existsSync(data)).toBe(false);
+      expect(readFileSync(join(outside, 'src', 'keep.txt'), 'utf8')).toBe('keep\n');
+    });
+
+    it.runIf(existsSync(join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe')))('does the same run on Electron as node, as the installed ARIADNE.exe runs it', () => {
+      const electron = join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
+      const r = spawnSync(electron, [SAFE_REMOVE, data], { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
+      expect(r.status, r.stderr).toBe(0);
+      expect(existsSync(data)).toBe(false);
+      expect(readFileSync(join(outside, 'src', 'keep.txt'), 'utf8')).toBe('keep\n');
+    }, 120_000); // Electron's first start under the whole suite's load is slow
+  });
+
   describe('on a worktree holding a link', () => {
     let scratch: string;
     let worktree: string;

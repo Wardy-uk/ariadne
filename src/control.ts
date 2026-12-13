@@ -15,6 +15,17 @@ import type { Deploy } from './runner/deploy.js';
 import type { Runner } from './runner/runner.js';
 import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
+import { type UpdateView, updateLine } from './core/appupdate.js';
+
+/** An installed copy's own updates, for `ctl upgrade` (the desktop app's, through main.ts; none in a checkout). */
+export interface UpgradeControl {
+  view(): UpdateView;
+  check(): Promise<unknown>;
+  /** Sets the update source. Returns why not, or null. */
+  setSource(text: string): string | null;
+  /** Restart to install: returns why not, or null once it has begun (it waits for running steps). */
+  restart(): string | null;
+}
 
 /** Returns a function that runs one command line, as typed, and returns what to print. */
 export function control(
@@ -25,6 +36,7 @@ export function control(
   projects?: Projects,
   deploy?: Deploy,
   setup?: Pick<Setup, 'check'>,
+  upgrade?: UpgradeControl,
 ): (line: string, say?: (line: string) => void) => Promise<string> {
   return async (line, say) => {
     const words = line.split(/\s+/);
@@ -209,11 +221,31 @@ export function control(
         case 'remote-yes':
         case 'remote-no':
           return send({ type: 'CreateRemoteAnswered', yes: verb === 'remote-yes' });
+        case 'upgrade': {
+          // ARIADNE's own update ("upgrade": `update <job>` is Bring up to date). `upgrade` says where updates come
+          // from and how they stand; `upgrade check`, `upgrade source <[HOST/]OWNER/REPO>`, `upgrade restart`.
+          if (!upgrade) return 'ARIADNE updates itself only as an installed copy: a checkout updates with npm run update';
+          if (arg(0) === 'check') await upgrade.check();
+          else if (arg(0) === 'source') {
+            const why = upgrade.setSource(arg(1));
+            if (why) return why;
+          } else if (arg(0) === 'restart') {
+            const why = upgrade.restart();
+            if (why) return why;
+          } else if (arg(0)) return 'usage: upgrade [check | source <[HOST/]OWNER/REPO> | restart]';
+          const v = upgrade.view();
+          return [
+            `version ${v.current}`,
+            `source  ${v.source}${v.sourceError ? `  (${v.sourceError})` : ''}`,
+            `state   ${updateLine(v.state)}`,
+            `checked ${v.checkedAt ?? 'not yet'}`,
+          ].join('\n');
+        }
         case 'quit':
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, setup, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;

@@ -1,6 +1,7 @@
 // What the window may ask the app's main process for, through the preload's `window.workLoop`. The main process
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
+import type { UpdateView } from '../core/appupdate.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
@@ -33,6 +34,13 @@ export interface AppState {
   setup: SetupRow[];
   /** Why Up next and the Jira writes wait on twg's account (`jiraHoldOf`), or null. */
   jiraHold: string | null;
+  /**
+   * ARIADNE's own updates (an installed copy's AppUpdater): the state, the source, the last check. Its state is `off`
+   * in a checkout. Missing in other hosts.
+   */
+  update?: UpdateView;
+  /** Whether ARIADNE starts when the engineer signs in to Windows: an installed copy only; null or missing otherwise. */
+  loginItem?: boolean | null;
 }
 
 export interface BannerData {
@@ -194,6 +202,17 @@ export interface WorkLoopApi {
   setupConfirm(tool: ToolName, id: string): Promise<string | null>;
   /** Setup's Switch account: the tool's own sign-out, then its sign-in, in a tab, and the row watched. Returns why not. */
   setupSwitch(tool: ToolName): Promise<string | null>;
+  /** About's Check now: looks for a newer release on the update source, through gh. The desktop app's only. */
+  updateCheck?(): Promise<void>;
+  /**
+   * Restart to install (and Try again after a failed install): holds the queue, waits until no step runs, then quits
+   * for the installer, which starts ARIADNE again. Returns why not, or null once it has begun. The desktop app's only.
+   */
+  updateRestart?(): Promise<string | null>;
+  /** Opens the update's log (<data>/logs/update.log). Returns why not, or null. The desktop app's only. */
+  openUpdateLog?(): Promise<string | null>;
+  /** Setup's "Start ARIADNE when I sign in to Windows" switch. Returns why not, or null. The desktop app's only. */
+  setLoginItem?(on: boolean): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -244,4 +263,8 @@ export const CHANNELS = {
   setupConfirm: 'work-loop:setup-confirm',
   setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
+  updateCheck: 'work-loop:update-check',
+  updateRestart: 'work-loop:update-restart',
+  openUpdateLog: 'work-loop:open-update-log',
+  setLoginItem: 'work-loop:set-login-item',
 } as const;

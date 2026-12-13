@@ -38,6 +38,18 @@ export function loadMode(storage: () => ModeStorage | null | undefined): BoxMode
   }
 }
 
+/**
+ * The tab the box opens on: Add a repo while there are no repos at all (a new engineer's first run, or a repos.json
+ * that reads but lists none), whatever was saved, since nothing else can start; otherwise the saved one. A repos.json
+ * that doesn't parse (`reposError`) isn't an empty list: the saved tab, with the error under the box.
+ */
+export function openingMode(saved: BoxMode, repoCount: number, reposError: string | null = null): BoxMode {
+  return repoCount === 0 && reposError === null ? 'add-repo' : saved;
+}
+
+/** What a job started with no repos at all says (a new engineer's first run): where to add one. */
+export const NO_REPOS_YET = 'No repos yet: add one on the Add a repo tab.';
+
 /** Remembers the mode; a storage that throws only means it isn't remembered. */
 export function saveMode(storage: () => ModeStorage | null | undefined, mode: BoxMode): void {
   try {

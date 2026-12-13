@@ -5,7 +5,7 @@ import type { Job } from '../../core/job.js';
 import { displayTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { type BoardView, type CardView, boardOf, formatDuration } from '../board.js';
-import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, repoOptions, saveMode, sendNewJob } from '../box.js';
+import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, openingMode, repoOptions, saveMode, sendNewJob } from '../box.js';
 import type { KnownRepo, TicketAsk } from '../request.js';
 import { type AccountWait, accountWaits } from '../setup.js';
 import { AddRepo } from './AddRepo.js';
@@ -44,7 +44,8 @@ export function Board({
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
   const board = boardOf(state.jobs, now, dismissed);
   // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
-  const box = useBoxMode(storage);
+  // With no repos yet (a new engineer), it opens on Add a repo, whatever was saved.
+  const box = useBoxMode(storage, state);
   return (
     <main className="page">
       <StartBox state={state} reload={reload} openProject={openProject} box={box} />
@@ -177,9 +178,16 @@ const windowStorage = (): ModeStorage => window.localStorage;
 
 type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects'>;
 
-/** The box's tab: the one used last to begin with; choosing one (a tab, or the project lines' "n more") saves it. */
-export function useBoxMode(storage: () => ModeStorage | null): { mode: BoxMode; choose: (m: BoxMode) => void } {
-  const [mode, setMode] = useState<BoxMode>(() => loadMode(storage));
+/**
+ * The box's tab: the one used last to begin with, or Add a repo while there are no repos (`openingMode`, from the
+ * state it first draws; not saved, so the engineer's own choice comes back once there is a repo); choosing one (a
+ * tab, or the project lines' "n more") saves it.
+ */
+export function useBoxMode(storage: () => ModeStorage | null, repos?: Pick<AppState, 'repos' | 'reposError'>): { mode: BoxMode; choose: (m: BoxMode) => void } {
+  const [mode, setMode] = useState<BoxMode>(() => {
+    const saved = loadMode(storage);
+    return repos ? openingMode(saved, repos.repos.length, repos.reposError) : saved;
+  });
   const choose = (m: BoxMode): void => {
     setMode(m);
     saveMode(storage, m);
@@ -206,7 +214,7 @@ export function StartBox({
   storage?: () => ModeStorage | null;
   box?: { mode: BoxMode; choose: (m: BoxMode) => void };
 }) {
-  const own = useBoxMode(storage);
+  const own = useBoxMode(storage, state);
   const { mode, choose } = box ?? own;
   return (
     <section className="start" aria-label="Start">

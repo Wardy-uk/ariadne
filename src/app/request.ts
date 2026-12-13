@@ -4,8 +4,11 @@
 
 import { oneLine, ticketTitle } from '../core/title.js';
 import { type JobInput, newJobId, planPhaseJobOf } from '../runner/planning.js';
+import { NO_REPOS_YET } from './box.js';
 
 export type { JobInput };
+
+export { NO_REPOS_YET };
 
 export interface KnownRepo {
   /** What Nick calls it: repos.json's `name`, or the folder's name. */
@@ -59,7 +62,7 @@ export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | 
   let repo = repoPath;
   if (repo === null) {
     const named = repos.filter((r) => new RegExp(`(^|[^\\w-])${escape(r.name)}($|[^\\w-])`, 'i').test(request));
-    if (repos.length === 0) return 'No repos are set up yet: add one to repos.json.';
+    if (repos.length === 0) return NO_REPOS_YET;
     if (named.length !== 1) {
       const which = named.length > 1 ? `The request names ${named.map((r) => r.name).join(' and ')}` : 'The request names no repo';
       return `${which}: pick the repo.`;

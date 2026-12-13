@@ -24,6 +24,11 @@ export interface WorktreeTools {
   /** The node that runs it. In the desktop app, process.execPath is Electron's, not node. */
   node: string;
   env: NodeJS.ProcessEnv;
+  /**
+   * Variables `node` needs to run as node (an installed copy's own exe: ELECTRON_RUN_AS_NODE=1), added to safe-remove's
+   * environment only: never the repo's setup command's.
+   */
+  nodeEnv?: Record<string, string>;
 }
 
 /** A new worktree on branch work-loop/<job>, from a fresh fetch of the trunk from the repo's PR remote, set up. */
@@ -58,7 +63,7 @@ export async function runSetup(t: WorktreeTools, worktree: string): Promise<void
 
 /** Removes a worktree through safe-remove.js, which unlinks any links in it before it deletes anything. */
 export async function removeWorktree(t: WorktreeTools, path: string): Promise<void> {
-  const r = await t.exec(t.node, [t.safeRemove, path, '--worktree', '--force'], { env: t.env });
+  const r = await t.exec(t.node, [t.safeRemove, path, '--worktree', '--force'], { env: t.nodeEnv ? { ...t.env, ...t.nodeEnv } : t.env });
   if (r.code !== 0) throw new Error(`safe-remove couldn't remove ${path}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
 }
 

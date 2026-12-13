@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { signInLine } from '../../core/signin.js';
 import { INVESTIGATE } from '../board.js';
+import { NO_REPOS_YET } from '../box.js';
 import { SignInButton } from './Setup.js';
 import { useApi } from './apiContext.js';
 
@@ -79,6 +80,7 @@ export function UpNextColumn({ state, openSetup }: { state: AppState; openSetup?
               ))}
             </select>
           </label>
+          {state.repos.length === 0 && <span className="card-now">{NO_REPOS_YET}</span>}
           {rememberable && (
             <label className="check">
               <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} /> Remember: {product} is in this repo

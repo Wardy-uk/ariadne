@@ -1,9 +1,11 @@
 // The banner under the header, on every screen: is everything running? The health light (click: What's happening),
 // one chip per live job with its step, time and live dot (click: the job), and the usage limits at the right.
 
+import { type UpdateView, bannerShowsUpdate } from '../../core/appupdate.js';
 import type { Job } from '../../core/job.js';
 import type { BannerData } from '../api.js';
 import { USAGE_NOT_READ, bannerOf } from '../banner.js';
+import { UpdateNote } from './UpdateNote.js';
 
 export function Banner({
   jobs,
@@ -11,12 +13,15 @@ export function Banner({
   now,
   open,
   openHappening,
+  update,
 }: {
   jobs: Job[];
   data: BannerData;
   now: number;
   open: (id: string) => void;
   openHappening: () => void;
+  /** ARIADNE's own update: shown once one is ready, with Restart to install. */
+  update?: UpdateView | undefined;
 }) {
   const view = bannerOf({ jobs, ...data, now });
   return (
@@ -34,6 +39,7 @@ export function Banner({
           </button>
         ))}
       </span>
+      {update && bannerShowsUpdate(update.state) && <UpdateNote update={update} compact />}
       {view.links.map((link) => (
         <span key={link.name} className="link-note" title={link.tooltip} role="status">
           {link.text}
