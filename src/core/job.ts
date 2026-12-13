@@ -1,6 +1,7 @@
 // The job model. A job is one card: one request, one worktree, several short sessions.
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
+import type { ModelStep } from './models.js';
 import type { SignInHold } from './signin.js';
 
 /** The board's columns. */
@@ -9,8 +10,9 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
 /**
  * The steps a job runs. Each Claude step is its own short session; `open-pr` is done by the app itself.
  * - author session (A): understand, plan
- * - builder session (B): build, fix
- * - a fresh reviewer session each time: review, recheck
+ * - builder session (B): build
+ * - a fresh session each time: review, recheck, and fix (briefed with the findings, plan, done-when and diff, never
+ *   resuming the build's session)
  */
 // open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
 // that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session started at
@@ -216,7 +218,7 @@ export interface Job {
   running: boolean;
   /** Session id of the current step, once its session has started. Used to resume it. */
   stepSessionId: string | null;
-  /** Long-lived sessions: the author (understand, plan) and the builder (build, fix). */
+  /** Long-lived sessions: the author (understand, plan) and the builder (build). Fix starts its own each time. */
   sessions: { author: string | null; builder: string | null };
 
   /** From brief.md: will someone see this change? Decides the plan gate. */
@@ -293,6 +295,24 @@ export interface Job {
    * saved before it: read through `frictionNotesOf`.
    */
   friction?: FrictionNote[];
+
+  /**
+   * Nick marked the job hard (the box, a planned job's `"hard": true`, or the job screen while no step runs): build and
+   * fix run on Opus, high (src/core/models.ts). Missing in jobs saved before it: read `?? false`.
+   */
+  hard?: boolean;
+  /** The steps Nick chose Retry on Opus for: they run on Opus, high, on this job from then on. Read `?? []`. */
+  opusSteps?: ModelStep[];
+  /**
+   * Each Claude step run that stopped the job, with the model it ran on (claude failing, or the step's check stopping
+   * it; never an interruption, a cancel or a sign-in hold). Two on a model other than Opus offer Retry on Opus. Read `?? []`.
+   */
+  stepFailures?: StepFailure[];
+}
+
+export interface StepFailure {
+  step: ModelStep;
+  model: string;
 }
 
 export interface FrictionNote {
@@ -437,6 +457,8 @@ export interface NewJob {
    * job that waits.
    */
   waiting?: Wait | null;
+  /** Build and fix on Opus, high. */
+  hard?: boolean;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -476,6 +498,9 @@ export function createJob(input: NewJob, at: string): Job {
     merging: null,
     mergeError: null,
     signIn: [],
+    hard: input.hard ?? false,
+    opusSteps: [],
+    stepFailures: [],
   };
 }
 

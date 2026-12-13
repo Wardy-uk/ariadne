@@ -62,7 +62,7 @@ describe('handover files', () => {
 
 describe('claude runs', () => {
   it('starts a new session with its id chosen up front, or resumes one', () => {
-    const base = { sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M' };
+    const base = { sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M', model: 'sonnet', effort: 'high' as const };
     const fresh = stepArgs({ ...base, resume: false });
     expect(fresh).toEqual(expect.arrayContaining(['-p', '--session-id', 'S', '--settings', 'f.json', '--strict-mcp-config']));
     expect(fresh).not.toContain('--resume');
@@ -94,7 +94,11 @@ describe('claude runs', () => {
   it('reads the init and result events and ignores the rest', () => {
     expect(parseEvent('{"type":"system","subtype":"init","session_id":"S","apiKeySource":"none"}')).toEqual({
       type: 'init',
-      init: { sessionId: 'S', apiKeySource: 'none', plugins: [], pluginErrors: [] },
+      init: { sessionId: 'S', apiKeySource: 'none', plugins: [], pluginErrors: [], model: null },
+    });
+    // The model claude says the run is on, whatever ~/.claude/settings.json named (a real init, 13 Dec 2026).
+    expect(parseEvent('{"type":"system","subtype":"init","session_id":"S","apiKeySource":"none","model":"claude-sonnet-5-5"}')).toMatchObject({
+      init: { model: 'claude-sonnet-5-5' },
     });
     const withPlugins =
       '{"type":"system","subtype":"init","session_id":"S","apiKeySource":"none","plugins":[{"name":"work-loop","path":"C:/m","source":"work-loop@inline"}],' +
@@ -890,8 +894,20 @@ describe('permissions and repo settings', () => {
 
 describe('the method plugin', () => {
   it('is loaded into every run with --plugin-dir', () => {
-    const args = stepArgs({ sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M', resume: false });
+    const args = stepArgs({ sessionId: 'S', settingsFile: 'f.json', strictMcp: true, pluginDir: 'M', resume: false, model: 'sonnet', effort: 'high' });
     expect(args.slice(args.indexOf('--plugin-dir'), args.indexOf('--plugin-dir') + 2)).toEqual(['--plugin-dir', 'M']);
+  });
+
+  it("briefs fix, a fresh session, with the findings, done-when, the plan when there is one, the request and the diff (check 17)", async () => {
+    const { stepPrompt } = await import('../../src/runner/prompts.js');
+    const c = { request: 'Add a greeting', ticketKey: null, baseCommit: 'abc123', commands: { test: 'npm test' } };
+    const withPlan = stepPrompt('fix', { ...c, hasPlan: true }, 'Fix it.', null);
+    for (const part of ['The request: Add a greeting', 'fresh session', '`.work-loop/findings.md`', '`.work-loop/done-when.md`', '`.work-loop/plan.md`', '`git diff abc123`']) {
+      expect(withPlan).toContain(part);
+    }
+    expect(stepPrompt('fix', c, null, null)).not.toContain('plan.md');
+    // Only fix is briefed so: the build has its own history.
+    expect(stepPrompt('build', { ...c, hasPlan: true }, null, null)).not.toContain('findings.md');
   });
 
   it("starts each prompt with the step's skill, then the job's context with the repo's commands", async () => {
@@ -950,7 +966,7 @@ describe('the method plugin', () => {
 
   it('counts as loaded only from its own folder', async () => {
     const { methodNotLoaded } = await import('../../src/runner/prompts.js');
-    const init = { sessionId: 'S', apiKeySource: 'none', pluginErrors: [] };
+    const init = { sessionId: 'S', apiKeySource: 'none', pluginErrors: [], model: null };
     const dir = process.platform === 'win32' ? 'C:/app/method' : '/app/method';
     expect(methodNotLoaded({ ...init, plugins: [{ name: 'work-loop', path: dir }] }, dir)).toBeNull();
     expect(methodNotLoaded({ ...init, plugins: [{ name: 'work-loop', path: '/elsewhere' }] }, dir)).toContain('did not load');

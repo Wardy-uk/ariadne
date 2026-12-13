@@ -1,0 +1,61 @@
+// The Options screen's view, pure: one row per Claude step with the model and effort it runs on (src/core/models.ts),
+// and the header's spend today. Saving is main.ts's (src/runner/models.ts `saveModelSettings`).
+
+import { EFFORTS, MODEL_DEFAULTS, MODEL_STEPS, MODEL_SUGGESTIONS, type ModelSettings, type ModelStep, type StepModel } from '../core/models.js';
+import type { StepRun } from '../store/store.js';
+import { STEP_NAMES, ownCostsOf } from './board.js';
+
+export interface OptionsRow {
+  step: ModelStep;
+  /** The step as the job screen names it. */
+  name: string;
+  model: string;
+  effort: StepModel['effort'];
+  /** The row differs from Nick's defaults. */
+  changed: boolean;
+}
+
+/** What AppState carries for Options: the rows, and why models.json can't be read (its rows then show the defaults). */
+export interface OptionsView {
+  rows: OptionsRow[];
+  error: string | null;
+}
+
+export { EFFORTS, MODEL_SUGGESTIONS };
+
+/** Eight rows in step order, from the saved settings, or the defaults when there are none (null). */
+export function optionsRowsOf(settings: ModelSettings | null): OptionsRow[] {
+  const s = settings ?? MODEL_DEFAULTS;
+  return MODEL_STEPS.map((step) => ({
+    step,
+    name: STEP_NAMES[step],
+    model: s[step].model,
+    effort: s[step].effort,
+    changed: s[step].model !== MODEL_DEFAULTS[step].model || s[step].effort !== MODEL_DEFAULTS[step].effort,
+  }));
+}
+
+/** The rows as Save sends them: `{ <step>: { model, effort } }`, models trimmed. */
+export function settingsOfRows(rows: Pick<OptionsRow, 'step' | 'model' | 'effort'>[]): Record<string, StepModel> {
+  return Object.fromEntries(rows.map((r) => [r.step, { model: r.model.trim(), effort: r.effort }]));
+}
+
+/**
+ * Today's spend: the cost claude reported for each run ended since midnight, each run's own share (`ownCostsOf`: a
+ * resumed session reports its running total), runs with no reported cost left out. Pass every run of the jobs that ran
+ * today, so a session begun before midnight is subtracted rightly. Not a bill: claude's API-equivalent figure.
+ */
+export function todayCostOf(runs: Pick<StepRun, 'id' | 'sessionId' | 'costUsd' | 'endedAt'>[], midnight: string): number {
+  const own = ownCostsOf(runs);
+  return runs.reduce((sum, r) => (r.endedAt !== null && r.endedAt >= midnight ? sum + (own.get(r.id) ?? 0) : sum), 0);
+}
+
+/** "$12.40". */
+export function dollars(usd: number): string {
+  return `$${usd.toFixed(2)}`;
+}
+
+/** The header's figure: "Today $12.40". */
+export function todayLine(usd: number): string {
+  return `Today ${dollars(usd)}`;
+}

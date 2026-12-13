@@ -16,7 +16,9 @@ import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
 import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
+import { Options } from './Options.js';
 import { Setup } from './Setup.js';
+import { todayLine } from '../options.js';
 import { ApiProvider } from './apiContext.js';
 import { setupNeedsYou, waitingCount } from '../setup.js';
 import { AccountHoldContext } from './accountHold.js';
@@ -25,7 +27,7 @@ import { AccountHoldContext } from './accountHold.js';
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
  * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'setup' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'setup' | 'options' | 'about';
 
 declare global {
   interface Window {
@@ -127,6 +129,12 @@ function App() {
         <span className="grow" />
         <span>
           {board.running} running · <span className={waiting > 0 ? 'hot' : ''}>{waiting} waiting on you</span>
+          {state.todayCostUsd !== undefined && (
+            <span className="muted" title="The cost claude reported for the steps ended since midnight: its API-equivalent figure, not a bill">
+              {' · '}
+              {todayLine(state.todayCostUsd)}
+            </span>
+          )}
         </span>
         <RefreshButton busy={refreshing} onClick={() => void refresh()} />
         <button
@@ -138,6 +146,17 @@ function App() {
         >
           Setup{setupNeedsYou(state.setup) && <span className="setup-dot" aria-label="needs you" />}
         </button>
+        {state.models && (
+          <button
+            type="button"
+            className="nav"
+            aria-current={!job && !project && view === 'options' ? 'page' : undefined}
+            title="The model and effort each step runs on"
+            onClick={() => show('options')}
+          >
+            Options
+          </button>
+        )}
         <button type="button" onClick={() => void openFeedback()} title="Tell the ARIADNE team about a bug, something confusing, or an idea">
           Feedback
         </button>
@@ -153,6 +172,8 @@ function App() {
         <ProjectScreen project={project} jobs={state.jobs} open={setJobId} back={() => setProjectName(null)} />
       ) : view === 'about' ? (
         <About back={() => show('agents')} update={state.update} />
+      ) : view === 'options' && state.models ? (
+        <Options view={state.models} back={() => show('agents')} />
       ) : view === 'setup' ? (
         <Setup rows={state.setup} back={() => show('agents')} loginItem={state.loginItem ?? null} />
       ) : view === 'happening' ? (

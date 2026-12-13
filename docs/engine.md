@@ -115,6 +115,7 @@ it is answered or times out.
 | Port | Type | When the engine uses it | Desktop app |
 |---|---|---|---|
 | `signInProbe` | `(tool) => Promise<'missing' \| 'signed-out' \| 'ok'>` | After a failed Jira call (twg) or PR step on GitHub (gh): signed out holds the job on a sign-in card. Without it, those failures stay ordinary. claude is asked itself. | Setup's probe |
+| `stepModels` | `() => ModelSettings` | Before every Claude run (new or resumed): the model and effort for each step (`src/core/models.ts`), passed as `--model` and `--effort`. A hard job's build and fix, and a step retried on Opus, run on Opus, high, whatever it says. One that throws stops the step with its why. Without it, `<data>/models.json` (`modelSettingsFile`), the defaults while there is none. | The default: Options' models.json |
 | `jiraAccountHold` | `() => string \| null` | Each time a Jira write is approved: a why refuses the approval with it, so nothing reaches twg (a read the writes are drafted from still runs). Without it, nothing waits. `Runner.jiraAccountChanged()` makes the next draft read who twg is again. | Why twg's account isn't confirmed on Setup (`jiraHoldOf`), or null |
 | `restartApp` | `(checkout) => void` | A deploy recipe's last step, `restart-self`. Without it that step fails, saying so. | Relaunches the app from the checkout |
 | `onRepoReady` | `(repo) => void` | A new repo's remote is made and its repos.json entry added, before its job starts. | Opens it once in a terminal tab for Claude Code's folder trust |

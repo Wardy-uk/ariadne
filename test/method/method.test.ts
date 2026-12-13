@@ -86,6 +86,16 @@ describe('the method plugin', () => {
     expect(skill('fix')).toContain('Never mark a finding cleared');
   });
 
+  it('has the fix start fresh, reading the findings, done-when, plan and diff first', () => {
+    const fix = skill('fix');
+    expect(fix).toContain('You start in a new session, with no memory of the build');
+    expect(fix).not.toContain('back after the independent review');
+    const first = fix.slice(fix.indexOf('1. Read first'));
+    for (const name of ['`.work-loop/findings.md`', '`.work-loop/done-when.md`', '`.work-loop/plan.md`', '`git diff <base commit>`']) {
+      expect(first).toContain(name);
+    }
+  });
+
   it('writes what the PR is built from: the title and summary, the finding headings and the test line', () => {
     expect(skill('build')).toContain("Its first line is `# <the PR's title>`, under 70 characters");
     expect(skill('fix')).toContain('update `.work-loop/summary.md`');

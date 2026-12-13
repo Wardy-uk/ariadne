@@ -12,8 +12,8 @@ const listen = <A extends unknown[]>(channel: string, listener: (...args: A) => 
 
 const api: WorkLoopApi = {
   state: () => ipcRenderer.invoke(CHANNELS.state),
-  start: (text, repoPath, ticket) => ipcRenderer.invoke(CHANNELS.start, text, repoPath, ticket),
-  startNewRepo: (text, spec) => ipcRenderer.invoke(CHANNELS.startNewRepo, text, spec),
+  start: (text, repoPath, ticket, hard) => ipcRenderer.invoke(CHANNELS.start, text, repoPath, ticket, hard),
+  startNewRepo: (text, spec, hard) => ipcRenderer.invoke(CHANNELS.startNewRepo, text, spec, hard),
   createProject: (name, goal, brief, note) => ipcRenderer.invoke(CHANNELS.createProject, name, goal, brief, note),
   planNextPhase: (project, brief, note) => ipcRenderer.invoke(CHANNELS.planNextPhase, project, brief, note),
   pickBrief: () => ipcRenderer.invoke(CHANNELS.pickBrief),
@@ -54,6 +54,7 @@ const api: WorkLoopApi = {
   updateRestart: () => ipcRenderer.invoke(CHANNELS.updateRestart),
   openUpdateLog: () => ipcRenderer.invoke(CHANNELS.openUpdateLog),
   setLoginItem: (on) => ipcRenderer.invoke(CHANNELS.setLoginItem, on),
+  saveModels: (settings) => ipcRenderer.invoke(CHANNELS.saveModels, settings),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
   onShowAbout: (listener) => listen(CHANNELS.showAbout, listener),

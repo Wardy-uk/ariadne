@@ -266,11 +266,14 @@ describe('New job (checks 2 and 3)', () => {
     await sendNewJob(api, { text: 'fix the export', repo: 'C:/r/nuero', spec: null, ticket: undefined });
     await sendNewJob(api, { text: 'look at ND-615 again', repo: '', spec: null, ticket: 'ND-615' });
     await sendNewJob(api, { text: 'look at ND-615 again', repo: '', spec: null, ticket: null });
+    await sendNewJob(api, { text: 'fix the export', repo: 'C:/r/nuero', spec: null, ticket: undefined, hard: true });
     expect(calls).toEqual([
-      ['start', 'ND-1244', null, undefined],
-      ['start', 'fix the export', 'C:/r/nuero', undefined],
-      ['start', 'look at ND-615 again', null, 'ND-615'],
-      ['start', 'look at ND-615 again', null, null],
+      ['start', 'ND-1244', null, undefined, false],
+      ['start', 'fix the export', 'C:/r/nuero', undefined, false],
+      ['start', 'look at ND-615 again', null, 'ND-615', false],
+      ['start', 'look at ND-615 again', null, null, false],
+      // The box's Hard: build and fix on Opus.
+      ['start', 'fix the export', 'C:/r/nuero', undefined, true],
     ]);
   });
 
@@ -279,7 +282,7 @@ describe('New job (checks 2 and 3)', () => {
     const api = { start: vi.fn(async () => ask), startNewRepo: vi.fn() } as unknown as WorkLoopApi;
     expect(await sendNewJob(api, { text: 'look at ND-615 again', repo: '', spec: null, ticket: undefined })).toEqual(ask);
     const board = read('src', 'app', 'renderer', 'Board.tsx');
-    expect(board).toContain('const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket });');
+    expect(board).toContain('const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket, hard });');
     expect(board).toContain('onClick={() => void start(ask.ticketKey)}');
     expect(board).toContain('onClick={() => void start(null)}');
   });
@@ -289,7 +292,7 @@ describe('New job (checks 2 and 3)', () => {
     const spec = { name: 'tally', owner: 'Wardy-uk', kind: 'personal', starter: 'empty' } as never;
     await sendNewJob(api, { text: 'a finance tracker', repo: NEW_REPO, spec, ticket: undefined });
     expect(await sendNewJob(api, { text: 'a finance tracker', repo: NEW_REPO, spec: null, ticket: undefined })).toBe('Fill in the new repo first.');
-    expect(calls).toEqual([['startNewRepo', 'a finance tracker', spec]]);
+    expect(calls).toEqual([['startNewRepo', 'a finance tracker', spec, false]]);
   });
 });
 

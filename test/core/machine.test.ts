@@ -51,7 +51,7 @@ const understoodInvisible = [
 ] as JobEvent[];
 const built = [...understoodInvisible, started('build', 'B'), finished('build', { hasChanges: true })];
 const reviewedWithFindings = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 2 })];
-const fixed = [...reviewedWithFindings, started('fix', 'B'), finished('fix')];
+const fixed = [...reviewedWithFindings, started('fix', 'F'), finished('fix')];
 
 describe('friction notes', () => {
   it("StepEnded keeps the step's note on the job whatever the outcome, and no note adds nothing", () => {
@@ -223,10 +223,10 @@ describe('review', () => {
     expect(job.running).toBe(false);
   });
 
-  it('findings send the builder session back to fix, and the card stays in Review', () => {
+  it('findings start fix in a fresh session, never the builder session, and the card stays in Review', () => {
     const { job, effects } = drive(newJob(), ...reviewedWithFindings);
     expect(job.stage).toBe('review');
-    expect(effects).toEqual([{ type: 'RunStep', step: 'fix', session: { mode: 'resume', sessionId: 'B' }, message: FIX_MESSAGE }]);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'fix', session: { mode: 'new' }, message: FIX_MESSAGE }]);
   });
 
   it('the reviewer session never becomes the builder or the author', () => {
@@ -267,7 +267,7 @@ describe('fix and re-check', () => {
     const { job, effects } = drive(newJob(), ...fixed, started('recheck', 'D'),
       finished('recheck', { findingsExists: true, openFindings: 1 }), { type: 'FindingsDecision', choice: 'fix-again' });
     expect(job.step).toBe('fix');
-    expect(effects).toEqual([{ type: 'RunStep', step: 'fix', session: { mode: 'resume', sessionId: 'B' }, message: FIX_MESSAGE }]);
+    expect(effects).toEqual([{ type: 'RunStep', step: 'fix', session: { mode: 'new' }, message: FIX_MESSAGE }]);
   });
 
   it('Nick can open the PR anyway', () => {

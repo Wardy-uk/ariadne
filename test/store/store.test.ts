@@ -96,13 +96,13 @@ describe('the store', () => {
     expect(store.runsEndedSince('2026-12-13T00:00:00.000Z')).toEqual([]);
   });
 
-  it('keeps no tool call text: step_runs has the columns it had before, and there is no new table', () => {
+  it('keeps no tool call text: step_runs has the columns it had before (and the model), and there is no new table', () => {
     const store = new Store(':memory:');
     const db = (store as unknown as { db: { prepare(sql: string): { all(): { name: string }[] } } }).db;
     const columns = (table: string): string[] => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
     expect(columns('step_runs')).toEqual([
       'id', 'job_id', 'step', 'session_id', 'pid', 'started_at', 'ended_at', 'api_key_source', 'outcome',
-      'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version',
+      'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version', 'model', 'effort', 'model_used',
     ]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
     // project_switches is the projects' keep going switch, accounts Setup's confirmed accounts, and feedback the outbox of
@@ -127,6 +127,40 @@ describe('the store', () => {
     const { prOpenedAt: _p, ...old } = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
     store.saveJob(old as never);
     expect(store.getJob('j')?.prOpenedAt).toBeNull();
+  });
+});
+
+describe("a run's model and effort (check 5)", () => {
+  it('keeps the model and effort a run started with, and the model claude reported', () => {
+    const store = new Store(':memory:');
+    const id = store.startRun('j', 'build', 'S', '2026-12-13T10:00:00.000Z');
+    expect(store.runsFor('j')[0]).toMatchObject({ model: null, effort: null, modelUsed: null });
+    store.setRunModel(id, 'sonnet', 'high');
+    store.setRunModelUsed(id, 'claude-sonnet-5-5');
+    expect(store.runsFor('j')[0]).toMatchObject({ model: 'sonnet', effort: 'high', modelUsed: 'claude-sonnet-5-5' });
+  });
+
+  it('opens a database saved before the columns, and its old runs read null', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { DatabaseSync } = await import('node:sqlite');
+    const dir = mkdtempSync(join(tmpdir(), 'store-old-'));
+    const file = join(dir, 'jobs.sqlite');
+    try {
+      const old = new DatabaseSync(file);
+      old.exec(`CREATE TABLE step_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, step TEXT NOT NULL, session_id TEXT NOT NULL,
+        pid INTEGER, started_at TEXT NOT NULL, ended_at TEXT, api_key_source TEXT, outcome TEXT,
+        duration_ms INTEGER, num_turns INTEGER, cost_usd REAL, claude_path TEXT, claude_version TEXT)`);
+      old.prepare("INSERT INTO step_runs (job_id, step, session_id, started_at, cost_usd) VALUES ('j', 'fix', 'S', 'T0', 8.88)").run();
+      old.close();
+      const store = new Store(file);
+      expect(store.runsFor('j')).toEqual([expect.objectContaining({ step: 'fix', costUsd: 8.88, model: null, effort: null, modelUsed: null })]);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
 

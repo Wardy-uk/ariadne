@@ -35,7 +35,7 @@ export const FEEDBACK_TYPE_LABEL: Record<FeedbackType | 'friction', string> = {
 };
 
 /** The screens a person may send from: the header's views, and a job's or a project's screen. */
-export const FEEDBACK_SCREENS = ['agents', 'happening', 'plans', 'setup', 'about', 'job', 'project'] as const;
+export const FEEDBACK_SCREENS = ['agents', 'happening', 'plans', 'setup', 'options', 'about', 'job', 'project'] as const;
 export type FeedbackScreen = (typeof FEEDBACK_SCREENS)[number];
 
 /** What the window's form sends. The version and the copy are added by the app, never taken from the window. */

@@ -108,6 +108,9 @@ interface LoggedRun {
   settings: string;
   addDir?: boolean;
   decision?: { behavior: string };
+  /** `--model` and `--effort` on the run's command line. */
+  model: string | null;
+  effort: string | null;
   /** update only: a merge was in progress when the session started, and the files git called unmerged. */
   mergeHead?: boolean;
   unmerged?: string[];
@@ -170,14 +173,32 @@ describe('a job through every step', () => {
     expect(answered?.resume).toBe(true);
     expect(answered?.sessionId).toBe(ask?.sessionId);
     expect(answered?.prompt).toContain("You asked Nick:\nWhich file should greet?\n\nNick's answer:\ngreet.txt");
-    // The author session carries on into the plan; the builder carries on into the fix; reviewers are fresh.
+    // The author session carries on into the plan; fix and the reviewers start fresh, never in the build's session.
     expect(runsOf('plan')[0]).toMatchObject({ resume: true, sessionId: ask?.sessionId });
     const build = runsOf('build')[0];
     expect(build?.resume).toBe(false);
-    expect(runsOf('fix')[0]).toMatchObject({ resume: true, sessionId: build?.sessionId });
+    const fix = runsOf('fix')[0];
+    expect(fix?.resume).toBe(false);
+    expect(fix?.sessionId).not.toBe(build?.sessionId);
+    expect(jobOf().sessions.builder).toBe(build?.sessionId);
     const reviewers = [runsOf('review')[0], runsOf('recheck')[0]];
     for (const r of reviewers) expect(r?.resume).toBe(false);
-    expect(new Set([ask?.sessionId, build?.sessionId, ...reviewers.map((r) => r?.sessionId)]).size).toBe(4);
+    expect(new Set([ask?.sessionId, build?.sessionId, fix?.sessionId, ...reviewers.map((r) => r?.sessionId)]).size).toBe(5);
+    // Fix is briefed with what it needs: the findings, done-when, the plan (this job has one), the request and the diff.
+    for (const part of ['.work-loop/findings.md', '.work-loop/done-when.md', '.work-loop/plan.md', 'The request: Add a greeting', `git diff ${trunkCommit}`]) {
+      expect(fix?.prompt).toContain(part);
+    }
+
+    // Every run carries the app's model and effort: the defaults, as none are saved.
+    expect(logged().filter((l) => l.decision === undefined).map((r) => [r.step, r.model, r.effort])).toEqual([
+      ['understand', 'sonnet', 'medium'],
+      ['understand', 'sonnet', 'medium'],
+      ['plan', 'opus', 'high'],
+      ['build', 'sonnet', 'high'],
+      ['review', 'opus', 'high'],
+      ['fix', 'sonnet', 'high'],
+      ['recheck', 'sonnet', 'medium'],
+    ]);
 
     // Every run loads the method plugin and starts with its step's skill.
     for (const r of logged().filter((l) => l.decision === undefined)) {
@@ -192,6 +213,10 @@ describe('a job through every step', () => {
     const runs = (stores[0] as Store).runsFor('job-1');
     expect(runs.map((r) => r.step)).toEqual(['understand', 'understand', 'plan', 'build', 'review', 'fix', 'recheck']);
     expect(runs.every((r) => r.apiKeySource === 'none' && r.endedAt !== null)).toBe(true);
+    // Each run's record keeps the model and effort it started with, and the model claude said it ran on.
+    expect(runs.map((r) => [r.model, r.effort, r.modelUsed])).toEqual(
+      logged().filter((l) => l.decision === undefined).map((l) => [l.model, l.effort, `claude-${l.model}-5-5`]),
+    );
 
     // The job started from origin's trunk, not from the feature branch checked out locally.
     expect(jobOf().baseBranch).toBe('main');
@@ -657,14 +682,15 @@ describe('carrying a session on by hand', () => {
     await addJob(runner);
     await until('the review question', () => jobOf().waiting?.kind === 'question');
     const place = runner.sessionPlace('job-1');
-    expect(place).toEqual({ folder: `${workspaceOf()?.worktree}-review`, sessionId: runsOf('review')[0]?.sessionId });
+    // On the model the review ran with (Opus, high by default), so carrying it on by hand doesn't change model.
+    expect(place).toEqual({ folder: `${workspaceOf()?.worktree}-review`, sessionId: runsOf('review')[0]?.sessionId, model: { model: 'opus', effort: 'high' } });
   });
 
   it("gives the builder's session at the PR, not the reviewer's", async () => {
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ write: findings(0) }] });
     await addJob(runner);
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
-    expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId });
+    expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId, model: { model: 'sonnet', effort: 'high' } });
   });
 
   it("gives the builder's session once the recheck has ended and its copy is gone", async () => {
@@ -678,7 +704,7 @@ describe('carrying a session on by hand', () => {
     await addJob(runner);
     await until('findings left after the recheck', () => jobOf().waiting?.kind === 'findings-remain');
     expect(existsSync(`${workspaceOf()?.worktree}-review`)).toBe(false);
-    expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId });
+    expect(runner.sessionPlace('job-1')).toEqual({ folder: workspaceOf()?.worktree, sessionId: runsOf('build')[0]?.sessionId, model: { model: 'sonnet', effort: 'high' } });
   });
 
   it('records the claude each run used, found once when the app started', async () => {
@@ -1814,5 +1840,92 @@ describe('after the merge', () => {
     await until('the deploy to fail', () => job().deploy?.state === 'failed');
     expect(job().deploy?.steps[0]?.output).toContain('restart-self runs only in the app');
     expect(waitsOnYou(job())).toBe(true);
+  });
+});
+
+describe('the model and effort on each run', () => {
+  const steps = (): [string, string | null, string | null][] => logged().filter((l) => l.decision === undefined).map((r) => [r.step, r.model, r.effort]);
+
+  it("saved settings that change one step change only that step's command line (checks 3 and 7)", async () => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'models.json'), JSON.stringify({ review: { model: 'sonnet', effort: 'low' } }));
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(steps()).toEqual([
+      ['understand', 'sonnet', 'medium'],
+      ['build', 'sonnet', 'high'],
+      ['review', 'sonnet', 'low'],
+    ]);
+  });
+
+  it("comes only from the app's settings, whatever the environment or ~/.claude/settings.json name (check 4)", async () => {
+    // A user settings file like Nick's (Opus 1M, a per-model effort override), and the model variable claude also reads.
+    const home = join(root, 'home');
+    mkdirSync(join(home, '.claude'), { recursive: true });
+    writeFileSync(
+      join(home, '.claude', 'settings.json'),
+      JSON.stringify({ model: 'opus[1m]', effortLevel: 'medium', modelSettings: { 'claude-opus-5-5': { effortLevel: 'high' } } }),
+    );
+    const runner = await startRunner(
+      { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hi' } }], review: [{ write: findings(0) }] },
+      { env: { HOME: home, USERPROFILE: home, ANTHROPIC_MODEL: 'opus[1m]', CLAUDE_CODE_EFFORT_LEVEL: 'max' } },
+    );
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(steps()).toEqual([
+      ['understand', 'sonnet', 'medium'],
+      ['build', 'sonnet', 'high'],
+      ['review', 'opus', 'high'],
+    ]);
+    expect(steps().some(([, model]) => model?.includes('[1m]'))).toBe(false);
+  });
+
+  it('a hard job runs build and fix on Opus, high, and its other steps as the settings say (check 9)', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ write: { 'greet.txt': 'hi' } }],
+      review: [{ write: findings(1) }],
+      fix: [{ write: { 'greet.txt': 'hi there' } }],
+      recheck: [{ write: findings(0) }],
+    });
+    await runner.add({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo, hard: true });
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(steps()).toEqual([
+      ['understand', 'sonnet', 'medium'],
+      ['build', 'opus', 'high'],
+      ['review', 'opus', 'high'],
+      ['fix', 'opus', 'high'],
+      ['recheck', 'sonnet', 'medium'],
+    ]);
+  });
+
+  it('a step failing twice on Sonnet offers Retry on Opus, which runs it with Opus, high (checks 12 and 13)', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ fail: 'it broke' }, { fail: 'it broke again' }, { write: { 'greet.txt': 'hi' } }],
+      review: [{ sleepMs: 60_000 }],
+    });
+    await addJob(runner);
+    await until('the first stop', () => jobOf().stopped !== null);
+    expect(waitItems(jobOf())).toContainEqual(expect.objectContaining({ kind: 'stopped' }));
+    expect(waitItems(jobOf()).some((w) => w.kind === 'stopped' && w.retryOnOpus)).toBe(false);
+    expect(runner.dispatch('job-1', { type: 'Resume' })).toBeNull();
+    await until('the second stop', () => jobOf().stopped !== null && (jobOf().stepFailures ?? []).length === 2);
+    expect(jobOf().stepFailures).toEqual([
+      { step: 'build', model: 'sonnet' },
+      { step: 'build', model: 'sonnet' },
+    ]);
+    expect(waitItems(jobOf())).toContainEqual(expect.objectContaining({ kind: 'stopped', retryOnOpus: true }));
+    expect(runner.dispatch('job-1', { type: 'RetryOnOpus' })).toBeNull();
+    await until('the review', () => jobOf().step === 'review');
+    const builds = runsOf('build');
+    expect(builds.map((b) => [b.model, b.effort])).toEqual([
+      ['sonnet', 'high'],
+      ['sonnet', 'high'],
+      ['opus', 'high'],
+    ]);
+    // In the build's own session, as Resume does.
+    expect(builds[2]).toMatchObject({ resume: true, sessionId: builds[0]?.sessionId });
   });
 });

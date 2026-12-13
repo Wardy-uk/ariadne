@@ -14,7 +14,8 @@ import { parseMove } from '../core/project.js';
 import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
-import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
+import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
+import { readModelSettings, saveModelSettings } from '../runner/models.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
@@ -42,6 +43,8 @@ import { windowActions } from './actions.js';
 import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
+import { localMidnight } from './dashboard.js';
+import { type OptionsView, optionsRowsOf, todayCostOf } from './options.js';
 import { applyAction } from './phone.js';
 import { AppLife } from './quit.js';
 import { currentWaits, reportOf } from './report.js';
@@ -613,6 +616,23 @@ function claudeInfo(): { file: string; version: string | null } | null {
   return found === null ? null : { file: found.file, version: found.version ?? null };
 }
 
+/** Models claude has accepted at Save since the app started: none is asked twice. */
+const acceptedModels = new Set<string>();
+
+/** Options' rows: models.json, or the defaults with why it can't be read. */
+function modelsView(): OptionsView {
+  const read = readModelSettings(dataDir);
+  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error } : { rows: optionsRowsOf(read), error: null };
+}
+
+/** The header's spend today, from runs ended since local midnight. */
+function todayCost(): number {
+  const midnight = new Date(localMidnight(Date.now())).toISOString();
+  // Every run of each job that ran today: a resumed session's cost is a running total, taken apart by session.
+  const jobs = [...new Set(store.runsEndedSince(midnight).map((r) => r.jobId))];
+  return todayCostOf(jobs.flatMap((id) => store.runsFor(id)), midnight);
+}
+
 function isFile(path: string): boolean {
   try {
     return statSync(path).isFile();
@@ -644,7 +664,18 @@ function handle(): void {
       feedback: feedback.status().line,
       update: updateView(),
       loginItem: loginOn,
+      models: modelsView(),
+      todayCostUsd: todayCost(),
     };
+  });
+
+  // Options' Save: every model that changed is asked of claude first; nothing is written on a refusal.
+  ipcMain.handle(CHANNELS.saveModels, async (_e, settings: unknown): Promise<string | null> => {
+    const found = claudeNow();
+    if (found === null) return "claude isn't installed, so the models can't be checked: install it on the Setup screen.";
+    const r = await saveModelSettings(dataDir, settings, (model) => checkModel(exec, found, childEnv(process.env), model, dataDir), acceptedModels);
+    changed();
+    return r.ok ? null : r.error;
   });
 
   // The Feedback button: the window as it is now, before the form draws over it. Deleted once sent, or when the form
@@ -730,9 +761,9 @@ function handle(): void {
     return checked === null ? "That move wasn't understood." : projects.move(text(name), text(plannedId), checked, confirmed === true);
   });
 
-  ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown): Promise<StartResult> => {
+  ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown, hard: unknown): Promise<StartResult> => {
     // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.
-    const options = { ticket: ticket === null ? null : typeof ticket === 'string' && ticket ? ticket : undefined };
+    const options = { ticket: ticket === null ? null : typeof ticket === 'string' && ticket ? ticket : undefined, hard: hard === true };
     let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null, options);
     if (isTicketAsk(input)) return input;
     const key = ticketOfBox(text(box), options.ticket);
@@ -752,12 +783,12 @@ function handle(): void {
     }
   });
 
-  ipcMain.handle(CHANNELS.startNewRepo, async (_e, box: unknown, spec: unknown): Promise<string | null> => {
+  ipcMain.handle(CHANNELS.startNewRepo, async (_e, box: unknown, spec: unknown, hard: unknown): Promise<string | null> => {
     const input = newRepoJobOf(text(box));
     if (typeof input === 'string') return input;
     try {
       // Checked here as well as in the window: nothing is made from a spec the window didn't check.
-      await runner.addNewRepo(input, newRepoSpec(spec));
+      await runner.addNewRepo(hard === true ? { ...input, hard: true } : input, newRepoSpec(spec));
       return null;
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
