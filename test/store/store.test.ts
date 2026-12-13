@@ -129,3 +129,34 @@ describe('the store', () => {
     expect(store.getJob('j')?.prOpenedAt).toBeNull();
   });
 });
+
+describe('the store after close (13 Dec 2026: a timer read it as the app quit, and threw)', () => {
+  it('answers quietly: reads give nothing, writes do nothing, and close again does not throw', () => {
+    const store = new Store(':memory:');
+    const job = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
+    store.saveJob(job);
+    store.confirmAccount({ tool: 'twg', id: 'a', name: 'A', login: null, at: 'T0' });
+    store.close();
+    expect(store.isClosed).toBe(true);
+    expect(store.allJobs()).toEqual([]);
+    expect(store.getJob('j')).toBeNull();
+    expect(store.confirmedAccounts()).toEqual([]);
+    expect(() => store.saveJob({ ...job, request: 'changed' })).not.toThrow();
+    expect(store.getJob('j')).toBeNull();
+    expect(() => store.close()).not.toThrow();
+  });
+
+  it('no method throws after close, whatever it is given', () => {
+    const store = new Store(':memory:');
+    store.close();
+    const methods = Object.getOwnPropertyNames(Store.prototype).filter(
+      (m) => m !== 'constructor' && typeof Object.getOwnPropertyDescriptor(Store.prototype, m)?.value === 'function',
+    );
+    expect(methods.length).toBeGreaterThan(20);
+    const anything = [{ id: 'x', jobId: 'x', item: {}, key: 'x', tool: 'twg' }, 'x', 'x', 'x', 'x'];
+    for (const m of methods) {
+      const call = (store as unknown as Record<string, (...a: unknown[]) => unknown>)[m];
+      expect(() => call?.apply(store, anything), m).not.toThrow();
+    }
+  });
+});

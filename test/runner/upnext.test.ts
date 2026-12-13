@@ -370,3 +370,63 @@ describe('ctl setup', () => {
     expect(await control(null as unknown as Runner, store, () => {})('setup')).toBe('setup is not set up here');
   });
 });
+
+describe('Up next once the app is quitting (stop)', () => {
+  /** A store that fails the test on any call. */
+  const noStore = new Proxy({} as Store, {
+    get: (_t, prop) => {
+      throw new Error(`the store was called (${String(prop)}) after stop`);
+    },
+  });
+
+  it('refresh after stop reads nothing: no store call, no Jira read, no change', async () => {
+    const { exec, calls } = fakeTwg([{ when: DEFAULT_QUEUES.unassigned, issues: [issue('ND-1')] }]);
+    let changes = 0;
+    let holds = 0;
+    const u = new UpNext({
+      exec,
+      store: noStore,
+      dataDir: dir,
+      busyKeys: () => {
+        throw new Error('busyKeys read after stop');
+      },
+      onChange: () => (changes += 1),
+      accountHold: () => {
+        holds += 1;
+        return null;
+      },
+    });
+    u.stop();
+    await expect(u.refresh()).resolves.toBeUndefined();
+    expect(() => u.view()).not.toThrow();
+    expect(() => u.skip('ND-1')).not.toThrow();
+    expect(calls).toEqual([]);
+    expect(changes).toBe(0);
+    expect(holds).toBe(0);
+  });
+
+  it('a read in flight when it stops ends without touching the store or telling anyone', async () => {
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    const exec: Exec = async () => {
+      await gate;
+      return { code: 0, stdout: JSON.stringify({ data: { issues: [issue('ND-1')] } }), stderr: '' };
+    };
+    let storeCalls = 0;
+    let changes = 0;
+    const counting = new Proxy(store, {
+      get: (t, prop) => {
+        storeCalls += 1;
+        return Reflect.get(t, prop, t) as unknown;
+      },
+    });
+    const u = new UpNext({ exec, store: counting, dataDir: dir, busyKeys: () => new Set(), onChange: () => (changes += 1) });
+    const reading = u.refresh();
+    const before = { storeCalls, changes };
+    u.stop();
+    release();
+    await reading;
+    expect(storeCalls).toBe(before.storeCalls);
+    expect(changes).toBe(before.changes);
+  });
+});
