@@ -69,6 +69,16 @@ describe("a TFS job's PR card (check 5)", () => {
     expect(openIn).toContain('window.workLoop.openPr(view.url)');
   });
 
+  it('a PR card that conflicts offers Bring up to date beside it, as a GitHub one does (check 7)', () => {
+    const job = tfsJob({ prMerge: { state: 'conflicts', files: ['greet.txt'], at: AT, pr: 'open', checks: null } });
+    const card = renderToStaticMarkup(createElement(CardMerge, { jobs: [job], id: 'job-1' }));
+    const panel = renderToStaticMarkup(createElement(WaitPanel, { job, item: { kind: 'pr-opened', prUrl: LINK }, repos: [], onDismiss: () => {} }));
+    for (const html of [card, panel]) {
+      expect(html).toContain('>Open the PR in TFS</button>');
+      expect(html).toContain('>Bring up to date</button>');
+    }
+  });
+
   it('with no draft (a job saved before it), still opens the link, with nothing to copy', () => {
     const { prDraft: _saved, ...before } = tfsJob();
     const html = renderToStaticMarkup(createElement(MergeControl, { job: before as Job }));

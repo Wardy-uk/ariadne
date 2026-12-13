@@ -362,6 +362,7 @@ export function prViewOf(job: Job): PrView {
  *   `armedLine`; `merging` while the app merges; `conflict` to put Bring up to date beside it; `error` gh's last refusal.
  * - open-in: any other PR (Azure DevOps, TFS) is merged on its own page, never from ARIADNE. On an on-premises TFS
  *   (`tfs`) the link is TFS's create-PR page for the pushed branch, and `draft` is the title and description to paste.
+ *   `conflict` puts Bring up to date beside it, as on a GitHub PR.
  */
 export type MergeView =
   | {
@@ -374,7 +375,7 @@ export type MergeView =
       conflict: boolean;
       error: string | null;
     }
-  | { kind: 'open-in'; label: string; url: string; tfs?: true; draft?: PrDraft | null };
+  | { kind: 'open-in'; label: string; url: string; tfs?: true; draft?: PrDraft | null; conflict?: true };
 
 /**
  * What stands before a PR link: "PR:", or "Make the PR:" for a link to an on-premises TFS's create-PR page (the app
@@ -391,7 +392,8 @@ export function mergeViewOf(job: Job): MergeView | null {
   if (!atOpenPr(job) || job.prUrl === null) return null;
   if (!isGitHubPr(job.prUrl)) {
     const where = /dev\.azure\.com|\.visualstudio\.com/i.test(job.prUrl) ? 'Azure DevOps' : 'TFS';
-    const open = { kind: 'open-in' as const, label: `Open the PR in ${where}`, url: job.prUrl };
+    // A conflict (read with git alone on TFS) puts Bring up to date beside it, as on a GitHub PR.
+    const open = { kind: 'open-in' as const, label: `Open the PR in ${where}`, url: job.prUrl, ...(conflictOf(job) !== null ? { conflict: true as const } : {}) };
     return isOnPremTfs(job.prUrl) ? { ...open, tfs: true, draft: job.prDraft ?? null } : open;
   }
   const armed = (job.mergeWhenReady ?? null) !== null;

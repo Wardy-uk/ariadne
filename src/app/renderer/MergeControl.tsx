@@ -33,6 +33,7 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
             {view.label}
           </button>
           {view.draft && compact && <DraftCopy draft={view.draft} compact />}
+          {view.conflict && bringUpToDate && <BringUpToDate jobId={job.id} compact={compact} />}
         </div>
         {view.draft && !compact && <DraftCopy draft={view.draft} compact={false} />}
       </>
@@ -108,6 +109,29 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
       )}
       {error && <span className="error small">{error}</span>}
     </div>
+  );
+}
+
+/**
+ * Bring up to date beside a PR not on GitHub that conflicts (on TFS, read with git alone): its own component, so the
+ * Open the PR button beside it still only opens the link.
+ */
+function BringUpToDate({ jobId, compact }: { jobId: string; compact: boolean }) {
+  const [working, setWorking] = useState(false);
+  const [said, setSaid] = useState<string | null>(null);
+  if (working) return <span className="meta">Starting Bring up to date…</span>;
+  const start = async (): Promise<void> => {
+    setWorking(true);
+    setSaid(await window.workLoop.answer(jobId, { type: 'BringUpToDate' }));
+    setWorking(false);
+  };
+  return (
+    <>
+      <button type="button" className={compact ? 'small' : ''} onClick={() => void start()}>
+        Bring up to date
+      </button>
+      {said && <span className="error small">{said}</span>}
+    </>
   );
 }
 
