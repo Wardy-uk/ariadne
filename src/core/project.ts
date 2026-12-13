@@ -36,6 +36,8 @@ export interface PlannedJob {
   done?: string;
   /** Its MoSCoW band. Missing reads as should (`moscowOf`), and a load never writes it back. */
   moscow?: Moscow;
+  /** `"hard": true`: its job runs build and fix on Opus, high (src/core/models.ts). Kept only where true. */
+  hard?: boolean;
 }
 
 export const isAddRepo = (p: Pick<PlannedJob, 'kind'>): boolean => p.kind === 'add-repo';

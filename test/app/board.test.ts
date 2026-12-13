@@ -11,6 +11,10 @@ import {
   openingPr,
   prViewOf,
   stepsOf,
+  stepRunLine,
+  ownCostsOf,
+  hardViewOf,
+  RETRY_ON_OPUS_LINE,
   waitItems,
   waitLabel,
 } from '../../src/app/board.js';
@@ -24,13 +28,18 @@ const job = (over: Partial<Job> = {}): Job => ({
   ...createJob({ id: 'j1', request: 'Fix the export', kind: 'ticket', ticketKey: 'ND-1', repoPath: 'C:/r/neuro', baseBranch: 'main' }, AT),
   ...over,
 });
+// Each run its own id and session unless a test says otherwise: a resumed session's cost is a running total.
+let runIds = 0;
 const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
-  id: 1,
+  id: ++runIds,
   jobId: 'j1',
   step,
-  sessionId: 's',
+  sessionId: `s${runIds}`,
   claudePath: null,
   claudeVersion: null,
+  model: null,
+  effort: null,
+  modelUsed: null,
   pid: null,
   startedAt: AT,
   endedAt: AT,
@@ -463,5 +472,84 @@ describe('Open the PR, clicked in Waiting on you', () => {
     expect(board.waiting.map((w) => w.items)).toEqual([[{ kind: 'open-pr' }]]);
     expect(board.waitingOnYou).toBe(1);
     expect(transition(opening, { type: 'OpenPrApproved' }, iso(T)).rejected).toBe('no PR is waiting to be opened');
+  });
+});
+
+describe("the steps' models and cost (checks 17 and 18)", () => {
+  it("shows each step's latest run's model and effort beside its time, and the cost its runs reported", () => {
+    const j = job({ stage: 'review', step: 'review', running: true, visibleChange: false });
+    const steps = stepsOf(j, [
+      run('understand', { id: 1, sessionId: 'A', model: 'sonnet', effort: 'medium', modelUsed: 'claude-sonnet-5-5', durationMs: 60_000, costUsd: 0.4 }),
+      run('build', { id: 2, sessionId: 'B', model: 'sonnet', effort: 'high', durationMs: 60_000, costUsd: 1.5 }),
+      // Retried on Opus: the latest run's model shows; the cost is both runs'.
+      run('build', { id: 3, sessionId: 'B', model: 'opus', effort: 'high', modelUsed: 'claude-opus-5-5', durationMs: 60_000, costUsd: null }),
+    ]);
+    expect(steps.find((s) => s.step === 'understand')).toMatchObject({ model: 'sonnet', effort: 'medium', modelUsed: 'claude-sonnet-5-5', costUsd: 0.4 });
+    const build = steps.find((s) => s.step === 'build');
+    expect(build).toMatchObject({ model: 'opus', effort: 'high', modelUsed: 'claude-opus-5-5', costUsd: 1.5, runs: 2 });
+    expect(stepRunLine(build!)).toBe('2 min · 2 runs · opus, high · $1.50');
+    expect(stepRunLine(steps.find((s) => s.step === 'understand')!)).toBe('1 min · 1 run · sonnet, medium · $0.40');
+  });
+
+  it('a step with no runs shows no model and no line; a run saved before models shows its time and cost only', () => {
+    const steps = stepsOf(job({ stage: 'understanding', step: 'understand', running: true }), [run('understand', { durationMs: 60_000, costUsd: 0.2 })]);
+    const build = steps.find((s) => s.step === 'build');
+    expect(build).toMatchObject({ model: null, effort: null, modelUsed: null, runs: 0 });
+    expect(stepRunLine(build!)).toBe('');
+    expect(stepRunLine(steps[0]!)).toBe('1 min · 1 run · $0.20');
+  });
+
+  it('no longer calls fix resumed: it is a fresh session', () => {
+    const steps = stepsOf(job({ stage: 'review', step: 'fix', running: true }), [run('fix')]);
+    expect(steps.find((s) => s.step === 'fix')?.session).toBe('fresh session');
+  });
+});
+
+describe('Retry on Opus on the stopped card (check 12)', () => {
+  const stopped = (failures: { step: 'build'; model: string }[]): Job =>
+    job({ stage: 'building', step: 'build', stopped: { reason: 'build failed: x' }, stepFailures: failures });
+
+  it('carries Retry on Opus after two failures on Sonnet, and not after one', () => {
+    expect(waitItems(stopped([{ step: 'build', model: 'sonnet' }, { step: 'build', model: 'sonnet' }]))).toEqual([
+      { kind: 'stopped', reason: 'build failed: x', retryOnOpus: true },
+    ]);
+    expect(waitItems(stopped([{ step: 'build', model: 'sonnet' }]))).toEqual([{ kind: 'stopped', reason: 'build failed: x' }]);
+    expect(RETRY_ON_OPUS_LINE).toContain('Retry on Opus');
+  });
+});
+
+describe('the Hard switch (check 11)', () => {
+  it('can be set while no step runs, is greyed with why while one runs, and is absent for a job with no build', () => {
+    expect(hardViewOf(job())).toEqual({ on: false, why: null });
+    expect(hardViewOf(job({ hard: true, step: 'build', running: true }))).toEqual({ on: true, why: 'set it once this step ends' });
+    expect(hardViewOf(job({ stage: 'done' }))).toMatchObject({ why: 'the job has ended' });
+    expect(hardViewOf(job({ kind: 'investigate' }))).toBeNull();
+  });
+});
+
+describe("a run's own cost", () => {
+  it("takes a resumed run's share out of the session's running total that claude reports", () => {
+    const own = ownCostsOf([
+      { id: 1, sessionId: 'A', costUsd: 1.2 },
+      { id: 2, sessionId: 'A', costUsd: 2.0 },
+      { id: 3, sessionId: 'B', costUsd: 6.5 },
+      { id: 4, sessionId: 'B', costUsd: null },
+      { id: 5, sessionId: 'B', costUsd: 8.0 },
+    ]);
+    expect([...own.entries()].map(([id, c]) => [id, c === null ? null : Math.round(c * 100) / 100])).toEqual([
+      [1, 1.2],
+      [2, 0.8],
+      [3, 6.5],
+      [4, null],
+      [5, 1.5],
+    ]);
+  });
+
+  it("is what a step's cost on the job screen sums: plan resuming understand's session isn't charged understand's", () => {
+    const steps = stepsOf(job({ stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } }), [
+      run('understand', { id: 1, sessionId: 'A', costUsd: 1.2 }),
+      run('plan', { id: 2, sessionId: 'A', costUsd: 2.0 }),
+    ]);
+    expect(steps.find((s) => s.step === 'plan')?.costUsd).toBeCloseTo(0.8);
   });
 });

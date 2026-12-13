@@ -39,6 +39,11 @@ export interface StepRun {
   /** The claude it ran with, resolved when the app started: a resume must use the same one. */
   claudePath: string | null;
   claudeVersion: string | null;
+  /** The model and effort the app started it with (`--model`, `--effort`). Null in runs saved before them. */
+  model: string | null;
+  effort: string | null;
+  /** The model claude said it ran on (the init event's `model`, e.g. claude-sonnet-5-5), or null. */
+  modelUsed: string | null;
 }
 
 /** An approval card, kept after it is answered: what asked, and what Nick said. */
@@ -124,6 +129,9 @@ export class Store {
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
     if (!columns.includes('claude_version')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_version TEXT');
+    for (const column of ['model', 'effort', 'model_used']) {
+      if (!columns.includes(column)) this.db.exec(`ALTER TABLE step_runs ADD COLUMN ${column} TEXT`);
+    }
   }
 
   close(): void {
@@ -175,6 +183,16 @@ export class Store {
 
   setRunClaude(id: number, path: string, version: string | null): void {
     this.db.prepare('UPDATE step_runs SET claude_path = ?, claude_version = ? WHERE id = ?').run(path, version, id);
+  }
+
+  /** The model and effort the run was started with. */
+  setRunModel(id: number, model: string, effort: string): void {
+    this.db.prepare('UPDATE step_runs SET model = ?, effort = ? WHERE id = ?').run(model, effort, id);
+  }
+
+  /** The model claude reported in the run's init event. */
+  setRunModelUsed(id: number, model: string): void {
+    this.db.prepare('UPDATE step_runs SET model_used = ? WHERE id = ?').run(model, id);
   }
 
   approvalAsked(a: Omit<ApprovalRecord, 'answeredAt' | 'answer'>): void {
@@ -329,6 +347,9 @@ export class Store {
       costUsd: r.cost_usd as number | null,
       claudePath: (r.claude_path as string | null) ?? null,
       claudeVersion: (r.claude_version as string | null) ?? null,
+      model: (r.model as string | null) ?? null,
+      effort: (r.effort as string | null) ?? null,
+      modelUsed: (r.model_used as string | null) ?? null,
     }));
   }
 }
@@ -351,6 +372,9 @@ function parseJob(json: string): Job {
     merging: null,
     mergeError: null,
     signIn: [],
+    hard: false,
+    opusSteps: [],
+    stepFailures: [],
     ...(JSON.parse(json) as Partial<Job>),
   } as Job;
   // Always a list: none before holds, or a single hold as saved before lists.

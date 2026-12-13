@@ -15,6 +15,7 @@ import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
+import type { OptionsView } from './options.js';
 import type { KnownRepo, TicketAsk } from './request.js';
 
 /** What starting a job from the box comes back with: null once started, why not, or a question to ask first. */
@@ -47,6 +48,10 @@ export interface AppState {
   update?: UpdateView;
   /** Whether ARIADNE starts when the engineer signs in to Windows: an installed copy only; null or missing otherwise. */
   loginItem?: boolean | null;
+  /** Options: the model and effort each step runs on (models.json, or the defaults). Missing in other hosts. */
+  models?: OptionsView;
+  /** The header's spend today: the cost claude reported for runs ended since local midnight. Missing in other hosts. */
+  todayCostUsd?: number;
 }
 
 /** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */
@@ -107,6 +112,10 @@ export const ANSWERS = [
   'FindingsDecision',
   'PrFoundDecision',
   'Resume',
+  // A step stopped after two failures on another model runs again on Opus, high. Laptop only: not the phone's.
+  'RetryOnOpus',
+  // The job screen's Hard switch, while no step runs.
+  'SetHard',
   // Read fresh before the machine takes it (Runner.markMerged).
   'PrMerged',
   // A PR that conflicts with its trunk: run Bring up to date, or leave one that asked or stopped as it was.
@@ -132,12 +141,12 @@ export interface WorkLoopApi {
    * Starts a job from the box. Returns null once started, why not, or a question to ask first ("Is this work on
    * ND-615?"): send the text again with `ticket` as the ask's key for yes, or null for no.
    */
-  start(text: string, repoPath: string | null, ticket?: string | null): Promise<StartResult>;
+  start(text: string, repoPath: string | null, ticket?: string | null, hard?: boolean): Promise<StartResult>;
   /**
    * "New repo…": makes the repo locally with a starter commit on main, then adds the job, waiting on the card that
    * asks before anything remote is made. Returns why not, or null.
    */
-  startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
+  startNewRepo(text: string, spec: NewRepoSpec, hard?: boolean): Promise<string | null>;
   /**
    * New project's Plan the first phase: refuses a name a project already has (case ignored), checks the brief is a
    * file, writes the project with no phases (keep going off), then adds the planning job with `note` (may be empty).
@@ -240,6 +249,11 @@ export interface WorkLoopApi {
   openUpdateLog?(): Promise<string | null>;
   /** Setup's "Start ARIADNE when I sign in to Windows" switch. Returns why not, or null. The desktop app's only. */
   setLoginItem?(on: boolean): Promise<string | null>;
+  /**
+   * Options' Save: `{ <step>: { model, effort } }`. Each model that changed is checked with claude first, and nothing is
+   * written if claude refuses one (or couldn't be asked). Returns why not, naming the model, or null once saved.
+   */
+  saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -297,4 +311,5 @@ export const CHANNELS = {
   updateRestart: 'work-loop:update-restart',
   openUpdateLog: 'work-loop:open-update-log',
   setLoginItem: 'work-loop:set-login-item',
+  saveModels: 'work-loop:save-models',
 } as const;

@@ -162,6 +162,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (job.cloneUrl !== undefined && !isText(job.cloneUrl)) return `${at}: "cloneUrl" should be a clone URL, as text`;
   if (job.cloneUrl !== undefined && !addRepo) return `${at}: only an add-repo step has a "cloneUrl"`;
   if (job.moscow !== undefined && !isMoscow(job.moscow)) return `${at}: "moscow" is must, should, could or wont`;
+  if (job.hard !== undefined && typeof job.hard !== 'boolean') return `${at}: "hard" is true or false`;
   const repo = String(job.repo).trim();
   const planned: PlannedJob = {
     id: String(job.id).trim(),
@@ -176,6 +177,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (questions.length > 0) planned.questions = questions.map((q) => String(q).trim());
   if (isText(job.done)) planned.done = job.done.trim();
   if (isMoscow(job.moscow)) planned.moscow = job.moscow;
+  if (job.hard === true) planned.hard = true;
   return planned;
 }
 
@@ -698,6 +700,7 @@ export class Projects {
         ticketKey: null,
         repoPath: planned.repoPath,
         project: { project: project.name, plannedId: planned.id },
+        ...(planned.hard === true ? { hard: true } : {}),
         ...(question !== null ? { waiting: { kind: 'question' as const, text: question } } : {}),
       });
       this.errors.delete(key);

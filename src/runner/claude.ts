@@ -4,6 +4,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { summarise } from './approvals.js';
+import type { Effort } from '../core/models.js';
 import type { Exec } from './exec.js';
 import { killTree } from './processes.js';
 
@@ -80,6 +81,9 @@ export interface StepArgs {
   strictMcp: boolean;
   /** The method plugin's folder. */
   pluginDir: string;
+  /** The model and effort the app chose for the step (src/core/models.ts): on every run, new or resumed. */
+  model: string;
+  effort: Effort;
 }
 
 /**
@@ -96,6 +100,11 @@ export function stepArgs(a: StepArgs): string[] {
     '--verbose',
     '--replay-user-messages',
     ...(a.resume ? ['--resume', a.sessionId] : ['--session-id', a.sessionId]),
+    // Always the app's choice, never the laptop's settings.json (docs/claude-cli.md, "Model and effort").
+    '--model',
+    a.model,
+    '--effort',
+    a.effort,
     '--permission-mode',
     'acceptEdits',
     // No AskUserQuestion: a step asks through question.md. No PowerShell tool: every rule, the never-trust list
@@ -117,6 +126,8 @@ export interface RunInit {
   plugins: { name: string; path: string }[];
   /** Plugins that failed to load, as "<plugin>: <message>". */
   pluginErrors: string[];
+  /** The model the run is on, as claude names it (e.g. claude-sonnet-5-5), or null when the event has none. */
+  model: string | null;
 }
 
 export interface RunResult {
@@ -273,6 +284,7 @@ export function parseEvent(line: string): ParsedEvent | null {
         apiKeySource: String(e.apiKeySource),
         plugins: list(e.plugins).map((p) => ({ name: String(p.name), path: String(p.path) })),
         pluginErrors: list(e.plugin_errors).map((p) => `${String(p.plugin)}: ${String(p.message)}`),
+        model: typeof e.model === 'string' && e.model !== '' ? e.model : null,
       },
     };
   }
@@ -322,4 +334,69 @@ function usageWindows(e: Record<string, unknown>): UsageWindow[] {
     if (finite(utilization) && finite(resetsAt)) windows.push({ key, utilization, resetsAt });
   }
   return windows;
+}
+
+/**
+ * Options' Save check of one model: a tiny run with no tools, no settings, no MCP, no session and no slash commands,
+ * at low effort and a 5-cent cap (about half a cent, 13 Dec 2026). The prompt goes on the command line.
+ */
+export function modelCheckArgs(model: string): string[] {
+  return [
+    '-p',
+    'Reply with OK.',
+    '--output-format',
+    'json',
+    '--model',
+    model,
+    '--effort',
+    'low',
+    '--max-budget-usd',
+    '0.05',
+    '--tools',
+    '',
+    '--setting-sources',
+    '',
+    '--strict-mcp-config',
+    '--no-session-persistence',
+    '--disable-slash-commands',
+    '--system-prompt',
+    'Reply with OK.',
+  ];
+}
+
+export type ModelCheck = { ok: true } | { ok: false; refused: boolean; why: string };
+
+/**
+ * Reads the Save check. claude 2.1.341 refuses a model it doesn't know with exit 1, `[claude-code:unrecognized_model]`
+ * on stderr and an `is_error` result whose `api_error_status` is 404 ("There's an issue with the selected model…"):
+ * refused. A run that ended on its budget still ran on the model: accepted. Anything else couldn't tell (signed out,
+ * offline): not refused, but not accepted either.
+ */
+export function readModelCheck(r: { code: number; stdout: string; stderr: string }): ModelCheck {
+  type Out = { is_error?: unknown; subtype?: unknown; result?: unknown; api_error_status?: unknown };
+  const out = ((): Out | null => {
+    try {
+      const v = JSON.parse(r.stdout) as unknown;
+      return v !== null && typeof v === 'object' ? (v as Out) : null;
+    } catch {
+      return null;
+    }
+  })();
+  const text = typeof out?.result === 'string' ? out.result : '';
+  const oneLine = (t: string): string => t.replace(/\s+/g, ' ').trim().slice(0, 200);
+  if (/unrecognized_model/.test(r.stderr) || out?.api_error_status === 404 || /issue with the selected model/i.test(text)) {
+    return { ok: false, refused: true, why: oneLine(text || r.stderr) || 'claude refused the model' };
+  }
+  if (out !== null && (out.is_error === false || out.subtype === 'error_max_budget_usd')) return { ok: true };
+  return { ok: false, refused: false, why: oneLine(text || r.stderr || r.stdout) || `claude exited ${r.code}` };
+}
+
+/** Asks claude whether it takes `model`. Never throws. */
+export async function checkModel(exec: Exec, cmd: ClaudeCommand, env: NodeJS.ProcessEnv, model: string, cwd?: string): Promise<ModelCheck> {
+  try {
+    const r = await exec(cmd.file, [...cmd.args, ...modelCheckArgs(model)], { env, ...(cwd ? { cwd } : {}) });
+    return readModelCheck(r);
+  } catch (err) {
+    return { ok: false, refused: false, why: err instanceof Error ? err.message : String(err) };
+  }
 }

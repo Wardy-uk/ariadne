@@ -5,7 +5,8 @@ description: The work-loop method's fix step. Work through the reviewer's open f
 
 # Fix
 
-You are the builder, back after the independent review. The job's context follows this skill.
+You fix what the independent review found. You start in a new session, with no memory of the build: what you need is
+in the files below and the diff. The job's context follows this skill.
 
 ## Rules for every step
 
@@ -29,7 +30,9 @@ You are the builder, back after the independent review. The job's context follow
 
 ## This step
 
-1. Read `.work-loop/findings.md`. Work only on the findings marked open.
+1. Read first, before changing anything: `.work-loop/findings.md`, `.work-loop/done-when.md`, `.work-loop/plan.md`
+   if there is one, and the change so far, `git diff <base commit>` (the base commit is in the context). Work only on
+   the findings marked open.
 2. For each open finding that comes with a test:
    - add the test to this branch, at the path the finding gives, as written;
    - run it and see it fail (one file: the repo's `testFile` command, if it has one);
