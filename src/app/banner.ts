@@ -5,6 +5,7 @@
 
 import { type Job, waitsOnYou } from '../core/job.js';
 import { displayTitle } from '../core/title.js';
+import type { DestinationStatus } from '../runner/destinations.js';
 import type { StepActivity, UsageReading } from '../runner/runner.js';
 import type { StepRun } from '../store/store.js';
 import { COLUMNS, type CardState, type StepState, STEP_NAMES, cardState, formatDuration, stepsOf } from './board.js';
@@ -73,6 +74,26 @@ export interface BannerView {
   chips: BannerChip[];
   /** Null when no step has given a reading since the app started: show USAGE_NOT_READ. */
   usage: UsageView | null;
+  /** A destination ARIADNE reports to that the last try didn't reach ("NEURO: not reached"); none while all are reached. */
+  links: LinkNote[];
+}
+
+/** "NEURO: not reached", with why and when it last got through in the tooltip. */
+export interface LinkNote {
+  name: string;
+  text: string;
+  tooltip: string;
+}
+
+/** The banner's note for each destination the last try didn't reach, and for a destinations.json that is refused. */
+export function linksOf(destinations: DestinationStatus[], now: number): LinkNote[] {
+  return destinations
+    .filter((d) => d.reached === false)
+    .map((d) => {
+      if (d.kind === 'settings') return { name: d.name, text: `${d.name}: not read`, tooltip: `${d.why ?? 'refused'}\nNothing is reported until it is fixed.` };
+      const last = d.lastOkAt === null ? 'not reached since the app started' : `last got through ${clockOf(Date.parse(d.lastOkAt), now)}`;
+      return { name: d.name, text: `${d.name}: not reached`, tooltip: `${d.why ?? 'not reached'}\n${last}\nARIADNE carries on, and tries again.` };
+    });
 }
 
 export interface BannerInput {
@@ -83,10 +104,12 @@ export interface BannerInput {
   activity: Record<string, StepActivity>;
   /** The latest usage reading (`runner.usage()`). */
   usage: UsageReading | null;
+  /** Each destination's status (`reporter.status()`); none with no destinations.json. */
+  destinations?: DestinationStatus[];
   now: number;
 }
 
-export function bannerOf({ jobs, runs, activity, usage, now }: BannerInput): BannerView {
+export function bannerOf({ jobs, runs, activity, usage, destinations = [], now }: BannerInput): BannerView {
   const chips = jobs
     .filter((j) => j.cleared === null && j.stage !== 'done')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -98,7 +121,7 @@ export function bannerOf({ jobs, runs, activity, usage, now }: BannerInput): Ban
         now,
       ),
     );
-  return { health: healthOf(jobs, activity, now), chips, usage: usageOf(usage, now) };
+  return { health: healthOf(jobs, activity, now), chips, usage: usageOf(usage, now), links: linksOf(destinations, now) };
 }
 
 /**

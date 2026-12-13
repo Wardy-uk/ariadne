@@ -34,6 +34,11 @@ export function Banner({
           </button>
         ))}
       </span>
+      {view.links.map((link) => (
+        <span key={link.name} className="link-note" title={link.tooltip} role="status">
+          {link.text}
+        </span>
+      ))}
       <span className="usage">
         {view.usage === null ? (
           <span className="usage-note">{USAGE_NOT_READ}</span>

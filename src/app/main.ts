@@ -15,7 +15,9 @@ import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';
+import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
+import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
 import { exec } from '../runner/exec.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
@@ -26,9 +28,12 @@ import { Runner } from '../runner/runner.js';
 import { UpNext } from '../runner/upnext.js';
 import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
-import { type AboutInfo, ANSWERS, type Answer, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
+import { windowActions } from './actions.js';
+import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
+import { applyAction } from './phone.js';
+import { currentWaits, reportOf } from './report.js';
 import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
@@ -80,23 +85,12 @@ const runner: Runner = new Runner({
   nodePath,
   // restart-self, the last step of ARIADNE's own deploy recipe.
   restartApp: (checkout) => restartFrom(checkout),
-  notify: (jobId, text) => {
-    const log = activity.get(jobId) ?? [];
-    log.push({ at: new Date().toISOString(), text });
-    activity.set(jobId, log.slice(-100));
-    // Merge when checks pass giving up, or a merge gh refused, isn't a wait, but Nick is told at once: he chose to merge.
-    if ((text.includes(MERGE_GAVE_UP) || text.includes(MERGE_FAILED)) && Notification.isSupported()) {
-      const job = store.getJob(jobId);
-      const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text });
-      n.on('click', () => showJob(jobId));
-      n.show();
-    }
-    // Some news changes no job (a worktree removed after a cancel), but the job screen still has to redraw.
-    changed();
-  },
+  notify: (jobId, text) => noteActivity(jobId, text),
   onChange: (job) => {
     noticeWaits(job);
     changed();
+    // A step started or ended, a card came or was answered, a job moved: NEURO hears of it (debounced).
+    reporter.changed();
     // Keep going looks again whenever a job changes: one merged or ended may free a repo or offer the next.
     void projects.tick();
   },
@@ -134,8 +128,34 @@ const projects: Projects = new Projects({
   store,
   add: (input) => runner.add(input),
   repos: () => repos().repos,
-  onChange: () => changed(),
+  onChange: () => {
+    changed();
+    reporter.changed();
+  },
 });
+/** Nick's answers, as the window's clicks make them: the IPC handlers and the phone both go through these. */
+const actions = windowActions({ runner, projects });
+/**
+ * ARIADNE's state to NEURO (and any other destination in destinations.json), and the phone's actions back. The laptop
+ * only calls out. With no destinations.json nothing is sent and nothing shows.
+ */
+const reporter = new Reporter({
+  settings: () => readDestinations(dataDir),
+  report: (copy) => reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects }),
+  waiting: () => store.allJobs().some(waitsOnYou),
+  apply: (action) =>
+    applyAction(action, {
+      waits: () => currentWaits(store.allJobs(), (id) => store.runsFor(id).length),
+      jobs: () => store.allJobs(),
+      actions,
+      note: (jobId, text) => noteActivity(jobId, text),
+    }),
+  fetch,
+  readCredential: credentialReader(exec),
+  onStatus: () => changed(),
+});
+/** Closes the destinations.json watch. */
+let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
 // `ctl deploy`: app code run here, not a step, so the step permission rules don't apply to it.
@@ -147,6 +167,22 @@ function findNode(): string {
   } catch {
     return 'node';
   }
+}
+
+/** A line in the job's activity (the job screen's), from the runner or from an answer that came from the phone. */
+function noteActivity(jobId: string, text: string): void {
+  const log = activity.get(jobId) ?? [];
+  log.push({ at: new Date().toISOString(), text });
+  activity.set(jobId, log.slice(-100));
+  // Merge when checks pass giving up, or a merge gh refused, isn't a wait, but Nick is told at once: he chose to merge.
+  if ((text.includes(MERGE_GAVE_UP) || text.includes(MERGE_FAILED)) && Notification.isSupported()) {
+    const job = store.getJob(jobId);
+    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text });
+    n.on('click', () => showJob(jobId));
+    n.show();
+  }
+  // Some news changes no job (a worktree removed after a cancel), but the job screen still has to redraw.
+  changed();
 }
 
 /** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
@@ -266,6 +302,8 @@ function showAbout(): void {
 
 function quit(): void {
   quitting = true;
+  reporter.stop();
+  unwatchDestinations();
   projects.stop();
   unwatchRepos();
   unwatchProjects();
@@ -340,6 +378,7 @@ function handle(): void {
       runs: jobs.filter((j) => j.cleared === null && j.stage !== 'done').flatMap((j) => store.runsFor(j.id)),
       activity: runner.activity(),
       usage: runner.usage(),
+      destinations: reporter.status(),
     };
     return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner };
   });
@@ -348,8 +387,8 @@ function handle(): void {
     projects.start(text(name), text(plannedId), anyway === true),
   );
   ipcMain.handle(CHANNELS.projectSkip, (_e, name: unknown, plannedId: unknown) => projects.skip(text(name), text(plannedId)));
-  // The only way keep going is turned on: Nick's switch in the window.
-  ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => projects.setKeepGoing(text(name), on === true));
+  // Keep going is turned on only by Nick: his switch in the window, or his tap on the phone (both through `actions`).
+  ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => actions.keepGoing(text(name), on === true));
   // A drag, Up or Down, or a rating change: saved to the file, never a start.
   ipcMain.handle(CHANNELS.projectMove, (_e, name: unknown, plannedId: unknown, move: unknown, confirmed: unknown) => {
     const checked = parseMove(move);
@@ -501,20 +540,12 @@ function handle(): void {
     return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name });
   });
 
-  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): Promise<string | null> | string | null => {
-    const a = answer as Answer | null;
-    if (!a || !(ANSWERS as readonly string[]).includes(a.type)) return 'not an answer the window may send';
-    // "It is merged" is taken only after a fresh read of whether the PR can merge.
-    if (a.type === 'PrMerged') return runner.markMerged(text(jobId));
-    // Merge reads the PR fresh, merges only if that reading is safe, and waits for gh to say how it went.
-    if (a.type === 'MergePr') return runner.mergeNow(text(jobId));
-    if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(text(jobId), a.on === true);
-    return runner.dispatch(text(jobId), a);
-  });
+  // The same calls the phone's answers make (actions.ts), so one path holds every rule.
+  ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): Promise<string | null> | string | null => actions.answer(text(jobId), answer));
 
   ipcMain.handle(CHANNELS.mergeQuestion, (_e, jobId: unknown, whenChecksPass: unknown): string => runner.mergeQuestion(text(jobId), whenChecksPass === true));
 
-  ipcMain.handle(CHANNELS.approve, (_e, id: unknown, allow: unknown) => runner.answerApproval(text(id), allow === true));
+  ipcMain.handle(CHANNELS.approve, (_e, id: unknown, allow: unknown) => actions.approve(text(id), allow === true));
 
   ipcMain.handle(CHANNELS.tell, (_e, jobId: unknown, message: unknown) => runner.sendMessage(text(jobId), text(message)));
 
@@ -580,16 +611,22 @@ void app.whenReady().then(async () => {
   // A repo becoming known may clear a planned job's problem, so keep going looks again too.
   unwatchRepos = watchRepos(dataDir, () => {
     changed();
+    reporter.changed();
     void projects.tick();
   });
   unwatchProjects = watchProjects(dataDir, () => {
     changed();
+    reporter.changed();
     void projects.tick();
   });
+  // destinations.json written by hand: read again, so a new destination (or a fixed one) needs no restart.
+  unwatchDestinations = watchDestinations(dataDir, () => reporter.reload());
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
   void projects.tick();
+  // Reports to NEURO from now on (a report at once, then each change and each minute); never from the dev host.
+  reporter.start();
   // pid: npm run update waits for this process to be gone before it starts the app again.
   writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token, pid: process.pid }));
   tray = new Tray(trayIcon(false));

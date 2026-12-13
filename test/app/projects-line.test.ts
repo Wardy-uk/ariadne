@@ -121,7 +121,7 @@ const appState = (projects: ProjectView[], jobs: Job[] = []): AppState => ({
   reposError: null,
   upNext: { suggestion: null, askOthers: 0, readAt: null, reading: false, error: null, product: null, repoPath: null },
   projects: projectsView(projects),
-  banner: { runs: [], activity: {}, usage: null },
+  banner: { runs: [], activity: {}, usage: null, destinations: [] },
 });
 const renderLines = (projects: ProjectView[], jobs: Job[] = []): string =>
   renderToStaticMarkup(createElement(Projects, { state: { jobs, projects: projectsView(projects) }, openProject: () => {}, showOpenProject: () => {} }));
