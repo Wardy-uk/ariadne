@@ -1176,7 +1176,7 @@ describe('a PR that conflicts with its trunk', () => {
     expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
     await until('the stop', () => jobOf().stopped !== null);
     expect(jobOf().stopped?.reason).toBe('the update ended without finishing the merge with main: nothing was pushed');
-    expect(jobOf()).toMatchObject({ stage: 'pr', step: 'update' });
+    expect(jobOf()).toMatchObject({ stage: 'building', step: 'update' });
     expect(pushes()).toEqual([]);
     expect(branchHasMain()).toBe(false);
   });
@@ -1195,7 +1195,7 @@ describe('a PR that conflicts with its trunk', () => {
     await runner.readPrMerge('job-1');
     expect(runner.dispatch('job-1', { type: 'BringUpToDate' })).toBeNull();
     await until('the question', () => jobOf().waiting?.kind === 'question');
-    expect(jobOf()).toMatchObject({ stage: 'pr', step: 'update', running: false });
+    expect(jobOf()).toMatchObject({ stage: 'building', step: 'update', running: false });
     expect(pushes()).toEqual([]);
     expect(branchHasMain()).toBe(false);
 

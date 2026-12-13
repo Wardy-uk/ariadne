@@ -648,7 +648,7 @@ export class Runner {
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
     // At the PR, the step left on the job is the reviewer's, but the code is the builder's. Bring up to date's own
-    // session is the one to open while it waits on Nick.
+    // session is the one to open while it waits on Nick (it waits in Building; a job saved before that, at the PR).
     const atPr = (job.stage === 'pr' && job.step !== 'update') || job.stage === 'done';
     const sessionId = atPr ? (job.sessions.builder ?? job.sessions.author) : (job.stepSessionId ?? job.sessions.builder ?? job.sessions.author);
     if (!w || sessionId === null) return 'no session has started yet';
