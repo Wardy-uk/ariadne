@@ -217,6 +217,43 @@ describe('a queued action from the phone', () => {
     t.reporter.stop();
   });
 
+  it('two destinations with actions each have their own action ids: both actions numbered 1 are applied', async () => {
+    const second: DestinationSetting = { ...NEURO, name: 'NOVA', url: 'https://nova.example', credential: 'ARIADNE/NOVA', actions: true };
+    const t = setup({ settings: { copy: COPY, destinations: [NEURO, second] } });
+    t.world.add('job-p4', ...building, approvalOn('eeee0004'));
+    t.world.add('job-p5', ...building, approvalOn('eeee0005'));
+    // Each destination numbers its own queue from 1, as N1's agent_actions table does.
+    const queues: Record<string, unknown[]> = {
+      'neuro.example': [{ id: 1, target: 'wait', ref: 'approval-eeee0004', verb: 'approve', answerId: 'approve', note: null, on: null }],
+      'nova.example': [{ id: 1, target: 'wait', ref: 'approval-eeee0005', verb: 'deny', answerId: 'deny', note: null, on: null }],
+    };
+    const posted: { host: string; body: unknown }[] = [];
+    const fetch: Fetch = async (url, init) => {
+      const host = new URL(url).host;
+      if (url.endsWith('/actions/collect')) return { status: 200, text: async () => JSON.stringify({ ok: true, actions: (queues[host] ?? []).splice(0) }) };
+      if (url.endsWith('/result')) posted.push({ host, body: JSON.parse(init.body) });
+      return { status: 200, text: async () => '{"ok":true}' };
+    };
+    const reporter = new Reporter({
+      settings: () => ({ copy: COPY, destinations: [NEURO, second] }),
+      report: t.report,
+      waiting: () => t.world.store.allJobs().some(waitsOnYou),
+      apply: (action) => applyAction(action, t.world.deps),
+      fetch,
+      readCredential,
+    });
+    reporter.start();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(t.world.spy.approve).toHaveBeenCalledWith('eeee0004', true);
+    expect(t.world.spy.approve).toHaveBeenCalledWith('eeee0005', false);
+    expect(t.world.job('job-p5').approvals).toEqual([]);
+    expect(posted).toEqual([
+      { host: 'neuro.example', body: { copyId: 'laptop', result: 'done', reason: null } },
+      { host: 'nova.example', body: { copyId: 'laptop', result: 'done', reason: null } },
+    ]);
+    reporter.stop();
+  });
+
   it('an action handed over twice is applied once', async () => {
     const t = setup();
     t.world.add('job-p3', ...building, approvalOn('eeee0003'));

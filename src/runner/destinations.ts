@@ -323,6 +323,8 @@ interface Live {
   status: DestinationStatus;
   /** Results not posted yet: sent again on the next round, until they land. */
   unposted: Map<number, ActionResult>;
+  /** What this destination's actions came to, by its own ids (each destination numbers its actions from 1). */
+  applied: Map<number, ActionResult>;
 }
 
 /** How many applied actions are remembered, so one handed over twice is never applied twice. */
@@ -332,7 +334,6 @@ export class Reporter {
   private copy: Copy | null = null;
   private live: Live[] = [];
   private settingsError: string | null = null;
-  private readonly applied = new Map<number, ActionResult>();
   private debounce: unknown = null;
   private reportTimer: unknown = null;
   private collectTimer: unknown = null;
@@ -368,7 +369,8 @@ export class Reporter {
     } catch (err) {
       read = { error: err instanceof Error ? err.message : String(err) };
     }
-    const before = new Map(this.live.map((l) => [l.setting.name, l]));
+    // A destination keeps its status, unposted results and applied ids across a reload only at the same address.
+    const before = new Map(this.live.map((l) => [`${l.setting.name} ${l.setting.url}`, l]));
     if (read === null || 'error' in read) {
       this.copy = null;
       this.live = [];
@@ -384,13 +386,14 @@ export class Reporter {
         copyId: read.copy.id,
       });
       this.live = read.destinations.map((setting) => {
-        const old = before.get(setting.name);
+        const old = before.get(`${setting.name} ${setting.url}`);
         const factory = this.opts.adapters?.[setting.kind] ?? ADAPTERS[setting.kind];
         return {
           setting,
           adapter: factory(setting, deps()),
           status: old?.status ?? { name: setting.name, kind: setting.kind, reached: null, why: null, lastOkAt: null },
           unposted: old?.unposted ?? new Map(),
+          applied: old?.applied ?? new Map(),
         };
       });
     }
@@ -537,11 +540,11 @@ export class Reporter {
           for (const action of actions) {
             const id = (action as { id?: unknown } | null)?.id;
             if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) continue;
-            let outcome = this.applied.get(id);
+            let outcome = live.applied.get(id);
             if (outcome === undefined) {
               outcome = await this.safeApply(action);
-              this.applied.set(id, outcome);
-              if (this.applied.size > APPLIED_KEPT) this.applied.delete(this.applied.keys().next().value as number);
+              live.applied.set(id, outcome);
+              if (live.applied.size > APPLIED_KEPT) live.applied.delete(live.applied.keys().next().value as number);
             }
             live.unposted.set(id, outcome);
           }

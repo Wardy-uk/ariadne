@@ -280,6 +280,21 @@ describe('only the waits the phone may answer are waits', () => {
     expect(checkReport(r)).toBeNull();
   });
 
+  it('sends an ordinary PR link on GitHub or Azure DevOps, not only a short one', () => {
+    const links = [
+      'https://github.com/PropertyTechnology/briefyourmarket-api/pull/123',
+      'https://dev.azure.com/nurtur/BriefYourMarket/_git/IdentityServer/pullrequest/4567',
+    ];
+    const r = report(links.map((prUrl, i) => job(`job-jjj00${i}`, { stage: 'pr', prUrl })));
+    expect(r.jobs.map((j) => j.prUrl)).toEqual(links);
+  });
+
+  it('keeps a title naming a path, and still hides a key in a link', () => {
+    expect(scrub('Fix src/runner/destinations/report-builder/index.ts')).toBe('Fix src/runner/destinations/report-builder/index.ts');
+    const r = report([job('job-kkk001', { stage: 'pr', prUrl: `https://example.com/pull/1?token=${'a1B2'.repeat(5)}` })]);
+    expect(r.jobs[0]?.prUrl).toBeNull();
+  });
+
   it('a plan asked again after being sent back is a new wait', () => {
     const plan = job('job-iii001', { stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } });
     const first = currentWaits([plan], () => 2).map((w) => w.id);

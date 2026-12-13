@@ -110,12 +110,21 @@ const SECRETS: [RegExp, string][] = [
   [/\bBearer\s+\S+/gi, 'Bearer [hidden]'],
   [/\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1$2[hidden]'],
   [/\b[0-9a-f]{32,}\b/gi, '[hidden]'],
-  [/[A-Za-z0-9+/_-]{40,}={0,2}/g, '[hidden]'],
 ];
+
+/**
+ * A long base64-like run is hidden only when it looks random: upper and lower case and a digit, with a stretch of 20 or
+ * more characters unbroken by `/`, `-` or `_`. A path, a repo name or a PR link (`.../_git/IdentityServer/pullrequest/4567`)
+ * is made of short words, so it stays.
+ */
+const LONG_RUN = /[A-Za-z0-9+/_-]{40,}={0,2}/g;
+const looksRandom = (run: string): boolean =>
+  /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run) && run.split(/[/_-]+/).some((part) => part.length >= 20);
 
 /** The text with anything that looks like a key, token or password replaced by `[hidden]`. */
 export function scrub(text: string): string {
-  return SECRETS.reduce((t, [re, to]) => t.replace(re, to), text);
+  const named = SECRETS.reduce((t, [re, to]) => t.replace(re, to), text);
+  return named.replace(LONG_RUN, (run) => (looksRandom(run) ? '[hidden]' : run));
 }
 
 /** One line, scrubbed, cut at a word to at most `max` characters with `…`; `fallback` when nothing is left. */
