@@ -263,6 +263,8 @@ input, select { height: 40px; box-sizing: border-box; }
 .project-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; }
 .phase { border-top: 1px solid var(--line); padding-top: 8px; margin-top: 8px; }
 .phase-head { margin: 0 0 6px; }
+/* Hide done / Show done (n): a small link at the top of the plan, on its own line above the first phase. */
+.hide-done { display: block; margin: 4px 0 0; font-size: 0.9em; }
 /*
  * A phase's planned jobs: each its own row, a divider line between rows and the same padding in each, so it is plain
  * where one ends and the next starts. The id, the text and the status/actions all sit at the top of the row; the
