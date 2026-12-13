@@ -1,5 +1,5 @@
 // Per-repo settings, kept locally in <data>/repos.json, keyed by the repo's path:
-//   { "C:/Users/NickW/Claude/nuero": { "trunk": "live", "setup": "npm ci",
+//   { "C:/path/to/neuro": { "trunk": "live", "setup": "npm ci",
 //     "commands": { "test": "bash scripts/pidev/quick-test.sh <base>..HEAD", "testFile": "node backend/scripts/run-tests.js" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
@@ -18,7 +18,7 @@ export interface RepoConfig {
   trunk?: string;
   /**
    * A command line run in every new worktree before its first step, e.g. `npm ci`. The worktree is then removed
-   * only through safe-remove.js, as setup may leave links in it.
+   * only through scripts/safe-remove/safe-remove.cjs, as setup may leave links in it.
    */
   setup?: string;
   /** The repo's own commands, run from the repo's root. Reviewers may run these and nothing else beyond reading. */

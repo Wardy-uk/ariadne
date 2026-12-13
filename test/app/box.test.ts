@@ -399,18 +399,18 @@ describe('the project screen (checks 10, 11 and 12)', () => {
 });
 
 describe('Browse… (check 13)', () => {
-  it("starts in the vault's Projects folder when it is there, else wherever the picker opens", () => {
-    const home = 'C:/Users/someone';
-    const projects = join(home, 'Documents', 'Nicks knowledge base', 'Projects');
-    expect(briefsDir(home, (p) => p === projects)).toBe(projects);
-    expect(briefsDir(home, () => false)).toBeNull();
+  it("starts in the user's Documents folder when it is there, else wherever the picker opens", () => {
+    const documents = join('C:/Users/someone', 'Documents');
+    expect(briefsDir(documents, (p) => p === documents)).toBe(documents);
+    expect(briefsDir(documents, () => false)).toBeNull();
+    expect(briefsDir('', () => true)).toBeNull();
   });
 
   it('opens a file picker for one file there, and gives null on cancel', () => {
     const main = read('src', 'app', 'main.ts');
     const handler = main.slice(main.indexOf('ipcMain.handle(CHANNELS.pickBrief'), main.indexOf('});', main.indexOf('ipcMain.handle(CHANNELS.pickBrief')));
     expect(handler).toContain("properties: ['openFile']");
-    expect(handler).toContain('briefsDir(homedir(), existsSync)');
+    expect(handler).toContain("briefsDir(app.getPath('documents'), existsSync)");
     expect(handler).toContain('defaultPath: start');
     expect(handler).toContain('picked.canceled ? null : (picked.filePaths[0] ?? null)');
   });

@@ -5,7 +5,12 @@
   "private": true,
   "description": "ARIADNE (Agentic Review, Implementation And Delivery, Nurtur Edition): runs dev jobs as short headless Claude Code sessions and shows them on a board.",
   "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
   "scripts": {
+    "setup": "node scripts/setup.mjs",
+    "update": "node scripts/update.mjs",
     "test": "vitest run",
     "test:watch": "vitest",
     "typecheck": "tsc --noEmit",
@@ -26,5 +31,9 @@
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
   },
-  "main": "dist/app/main.mjs"
+  "main": "dist/app/main.mjs",
+  "allowScripts": {
+    "electron@45.7.0": true,
+    "esbuild@0.28.2": true
+  }
 }

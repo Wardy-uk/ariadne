@@ -40,7 +40,7 @@ const runner: Runner = new Runner({
   dataDir,
   claude,
   hookScript: fileURLToPath(new URL('../hook/permission-request.mjs', import.meta.url)),
-  safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
+  safeRemove: fileURLToPath(new URL('../scripts/safe-remove/safe-remove.cjs', import.meta.url)),
   approvalTimeoutMs: approvalMinutes * 60_000,
   notify: (_jobId, text) => say(text),
   // Keep going looks again whenever a job changes: one merged may offer the next.
@@ -62,7 +62,8 @@ function shutdown(): void {
 
 await runner.start();
 void projects.tick();
-writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
+// pid: npm run update waits for this process to be gone after it asks it to quit.
+writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token, pid: process.pid }));
 say(`ARIADNE dev host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);
 createInterface({ input: process.stdin }).on('line', (line) => {
   if (line.trim()) void command(line.trim(), (l) => console.log(l)).then((out) => console.log(out));
