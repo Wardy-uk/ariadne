@@ -7,6 +7,7 @@ import type { AppState } from '../api.js';
 import { type BoardView, type CardView, boardOf, formatDuration } from '../board.js';
 import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, repoOptions, saveMode, sendNewJob } from '../box.js';
 import type { KnownRepo, TicketAsk } from '../request.js';
+import { type AccountWait, accountWaits } from '../setup.js';
 import { AddRepo } from './AddRepo.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
@@ -15,6 +16,7 @@ import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { NewProject } from './NewProject.js';
 import { OpenProject } from './OpenProject.js';
+import { AccountButtons } from './Setup.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
 import { useHostWindow } from './apiContext.js';
@@ -25,6 +27,7 @@ export function Board({
   open,
   openProject,
   reload,
+  openSetup,
   storage = windowStorage,
 }: {
   state: AppState;
@@ -32,6 +35,8 @@ export function Board({
   open: (jobId: string) => void;
   openProject: (name: string) => void;
   reload: () => void;
+  /** Up next's Open Setup, while it waits on twg's account. */
+  openSetup?: () => void;
   /** For tests; the window uses its localStorage. */
   storage?: () => ModeStorage | null;
 }) {
@@ -46,10 +51,16 @@ export function Board({
 
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
-      <WaitingOnYou waiting={board.waiting} repos={state.repos} open={open} dismiss={(id) => setDismissed((d) => new Set(d).add(id))} />
+      <WaitingOnYou
+        waiting={board.waiting}
+        accounts={accountWaits(state.setup)}
+        repos={state.repos}
+        open={open}
+        dismiss={(id) => setDismissed((d) => new Set(d).add(id))}
+      />
 
       <section aria-label="Board" className="board">
-        <UpNextColumn state={state} />
+        <UpNextColumn state={state} {...(openSetup ? { openSetup } : {})} />
         {board.columns.map((c) => (
           <div key={c.stage} className="column">
             <h2>
@@ -68,26 +79,43 @@ export function Board({
 }
 
 /**
- * Waiting on you: one block per job, each with a panel per thing it waits on (`boardOf(...).waiting`). Draws nothing
- * when nothing waits. Exported for other hosts (NEURO's Agents page) as well as the board.
+ * Waiting on you: first Your sign-ins (`accounts`: a tool now signed in to another account than the confirmed one,
+ * with Yes and Switch account), then one block per job, each with a panel per thing it waits on
+ * (`boardOf(...).waiting`). Draws nothing when nothing waits. Exported for other hosts (NEURO's Agents page) as well as
+ * the board; they may leave `accounts` out.
  */
 export function WaitingOnYou({
   waiting,
+  accounts = [],
   repos,
   open,
   dismiss,
 }: {
   waiting: BoardView['waiting'];
+  accounts?: AccountWait[];
   repos: KnownRepo[];
   open: (jobId: string) => void;
   /** Takes a "PR opened" panel away. */
   dismiss?: (jobId: string) => void;
 }) {
-  if (waiting.length === 0) return null;
+  if (waiting.length === 0 && accounts.length === 0) return null;
   return (
     <section aria-labelledby="waiting-h" className="waiting">
       <h2 id="waiting-h">Waiting on you</h2>
       <div className="waiting-grid">
+        {accounts.length > 0 && (
+          <div className="waiting-item">
+            <strong>Your sign-ins</strong>
+            {accounts.map((a) => (
+              <div key={a.tool} className="wait">
+                <p>{a.line}</p>
+                <div className="actions">
+                  <AccountButtons tool={a.tool} id={a.id} />
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
         {/* One block per job: a job asking two things at once (two fetches in parallel) shows its request once. */}
         {waiting.map(({ job, items }) => (
           <div key={job.id} className="waiting-item">

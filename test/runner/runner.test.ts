@@ -423,6 +423,35 @@ describe('Jira writes for a ticket job', () => {
     expect(api.filter((c) => c === 'jira workitem update')).toEqual(['jira workitem update']);
     expect(jobOf().jiraWrites[0]?.result).toBe('assigned, read back');
   });
+
+  it("refuses to write while twg's account isn't confirmed, saying why, and writes once it is (done-when 11)", async () => {
+    const api: string[] = [];
+    const jiraExec: Exec = async (file, args, opts) => {
+      if (file !== 'twg') return realExec(file, args, opts);
+      const command = args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ');
+      api.push(command);
+      if (command === 'user get') return { code: 0, stdout: JSON.stringify({ data: { accountId: 'acc-nick', name: 'Nick Ward' } }), stderr: '' };
+      const issue = { key: 'ND-7', status: { name: 'To Do' }, assignee: api.includes('jira workitem update') ? { accountId: 'acc-nick' } : null, issuelinks: [] };
+      return { code: 0, stdout: JSON.stringify({ data: command.startsWith('jira workitem get') ? [issue] : {} }), stderr: '' };
+    };
+    const why = "Waiting for you to confirm twg's account on Setup";
+    let hold: string | null = why;
+    const runner = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec: jiraExec, jiraAccountHold: () => hold });
+    await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
+
+    // The read the writes are drafted from still runs.
+    await until('the claim drafted', () => jobOf().jiraWrites.some((w) => w.id === 'claim-1'));
+    expect(runner.dispatch('job-1', { type: 'JiraWriteApproved', id: 'claim-1' })).toBe(why);
+    await new Promise((r) => setTimeout(r, 200));
+    expect(api.filter((c) => c === 'jira workitem update' || c === 'jira workitem transition' || c === 'jira workitem comment create')).toEqual([]);
+    expect(jobOf().jiraWrites[0]?.state).toBe('proposed');
+
+    hold = null;
+    runner.jiraAccountChanged();
+    expect(runner.dispatch('job-1', { type: 'JiraWriteApproved', id: 'claim-1' })).toBeNull();
+    await until('the assignment written', () => jobOf().jiraWrites[0]?.state === 'done');
+    expect(api.filter((c) => c === 'jira workitem update')).toEqual(['jira workitem update']);
+  });
 });
 
 describe('only on the claude.ai login', () => {

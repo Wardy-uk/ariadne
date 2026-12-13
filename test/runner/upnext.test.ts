@@ -313,15 +313,51 @@ describe('Up next with twg signed out', () => {
   });
 });
 
+describe("Up next waits on twg's account (done-when 10)", () => {
+  it('reads nothing and says why while the hold is on, then reads once it lifts', async () => {
+    const { exec, calls } = fakeTwg([{ when: DEFAULT_QUEUES.mine, issues: [issue('ND-1')] }]);
+    let hold: string | null = "Waiting for you to confirm twg's account on Setup";
+    const u = new UpNext({
+      exec,
+      store,
+      dataDir: dir,
+      busyKeys: () => new Set(),
+      onChange: () => {},
+      now: () => new Date('2026-12-12T10:00:00Z'),
+      productOf: async () => 'Product',
+      accountHold: () => hold,
+    });
+    await u.refresh();
+    expect(calls).toEqual([]);
+    expect(u.view()).toMatchObject({ accountHold: "Waiting for you to confirm twg's account on Setup", readAt: null, suggestion: null });
+    expect(u.heldOnAccount()).toBe(true);
+
+    hold = null;
+    expect(u.view().accountHold).toBeNull();
+    await u.refresh();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(u.view().suggestion?.candidate.key).toBe('ND-1');
+    expect(u.heldOnAccount()).toBe(false);
+  });
+
+  it('with no hold given, reads as before', async () => {
+    const { exec, calls } = fakeTwg([]);
+    const u = upNext(exec);
+    await u.refresh();
+    expect(calls.length).toBeGreaterThan(0);
+    expect(u.view().accountHold).toBeNull();
+  });
+});
+
 describe('ctl setup', () => {
   it('prints one line per row', async () => {
     const at = '2026-12-13T09:00:00.000Z';
     const setup = {
       check: async () => [
-        { tool: 'claude' as const, check: { tool: 'claude' as const, state: 'ok' as const, detail: null, at }, checking: false, watch: null },
-        { tool: 'git' as const, check: { tool: 'git' as const, state: 'ok' as const, detail: '2.47.0', at }, checking: false, watch: null },
-        { tool: 'gh' as const, check: { tool: 'gh' as const, state: 'missing' as const, detail: null, at }, checking: false, watch: null },
-        { tool: 'twg' as const, check: { tool: 'twg' as const, state: 'cant-read' as const, detail: 'ND', at }, checking: false, watch: null },
+        { tool: 'claude' as const, check: { tool: 'claude' as const, state: 'ok' as const, detail: null, account: null, at }, checking: false, watch: null, confirmed: null },
+        { tool: 'git' as const, check: { tool: 'git' as const, state: 'ok' as const, detail: '2.47.0', account: null, at }, checking: false, watch: null, confirmed: null },
+        { tool: 'gh' as const, check: { tool: 'gh' as const, state: 'missing' as const, detail: null, account: null, at }, checking: false, watch: null, confirmed: null },
+        { tool: 'twg' as const, check: { tool: 'twg' as const, state: 'cant-read' as const, detail: 'ND', account: null, at }, checking: false, watch: null, confirmed: null },
       ],
     };
     const out = await control(null as unknown as Runner, store, () => {}, undefined, undefined, undefined, setup)('setup');

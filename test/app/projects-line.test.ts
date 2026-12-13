@@ -119,10 +119,11 @@ const appState = (projects: ProjectView[], jobs: Job[] = []): AppState => ({
   jobs,
   repos: [{ name: 'work-loop', path: 'C:/r/work-loop' }],
   reposError: null,
-  upNext: { suggestion: null, askOthers: 0, readAt: null, reading: false, error: null, signIn: null, product: null, repoPath: null },
+  upNext: { suggestion: null, askOthers: 0, readAt: null, reading: false, error: null, signIn: null, accountHold: null, product: null, repoPath: null },
   projects: projectsView(projects),
   banner: { runs: [], activity: {}, usage: null, destinations: [] },
   setup: [],
+  jiraHold: null,
 });
 const renderLines = (projects: ProjectView[], jobs: Job[] = []): string =>
   renderToStaticMarkup(createElement(Projects, { state: { jobs, projects: projectsView(projects) }, openProject: () => {}, showOpenProject: () => {} }));

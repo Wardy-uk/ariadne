@@ -113,6 +113,7 @@ it is answered or times out.
 | Port | Type | When the engine uses it | Desktop app |
 |---|---|---|---|
 | `signInProbe` | `(tool) => Promise<'missing' \| 'signed-out' \| 'ok'>` | After a failed Jira call (twg) or PR step on GitHub (gh): signed out holds the job on a sign-in card. Without it, those failures stay ordinary. claude is asked itself. | Setup's probe |
+| `jiraAccountHold` | `() => string \| null` | Each time a Jira write is approved: a why refuses the approval with it, so nothing reaches twg (a read the writes are drafted from still runs). Without it, nothing waits. `Runner.jiraAccountChanged()` makes the next draft read who twg is again. | Why twg's account isn't confirmed on Setup (`jiraHoldOf`), or null |
 | `restartApp` | `(checkout) => void` | A deploy recipe's last step, `restart-self`. Without it that step fails, saying so. | Relaunches the app from the checkout |
 | `onRepoReady` | `(repo) => void` | A new repo's remote is made and its repos.json entry added, before its job starts. | Opens it once in a terminal tab for Claude Code's folder trust |
 
@@ -156,8 +157,10 @@ import 'ariadne-screens/styles.css';
 
 The API is `WorkLoopApi` (`src/app/api.ts`). The screens call `answer`, `approve`, `details`, `tell`, `cancel`,
 `mergeQuestion`, `openPr`, `openSession`, `openFolder`, `openDeployLog`, `investigateStart`, `setupInstall`,
-`setupSignIn`, `setupCheck`, `pickFolder`, `addRepo` and `registerRepo`; a host answers what it can't do with why
-(a string), as the desktop does for a refused answer. A call with no provider throws `NO_API`.
+`setupSignIn`, `setupCheck`, `setupConfirm`, `setupSwitch`, `pickFolder`, `addRepo` and `registerRepo`; a host answers
+what it can't do with why (a string), as the desktop does for a refused answer. A call with no provider throws
+`NO_API`. `WaitingOnYou` takes an optional `accounts` (the desktop's changed sign-ins, `accountWaits`), and the Jira
+write card reads `AccountHoldContext` (null, nothing waits, unless the host provides a why).
 
 ## NEURO's install: no registry, no token
 

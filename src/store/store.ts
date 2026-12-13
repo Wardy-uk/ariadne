@@ -2,7 +2,9 @@
 // machine's model needs no mapping. Calls are synchronous: a dispatch reads, transitions and saves in one go.
 
 import { DatabaseSync } from 'node:sqlite';
+import type { ConfirmedAccount } from '../core/account.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
+import { isSignInTool } from '../core/signin.js';
 import type { Dismissal } from '../core/upnext.js';
 
 /** Where a job's work happens. The runner's business, not the machine's. */
@@ -70,6 +72,7 @@ export class Store {
         asked_at TEXT NOT NULL, answered_at TEXT, answer TEXT);
       CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_switches (name TEXT PRIMARY KEY, keep_going INTEGER NOT NULL, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS accounts (tool TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, login TEXT, at TEXT NOT NULL);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -173,6 +176,23 @@ export class Store {
 
   setKeepGoing(project: string, on: boolean, at: string): void {
     this.db.prepare('INSERT OR REPLACE INTO project_switches (name, keep_going, at) VALUES (?, ?, ?)').run(project, on ? 1 : 0, at);
+  }
+
+  /** The account the engineer confirmed for each tool on Setup: its id, name, login and when. Never a token. */
+  confirmedAccounts(): ConfirmedAccount[] {
+    const rows = this.db.prepare('SELECT tool, account_id, name, login, at FROM accounts').all() as {
+      tool: string;
+      account_id: string;
+      name: string;
+      login: string | null;
+      at: string;
+    }[];
+    return rows.flatMap((r) => (isSignInTool(r.tool) ? [{ tool: r.tool, id: r.account_id, name: r.name, login: r.login, at: r.at }] : []));
+  }
+
+  /** Yes to "Is this you?": replaces the tool's confirmed account. Only these fields are written. */
+  confirmAccount(a: ConfirmedAccount): void {
+    this.db.prepare('INSERT OR REPLACE INTO accounts (tool, account_id, name, login, at) VALUES (?, ?, ?, ?, ?)').run(a.tool, a.id, a.name, a.login, a.at);
   }
 
   endRun(

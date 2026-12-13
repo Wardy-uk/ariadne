@@ -3,8 +3,19 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
-import { holdButton, opensOnSetup, rowViewOf, setupLine, setupNeedsYou } from '../../src/app/setup.js';
+import type { AppState } from '../../src/app/api.js';
+import { WaitingOnYou } from '../../src/app/renderer/Board.js';
+import { JiraWritePanel } from '../../src/app/renderer/JiraWritePanel.js';
+import { Setup } from '../../src/app/renderer/Setup.js';
+import { UpNextColumn } from '../../src/app/renderer/UpNextColumn.js';
+import { AccountHoldContext } from '../../src/app/renderer/accountHold.js';
+import { type JiraWrite, createJob } from '../../src/core/job.js';
+import type { UpNextView } from '../../src/runner/upnext.js';
+import { accountWaits, holdButton, jiraHoldOf, opensOnSetup, rowViewOf, setupLine, setupNeedsYou, waitingCount } from '../../src/app/setup.js';
+import { type Account, type ConfirmedAccount, TWG_NOT_CHECKED, TWG_NOT_CONFIRMED } from '../../src/core/account.js';
 import { signInLine } from '../../src/core/signin.js';
 import type { SetupRow, ToolCheck, ToolState } from '../../src/runner/setup.js';
 
@@ -12,10 +23,23 @@ const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (...p: string[]): string => readFileSync(join(ROOT, ...p), 'utf8');
 const T = '2026-12-13T09:00:00.000Z';
 
-function row(tool: SetupRow['tool'], state: ToolState | null, detail: string | null = null, watch: SetupRow['watch'] = null): SetupRow {
-  const check: ToolCheck | null = state === null ? null : { tool, state, detail, at: T };
-  return { tool, check, checking: false, watch };
+function row(
+  tool: SetupRow['tool'],
+  state: ToolState | null,
+  detail: string | null = null,
+  watch: SetupRow['watch'] = null,
+  account: Account | null = null,
+  confirmed: ConfirmedAccount | null = null,
+): SetupRow {
+  const check: ToolCheck | null = state === null ? null : { tool, state, detail, account, at: T };
+  return { tool, check, checking: false, watch, confirmed };
 }
+
+const PILOT: Account = { id: 'acc-1', name: 'A Pilot', login: 'a@x.test' };
+const OTHER: Account = { id: 'acc-2', name: 'B Other', login: 'b@x.test' };
+const confirmedAs = (a: Account, tool: ConfirmedAccount['tool'] = 'twg'): ConfirmedAccount => ({ tool, ...a, at: T });
+/** Text as React's static markup writes it (an apostrophe escaped). */
+const markup = (text: string): string => text.replace(/'/g, '&#x27;');
 
 const ticked = (): SetupRow[] => [row('claude', 'ok'), row('git', 'ok', '2.47.0'), row('gh', 'ok'), row('twg', 'ok')];
 
@@ -60,6 +84,130 @@ describe("a row's words and its one button (check 1)", () => {
     expect(done).toMatchObject({ ticked: true, note: 'You can close the Sign in to twg tab.' });
     const gaveUp = rowViewOf(row('gh', 'missing', null, { action: 'install', tab: 'Install gh', state: 'gave-up' }));
     expect(gaveUp).toMatchObject({ button: 'install', note: "After 10 minutes gh isn't installed yet: not installed." });
+  });
+});
+
+describe('who each tool is signed in as (done-when 1 to 3, 5 to 8)', () => {
+  it('twg, gh (with and without a name) and claude say who, from the account their check read', () => {
+    const twg = rowViewOf(row('twg', 'ok', null, null, PILOT, confirmedAs(PILOT)));
+    expect(twg).toMatchObject({ ticked: true, words: 'Signed in as A Pilot (a@x.test)', ask: null });
+    const gh = { id: '42', name: 'A Pilot', login: 'apilot' };
+    expect(rowViewOf(row('gh', 'ok', null, null, gh, confirmedAs(gh, 'gh'))).words).toBe('Signed in as A Pilot (apilot)');
+    const nameless = { id: '42', name: 'apilot', login: 'apilot' };
+    expect(rowViewOf(row('gh', 'ok', null, null, nameless, confirmedAs(nameless, 'gh'))).words).toBe('Signed in as apilot');
+    const claude = { id: 'a@x.test|org-1', name: 'a@x.test', login: 'Org' };
+    expect(rowViewOf(row('claude', 'ok', null, null, claude, confirmedAs(claude, 'claude'))).words).toBe('Signed in as a@x.test (Org)');
+    // With what else the row says.
+    expect(rowViewOf(row('twg', 'cant-read', 'ND', null, PILOT, confirmedAs(PILOT))).words).toBe("Signed in as A Pilot (a@x.test), can't read ND");
+    expect(rowViewOf(row('gh', 'ok', 'no GitHub repos added yet', null, gh, confirmedAs(gh, 'gh'))).words).toBe('Signed in as A Pilot (apilot) · no GitHub repos added yet');
+  });
+
+  it('a signed-in row with no confirmed account asks Is this you, and is not ticked', () => {
+    for (const tool of ['claude', 'gh', 'twg'] as const) {
+      const v = rowViewOf(row(tool, 'ok', null, null, PILOT));
+      expect(v).toMatchObject({ ticked: false, ask: 'first', askId: 'acc-1' });
+    }
+    expect(setupNeedsYou([row('twg', 'ok', null, null, PILOT)])).toBe(true);
+    expect(opensOnSetup([row('claude', 'ok'), row('git', 'ok', '2.47.0'), row('gh', 'ok'), row('twg', 'ok', null, null, PILOT)])).toBe(true);
+    expect(setupLine(row('twg', 'ok', null, null, PILOT))).toBe('twg    needs  Signed in as A Pilot (a@x.test)  (Is this you? Answer on the Setup screen.)');
+    // Signed out or not checked: nothing to ask.
+    expect(rowViewOf(row('twg', 'signed-out')).ask).toBeNull();
+    expect(rowViewOf(row('git', 'ok', '2.47.0', null, PILOT)).ask).toBeNull();
+  });
+
+  it('once confirmed it ticks with no question; a different account asks again and raises one Waiting on you item', () => {
+    const confirmed = confirmedAs(PILOT);
+    const same = [row('twg', 'ok', null, null, PILOT, confirmed)];
+    expect(rowViewOf(same[0] as SetupRow)).toMatchObject({ ticked: true, ask: null });
+    expect(accountWaits(same)).toEqual([]);
+    expect(waitingCount(2, same)).toBe(2);
+
+    const changed = [row('claude', 'ok'), row('twg', 'ok', null, null, OTHER, confirmed)];
+    expect(rowViewOf(changed[1] as SetupRow)).toMatchObject({ ticked: false, ask: 'changed', askId: 'acc-2', words: 'Signed in as B Other (b@x.test)' });
+    expect(accountWaits(changed)).toEqual([{ tool: 'twg', id: 'acc-2', line: 'twg is now signed in as B Other, not A Pilot: is this right?' }]);
+    // Counted in the header's waiting number.
+    expect(waitingCount(2, changed)).toBe(3);
+    // A first sign-in asks on its row only.
+    expect(accountWaits([row('twg', 'ok', null, null, OTHER)])).toEqual([]);
+
+    // Yes on it records the new account: the item goes.
+    const after = [row('twg', 'ok', null, null, OTHER, confirmedAs(OTHER))];
+    expect(accountWaits(after)).toEqual([]);
+    expect(rowViewOf(after[0] as SetupRow).ticked).toBe(true);
+  });
+
+  it('a Switch account tab hides the question while it waits, and says what it waits for', () => {
+    const waiting = rowViewOf(row('twg', 'ok', null, { action: 'switch', tab: 'Switch twg account', state: 'waiting' }, OTHER, confirmedAs(PILOT)));
+    expect(waiting).toMatchObject({ words: 'Waiting for twg to report the new sign-in…', note: 'Finish in the Switch twg account tab.', ask: null });
+    const gaveUp = rowViewOf(row('twg', 'ok', null, { action: 'switch', tab: 'Switch twg account', state: 'gave-up' }, PILOT));
+    expect(gaveUp.note).toBe("After 10 minutes twg hasn't reported a new sign-in: Signed in as A Pilot (a@x.test).");
+  });
+});
+
+describe("Up next and the Jira writes wait on twg's account (done-when 10, 11)", () => {
+  it("holds until twg's first check, while it isn't confirmed, and while another account is reported", () => {
+    expect(jiraHoldOf([row('twg', null)])).toBe(TWG_NOT_CHECKED);
+    expect(jiraHoldOf([row('twg', 'ok', null, null, PILOT)])).toBe(TWG_NOT_CONFIRMED);
+    expect(jiraHoldOf([row('twg', 'ok', null, null, OTHER, confirmedAs(PILOT))])).toBe('twg is now signed in as B Other, not A Pilot: confirm it on Setup');
+    expect(jiraHoldOf([row('twg', 'ok', null, null, PILOT, confirmedAs(PILOT))])).toBeNull();
+    // Signed out: the sign-in holds say that, not this.
+    expect(jiraHoldOf([row('twg', 'signed-out')])).toBeNull();
+    // gh's and claude's accounts hold nothing.
+    expect(jiraHoldOf([row('gh', 'ok', null, null, OTHER), row('twg', 'ok', null, null, PILOT, confirmedAs(PILOT))])).toBeNull();
+  });
+
+  it('main.ts gives the hold to the Runner and Up next, and reads Up next again once it lifts', () => {
+    const main = read('src', 'app', 'main.ts');
+    expect(main).toContain('jiraAccountHold: () => jiraHold()');
+    expect(main).toContain('accountHold: () => jiraHold()');
+    const changed = main.slice(main.indexOf('function setupChanged'), main.indexOf('\n}\n', main.indexOf('function setupChanged')));
+    expect(changed).toContain('runner.jiraAccountChanged()');
+    expect(changed).toContain('if (upNext.heldOnAccount()) void upNext.refresh()');
+  });
+
+  it('the Jira write card says the hold and greys Write it (not Read again); with no hold it is as before', () => {
+    const job = createJob({ id: 'job-1', request: 'ND-7', kind: 'ticket', ticketKey: 'ND-7', repoPath: 'C:/r', baseBranch: 'main' }, T);
+    const write: JiraWrite = { id: 'claim-1', ticket: 'ND-7', kind: 'assign', value: 'acc-1', comment: null, title: 'Assign ND-7 to you', state: 'proposed', result: null };
+    const draw = (w: JiraWrite, hold: string | null): string =>
+      renderToStaticMarkup(createElement(AccountHoldContext.Provider, { value: hold }, createElement(JiraWritePanel, { job, write: w })));
+    const held = draw(write, TWG_NOT_CONFIRMED);
+    expect(held).toContain(markup(TWG_NOT_CONFIRMED));
+    expect(held).toMatch(/<button type="button" class="primary" disabled="">Write it<\/button>/);
+    const free = draw(write, null);
+    expect(free).not.toContain(markup(TWG_NOT_CONFIRMED));
+    expect(free).toMatch(/<button type="button" class="primary">Write it<\/button>/);
+    const readAgain = draw({ ...write, kind: 'read', state: 'failed', result: 'no' }, TWG_NOT_CONFIRMED);
+    expect(readAgain).not.toContain(markup(TWG_NOT_CONFIRMED));
+    expect(read('src', 'app', 'renderer', 'main.tsx')).toContain('<AccountHoldContext.Provider value={state.jiraHold ?? null}>');
+  });
+
+  it('Up next shows the hold with Open Setup instead of a suggestion', () => {
+    const upNext: UpNextView = { suggestion: null, askOthers: 0, readAt: null, reading: false, error: null, signIn: null, accountHold: TWG_NOT_CONFIRMED, product: null, repoPath: null };
+    const state = { jobs: [], repos: [], upNext } as unknown as AppState;
+    const html = renderToStaticMarkup(createElement(UpNextColumn, { state, openSetup: () => {} }));
+    expect(html).toContain(markup(TWG_NOT_CONFIRMED));
+    expect(html).toContain('Open Setup');
+    expect(html).not.toContain('Not read yet.');
+  });
+});
+
+describe('Waiting on you shows a changed sign-in (done-when 7)', () => {
+  it('draws Your sign-ins first, with the line, Yes and Switch account, and nothing when no job or account waits', () => {
+    const accounts = accountWaits([row('twg', 'ok', null, null, OTHER, confirmedAs(PILOT))]);
+    const html = renderToStaticMarkup(createElement(WaitingOnYou, { waiting: [], accounts, repos: [], open: () => {} }));
+    expect(html).toContain('Waiting on you');
+    expect(html).toContain('Your sign-ins');
+    expect(html).toContain('twg is now signed in as B Other, not A Pilot: is this right?');
+    expect(html).toContain('>Yes</button>');
+    expect(html).toContain('>Switch account</button>');
+    expect(renderToStaticMarkup(createElement(WaitingOnYou, { waiting: [], repos: [], open: () => {} }))).toBe('');
+  });
+
+  it('the Setup row draws Is this you with Yes and Switch account', () => {
+    const html = renderToStaticMarkup(createElement(Setup, { rows: [row('twg', 'ok', null, null, PILOT)], back: () => {} }));
+    expect(html).toContain('Signed in as A Pilot (a@x.test)');
+    expect(html).toContain('Is this you?');
+    expect(html).toContain('>Switch account</button>');
   });
 });
 

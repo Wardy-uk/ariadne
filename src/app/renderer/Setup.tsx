@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import type { SignInHold, ToolName } from '../../core/signin.js';
 import type { SetupRow } from '../../runner/setup.js';
-import { type SetupButton, BUTTON_LABELS, holdButton, rowViewOf } from '../setup.js';
+import { type SetupButton, BUTTON_LABELS, IS_THIS_YOU, holdButton, rowViewOf } from '../setup.js';
 import type { WorkLoopApi } from '../api.js';
 import { useApi } from './apiContext.js';
 
@@ -43,8 +43,8 @@ export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
       </p>
       <h1>Setup</h1>
       <p className="muted">
-        ARIADNE runs every step and Jira call as you, through these tools and their own sign-ins. It only asks each tool whether it is signed in: it never
-        asks for, sees or keeps a password or a token.
+        ARIADNE runs every step and Jira call as you, through these tools and their own sign-ins. It only asks each tool whether it is signed in, and as
+        whom: it never asks for, sees or keeps a password or a token. It keeps only the account you say Yes to (its name and id).
       </p>
       <p>
         <button type="button" disabled={busy !== null} onClick={() => void checkAll()}>
@@ -63,6 +63,11 @@ export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
                 <strong>{v.label}</strong>
                 <span>{v.checking ? 'Checking…' : v.words}</span>
                 {v.note && <span className="muted small">{v.note}</span>}
+                {v.ask && v.askId && (
+                  <span className="setup-ask">
+                    <strong>{IS_THIS_YOU}</strong> <AccountButtons tool={row.tool} id={v.askId} disabled={busy !== null || v.checking} />
+                  </span>
+                )}
                 {said[row.tool] && <span className="error">{said[row.tool]}</span>}
               </span>
               {v.button && (
@@ -80,6 +85,37 @@ export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
         })}
       </ul>
     </main>
+  );
+}
+
+/**
+ * "Is this you?"'s answers, on a Setup row and on Waiting on you's changed sign-in: Yes records the account shown
+ * (`id`), Switch account opens the tool's own sign-out and sign-in in a tab.
+ */
+export function AccountButtons({ tool, id, disabled = false }: { tool: ToolName; id: string; disabled?: boolean }) {
+  const api = useApi();
+  const [said, setSaid] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const run = async (call: () => Promise<string | null>, done: string | null): Promise<void> => {
+    setBusy(true);
+    const why = await call().catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    setBusy(false);
+    setSaid(why ?? done);
+  };
+  return (
+    <>
+      <button type="button" className="primary" disabled={disabled || busy} onClick={() => void run(() => api.setupConfirm(tool, id), null)}>
+        Yes
+      </button>
+      <button
+        type="button"
+        disabled={disabled || busy}
+        onClick={() => void run(() => api.setupSwitch(tool), `A Switch ${tool} account tab has opened: sign out and in there, and this row asks again.`)}
+      >
+        Switch account
+      </button>
+      {said && <span className="muted small">{said}</span>}
+    </>
   );
 }
 
