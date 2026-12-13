@@ -51,6 +51,8 @@ export function Board({
 
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
+      {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
+
       <WaitingOnYou
         waiting={board.waiting}
         accounts={accountWaits(state.setup)}

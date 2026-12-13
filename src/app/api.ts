@@ -1,6 +1,7 @@
 // What the window may ask the app's main process for, through the preload's `window.workLoop`. The main process
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
+import type { FeedbackInput } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
@@ -33,6 +34,18 @@ export interface AppState {
   setup: SetupRow[];
   /** Why Up next and the Jira writes wait on twg's account (`jiraHoldOf`), or null. */
   jiraHold: string | null;
+  /**
+   * The board's feedback line: items kept and why, friction notes waiting for tomorrow (`feedbackLineOf`), or null
+   * when nothing is kept. Missing in hosts with no feedback (NEURO's).
+   */
+  feedback?: string | null;
+}
+
+/** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */
+export interface FeedbackShot {
+  id: string;
+  /** A `data:image/png;base64,` URL, for the form's preview only. */
+  preview: string;
 }
 
 export interface BannerData {
@@ -58,6 +71,8 @@ export interface JobDetails {
   activity: { at: string; text: string }[];
   /** The claude the app found, which runs every step and every resume; null while it isn't installed. */
   claude: { file: string; version: string | null } | null;
+  /** The job's friction note, once raised: "Friction note: ND-1234", or why it is kept. Null or missing otherwise. */
+  friction?: string | null;
 }
 
 /** What's happening's data: the step runs it needs, and each running step's signs of life (memory only). */
@@ -194,6 +209,16 @@ export interface WorkLoopApi {
   setupConfirm(tool: ToolName, id: string): Promise<string | null>;
   /** Setup's Switch account: the tool's own sign-out, then its sign-in, in a tab, and the row watched. Returns why not. */
   setupSwitch(tool: ToolName): Promise<string | null>;
+  /**
+   * The header's Feedback button: a screenshot of the window as it is now, kept in the data folder until Send (or
+   * dropped), or null when it couldn't be taken. Optional: a host with no feedback (NEURO's) leaves it out.
+   */
+  feedbackScreenshot?(): Promise<FeedbackShot | null>;
+  /**
+   * The Feedback form's Send: raised in Jira at once with no card (the app adds its version and copy), or kept and
+   * retried. Returns the form's line: "Sent as ND-1234", "Added to ND-1201 (a similar item)" or "Kept: <why>…".
+   */
+  sendFeedback?(input: FeedbackInput): Promise<{ ok: boolean; text: string }>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -244,4 +269,6 @@ export const CHANNELS = {
   setupConfirm: 'work-loop:setup-confirm',
   setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
+  feedbackScreenshot: 'work-loop:feedback-screenshot',
+  sendFeedback: 'work-loop:send-feedback',
 } as const;

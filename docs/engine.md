@@ -106,6 +106,7 @@ it is answered or times out.
 |---|---|---|---|
 | `notify` | `(jobId, text) => void` | A line of news on a job: a worktree removed, a message taken in, a read that failed, a merge given up. | The job screen's activity; a merge given up or refused also goes to the desktop |
 | `onChange` | `(job) => void` | Every time a job is saved. | Redraws the window and tray, notifies new waits, reports to NEURO, keep going |
+| `onJobEnded` | `(job) => void` | Once, as a job enters Done by any route (merged, closed, a phase added), after it is saved. A throw is ignored. | Raises the job's friction notes as feedback (`src/runner/feedback.ts`) |
 | `onActivity` | `(jobId) => void` | A running step's sign of life (any stream event, a tool call, a usage reading). Often: debounce it. | Redraws What's happening |
 
 ### Sign-ins, restarts and new repos

@@ -3,9 +3,9 @@
 // Run this or the dev host, never both: each owns the jobs.
 
 import { execFileSync, spawn } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
-import { homedir } from 'node:os';
+import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
@@ -19,6 +19,8 @@ import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
 import { exec } from '../runner/exec.js';
+import { Feedback, screenshotsDir } from '../runner/feedback.js';
+import { checkInput, sentLineOf } from '../core/feedback.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
@@ -33,7 +35,7 @@ import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { windowActions } from './actions.js';
-import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
+import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
 import { applyAction } from './phone.js';
@@ -107,6 +109,8 @@ const runner: Runner = new Runner({
   // restart-self, the last step of ARIADNE's own deploy recipe.
   restartApp: (checkout) => restartFrom(checkout),
   notify: (jobId, text) => noteActivity(jobId, text),
+  // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
+  onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
   onChange: (job) => {
     noticeWaits(job);
     changed();
@@ -140,6 +144,21 @@ const upNext = new UpNext({
   // Up next reads Jira as twg: not until twg's account is confirmed.
   accountHold: () => jiraHold(),
 });
+/**
+ * Feedback to Jira, from the header's form and from jobs' friction notes: sent through twg with no card (Nick's
+ * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent.
+ */
+const feedback: Feedback = new Feedback({
+  store,
+  dataDir,
+  copy: hostname(),
+  version: app.getVersion(),
+  exec,
+  signInProbe: (tool) => setup.probe(tool),
+  // Not until twg's account is confirmed on Setup, as every Jira write.
+  accountHold: () => jiraHold(),
+  onChange: () => changed(),
+});
 /** Each tool's confirmed account, in the store: only its id, name, login and time (Setup's Yes). Never a token. */
 const confirmedAccounts: ConfirmedAccounts = { list: () => store.confirmedAccounts(), confirm: (a) => store.confirmAccount(a) };
 /** Why Up next and the Jira writes wait on twg's account, or null. */
@@ -153,6 +172,7 @@ function setupChanged(): void {
   if (hold !== lastJiraHold && hold === null) {
     runner.jiraAccountChanged();
     if (upNext.heldOnAccount()) void upNext.refresh();
+    void feedback.retry();
   }
   lastJiraHold = hold;
   changed();
@@ -188,6 +208,8 @@ const setup: Setup = new Setup({
     // Every job held on the tool carries on by itself; Up next reads again if twg's sign-in was what stopped it.
     runner.signedIn(tool);
     if (tool === 'twg' && upNext.heldOnSignIn()) void upNext.refresh();
+    // Feedback kept while twg was signed out goes now.
+    if (tool === 'twg') void feedback.retry();
   },
   onChange: () => setupChanged(),
 });
@@ -397,6 +419,7 @@ function showSetup(): void {
 function quit(): void {
   quitting = true;
   setup.stop();
+  feedback.stop();
   reporter.stop();
   unwatchDestinations();
   projects.stop();
@@ -484,7 +507,43 @@ function handle(): void {
       destinations: reporter.status(),
     };
     const rows = setup.rows();
-    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner, setup: rows, jiraHold: jiraHoldOf(rows) };
+    return {
+      jobs,
+      repos: list.repos,
+      reposError: list.error,
+      upNext: upNext.view(),
+      projects: projects.views(),
+      banner,
+      setup: rows,
+      jiraHold: jiraHoldOf(rows),
+      feedback: feedback.status().line,
+    };
+  });
+
+  // The Feedback button: the window as it is now, before the form draws over it. Kept until Send, then deleted once
+  // sent; only an id and a preview go back to the window.
+  ipcMain.handle(CHANNELS.feedbackScreenshot, async (): Promise<FeedbackShot | null> => {
+    if (!window) return null;
+    try {
+      const png = (await window.webContents.capturePage()).toPNG();
+      const id = randomUUID();
+      mkdirSync(screenshotsDir(dataDir), { recursive: true });
+      writeFileSync(join(screenshotsDir(dataDir), `${id}.png`), png);
+      return { id, preview: `data:image/png;base64,${png.toString('base64')}` };
+    } catch {
+      return null;
+    }
+  });
+  ipcMain.handle(CHANNELS.sendFeedback, async (_e, input: unknown): Promise<{ ok: boolean; text: string }> => {
+    const checked = checkInput(input);
+    if (typeof checked === 'string') return { ok: false, text: checked };
+    const shot = checked.screenshotId === null ? null : join(screenshotsDir(dataDir), `${checked.screenshotId}.png`);
+    try {
+      const r = await feedback.submit({ ...checked, version: app.getVersion(), screenshot: shot !== null && existsSync(shot) ? shot : null });
+      return { ok: !('kept' in r), text: sentLineOf(r) };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
   });
 
   // Setup: a check again, an Install tab or the tool's own Sign in tab. Each tool keeps its own login.
@@ -699,6 +758,7 @@ function handle(): void {
       session: runner.sessionPlace(id),
       activity: activity.get(id) ?? [],
       claude: claudeInfo(),
+      friction: feedback.jobLine(id),
     };
   });
 
@@ -767,6 +827,8 @@ async function startUp(): Promise<void> {
   void projects.tick();
   // Reports to NEURO from now on (a report at once, then each change and each minute); never from the dev host.
   reporter.start();
+  // Feedback kept from before (twg signed out, the app closed mid-send) is tried now, then every 5 minutes.
+  feedback.start();
   // pid: npm run update waits for this process to be gone before it starts the app again.
   writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token, pid: process.pid }));
   tray = new Tray(trayIcon(false));

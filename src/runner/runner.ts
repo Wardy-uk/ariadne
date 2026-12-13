@@ -34,7 +34,7 @@ import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
+import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover, takeFriction } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
@@ -152,6 +152,11 @@ export interface RunnerOptions {
   notify?: (jobId: string, text: string) => void;
   /** Called with a job each time it is saved, so a board can redraw it. */
   onChange?: (job: Job) => void;
+  /**
+   * Called once with a job as it enters Done by any route (merged, closed, a phase added), after it is saved: the
+   * desktop raises its friction notes as feedback. Never throws into the runner.
+   */
+  onJobEnded?: (job: Job) => void;
   /** A running step showed a sign of life (any event, or a tool call), so What's happening can redraw. Often: debounce it. */
   onActivity?: (jobId: string) => void;
   extraRoute?: ExtraRoute;
@@ -571,6 +576,13 @@ export class Runner {
     if (t.rejected !== null) return t.rejected;
     this.store.saveJob(t.job);
     this.opts.onChange?.(t.job);
+    if (before.stage !== 'done' && t.job.stage === 'done') {
+      try {
+        this.opts.onJobEnded?.(t.job);
+      } catch {
+        // The host's own business: a failure there never stops the job's moves.
+      }
+    }
     this.depth++;
     try {
       for (const effect of t.effects) this.carryOut(before, t.job, effect);
@@ -1223,6 +1235,19 @@ export class Runner {
     let outcome: StepOutcome;
     let runId: number | null = null;
     let result: RunResult | null = null;
+    /** The step's friction note, read from its folder once its run ends (a reviewer's before its copy goes). */
+    let friction: string | null = null;
+    let frictionRead = false;
+    const readFriction = (): string | null => {
+      if (frictionRead || live.folder === null) return null;
+      frictionRead = true;
+      try {
+        return takeFriction(live.folder);
+      } catch {
+        // A folder already gone (a closed job's) has no note to read.
+        return null;
+      }
+    };
     try {
       const hold = this.holds.get(jobId);
       if (hold?.step === e.step) {
@@ -1355,6 +1380,7 @@ export class Runner {
         result = await attempt.done;
         if (this.halted) return;
       }
+      friction = readFriction();
       outcome = await this.outcomeOf(e.step, result, live, stepDir);
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
@@ -1375,6 +1401,7 @@ export class Runner {
       }
     } catch (err) {
       if (this.halted) return;
+      if (result !== null) friction ??= readFriction();
       outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err), ...(err instanceof SignInError ? { signIn: err.hold } : {}) };
     } finally {
       if (this.live.get(jobId) === live) this.live.delete(jobId);
@@ -1390,7 +1417,7 @@ export class Runner {
       const r = result?.result;
       this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd });
     }
-    this.dispatch(jobId, { type: 'StepEnded', step: e.step, outcome });
+    this.dispatch(jobId, friction === null ? { type: 'StepEnded', step: e.step, outcome } : { type: 'StepEnded', step: e.step, outcome, friction });
   }
 
   private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace): Promise<StepOutcome> {

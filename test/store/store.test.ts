@@ -105,8 +105,10 @@ describe('the store', () => {
       'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version',
     ]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
-    // project_switches is the projects' keep going switch, and accounts Setup's confirmed accounts: neither is activity.
-    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    // project_switches is the projects' keep going switch, accounts Setup's confirmed accounts, and feedback the outbox of
+    // items to Jira (what a person or a job's notes said, already meant to leave): none is a step's activity.
+    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    expect(columns('feedback')).toEqual(['id', 'source', 'job_id', 'json', 'state', 'key', 'commented', 'error', 'tries', 'created_at', 'sent_at']);
     // The accounts table holds only the account: no token, no other field a tool reports.
     expect(columns('accounts')).toEqual(['tool', 'account_id', 'name', 'login', 'at']);
   });

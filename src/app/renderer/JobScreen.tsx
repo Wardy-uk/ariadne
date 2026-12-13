@@ -90,6 +90,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
       {details && (
         <p className="meta">{claudeLine(details.claude)}</p>
       )}
+      {details?.friction && <p className="meta">{details.friction}</p>}
 
       <div className="job-body">
         <section aria-labelledby="steps-h" className="steps">
