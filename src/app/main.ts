@@ -238,7 +238,8 @@ const command = control(runner, store, quit, upNext, projects, deployer({ exec, 
 
 function findNode(): string {
   try {
-    return execFileSync('where.exe', ['node'], { encoding: 'utf8' }).split(/\r?\n/)[0]?.trim() || 'node';
+    // Hidden: the app has no console, so where.exe would otherwise flash a console window of its own.
+    return execFileSync('where.exe', ['node'], { encoding: 'utf8', windowsHide: true }).split(/\r?\n/)[0]?.trim() || 'node';
   } catch {
     return 'node';
   }
@@ -409,10 +410,11 @@ function quit(): void {
 }
 
 /**
- * restart-self: starts scripts/relaunch.mjs on a real node, detached, then quits. The script waits until this process
- * has exited, so the new app doesn't lose the single-instance lock to this one, then runs `npm run app` in the
- * checkout (a build, then the app). Not Electron's app.relaunch(), which starts the same build again and can race the
- * lock. Its output goes to <data>/logs/relaunch.log.
+ * restart-self: starts scripts/relaunch.mjs on a real node, detached (so it outlives this process), then quits. The
+ * script waits until this process has exited, so the new app doesn't lose the single-instance lock to this one, then
+ * runs `npm run app` in the checkout (a build, then the app) on a console with no window, and stays running as the new
+ * app's parent until it ends. Not Electron's app.relaunch(), which starts the same build again and can race the lock.
+ * The build's and the app's output go to <data>/logs/relaunch.log.
  */
 function restartFrom(checkout: string): void {
   const logs = logsDir(dataDir);

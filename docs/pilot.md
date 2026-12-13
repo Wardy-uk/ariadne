@@ -29,13 +29,13 @@ npm run setup
 
 It checks Node and git first and, if either is missing or too old, says which and where to get it, and installs
 nothing. Otherwise it installs ARIADNE's packages, checks Electron (the app's window) is really there, builds the app,
-and adds **ARIADNE** to your Start menu. It ends with `ARIADNE is set up.` If it stops, it says why in a sentence: fix
+and adds **ARIADNE** to your Start menu and your desktop. It ends with `ARIADNE is set up.` If it stops, it says why in a sentence: fix
 that, then run `npm run setup` again. It is safe to run any number of times.
 
 ## 4. Open ARIADNE
 
-Open the Start menu and choose **ARIADNE**. No terminal stays open. ARIADNE lives in the tray: closing its window
-leaves it running, so your jobs carry on. To stop it, right-click the tray icon and choose Quit.
+Open the Start menu and choose **ARIADNE**, or double-click **ARIADNE** on your desktop. No terminal stays open.
+ARIADNE lives in the tray: closing its window leaves it running, so your jobs carry on. To stop it, right-click the tray icon and choose Quit.
 
 ## 5. Sign in on the Setup screen
 
