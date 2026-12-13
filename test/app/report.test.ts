@@ -216,6 +216,25 @@ describe('secret-looking text is hidden', () => {
     expect(checkReport(r)).toBeNull();
   });
 
+  it('still hides a random key whose base64 holds a few / - or _ (an AWS secret key, a base64url token)', () => {
+    for (const secret of [
+      'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', // AWS's own documented example secret access key
+      'Q3x9_pLm2Rt8-Vb4Kw1z_Hn6Jc0Ys5-Df7Ga3Uq9Xe2', // 43-character base64url, like an opaque token
+    ]) {
+      expect(scrub(`rotate ${secret} today`), secret).toBe('rotate [hidden] today');
+    }
+  });
+
+  it('keeps paths made of words, camel case and numbers', () => {
+    for (const path of [
+      'PropertyTechnology/briefyourmarket-api/pull/123',
+      'nurtur/BriefYourMarket/_git/IdentityServer/pullrequest/4567',
+      'src/app/renderer/MergeControl/useMergeQuestion/v2',
+    ]) {
+      expect(scrub(path), path).toBe(path);
+    }
+  });
+
   it('scrubs the usual kinds of key', () => {
     for (const secret of [
       `github_pat_${'x'.repeat(30)}`,

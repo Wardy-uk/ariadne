@@ -113,13 +113,26 @@ const SECRETS: [RegExp, string][] = [
 ];
 
 /**
- * A long base64-like run is hidden only when it looks random: upper and lower case and a digit, with a stretch of 20 or
- * more characters unbroken by `/`, `-` or `_`. A path, a repo name or a PR link (`.../_git/IdentityServer/pullrequest/4567`)
- * is made of short words, so it stays.
+ * One part of a path, a repo name or a PR link: a word in lower case, UPPER case, Capitalised or camelCase, with digits
+ * only at its end (`v2`, `api2`), or digits alone (`4567`). A random key's parts mix case and digits anyhow
+ * (`wJalrXUtnFEMI`, `K7MDENG`).
+ */
+const WORD = /^(?:[a-z]+|[A-Z]+|[A-Z]?[a-z]+(?:[A-Z][a-z]+)*)\d*$|^\d+$/;
+
+/**
+ * A long base64-like run is hidden when it has upper and lower case and a digit, and any part of it (split at `/`, `-`
+ * and `_`; a `+` or `=`, never in a path, stays in its part and so breaks the word) isn't a word. A path or PR link (`.../_git/IdentityServer/pullrequest/4567`) is all words, so it stays;
+ * a key keeps no word shape, wherever its `/`, `-` or `_` fall.
  */
 const LONG_RUN = /[A-Za-z0-9+/_-]{40,}={0,2}/g;
 const looksRandom = (run: string): boolean =>
-  /[a-z]/.test(run) && /[A-Z]/.test(run) && /\d/.test(run) && run.split(/[/_-]+/).some((part) => part.length >= 20);
+  /[a-z]/.test(run) &&
+  /[A-Z]/.test(run) &&
+  /\d/.test(run) &&
+  run
+    .split(/[/_-]+/)
+    .filter((part) => part !== '')
+    .some((part) => !WORD.test(part));
 
 /** The text with anything that looks like a key, token or password replaced by `[hidden]`. */
 export function scrub(text: string): string {
