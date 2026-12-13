@@ -10,7 +10,8 @@
 //                   events before the sleep; each `rateLimit` before them, as a rate_limit_event with that rate_limit_info.
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
-//   FAKE_AUTH       authMethod for `auth status` (default claude.ai)
+//   FAKE_AUTH       authMethod for `auth status` (default claude.ai); FAKE_STATE/auth, when there, wins: `signed-out`
+//                   or an authMethod
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
 //   FAKE_NO_PLUGIN  if set, init reports the --plugin-dir plugin as failing to load
 
@@ -23,7 +24,11 @@ const argv = process.argv.slice(2);
 const out = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 
 if (argv[0] === 'auth' && argv[1] === 'status') {
-  out({ loggedIn: true, authMethod: process.env.FAKE_AUTH ?? 'claude.ai', subscriptionType: 'team' });
+  // FAKE_STATE/auth, when there, says the sign-in now: `signed-out`, or an authMethod. A test changes it mid-run.
+  const authFile = process.env.FAKE_STATE ? join(process.env.FAKE_STATE, 'auth') : null;
+  const now = authFile && existsSync(authFile) ? readFileSync(authFile, 'utf8').trim() : null;
+  if (now === 'signed-out') out({ loggedIn: false, authMethod: 'none' });
+  else out({ loggedIn: true, authMethod: now ?? process.env.FAKE_AUTH ?? 'claude.ai', subscriptionType: 'team' });
   process.exit(0);
 }
 

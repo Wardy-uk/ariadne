@@ -634,6 +634,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (hold === null || hold.tool !== event.tool) return reject(job, `the job isn't held on ${event.tool}'s sign-in`);
       const freed: Job = { ...job, signIn: null };
       const said = notify(job, `${hold.tool} is ${hold.missing ? 'installed' : 'signed in'} again: carrying on`);
+      // open-pr stopped on gh's sign-in: gh couldn't have opened a PR while signed out, so there is none to look for
+      // (Resume's check-pr would ask about the branch it pushed): open it again, pushing the branch again (no force).
+      if (hold.tool === 'gh' && freed.stopped !== null && freed.step === 'open-pr') {
+        const opened = startOpenPr(freed, true, at);
+        return { ...opened, effects: [said, ...opened.effects] };
+      }
       // A stopped step carries on exactly as Resume does: its session is told why it stopped.
       if (hold.tool !== 'twg' && freed.stopped !== null && freed.step !== null) {
         const resumed = transition(freed, { type: 'Resume' }, at);

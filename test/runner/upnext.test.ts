@@ -277,3 +277,60 @@ describe('Up next and the repo', () => {
     expect(u.view().repoPath).toBeNull();
   });
 });
+
+describe('Up next with twg signed out', () => {
+  it('shows the sign-in card when a read fails and twg says it is signed out, and clears it once a read works', async () => {
+    let signedIn = false;
+    const exec: Exec = async () =>
+      signedIn ? { code: 0, stdout: JSON.stringify({ data: { issues: [] } }), stderr: '' } : { code: 1, stdout: '', stderr: 'not signed in' };
+    const u = new UpNext({
+      exec,
+      store,
+      dataDir: dir,
+      busyKeys: () => new Set(),
+      onChange: () => {},
+      now: () => new Date('2026-12-12T10:00:00Z'),
+      signInProbe: async () => (signedIn ? 'ok' : 'signed-out'),
+    });
+    await u.refresh();
+    expect(u.view().signIn).toEqual({ tool: 'twg', missing: false });
+    expect(u.heldOnSignIn()).toBe(true);
+    signedIn = true;
+    await u.refresh();
+    expect(u.view().signIn).toBeNull();
+    expect(u.heldOnSignIn()).toBe(false);
+  });
+
+  it('a failed read while twg says signed in is only an error, and with no probe there is no card', async () => {
+    const { exec } = fakeTwg([{ when: DEFAULT_QUEUES.mine, issues: 'fail' }]);
+    const probed = new UpNext({ exec, store, dataDir: dir, busyKeys: () => new Set(), onChange: () => {}, signInProbe: async () => 'ok' });
+    await probed.refresh();
+    expect(probed.view().signIn).toBeNull();
+    expect(probed.view().error).not.toBeNull();
+    const bare = upNext(exec);
+    await bare.refresh();
+    expect(bare.view().signIn).toBeNull();
+  });
+});
+
+describe('ctl setup', () => {
+  it('prints one line per row', async () => {
+    const at = '2026-12-13T09:00:00.000Z';
+    const setup = {
+      check: async () => [
+        { tool: 'claude' as const, check: { tool: 'claude' as const, state: 'ok' as const, detail: null, at }, checking: false, watch: null },
+        { tool: 'git' as const, check: { tool: 'git' as const, state: 'ok' as const, detail: '2.47.0', at }, checking: false, watch: null },
+        { tool: 'gh' as const, check: { tool: 'gh' as const, state: 'missing' as const, detail: null, at }, checking: false, watch: null },
+        { tool: 'twg' as const, check: { tool: 'twg' as const, state: 'cant-read' as const, detail: 'ND', at }, checking: false, watch: null },
+      ],
+    };
+    const out = await control(null as unknown as Runner, store, () => {}, undefined, undefined, undefined, setup)('setup');
+    expect(out.split('\n')).toEqual([
+      'claude ok     signed in',
+      'git    ok     git 2.47.0 installed',
+      'gh     needs  not installed',
+      "twg    needs  signed in, can't read ND",
+    ]);
+    expect(await control(null as unknown as Runner, store, () => {})('setup')).toBe('setup is not set up here');
+  });
+});
