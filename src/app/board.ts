@@ -101,11 +101,15 @@ export function openingPr(job: Job): boolean {
   return job.cleared === null && job.step === 'open-pr' && job.running;
 }
 
-/** The job's at-work panels: opening its PR, or the PR it opened in the last two minutes, unless dismissed. */
+/**
+ * The job's at-work panels: opening its PR, or the PR it opened in the last two minutes, unless dismissed, and only
+ * while the job is still at its PR (merging included, so Merging… shows where Nick clicked). Once it leaves (merged
+ * or cancelled, both Done) the panel goes: what still waits on Nick after the merge comes through `waitItems`.
+ */
 export function atWorkItems(job: Job, now: number, dismissed: ReadonlySet<string> = new Set()): AtWorkItem[] {
   if (job.cleared !== null) return [];
   if (openingPr(job)) return [{ kind: 'opening-pr' }];
-  if (job.prUrl === null || job.prOpenedAt === null || dismissed.has(job.id)) return [];
+  if (job.stage !== 'pr' || job.prUrl === null || job.prOpenedAt === null || dismissed.has(job.id)) return [];
   const age = now - Date.parse(job.prOpenedAt);
   return age >= 0 && age < PR_OPENED_SHOW_MS ? [{ kind: 'pr-opened', prUrl: job.prUrl }] : [];
 }

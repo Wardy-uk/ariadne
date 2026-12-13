@@ -403,6 +403,53 @@ describe('Open the PR, clicked in Waiting on you', () => {
     expect(strip([{ ...opened, cleared: { at: iso(openedAt), auto: false } }], openedAt + 1)).toEqual([]);
   });
 
+  describe('goes once the job leaves its PR, within the two minutes', () => {
+    const SHA = 'b'.repeat(40);
+    const soon = openedAt + 60_000;
+    const mergeable: JobEvent = {
+      type: 'PrMergeRead',
+      state: 'mergeable',
+      files: [],
+      pr: 'open',
+      checks: { total: 1, passed: 1, pending: [], failed: [] },
+    };
+
+    it('merged (the PR watch, It is merged, or Merge ending well): no panel, and no block when nothing waits', () => {
+      const merged = step(opened, { type: 'PrMerged', sha: SHA }, soon);
+      expect(merged.stage).toBe('done');
+      expect(strip([merged, newer], soon)).toEqual([['job-b', ['open-pr']]]);
+      expect(strip([merged], soon)).toEqual([]);
+
+      const merging = step(step(opened, mergeable, soon), { type: 'MergePr' }, soon);
+      const ended = step(merging, { type: 'MergeEnded', ok: true, sha: SHA }, soon);
+      expect(ended.stage).toBe('done');
+      expect(strip([ended], soon)).toEqual([]);
+    });
+
+    it('stays while the merge is going, still at the PR', () => {
+      const merging = step(step(opened, mergeable, soon), { type: 'MergePr' }, soon);
+      expect(merging.merging).not.toBeNull();
+      expect(merging.stage).toBe('pr');
+      expect(strip([merging], soon)).toEqual([['job-a', [`pr-opened ${PR}`]]]);
+    });
+
+    it('cancelled with the PR open: no panel', () => {
+      const cancelled = step(opened, { type: 'Cancel' }, soon);
+      expect(cancelled.stage).toBe('done');
+      expect(cancelled.closed).not.toBeNull();
+      expect(strip([cancelled], soon)).toEqual([]);
+    });
+
+    it('a merged job that still waits on Nick shows only that wait, counted as before', () => {
+      const merged = step(opened, { type: 'PrMerged', sha: SHA }, soon);
+      const asking = step(merged, { type: 'DeployPlanned', mode: 'card', repo: 'neuro', sha: SHA, restart: false, lines: ['run deploy'] }, soon);
+      expect(waitsOnYou(asking)).toBe(true);
+      const board = boardOf([asking], soon);
+      expect(board.waiting.map((w) => [w.job.id, w.items.map((i) => i.kind)])).toEqual([['job-a', ['deploy']]]);
+      expect(board.waitingOnYou).toBe(1);
+    });
+  });
+
   it('shows why in words, in the same place, when the push or the PR fails', () => {
     const failed = step(opening, { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'git push failed: rejected' } });
     const [first] = boardOf([failed, newer], T + 6 * 60_000).waiting;
