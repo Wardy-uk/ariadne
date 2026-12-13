@@ -1,13 +1,21 @@
 // The About screen: what ARIADNE stands for, the story behind the name, and the app's version and the claude it runs.
 
 import { useEffect, useState } from 'react';
+import type { UpdateView } from '../../core/appupdate.js';
 import { ABOUT, claudeLine } from '../about.js';
 import type { AboutInfo } from '../api.js';
+import { UpdateNote } from './UpdateNote.js';
 import { useApi } from './apiContext.js';
 
-export function About({ back }: { back: () => void }) {
+export function About({ back, update }: { back: () => void; update?: UpdateView | undefined }) {
   const api = useApi();
   const [info, setInfo] = useState<AboutInfo | null>(null);
+  const [checking, setChecking] = useState(false);
+  const checkNow = async (): Promise<void> => {
+    setChecking(true);
+    await api.updateCheck?.().catch(() => {});
+    setChecking(false);
+  };
 
   useEffect(() => {
     let live = true;
@@ -42,6 +50,30 @@ export function About({ back }: { back: () => void }) {
         </p>
       ) : (
         <p className="meta">Loading…</p>
+      )}
+      {update && (
+        <section className="meta updates" aria-label="Updates">
+          <h2>Updates</h2>
+          {update.state.kind === 'off' ? (
+            <p>This copy runs from a checkout: it updates with npm run update, and never checks for releases.</p>
+          ) : (
+            <>
+              <p>
+                From the GitHub releases of <code>{update.source || '(none)'}</code>, through your own gh sign-in. ARIADNE keeps no token.
+                {update.sourceError && <span className="error"> {update.sourceError}</span>}
+              </p>
+              <p>
+                <UpdateNote update={update} />
+              </p>
+              <p className="muted small">
+                Last checked {update.checkedAt ? new Date(update.checkedAt).toLocaleString() : 'not yet'}; it checks at startup and daily.{' '}
+                <button type="button" disabled={checking || update.state.kind === 'checking' || update.state.kind === 'downloading'} onClick={() => void checkNow()}>
+                  {checking ? 'Checking…' : 'Check now'}
+                </button>
+              </p>
+            </>
+          )}
+        </section>
       )}
     </main>
   );

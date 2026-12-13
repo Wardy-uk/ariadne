@@ -4,7 +4,8 @@
 //   npm ci (package.json's allowScripts approves electron's and esbuild's install scripts, nothing else)
 //   checks Electron's files, running Electron's own download if they aren't there
 //   npm run app:build
-//   the Start menu shortcut "ARIADNE" (Windows), made again each run in case the checkout has moved
+//   the shortcut "ARIADNE" in the Start menu and on the desktop (Windows), made again each run in case the checkout
+//   has moved
 //
 // The logic is in setup-lib.mjs. This file only wires in the real tools. Like setup-lib, it keeps to syntax an old
 // Node can parse.

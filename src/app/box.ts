@@ -38,6 +38,18 @@ export function loadMode(storage: () => ModeStorage | null | undefined): BoxMode
   }
 }
 
+/**
+ * The tab the box opens on: Add a repo while there are no repos at all (a new engineer's first run, or a repos.json
+ * that reads but lists none), whatever was saved, since nothing else can start; otherwise the saved one. A repos.json
+ * that doesn't parse (`reposError`) isn't an empty list: the saved tab, with the error under the box.
+ */
+export function openingMode(saved: BoxMode, repoCount: number, reposError: string | null = null): BoxMode {
+  return repoCount === 0 && reposError === null ? 'add-repo' : saved;
+}
+
+/** What a job started with no repos at all says (a new engineer's first run): where to add one. */
+export const NO_REPOS_YET = 'No repos yet: add one on the Add a repo tab.';
+
 /** Remembers the mode; a storage that throws only means it isn't remembered. */
 export function saveMode(storage: () => ModeStorage | null | undefined, mode: BoxMode): void {
   try {
@@ -45,6 +57,32 @@ export function saveMode(storage: () => ModeStorage | null | undefined, mode: Bo
   } catch {
     // Not remembered: the box still works, and opens in New job next time.
   }
+}
+
+/** Where the window keeps the plan's Hide done choice (one for every project). */
+export const HIDE_DONE_KEY = 'work-loop:hide-done';
+
+/** Whether the plan hides its done jobs: only once Hide done was chosen; a storage missing or throwing shows them all. */
+export function loadHideDone(storage: () => ModeStorage | null | undefined): boolean {
+  try {
+    return storage()?.getItem(HIDE_DONE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Remembers Hide done; a storage that throws only means it isn't remembered. */
+export function saveHideDone(storage: () => ModeStorage | null | undefined, hidden: boolean): void {
+  try {
+    storage()?.setItem(HIDE_DONE_KEY, hidden ? '1' : '0');
+  } catch {
+    // Not remembered: the button still works, and the plan shows everything next time.
+  }
+}
+
+/** The plan's button: "Hide done" while the done jobs show, "Show done (n)" once hidden, n how many are done. */
+export function hideDoneLabel(hidden: boolean, n: number): string {
+  return hidden ? `Show done (${n})` : 'Hide done';
 }
 
 /** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */

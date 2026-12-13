@@ -104,7 +104,7 @@ describe('the health light', () => {
   it('opens What\'s happening when clicked, and a chip still opens its job', () => {
     // No renderer harness here: read the window's source, as userdata.test.ts does for main.ts.
     const main = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'main.tsx'), 'utf8');
-    const mount = main.indexOf("<Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} />");
+    const mount = main.indexOf("<Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} update={state.update} />");
     expect(mount, 'main.tsx mounts the banner under the header, outside the view switch').toBeGreaterThan(main.indexOf('</header>'));
     expect(mount).toBeLessThan(main.indexOf('{job ? ('));
     expect(main.match(/<Banner /g)).toHaveLength(1);

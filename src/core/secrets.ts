@@ -15,7 +15,7 @@ const SECRETS: [RegExp, Replacer][] = [
   // A URL's user and password: `https://user:pass@host`, `Server=tcp:...` aside. The password goes.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@/]+)@/gi, (mask, lead = '') => `${lead}${mask}@`],
   // `name=value` and `name: value`, as in .env files and connection strings (`Password=p;`, `Pwd=p;`, `AccountKey=k;`),
-  // with a prefixed name (`DB_PASSWORD=`, `GITHUB_TOKEN=`, `MY_API_KEY=`) or a quoted one (JSON's `"password": "p"`).
+  // with a prefixed name (`DB_PASSWORD=`, `NPM_TOKEN=`, `MY_API_KEY=`) or a quoted one (JSON's `"password": "p"`).
   // In the JSON form, a quoted value keeps its quotes around the mask; otherwise the whole value goes.
   [
     /(["']?)\b((?:[A-Za-z0-9]+[_.-])*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key))\1(\s*[=:]\s*)(?!Bearer\s)("[^"]*"|'[^']*'|[^\s,;&"'}]+)/gi,

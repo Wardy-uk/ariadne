@@ -1,43 +1,38 @@
 # Running ARIADNE as a pilot
 
-You've been given access to ARIADNE's repo. This page takes you from there to your first job. Until there is an
-installer, you run ARIADNE from your own clone of the repo, and `npm run update` keeps it current.
+You've been given read access to ARIADNE's update repo, `<ARIADNE's update repo>` (as `OWNER/REPO`). This page takes
+you from there to your first job. You install ARIADNE from a release and it keeps itself up to date, through your own
+gh sign-in: ARIADNE stores no password or token, and neither do you.
 
 ## 1. Install these first
 
-- **Node.js 24 or later**, from https://nodejs.org.
-- **git 2.38 or later**, from https://git-scm.com.
+- **git 2.38 or later**, from https://git-scm.com (it brings Git Bash, which Claude Code runs ARIADNE's approval
+  hook in).
+- **gh**, GitHub's CLI: `winget install --id GitHub.cli -e --source winget`, then `gh auth login` and sign in with the
+  GitHub account that was given access.
 - **Windows Terminal**, which ARIADNE opens its install and sign-in tabs in, and a session when you ask it to.
 
-Claude Code, gh (GitHub's CLI) and twg (Atlassian's CLI, for Jira) you can install from ARIADNE's Setup screen in
-step 5. ARIADNE runs every step as Claude Code under your own claude.ai Team seat, never with an API key.
+Claude Code and twg (Atlassian's CLI, for Jira) you can install from ARIADNE's Setup screen in step 4. ARIADNE runs
+every step as Claude Code under your own claude.ai Team seat, never with an API key. You don't need Node.js.
 
-## 2. Clone the repo
+## 2. Download and run the installer
 
-In a terminal, in the folder you keep code in:
-
-```
-git clone <ARIADNE's clone URL>
-cd <the folder it made>
-```
-
-## 3. Run `npm run setup`
+In a terminal:
 
 ```
-npm run setup
+gh release download --repo <ARIADNE's update repo> --pattern "ARIADNE-Setup-*.exe" --dir <a folder of yours>
 ```
 
-It checks Node and git first and, if either is missing or too old, says which and where to get it, and installs
-nothing. Otherwise it installs ARIADNE's packages, checks Electron (the app's window) is really there, builds the app,
-and adds **ARIADNE** to your Start menu. It ends with `ARIADNE is set up.` If it stops, it says why in a sentence: fix
-that, then run `npm run setup` again. It is safe to run any number of times.
+Then run the `ARIADNE-Setup-<version>.exe` it downloaded. It installs for you only, into your own AppData, with no
+admin prompt (Windows SmartScreen may ask once: choose **More info**, then **Run anyway**). It adds **ARIADNE** to your
+Start menu and your desktop, sets ARIADNE to start when you sign in to Windows, and opens it.
 
-## 4. Open ARIADNE
+## 3. Open ARIADNE
 
-Open the Start menu and choose **ARIADNE**. No terminal stays open. ARIADNE lives in the tray: closing its window
-leaves it running, so your jobs carry on. To stop it, right-click the tray icon and choose Quit.
+Open the Start menu and choose **ARIADNE**, or double-click **ARIADNE** on your desktop. ARIADNE lives in the tray:
+closing its window leaves it running, so your jobs carry on. To stop it, right-click the tray icon and choose Quit.
 
-## 5. Sign in on the Setup screen
+## 4. Sign in on the Setup screen
 
 On first run ARIADNE opens on the **Setup screen**, with one row each for claude, git, gh and twg. Each row has a tick,
 or says what's missing, with one button for the next thing:
@@ -46,22 +41,27 @@ or says what's missing, with one button for the next thing:
   installer for twg). Accept what it asks; the row moves on by itself once the tool is found.
 - **Sign in** opens the tool's own sign-in in a tab. Finish it in your browser; the row ticks once the tool says you
   are signed in, and then you can close the tab.
+- **Is this you?** asks you to confirm each account once: **Yes**, or **Switch account**.
 - **Check again** reads a row again, for example once you have been given access to a repo or to Jira.
 
 A row can also say what a sign-in can't do yet: twg that can't read your Jira project, gh that can't read one of your
 repos, or claude signed in without a Team seat. Ask whoever gives out that access.
 
-ARIADNE reads Jira and opens pull requests as you, through each tool's own sign-in: it never asks for, sees or keeps a
-password or token. It checks again daily, and if a sign-in lapses during a job, the job shows "twg is signed out: sign
-in again" under **Waiting on you** with the button, and carries on by itself once you have signed in. The **Setup**
-link in the header opens the screen at any time.
+At the foot of the screen, **Start ARIADNE when I sign in to Windows** is on: untick it if you'd rather start it
+yourself.
 
-## 6. Add a repo
+ARIADNE reads Jira, opens pull requests and downloads its updates as you, through each tool's own sign-in: it never
+asks for, sees or keeps a password or token. It checks again daily, and if a sign-in lapses during a job, the job shows
+"twg is signed out: sign in again" under **Waiting on you** with the button, and carries on by itself once you have
+signed in. The **Setup** link in the header opens the screen at any time.
 
-Under Up next, choose **Add a repo**. Paste your repo's clone URL (`<your repo's clone URL>`), or choose **Already
-cloned** and pick its folder, and say whether it is a business repo or a personal one. A business repo gets the
-guardrails (its trunk protected, and a job interrupted by a restart waits for you). ARIADNE then opens the repo once in
-Windows Terminal so Claude Code can ask you to trust the folder: answer yes there.
+## 5. Add a repo
+
+Your repo list starts empty, so the box opens on **Add a repo**. Paste your repo's clone URL
+(`<your repo's clone URL>`), or choose **Already cloned** and pick its folder, and say whether it is a business repo or
+a personal one. A business repo gets the guardrails (its trunk protected, and a job interrupted by a restart waits for
+you). ARIADNE then opens the repo once in Windows Terminal so Claude Code can ask you to trust the folder: answer yes
+there.
 
 **A repo on TFS.** If the repo's remote is on the on-premises TFS (a clone URL with `/_git/` in it, on a server that
 isn't dev.azure.com), Add a repo sees that and says so: there is nothing to edit. Its PRs are made on TFS's own page.
@@ -70,14 +70,14 @@ card shows **Open the PR in TFS**: it opens TFS's create-PR page with both branc
 description, each with a Copy button. ARIADNE sees the PR merged once the branch is in the trunk (a squash merge it
 can't see: use **It is merged** then). When a repo moves to GitHub, it goes back to GitHub's flow by itself.
 
-## 7. Start a job from Up next
+## 6. Start a job from Up next
 
 **Up next** suggests one ticket at a time, for example `<KEY>-123`, with why it chose it. Pick the repo the work is in
 (or **Not sure: investigate first**) and choose **Start**. The job appears as a card on the board. When it needs you, a
 plan to approve, a question or a command to allow, it shows under **Waiting on you**. Skip hides a suggestion for a
 day; Not mine hides it for good.
 
-## 8. Feedback
+## 7. Feedback
 
 The **Feedback** button in the header, on every screen, sends what happened and what you expected (bug, confusing or
 idea) straight to Jira, assigned to the feedback owner, with no card: ARIADNE adds its version, the screen and the open
@@ -98,7 +98,49 @@ the values:
 It holds no password or token: twg sends with its own sign-in. Until the file is there, or while twg is signed out,
 your feedback is kept and sent later, and the board says why. `docs/feedback.md` has the rest.
 
-## Updating
+## Updates
+
+ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the
+background. It never installs one mid-job: the banner and **About** say "ARIADNE <version> is ready", and it installs
+when ARIADNE next starts. Either quit and start ARIADNE when it suits you, or choose **Restart to install**: ARIADNE
+starts no new step, waits for any running step to finish (saying how many), then installs and comes back on the new
+version, with your jobs, repos and sign-ins as they were. **About** shows where updates come from, when it last
+looked, and **Check now**.
+
+If gh can't reach the update repo (signed out, or no access), About says so in a sentence and nothing changes; it
+tries again at the next check. If an install fails, ARIADNE starts again on the version you had and says "The update to
+<version> didn't install", with **Open log** and **Try again**: it never retries that version by itself, but a newer
+release that fixes it still arrives and installs at the next start.
+
+When the update repo moves (for example to the company's GitHub Enterprise), you'll be told the new `OWNER/REPO` (or
+`HOST/OWNER/REPO`). Put `{ "source": "<the new repo>" }` in `update.json` in ARIADNE's data folder
+(`%LOCALAPPDATA%\work-loop`); the next check uses it, with no restart. For an Enterprise host, sign gh in to it first:
+`gh auth login --hostname <host>`.
+
+## Uninstalling
+
+Uninstall **ARIADNE** from Settings, Apps. It asks whether to delete your ARIADNE data too (your jobs, the repos it
+cloned and their worktrees, which may hold work you haven't pushed): the answer is **No** unless you choose Yes, so
+reinstalling picks up where you left off. Yes deletes ARIADNE's data folders without ever following a link out of them.
+
+## Running from a clone instead
+
+If you work on ARIADNE itself, or the installer isn't available to you, you can run it from a clone. You also need
+**Node.js 24 or later**, from https://nodejs.org.
+
+```
+git clone <ARIADNE's clone URL>
+cd <the folder it made>
+npm run setup
+```
+
+Setup checks Node and git first and, if either is missing or too old, says which and where to get it, and installs
+nothing. Otherwise it installs ARIADNE's packages, checks Electron (the app's window) is really there, builds the app,
+and adds **ARIADNE** to your Start menu and your desktop (the same names the installer uses: use one or the other). It
+ends with `ARIADNE is set up.` If it stops, it says why in a sentence: fix that, then run `npm run setup` again. It is
+safe to run any number of times.
+
+A clone doesn't update itself. To update it:
 
 ```
 npm run update

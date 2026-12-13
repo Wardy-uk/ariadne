@@ -1,0 +1,70 @@
+# ARIADNE's release: a version tag (v0.2.0) builds the Windows installer, checks it, and publishes it as a GitHub
+# release, which installed copies find and download through each engineer's own gh login.
+#
+# To release: set package.json's version, merge, then tag that commit `v<version>` and push the tag.
+#
+# The only credential anywhere in here is the workflow's own built-in token (github.token), given to gh for the one
+# step that publishes. No secret is configured, and none is needed on any laptop: nothing publishes from one
+# (npm run dist builds with --publish never). It works unchanged in a GitHub Enterprise org.
+# test/scripts/release.test.ts holds this file to all of that.
+
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: The tag matches package.json's version
+        shell: bash
+        run: |
+          version="$(node -p "require('./package.json').version")"
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag $GITHUB_REF_NAME doesn't match package.json's version: tag v$version, or change the version first."
+            exit 1
+          fi
+
+      - name: Install
+        run: npm ci
+
+      # Electron 45 has no install script (it downloads on first use): fetch its files now, for the tests.
+      - name: Electron's files
+        run: node node_modules/electron/install.js
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test
+
+      - name: Build the installer
+        run: npm run dist
+
+      - name: Installer smoke check
+        shell: bash
+        run: node scripts/installer-smoke.mjs "release/installer/ARIADNE-Setup-${GITHUB_REF_NAME#v}.exe"
+
+      - name: Publish the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" \
+            "release/installer/ARIADNE-Setup-$version.exe" \
+            "release/installer/ARIADNE-release.json" \
+            --verify-tag --title "ARIADNE $version" --generate-notes

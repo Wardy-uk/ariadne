@@ -7,14 +7,18 @@
 // going only starts jobs: every gate after that stays on the job's own card.
 
 import { type DragEvent, useState } from 'react';
-import type { Moscow, PlannedView, ProjectMove, ProjectView } from '../../core/project.js';
-import { MOSCOW_LABEL, MOSCOW_ORDER, phaseLine, progressLine, stepTarget } from '../../core/project.js';
+import type { Moscow, PlanShape, PlannedView, ProjectMove, ProjectView } from '../../core/project.js';
+import { MOSCOW_LABEL, MOSCOW_ORDER, doneCount, hideDone, phaseLine, progressLine, stepMove, stepTarget } from '../../core/project.js';
 import { plannedTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { COLUMNS } from '../board.js';
+import { type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../box.js';
 import { type ProjectLine, moreLabel, projectLinesOf, runningLabel, waitingLabel } from '../projectLine.js';
 import { AddRepo } from './AddRepo.js';
 import { useHostWindow } from './apiContext.js';
+
+/** The window's own storage, where Hide done is kept. Reaching it may throw; loadHideDone and saveHideDone catch that. */
+const windowStorage = (): ModeStorage => window.localStorage;
 
 const KEEP_GOING_WHY = 'Start offered jobs by themselves, one per repo. Plan approval, PRs, merges, Jira writes and cards stay yours.';
 
@@ -166,10 +170,25 @@ export interface MoveSaid {
  * merged or done elsewhere) can be dragged onto a row (it goes before it, taking its band) or a band's heading (the
  * band's end), in any phase, or stepped with ▲ / ▼; the tag changes its rating. Each is saved to the file at once, and
  * a refusal or a question shows on the job's row until the next action here.
+ *
+ * Hide done (shown only while something is done) leaves the merged rows out (`hideDone`); each phase's heading and
+ * progress line stay as they are, band headings count the rows shown, and ▲ / ▼ step over the hidden rows
+ * (`stepMove`). The choice is kept in the window's storage (`loadHideDone`), for every project.
  */
-export function ProjectPhases({ project, open }: { project: ProjectView; open: (jobId: string) => void }) {
+export function ProjectPhases({
+  project,
+  open,
+  storage = windowStorage,
+}: {
+  project: ProjectView;
+  open: (jobId: string) => void;
+  storage?: () => ModeStorage | null;
+}) {
   const window = useHostWindow();
   const { busy, why, act } = useAct();
+  const [hidden, setHidden] = useState(() => loadHideDone(storage));
+  const done = doneCount(project);
+  const shown = hidden ? hideDone(project) : project;
   const [moving, setMoving] = useState(false);
   const [said, setSaid] = useState<MoveSaid | null>(null);
   const [dragging, setDragging] = useState<string | null>(null);
@@ -212,7 +231,20 @@ export function ProjectPhases({ project, open }: { project: ProjectView; open: (
 
   return (
     <div className="phases">
-      {project.phases.map((phase) => (
+      {done > 0 && (
+        <button
+          type="button"
+          className="link hide-done"
+          aria-pressed={hidden}
+          onClick={() => {
+            saveHideDone(storage, !hidden);
+            setHidden(!hidden);
+          }}
+        >
+          {hideDoneLabel(hidden, done)}
+        </button>
+      )}
+      {shown.phases.map((phase) => (
         <div key={phase.name} className="phase">
           <p className="phase-head">
             <strong>{phase.name}</strong> <span className="muted">{progressLine(phase.progress)}</span>
@@ -249,7 +281,15 @@ export function ProjectPhases({ project, open }: { project: ProjectView; open: (
                       }}
                       {...drop}
                     >
-                      <MoveButtons project={project} job={j} disabled={!canMove} step={(dir) => void send(j.id, { step: dir })} />
+                      <MoveButtons
+                        plan={shown}
+                        job={j}
+                        disabled={!canMove}
+                        step={(dir) => {
+                          const move = stepMove(shown, j.id, dir, hidden);
+                          if (move !== null) void send(j.id, move);
+                        }}
+                      />
                       <span className="planned-id">{j.id}</span>
                       <MoscowTag job={j} choose={canMove ? (m) => void send(j.id, { rate: m }) : null} />
                       <div className="grow planned-text">
@@ -308,8 +348,11 @@ export function bandLabel(band: Moscow, n: number): string {
   return `${MOSCOW_LABEL[band]} · ${n}`;
 }
 
-/** ▲ / ▼: one place up or down, as a drag there would (`stepTarget`); off at the very top or bottom. */
-function MoveButtons({ project, job, disabled, step }: { project: ProjectView; job: PlannedView; disabled: boolean; step: (dir: 'up' | 'down') => void }) {
+/**
+ * ▲ / ▼: one place up or down among the rows drawn (`plan`), as a drag there would (`stepTarget`); off at the very top
+ * or bottom, or with no row shown left to pass.
+ */
+function MoveButtons({ plan, job, disabled, step }: { plan: PlanShape; job: PlannedView; disabled: boolean; step: (dir: 'up' | 'down') => void }) {
   if (!job.movable) return <span className="planned-move" />;
   return (
     <span className="planned-move">
@@ -320,7 +363,7 @@ function MoveButtons({ project, job, disabled, step }: { project: ProjectView; j
           className="step-button"
           aria-label={`Move ${job.id} ${dir}`}
           title={`Move ${job.id} ${dir}`}
-          disabled={disabled || stepTarget(project, job.id, dir) === null}
+          disabled={disabled || stepTarget(plan, job.id, dir) === null}
           onClick={() => step(dir)}
         >
           {dir === 'up' ? '▲' : '▼'}

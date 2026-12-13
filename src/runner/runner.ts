@@ -160,8 +160,15 @@ export interface RunnerOptions {
   /** A running step showed a sign of life (any event, or a tool call), so What's happening can redraw. Often: debounce it. */
   onActivity?: (jobId: string) => void;
   extraRoute?: ExtraRoute;
-  /** The node that runs the approvals hook. Default: this process's, which in Electron is not node. */
+  /** The node that runs the approvals hook and safe-remove. Default: this process's, which in Electron is not node. */
   nodePath?: string;
+  /**
+   * Variables `nodePath` needs to run as node: an installed copy has no node of its own, so it runs its own ARIADNE.exe
+   * with `{ ELECTRON_RUN_AS_NODE: '1' }`. Given only to the hook's command and safe-remove, never to claude or a step's
+   * commands. The hook's command then sets them itself, in Git Bash (`shell: "bash"`; Claude Code runs a hook command
+   * in Git Bash on Windows). Names are upper-case words, values plain. Default: none, and the hook's command is as before.
+   */
+  nodeEnv?: Record<string, string>;
   /** Put a safety check's advice on each approval card: a quick claude call per card (verdict.ts). The app turns it on. */
   assessApprovals?: boolean;
   /** A new repo's remote is made and it is in repos.json, before its job starts: the app opens it for folder trust. */
@@ -940,9 +947,7 @@ export class Runner {
 
   /** Ends restart-self's hold on the queue, if this job's deploy is the one holding it. */
   private releaseRestart(jobId: string): void {
-    if (this.restartHeldBy !== jobId) return;
-    this.restartHeldBy = null;
-    this.schedule();
+    this.releaseHold(jobId);
   }
 
   /**
@@ -950,15 +955,34 @@ export class Runner {
    * in the dev host, which has no way to start the app again.
    */
   private async holdForRestart(jobId: string, waiting: (count: number) => void): Promise<void> {
-    if (!this.opts.restartApp) throw new Error('restart-self runs only in the app, not the dev host: restart ARIADNE by hand');
-    this.restartHeldBy = jobId;
+    if (!this.opts.restartApp) throw new Error('restart-self runs only in the app run from its checkout, not the dev host or an installed copy: restart ARIADNE by hand');
+    return this.restartWhenIdle(jobId, waiting);
+  }
+
+  /**
+   * A restart's wait (A2's rules): holds the queue for `holder` (a deploy's job id, or the app's own `update`), so no
+   * queued job starts, and resolves once no job has a step running, telling `waiting` how many still run each time it
+   * looks. The hold stays on after it resolves: the app is about to quit. `releaseHold(holder)` lets the queue go
+   * again if the restart doesn't happen. Rejects if the runner stops meanwhile.
+   */
+  async restartWhenIdle(holder: string, waiting: (count: number) => void): Promise<void> {
+    // A restart already waiting keeps its hold (only its own end releases it); this one waits behind it.
+    this.restartHeldBy ??= holder;
     for (;;) {
       if (this.halted) throw new Error('the app is stopping');
+      this.restartHeldBy ??= holder;
       const running = this.store.allJobs().filter((j) => j.running).length;
       if (running === 0) return;
       waiting(running);
       await new Promise((r) => setTimeout(r, this.opts.restartPollMs ?? RESTART_POLL_MS));
     }
+  }
+
+  /** Ends `holder`'s hold on the queue, if it is the one holding it, and starts what is queued. */
+  releaseHold(holder: string): void {
+    if (this.restartHeldBy !== holder) return;
+    this.restartHeldBy = null;
+    this.schedule();
   }
 
   /** Adds a planning job's approved phase to its project's file, from plan.md as it is now. */
@@ -1552,12 +1576,11 @@ export class Runner {
   ): string {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
-    const slash = (p: string): string => p.replace(/\\/g, '/');
-    const command = `"${slash(this.opts.nodePath ?? process.execPath)}" "${slash(this.opts.hookScript)}" http://127.0.0.1:${this.port}/permission/${job.id}`;
     // The safety check runs before the card shows, so the hook may wait for both: it must outlast them.
     const timeout = Math.ceil((this.opts.approvalTimeoutMs + VERDICT_TIMEOUT_MS) / 1000) + 60;
     const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request, searchRepos });
-    const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', command, timeout }] }] } };
+    const hook = hookCommand(this.opts.nodePath ?? process.execPath, this.opts.hookScript, `http://127.0.0.1:${this.port}/permission/${job.id}`, this.opts.nodeEnv);
+    const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', ...hook, timeout }] }] } };
     const file = join(dir, `${job.id}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
@@ -1648,7 +1671,9 @@ export class Runner {
 
   private tools(job: Job): WorktreeTools {
     const setup = this.repos.config(job.repoPath).setup;
-    return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, node: this.opts.nodePath ?? process.execPath, env: this.env };
+    // safe-remove runs on the same node as the hook, with the variables it needs (none for a real node).
+    const nodeEnv = this.opts.nodeEnv ? { nodeEnv: checkedNodeEnv(this.opts.nodeEnv) } : {};
+    return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, node: this.opts.nodePath ?? process.execPath, env: this.env, ...nodeEnv };
   }
 
   private mustGetJob(id: string): Job {
@@ -1661,4 +1686,27 @@ export class Runner {
 /** The reviewer's worktree sits beside the job's. */
 function reviewDirOf(w: Workspace): string {
   return `${w.worktree}-review`;
+}
+
+/** The variables a node command may be given: upper-case names and plain values, so none can break the hook's line. */
+export function checkedNodeEnv(env: Record<string, string>): Record<string, string> {
+  for (const [name, value] of Object.entries(env)) {
+    if (!/^[A-Z_][A-Z0-9_]*$/.test(name) || !/^[\w.-]*$/.test(value)) throw new Error(`nodeEnv's ${name} can't go on a hook's command line`);
+  }
+  return env;
+}
+
+/**
+ * The approvals hook's entry for a step's settings: `"<node>" "<hook>" <url>`, run by Claude Code in its default shell
+ * as before. With `nodeEnv` (an installed copy, whose node is its own ARIADNE.exe), the variables go before it as
+ * `NAME=value`, and the entry asks for `shell: "bash"`, which runs it in Git Bash on Windows, where that form sets them
+ * for the one command (code.claude.com/docs/en/hooks: the `shell` field, "bash" or "powershell"). Paths use forward
+ * slashes, which every Windows program here takes.
+ */
+export function hookCommand(node: string, hookScript: string, url: string, nodeEnv?: Record<string, string>): { command: string; shell?: 'bash' } {
+  const slash = (p: string): string => p.replace(/\\/g, '/');
+  const line = `"${slash(node)}" "${slash(hookScript)}" ${url}`;
+  const vars = Object.entries(checkedNodeEnv(nodeEnv ?? {}));
+  if (vars.length === 0) return { command: line };
+  return { command: `${vars.map(([k, v]) => `${k}=${v}`).join(' ')} ${line}`, shell: 'bash' };
 }

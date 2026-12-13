@@ -10,12 +10,15 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
 import type { AppState, WorkLoopApi } from '../../src/app/api.js';
 import {
+  BOX_MODES,
   BOX_MODE_KEY,
   EMPTY_PROJECT,
   type ModeStorage,
   NEW_REPO,
+  NO_REPOS_YET,
   loadMode,
   modeOf,
+  openingMode,
   newProjectReady,
   planNextButton,
   planNextReady,
@@ -182,8 +185,40 @@ describe('the modes and their memory (check 1)', () => {
     const board = read('src', 'app', 'renderer', 'Board.tsx');
     expect(board).toMatch(/const choose = \(m: BoxMode\): void => \{\s*setMode\(m\);\s*saveMode\(storage, m\);/);
     expect(board).toContain('onClick={() => choose(m)}');
-    expect(board).toContain('useState<BoxMode>(() => loadMode(storage))');
+    expect(board).toMatch(/useState<BoxMode>\(\(\) => \{\s*const saved = loadMode\(storage\);\s*return repos \? openingMode\(saved, repos\.repos\.length, repos\.reposError\) : saved;/);
     expect(board).toContain('const windowStorage = (): ModeStorage => window.localStorage;');
+  });
+
+  describe('a new engineer, with no repos yet (R1: the repo list starts empty, Add a repo front and centre)', () => {
+    const noRepos = (reposError: string | null = null) =>
+      renderToStaticMarkup(
+        createElement(StartBox, { state: { ...boxState(), repos: [], reposError }, reload: () => {}, openProject: () => {}, storage: () => memory() }),
+      );
+
+    it('opens the box on Add a repo, whatever tab was saved, since nothing else can start', () => {
+      for (const saved of BOX_MODES) expect(openingMode(saved, 0)).toBe('add-repo');
+      expect(selectedTab(noRepos())).toBe('Add a repo');
+      const storage = memory();
+      saveMode(() => storage, 'new-project');
+      expect(selectedTab(renderToStaticMarkup(createElement(StartBox, { state: { ...boxState(), repos: [] }, reload: () => {}, openProject: () => {}, storage: () => storage })))).toBe(
+        'Add a repo',
+      );
+      // Opening on it is not choosing it: the saved tab is left for once a repo is there.
+      expect(loadMode(() => storage)).toBe('new-project');
+    });
+
+    it('opens on the saved tab once there is a repo, and while repos.json fails to read (an error, not an empty list)', () => {
+      expect(openingMode('new-project', 1)).toBe('new-project');
+      expect(openingMode('new-job', 0, 'repos.json: Unexpected token')).toBe('new-job');
+      expect(selectedTab(noRepos('repos.json: Unexpected token'))).toBe('New job');
+    });
+
+    it('a job started with no repos says to add one on the Add a repo tab, not to edit repos.json', () => {
+      expect(NO_REPOS_YET).toBe('No repos yet: add one on the Add a repo tab.');
+      expect(NO_REPOS_YET).not.toMatch(/repos\.json/);
+      expect(read('src', 'app', 'request.ts')).toContain('export { NO_REPOS_YET }');
+      expect(read('src', 'app', 'renderer', 'UpNextColumn.tsx')).toContain('{NO_REPOS_YET}');
+    });
   });
 
   it("a storage that throws, or isn't there, doesn't break the box: it opens in New job", () => {

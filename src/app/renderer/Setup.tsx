@@ -16,7 +16,7 @@ function press(api: WorkLoopApi, tool: ToolName, button: SetupButton): Promise<s
   return api.setupCheck(tool).then(() => null);
 }
 
-export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
+export function Setup({ rows, back, loginItem = null }: { rows: SetupRow[]; back: () => void; loginItem?: boolean | null }) {
   const api = useApi();
   const [said, setSaid] = useState<Partial<Record<ToolName, string>>>({});
   const [busy, setBusy] = useState<ToolName | 'all' | null>(null);
@@ -84,7 +84,33 @@ export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
           );
         })}
       </ul>
+      {loginItem !== null && <LoginSwitch on={loginItem} />}
     </main>
+  );
+}
+
+/**
+ * "Start ARIADNE when I sign in to Windows": an installed copy's switch, on after a fresh install. It is Windows' own
+ * setting (the Run value), so an update leaves it as it is.
+ */
+function LoginSwitch({ on }: { on: boolean }) {
+  const api = useApi();
+  const [said, setSaid] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const flip = async (next: boolean): Promise<void> => {
+    if (!api.setLoginItem) return;
+    setBusy(true);
+    const why = await api.setLoginItem(next).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    setBusy(false);
+    setSaid(why);
+  };
+  return (
+    <p className="setup-login">
+      <label>
+        <input type="checkbox" checked={on} disabled={busy} onChange={(e) => void flip(e.target.checked)} /> Start ARIADNE when I sign in to Windows
+      </label>
+      {said && <span className="error"> {said}</span>}
+    </p>
   );
 }
 
