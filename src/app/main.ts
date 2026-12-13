@@ -520,8 +520,8 @@ function handle(): void {
     };
   });
 
-  // The Feedback button: the window as it is now, before the form draws over it. Kept until Send, then deleted once
-  // sent; only an id and a preview go back to the window.
+  // The Feedback button: the window as it is now, before the form draws over it. Deleted once sent, or when the form
+  // closes without it (any left by a crash go at the next start); only an id and a preview go back to the window.
   ipcMain.handle(CHANNELS.feedbackScreenshot, async (): Promise<FeedbackShot | null> => {
     if (!window) return null;
     try {
@@ -533,6 +533,9 @@ function handle(): void {
     } catch {
       return null;
     }
+  });
+  ipcMain.handle(CHANNELS.dropFeedbackScreenshot, (_e, id: unknown): void => {
+    if (typeof id === 'string') feedback.dropShot(id);
   });
   ipcMain.handle(CHANNELS.sendFeedback, async (_e, input: unknown): Promise<{ ok: boolean; text: string }> => {
     const checked = checkInput(input);

@@ -48,6 +48,7 @@ const api: WorkLoopApi = {
   setupConfirm: (tool, id) => ipcRenderer.invoke(CHANNELS.setupConfirm, tool, id),
   setupSwitch: (tool) => ipcRenderer.invoke(CHANNELS.setupSwitch, tool),
   feedbackScreenshot: () => ipcRenderer.invoke(CHANNELS.feedbackScreenshot),
+  dropFeedbackScreenshot: (id) => ipcRenderer.invoke(CHANNELS.dropFeedbackScreenshot, id),
   sendFeedback: (input) => ipcRenderer.invoke(CHANNELS.sendFeedback, input),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),

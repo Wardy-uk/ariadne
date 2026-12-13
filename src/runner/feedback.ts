@@ -9,9 +9,9 @@
 // every few minutes, at start and when twg signs in. One send runs at a time, so nothing goes out twice.
 
 import { randomUUID } from 'node:crypto';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import {
   type FeedbackInput,
   type FeedbackItem,
@@ -95,6 +95,15 @@ export function screenshotsDir(dataDir: string): string {
   return join(dataDir, 'feedback');
 }
 
+/**
+ * The screenshots in the folder no queued item names: a form closed without sending one, Send with it left unticked,
+ * or an app closed with the form open. Only `.png` files; names are compared without case (Windows).
+ */
+export function staleShots(dir: string, files: string[], keep: (string | null)[]): string[] {
+  const kept = new Set(keep.flatMap((k) => (k === null ? [] : [resolve(k).toLowerCase()])));
+  return files.filter((f) => /\.png$/i.test(f)).map((f) => join(dir, f)).filter((p) => !kept.has(resolve(p).toLowerCase()));
+}
+
 /** A work item's key from what twg printed for create: the first `<SPACE>-<n>` it names. */
 function createdKey(out: unknown, space: string): string | null {
   const d = (out as { data?: Record<string, unknown> }).data ?? {};
@@ -122,8 +131,9 @@ export class Feedback {
     this.now = opts.now ?? (() => new Date());
   }
 
-  /** Tries what is queued now, then every few minutes. */
+  /** Sweeps screenshots nothing will send, then tries what is queued now, and every few minutes. */
   start(): void {
+    this.sweepShots();
     void this.retry();
     if (this.timer === null) {
       this.timer = setInterval(() => void this.retry(), this.opts.retryEveryMs ?? RETRY_EVERY_MS);
@@ -134,6 +144,31 @@ export class Feedback {
   stop(): void {
     if (this.timer !== null) clearInterval(this.timer);
     this.timer = null;
+  }
+
+  /** The screenshots kept for queued items: never swept or dropped. */
+  private queuedShots(): (string | null)[] {
+    return this.store.queuedFeedback().map((r) => r.item.screenshot);
+  }
+
+  /**
+   * Deletes every screenshot no queued item names. Called at start, before any form can be open: the window can show
+   * ticket or customer text, so no copy of it is kept that won't be sent.
+   */
+  sweepShots(): void {
+    const dir = screenshotsDir(this.opts.dataDir);
+    if (!existsSync(dir)) return;
+    for (const file of staleShots(dir, readdirSync(dir), this.queuedShots())) rmSync(file, { force: true });
+  }
+
+  /**
+   * The Feedback form closed: its screenshot goes, unless a queued item will still send it (one sent is gone already).
+   * Only a plain id in the screenshots folder.
+   */
+  dropShot(id: string): void {
+    if (!/^[\w-]{1,64}$/.test(id)) return;
+    const dir = screenshotsDir(this.opts.dataDir);
+    for (const file of staleShots(dir, [`${id}.png`], this.queuedShots())) rmSync(file, { force: true });
   }
 
   /** A person's Send: saved first, then sent at once. Never capped. */

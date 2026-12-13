@@ -14,10 +14,15 @@ const SECRETS: [RegExp, Replacer][] = [
   [/\bBearer\s+(?!\[)\S+/gi, (mask) => `Bearer ${mask}`],
   // A URL's user and password: `https://user:pass@host`, `Server=tcp:...` aside. The password goes.
   [/\b([a-z][a-z0-9+.-]*:\/\/[^\s:/@]+:)([^\s@/]+)@/gi, (mask, lead = '') => `${lead}${mask}@`],
-  // `name=value` and `name: value`, as in .env files and connection strings (`Password=p;`, `Pwd=p;`, `AccountKey=k;`).
+  // `name=value` and `name: value`, as in .env files and connection strings (`Password=p;`, `Pwd=p;`, `AccountKey=k;`),
+  // with a prefixed name (`DB_PASSWORD=`, `GITHUB_TOKEN=`, `MY_API_KEY=`) or a quoted one (JSON's `"password": "p"`).
+  // In the JSON form, a quoted value keeps its quotes around the mask; otherwise the whole value goes.
   [
-    /\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key)(\s*[=:]\s*)(?!Bearer\s)("[^"]*"|'[^']*'|[^\s,;&]+)/gi,
-    (mask, name = '', sep = '') => `${name}${sep}${mask}`,
+    /(["']?)\b((?:[A-Za-z0-9]+[_.-])*(?:password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret|account[_-]?key|shared[_-]?access[_-]?key))\1(\s*[=:]\s*)(?!Bearer\s)("[^"]*"|'[^']*'|[^\s,;&"'}]+)/gi,
+    (mask, quote = '', name = '', sep = '', value = '') => {
+      const q = quote !== '' && (value.startsWith('"') || value.startsWith("'")) ? (value[0] ?? '') : '';
+      return `${quote}${name}${quote}${sep}${q}${mask}${q}`;
+    },
   ],
   [/\b[0-9a-f]{32,}\b/gi, (mask) => mask],
 ];
@@ -60,7 +65,7 @@ export function maskSecrets(text: string, mask: string): { text: string; removed
       // replace() passes the groups, then the offset and the whole text: only the groups are wanted.
       const groups = rest.slice(0, count).map((g) => (typeof g === 'string' ? g : ''));
       // A value masked already (`token: Bearer [removed]`) isn't counted twice.
-      if (groups.length > 0 && groups[groups.length - 1] === mask) return match;
+      if (groups.length > 0 && (groups[groups.length - 1] ?? '').replace(/^["']|["']$/g, '') === mask) return match;
       removed++;
       return to(mask, ...groups);
     });

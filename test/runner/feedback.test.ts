@@ -1,14 +1,14 @@
 // Feedback to Jira through a fake twg: sent with no card, kept and retried, capped for agents, never anything but the
 // five commands it may run.
 
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FEEDBACK_LABEL, WAITS_FOR_TOMORROW } from '../../src/core/feedback.js';
 import { type FrictionNote, type Job, createJob } from '../../src/core/job.js';
 import type { Exec } from '../../src/runner/exec.js';
-import { FEEDBACK_COMMANDS, Feedback, type FeedbackOptions, TWG_SIGNED_OUT } from '../../src/runner/feedback.js';
+import { FEEDBACK_COMMANDS, Feedback, type FeedbackOptions, TWG_SIGNED_OUT, staleShots } from '../../src/runner/feedback.js';
 import { Store } from '../../src/store/store.js';
 
 interface Call {
@@ -346,5 +346,67 @@ describe('only the feedback commands (check 12)', () => {
     }
     // A comment only ever goes on a key an open-feedback query returned.
     for (const c of everyCall.filter((x) => x.route === 'workitem comment create')) expect(c.flag('--issue-id')).toBe('XY-9');
+  });
+});
+
+describe('screenshots nothing will send are deleted (finding 2)', () => {
+  const shotsDir = (): string => join(dir, 'feedback');
+  const shot = (id: string): string => {
+    mkdirSync(shotsDir(), { recursive: true });
+    const file = join(shotsDir(), `${id}.png`);
+    writeFileSync(file, 'png');
+    return file;
+  };
+
+  it('staleShots names every png no queued item keeps, and nothing else', () => {
+    const d = shotsDir();
+    expect(staleShots(d, ['a.png', 'b.PNG', 'notes.txt'], [join(d, 'B.png'), null])).toEqual([join(d, 'a.png')]);
+    expect(staleShots(d, [], [])).toEqual([]);
+  });
+
+  it('closing the form deletes its screenshot, but not one a kept item will still send', async () => {
+    const closed = shot('closed-1');
+    const kept = shot('kept-1');
+    const twg = fakeTwg({ 'workitem create': () => new Error('boom') });
+    const f = feedback(twg.exec);
+    const r = await f.submit({ ...person, screenshotId: 'kept-1', screenshot: kept });
+    expect(r).toHaveProperty('kept');
+    f.dropShot('closed-1');
+    f.dropShot('kept-1');
+    expect(existsSync(closed)).toBe(false);
+    expect(existsSync(kept)).toBe(true);
+    // Only a plain id, inside the screenshots folder.
+    const outside = join(dir, 'outside.png');
+    writeFileSync(outside, 'png');
+    f.dropShot('../outside');
+    expect(existsSync(outside)).toBe(true);
+  });
+
+  it('a sent screenshot is gone, and dropping it afterwards is harmless', async () => {
+    const file = shot('sent-1');
+    const f = feedback(fakeTwg().exec);
+    await f.submit({ ...person, screenshotId: 'sent-1', screenshot: file });
+    expect(existsSync(file)).toBe(false);
+    expect(() => f.dropShot('sent-1')).not.toThrow();
+  });
+
+  it('start sweeps shots left behind, keeping those of queued items', async () => {
+    const left = shot('left-1');
+    const queued = shot('queued-1');
+    const signedOut = fakeTwg({ 'user get': () => new Error('not signed in') });
+    await feedback(signedOut.exec).submit({ ...person, screenshotId: 'queued-1', screenshot: queued });
+    const f = feedback(signedOut.exec);
+    f.start();
+    await f.retry(); // the send start began, before the store closes
+    f.stop();
+    expect(existsSync(left)).toBe(false);
+    expect(existsSync(queued)).toBe(true);
+  });
+
+  it('start with no screenshots folder does nothing', async () => {
+    const f = feedback(fakeTwg().exec);
+    expect(() => f.start()).not.toThrow();
+    await f.retry();
+    f.stop();
   });
 });

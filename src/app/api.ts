@@ -210,10 +210,12 @@ export interface WorkLoopApi {
   /** Setup's Switch account: the tool's own sign-out, then its sign-in, in a tab, and the row watched. Returns why not. */
   setupSwitch(tool: ToolName): Promise<string | null>;
   /**
-   * The header's Feedback button: a screenshot of the window as it is now, kept in the data folder until Send (or
-   * dropped), or null when it couldn't be taken. Optional: a host with no feedback (NEURO's) leaves it out.
+   * The header's Feedback button: a screenshot of the window as it is now, kept in the data folder until it is sent or
+   * the form closes without it, or null when it couldn't be taken. Optional: a host with no feedback (NEURO's) leaves it out.
    */
   feedbackScreenshot?(): Promise<FeedbackShot | null>;
+  /** The Feedback form closed: its screenshot is deleted, unless a kept item will still send it. */
+  dropFeedbackScreenshot?(id: string): Promise<void>;
   /**
    * The Feedback form's Send: raised in Jira at once with no card (the app adds its version and copy), or kept and
    * retried. Returns the form's line: "Sent as ND-1234", "Added to ND-1201 (a similar item)" or "Kept: <why>…".
@@ -270,5 +272,6 @@ export const CHANNELS = {
   setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
   feedbackScreenshot: 'work-loop:feedback-screenshot',
+  dropFeedbackScreenshot: 'work-loop:drop-feedback-screenshot',
   sendFeedback: 'work-loop:send-feedback',
 } as const;

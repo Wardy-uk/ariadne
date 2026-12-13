@@ -17,6 +17,12 @@ export function FeedbackForm({ screen, jobId, shot, close }: { screen: FeedbackS
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const ready = text.trim() !== '' && type !== null && !sending && said?.ok !== true;
 
+  // Closing deletes the screenshot unless a kept item still names it (main checks), so none is left that won't be sent.
+  const done = (): void => {
+    if (shot) void api.dropFeedbackScreenshot?.(shot.id).catch(() => undefined);
+    close();
+  };
+
   const send = async (): Promise<void> => {
     if (!ready || type === null || !api.sendFeedback) return;
     setSending(true);
@@ -30,7 +36,7 @@ export function FeedbackForm({ screen, jobId, shot, close }: { screen: FeedbackS
   };
 
   return (
-    <div className="feedback-back" role="presentation" onClick={(e) => e.target === e.currentTarget && close()}>
+    <div className="feedback-back" role="presentation" onClick={(e) => e.target === e.currentTarget && done()}>
       <form
         className="feedback-form"
         aria-label="Feedback"
@@ -67,7 +73,7 @@ export function FeedbackForm({ screen, jobId, shot, close }: { screen: FeedbackS
               {sending ? 'Sending…' : 'Send'}
             </button>
           )}
-          <button type="button" onClick={close}>
+          <button type="button" onClick={done}>
             {said ? 'Close' : 'Cancel'}
           </button>
         </div>
