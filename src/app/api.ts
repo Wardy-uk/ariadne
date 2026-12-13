@@ -4,6 +4,7 @@
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ProjectMove } from '../core/project.js';
 import type { JobEvent } from '../core/machine.js';
+import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { ProjectsView } from '../runner/projects.js';
 import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.js';
@@ -35,6 +36,8 @@ export interface BannerData {
   activity: Record<string, StepActivity>;
   /** The latest usage reading a step's stream gave (`runner.usage()`), or null since the app started. */
   usage: UsageReading | null;
+  /** Each destination ARIADNE reports to (`reporter.status()`); empty with no destinations.json. */
+  destinations: DestinationStatus[];
 }
 
 export interface JobDetails {
@@ -165,7 +168,7 @@ export interface WorkLoopApi {
   projectStart(project: string, plannedId: string, anyway: boolean): Promise<string | null>;
   /** A project's Skip: hides the offer for 24 hours, and keep going doesn't start it. */
   projectSkip(project: string, plannedId: string): Promise<string | null>;
-  /** Nick's keep going switch for a project. The only way it is turned on. */
+  /** Nick's keep going switch for a project. It is turned on only by Nick: here, or from the phone. */
   projectKeepGoing(project: string, on: boolean): Promise<string | null>;
   /**
    * A drag, Up or Down, or a rating change on a planned job, saved to the project file at once. Null once saved, why

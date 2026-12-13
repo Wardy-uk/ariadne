@@ -590,7 +590,7 @@ export class Projects {
     return said;
   }
 
-  /** Nick's keep going switch, from the window only. Turning it on starts what is offered at once. */
+  /** Nick's keep going switch, from the window or his tap on the phone (both `windowActions`). Turning it on starts what is offered at once. */
   setKeepGoing(name: string, on: boolean): string | null {
     const project = this.find(name);
     if (!project) return `no project called ${name}`;

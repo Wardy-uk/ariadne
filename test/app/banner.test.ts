@@ -6,6 +6,7 @@ import { NOTHING_RUNNING, NO_ACTIVITY_SEEN, USAGE_NOT_READ, bannerOf, healthOf, 
 import { type Job, type JiraWrite, createJob } from '../../src/core/job.js';
 import { displayTitle } from '../../src/core/title.js';
 import { parseEvent } from '../../src/runner/claude.js';
+import type { DestinationStatus } from '../../src/runner/destinations.js';
 import type { StepActivity, UsageReading } from '../../src/runner/runner.js';
 import type { StepRun } from '../../src/store/store.js';
 
@@ -252,5 +253,32 @@ describe('usage', () => {
   it('carries the reading through bannerOf', () => {
     const v = view([], {}, [], readingOf(recorded(0.89, 0.48)));
     expect(v.usage?.bars.map((b) => b.percent)).toEqual([89, 48]);
+  });
+});
+
+describe('where ARIADNE reports', () => {
+  const status = (over: Partial<DestinationStatus> = {}): DestinationStatus => ({ name: 'NEURO', kind: 'neuro', reached: true, why: null, lastOkAt: at(5), ...over });
+  const links = (destinations: DestinationStatus[]) => bannerOf({ jobs: [], runs: [], activity: {}, usage: null, destinations, now: NOW }).links;
+
+  it('shows "NEURO: not reached" when the last try failed, with why and when it last got through', () => {
+    const [link] = links([status({ reached: false, why: "couldn't connect (ECONNREFUSED)", lastOkAt: new Date(2026, 11, 12, 13, 40).toISOString() })]);
+    expect(link?.text).toBe('NEURO: not reached');
+    expect(link?.tooltip).toContain("couldn't connect (ECONNREFUSED)");
+    expect(link?.tooltip).toContain('last got through 13:40');
+    expect(links([status({ reached: false, why: 'no key', lastOkAt: null })])[0]?.tooltip).toContain('not reached since the app started');
+  });
+
+  it('shows nothing while every destination is reached or not tried yet, or with none set', () => {
+    expect(links([status(), status({ name: 'NOVA', reached: null, lastOkAt: null })])).toEqual([]);
+    expect(links([])).toEqual([]);
+    expect(view([]).links).toEqual([]);
+  });
+
+  it('names each destination not reached, and a refused settings file', () => {
+    const shown = links([status({ reached: false, why: 'x' }), status({ name: 'NOVA', reached: false, why: 'y' }), status({ name: 'destinations.json', kind: 'settings', reached: false, why: 'has a "token" field' })]);
+    expect(shown.map((l) => l.text)).toEqual(['NEURO: not reached', 'NOVA: not reached', 'destinations.json: not read']);
+    const component = readFileSync(join(ROOT, 'src', 'app', 'renderer', 'Banner.tsx'), 'utf8');
+    expect(component).toContain('view.links.map');
+    expect(component.indexOf('view.links.map')).toBeLessThan(component.indexOf('className="usage"'));
   });
 });

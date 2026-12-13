@@ -77,6 +77,8 @@ input, select { height: 40px; box-sizing: border-box; }
 .usage-bar.amber { color: var(--wait-text); }
 .usage-bar.red { color: var(--stop-text); font-weight: 600; }
 .usage-note { color: var(--muted); }
+/* "NEURO: not reached", before the usage bars: amber, why in its tooltip. */
+.link-note { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--wait-line); background: var(--wait-bg); color: var(--wait-text); font-weight: 600; cursor: default; }
 .chip {
   --edge: var(--line);
   flex: none; display: inline-flex; align-items: center; gap: 8px;
