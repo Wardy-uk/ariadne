@@ -11,6 +11,7 @@ import { JiraWritePanel } from './JiraWritePanel.js';
 import { MergeControl } from './MergeControl.js';
 import { RepoFound } from './RepoFound.js';
 import { SignInButton } from './Setup.js';
+import { useApi } from './apiContext.js';
 
 /** `onDismiss`: takes a "PR opened" panel away (Waiting on you only). */
 export function WaitPanel({
@@ -26,6 +27,7 @@ export function WaitPanel({
   onOpen?: () => void;
   onDismiss?: () => void;
 }) {
+  const api = useApi();
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -38,7 +40,7 @@ export function WaitPanel({
     if (why) setError(why);
     else setText('');
   };
-  const answer = (a: Answer) => act(() => window.workLoop.answer(job.id, a));
+  const answer = (a: Answer) => act(() => api.answer(job.id, a));
   const button = (label: string, onClick: () => void, primary = false, disabled = false) => (
     <button type="button" className={primary ? 'primary' : ''} disabled={busy || disabled} onClick={onClick}>
       {label}
@@ -52,8 +54,8 @@ export function WaitPanel({
         <>
           <ApprovalCard approval={item.approval} />
           <div className="actions">
-            {button('Yes', () => act(() => window.workLoop.approve(item.approval.id, true)), true)}
-            {button('No', () => act(() => window.workLoop.approve(item.approval.id, false)))}
+            {button('Yes', () => act(() => api.approve(item.approval.id, true)), true)}
+            {button('No', () => act(() => api.approve(item.approval.id, false)))}
           </div>
         </>
       );
@@ -103,7 +105,7 @@ export function WaitPanel({
         <>
           <p className="pr-line">
             <span>PR:</span>
-            <button type="button" className="link pr-link" onClick={() => void window.workLoop.openPr(item.prUrl)}>
+            <button type="button" className="link pr-link" onClick={() => void api.openPr(item.prUrl)}>
               {item.prUrl}
             </button>
           </p>
@@ -261,7 +263,7 @@ export function WaitPanel({
           </p>
           <div className="actions">
             {button(failed ? 'Retry' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
-            {failed && d.log && button('Open log', () => act(() => window.workLoop.openDeployLog(job.id)))}
+            {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
             {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
           </div>
         </>

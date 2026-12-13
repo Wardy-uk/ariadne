@@ -9,6 +9,7 @@ import { displayTitle } from '../../core/title.js';
 import { type BriefDraft, EMPTY_BRIEF, planNextButton, planNextReady, sendPlanNext } from '../box.js';
 import { BriefFields } from './BriefFields.js';
 import { ProjectBlock } from './Projects.js';
+import { useHostWindow } from './apiContext.js';
 
 export function ProjectScreen({ project, jobs, open, back }: { project: ProjectView; jobs: Job[]; open: (jobId: string) => void; back: () => void }) {
   return (
@@ -25,6 +26,7 @@ export function ProjectScreen({ project, jobs, open, back }: { project: ProjectV
 }
 
 export function PlanNextPhase({ project, jobs }: { project: ProjectView; jobs: Job[] }) {
+  const window = useHostWindow();
   const [draft, setDraft] = useState<BriefDraft>(EMPTY_BRIEF);
   const [armed, setArmed] = useState(false);
   const [error, setError] = useState<string | null>(null);

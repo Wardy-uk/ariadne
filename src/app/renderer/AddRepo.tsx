@@ -6,8 +6,10 @@
 
 import { useState } from 'react';
 import type { RepoKind } from '../../runner/repos.js';
+import { useApi } from './apiContext.js';
 
 export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: { initialUrl?: string; startOpen?: boolean; inTab?: boolean }) {
+  const api = useApi();
   const [opened, setOpen] = useState(startOpen);
   const open = inTab || opened;
   const [mode, setMode] = useState<'clone' | 'existing'>('clone');
@@ -25,14 +27,14 @@ export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: {
     );
   }
   const pick = async (): Promise<void> => {
-    const picked = await window.workLoop.pickFolder();
+    const picked = await api.pickFolder();
     if (picked) setFolder(picked);
   };
   const add = async (): Promise<void> => {
     if (kind === '') return;
     setBusy(true);
     setSaid(null);
-    const result = mode === 'clone' ? await window.workLoop.addRepo(url, kind, folder || null) : await window.workLoop.registerRepo(folder, kind);
+    const result = mode === 'clone' ? await api.addRepo(url, kind, folder || null) : await api.registerRepo(folder, kind);
     setBusy(false);
     setSaid(result);
     if (result.ok) {

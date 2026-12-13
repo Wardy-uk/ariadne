@@ -17,6 +17,7 @@
     "host": "tsx src/host.ts",
     "ctl": "tsx src/ctl.ts",
     "app:build": "node scripts/build-app.mjs",
+    "engine:build": "node scripts/build-engine.mjs",
     "app": "npm run app:build && electron ."
   },
   "devDependencies": {

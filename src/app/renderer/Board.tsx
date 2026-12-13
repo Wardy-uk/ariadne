@@ -4,9 +4,9 @@ import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import { displayTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
-import { boardOf, formatDuration } from '../board.js';
+import { type BoardView, type CardView, boardOf, formatDuration } from '../board.js';
 import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, repoOptions, saveMode, sendNewJob } from '../box.js';
-import type { TicketAsk } from '../request.js';
+import type { KnownRepo, TicketAsk } from '../request.js';
 import { AddRepo } from './AddRepo.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
@@ -17,6 +17,7 @@ import { NewProject } from './NewProject.js';
 import { OpenProject } from './OpenProject.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
+import { useHostWindow } from './apiContext.js';
 
 export function Board({
   state,
@@ -45,32 +46,7 @@ export function Board({
 
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
-      {board.waiting.length > 0 && (
-        <section aria-labelledby="waiting-h" className="waiting">
-          <h2 id="waiting-h">Waiting on you</h2>
-          <div className="waiting-grid">
-            {/* One block per job: a job asking two things at once (two fetches in parallel) shows its request once. */}
-            {board.waiting.map(({ job, items }) => (
-              <div key={job.id} className="waiting-item">
-                <button type="button" className="link" onClick={() => open(job.id)}>
-                  {displayTitle(job)}
-                </button>
-                <JobId id={job.id} />
-                {items.map((item) => (
-                  <WaitPanel
-                    key={item.kind === 'approval' ? item.approval.id : item.kind}
-                    job={job}
-                    item={item}
-                    repos={state.repos}
-                    onOpen={() => open(job.id)}
-                    onDismiss={() => setDismissed((d) => new Set(d).add(job.id))}
-                  />
-                ))}
-              </div>
-            ))}
-          </div>
-        </section>
-      )}
+      <WaitingOnYou waiting={board.waiting} repos={state.repos} open={open} dismiss={(id) => setDismissed((d) => new Set(d).add(id))} />
 
       <section aria-label="Board" className="board">
         <UpNextColumn state={state} />
@@ -80,30 +56,85 @@ export function Board({
               {c.label} <span className="count">{c.cards.length}</span>
             </h2>
             {c.stage === 'done' && <ClearAllDone jobs={state.jobs} />}
-            {/* Three lines at most, each cut with … : the title; repo, step and time; the wait. The id is in the tooltip. */}
             {c.cards.map((k) => (
-              <div key={k.id} className={`card ${k.state}`}>
-                <button type="button" className="card-open" title={`${k.title}
-Job ${k.id}`} onClick={() => open(k.id)}>
-                  <span className="card-line card-title">{k.title}</span>
-                  <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
-                  {k.wait && <span className="card-line card-wait">{k.wait}</span>}
-                  {!k.wait && k.conflicts && k.conflicts.length > 0 && (
-                    <span className="card-line card-files">
-                      Conflicts: {k.conflicts.slice(0, 3).join(', ')}
-                      {k.conflicts.length > 3 ? ` +${k.conflicts.length - 3} more` : ''}
-                    </span>
-                  )}
-                </button>
-                {c.stage === 'done' && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
-                {k.merge && <CardMerge jobs={state.jobs} id={k.id} />}
-              </div>
+              <JobCard key={k.id} card={k} state={state} done={c.stage === 'done'} open={open} />
             ))}
             {c.stage === 'done' && <ClearedList cleared={board.cleared} open={open} />}
           </div>
         ))}
       </section>
     </main>
+  );
+}
+
+/**
+ * Waiting on you: one block per job, each with a panel per thing it waits on (`boardOf(...).waiting`). Draws nothing
+ * when nothing waits. Exported for other hosts (NEURO's Agents page) as well as the board.
+ */
+export function WaitingOnYou({
+  waiting,
+  repos,
+  open,
+  dismiss,
+}: {
+  waiting: BoardView['waiting'];
+  repos: KnownRepo[];
+  open: (jobId: string) => void;
+  /** Takes a "PR opened" panel away. */
+  dismiss?: (jobId: string) => void;
+}) {
+  if (waiting.length === 0) return null;
+  return (
+    <section aria-labelledby="waiting-h" className="waiting">
+      <h2 id="waiting-h">Waiting on you</h2>
+      <div className="waiting-grid">
+        {/* One block per job: a job asking two things at once (two fetches in parallel) shows its request once. */}
+        {waiting.map(({ job, items }) => (
+          <div key={job.id} className="waiting-item">
+            <button type="button" className="link" onClick={() => open(job.id)}>
+              {displayTitle(job)}
+            </button>
+            <JobId id={job.id} />
+            {items.map((item) => (
+              <WaitPanel
+                key={item.kind === 'approval' ? item.approval.id : item.kind}
+                job={job}
+                item={item}
+                repos={repos}
+                onOpen={() => open(job.id)}
+                {...(dismiss ? { onDismiss: () => dismiss(job.id) } : {})}
+              />
+            ))}
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
+/**
+ * One job's card (`boardOf(...).columns[].cards`). Three lines at most, each cut with … : the title; repo, step and
+ * time; the wait. The id is in the tooltip. A Done card (`done`) carries Clear; an open PR's card its Merge, found
+ * among `state.jobs`. Exported for other hosts as well as the board.
+ */
+export function JobCard({ card: k, state, done = false, open }: { card: CardView; state: Pick<AppState, 'jobs'>; done?: boolean; open: (jobId: string) => void }) {
+  return (
+    <div className={`card ${k.state}`}>
+      <button type="button" className="card-open" title={`${k.title}
+Job ${k.id}`} onClick={() => open(k.id)}>
+        <span className="card-line card-title">{k.title}</span>
+        <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
+        {k.wait && <span className="card-line card-wait">{k.wait}</span>}
+        {!k.wait && k.conflicts && k.conflicts.length > 0 && (
+          <span className="card-line card-files">
+            Conflicts: {k.conflicts.slice(0, 3).join(', ')}
+            {k.conflicts.length > 3 ? ` +${k.conflicts.length - 3} more` : ''}
+          </span>
+        )}
+      </button>
+      {done && <ClearButton jobId={k.id} prOpen={k.prOpen} />}
+      {k.merge && <CardMerge jobs={state.jobs} id={k.id} />}
+    </div>
   );
 }
 
@@ -184,6 +215,7 @@ export function StartBox({
 
 /** New job: a ticket or plain words, the Repo list (with New repo…), and Start job. */
 function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
+  const window = useHostWindow();
   const [text, setText] = useState('');
   const [repo, setRepo] = useState('');
   const [draft, setDraft] = useState<NewRepoDraft>(EMPTY_DRAFT);

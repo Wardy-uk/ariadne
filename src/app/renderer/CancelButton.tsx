@@ -2,9 +2,11 @@
 
 import { useState } from 'react';
 import type { Job } from '../../core/job.js';
+import { useApi } from './apiContext.js';
 
 /** `done` gets what to show, and whether the job was cancelled or the app refused. */
 export function CancelButton({ job, done }: { job: Job; done: (text: string, cancelled: boolean) => void }) {
+  const api = useApi();
   const [asking, setAsking] = useState(false);
   if (!asking) {
     return (
@@ -21,7 +23,7 @@ export function CancelButton({ job, done }: { job: Job; done: (text: string, can
         className="primary"
         onClick={() => {
           setAsking(false);
-          void window.workLoop.cancel(job.id).then((why) => done(why ?? 'Cancelled. Its worktrees are being removed.', why === null));
+          void api.cancel(job.id).then((why) => done(why ?? 'Cancelled. Its worktrees are being removed.', why === null));
         }}
       >
         Yes, cancel

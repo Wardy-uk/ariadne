@@ -2,8 +2,10 @@
 // full path (typed, pasted, or picked with Browse…, which opens in the vault's Projects folder) and an optional note.
 
 import type { BriefDraft } from '../box.js';
+import { useHostWindow } from './apiContext.js';
 
 export function BriefFields({ draft, set, id }: { draft: BriefDraft; set: (d: BriefDraft) => void; id: string }) {
+  const window = useHostWindow();
   const change = (part: Partial<BriefDraft>): void => set({ ...draft, ...part });
   const browse = async (): Promise<void> => {
     const picked = await window.workLoop.pickBrief();

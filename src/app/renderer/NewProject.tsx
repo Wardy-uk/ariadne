@@ -6,8 +6,10 @@ import { useState } from 'react';
 import { projectNamed, takenName } from '../../core/project.js';
 import { EMPTY_PROJECT, type NewProjectDraft, newProjectReady, sendNewProject } from '../box.js';
 import { BriefFields } from './BriefFields.js';
+import { useHostWindow } from './apiContext.js';
 
 export function NewProject({ projects }: { projects: string[] }) {
+  const window = useHostWindow();
   const [draft, setDraft] = useState<NewProjectDraft>(EMPTY_PROJECT);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);

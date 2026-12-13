@@ -6,28 +6,31 @@ import { useState } from 'react';
 import type { SignInHold, ToolName } from '../../core/signin.js';
 import type { SetupRow } from '../../runner/setup.js';
 import { type SetupButton, BUTTON_LABELS, holdButton, rowViewOf } from '../setup.js';
+import type { WorkLoopApi } from '../api.js';
+import { useApi } from './apiContext.js';
 
 /** Runs one row's button: Install, Sign in, or Check again. Returns why not, or null. */
-function press(tool: ToolName, button: SetupButton): Promise<string | null> {
-  if (button === 'install') return window.workLoop.setupInstall(tool);
-  if (button === 'sign-in') return window.workLoop.setupSignIn(tool);
-  return window.workLoop.setupCheck(tool).then(() => null);
+function press(api: WorkLoopApi, tool: ToolName, button: SetupButton): Promise<string | null> {
+  if (button === 'install') return api.setupInstall(tool);
+  if (button === 'sign-in') return api.setupSignIn(tool);
+  return api.setupCheck(tool).then(() => null);
 }
 
 export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
+  const api = useApi();
   const [said, setSaid] = useState<Partial<Record<ToolName, string>>>({});
   const [busy, setBusy] = useState<ToolName | 'all' | null>(null);
 
   const run = async (tool: ToolName, button: SetupButton): Promise<void> => {
     setBusy(tool);
-    const why = await press(tool, button).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    const why = await press(api, tool, button).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
     setBusy(null);
     setSaid((s) => ({ ...s, [tool]: why ?? undefined }));
   };
   const checkAll = async (): Promise<void> => {
     setBusy('all');
     setSaid({});
-    await window.workLoop.setupCheck(null).catch(() => {});
+    await api.setupCheck(null).catch(() => {});
     setBusy(null);
   };
 
@@ -82,12 +85,13 @@ export function Setup({ rows, back }: { rows: SetupRow[]; back: () => void }) {
 
 /** A sign-in card's button (Waiting on you, the job screen, Up next): Sign in, or Install for a tool that isn't there. */
 export function SignInButton({ hold }: { hold: SignInHold }) {
+  const api = useApi();
   const [said, setSaid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const button = holdButton(hold);
   const click = async (): Promise<void> => {
     setBusy(true);
-    const why = await press(hold.tool, button).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    const why = await press(api, hold.tool, button).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
     setBusy(false);
     setSaid(why ?? `A ${button === 'install' ? 'Install' : 'Sign in to'} ${hold.tool} tab has opened: finish there, and this carries on by itself.`);
   };

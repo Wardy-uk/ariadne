@@ -3,13 +3,15 @@
 import { useEffect, useState } from 'react';
 import { ABOUT, claudeLine } from '../about.js';
 import type { AboutInfo } from '../api.js';
+import { useApi } from './apiContext.js';
 
 export function About({ back }: { back: () => void }) {
+  const api = useApi();
   const [info, setInfo] = useState<AboutInfo | null>(null);
 
   useEffect(() => {
     let live = true;
-    void window.workLoop.about().then((i) => live && setInfo(i));
+    void api.about().then((i) => live && setInfo(i));
     return () => {
       live = false;
     };

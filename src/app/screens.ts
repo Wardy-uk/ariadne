@@ -1,0 +1,30 @@
+// The board's screens for other hosts (NEURO's Agents page, H3): a job's card, Waiting on you, the job screen and the
+// panel that answers a wait, with the pure view helpers they are drawn from. They take the host's API through
+// <ApiProvider> (never `window.workLoop`), and need the stylesheet beside them (styles.css in the release package).
+// Built into release/ariadne-screens by scripts/build-engine.mjs, with react and react-dom left to the host (>=18).
+
+export { ApiProvider, NO_API, useApi, useHostWindow } from './renderer/apiContext.js';
+export { CardMerge, JobCard, WaitingOnYou } from './renderer/Board.js';
+export { JobScreen } from './renderer/JobScreen.js';
+export { WaitPanel } from './renderer/WaitPanel.js';
+export {
+  type BoardView,
+  type CardState,
+  type CardView,
+  type StripItem,
+  type WaitItem,
+  COLUMNS,
+  STEP_NAMES,
+  boardOf,
+  cardState,
+  formatDuration,
+  nowLine,
+  stepsOf,
+  waitItems,
+  waitLabel,
+} from './board.js';
+export { displaySummary, displayTitle } from '../core/title.js';
+export { waitsOnYou } from '../core/job.js';
+export type { Job, PendingApproval, Wait } from '../core/job.js';
+export type { AppState, Answer, JobDetails, WorkLoopApi } from './api.js';
+export type { KnownRepo } from './request.js';

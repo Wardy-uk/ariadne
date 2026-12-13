@@ -37,7 +37,10 @@ export type WaitNotice =
 export interface EnginePorts extends Omit<RunnerOptions, 'store' | 'hookScript' | 'safeRemove' | 'methodDir' | 'approvalTimeoutMs'> {
   /** How long an approval card may wait. Default: 30 minutes. */
   approvalTimeoutMs?: number;
-  /** A job newly waits on Nick: a question, an approval card, or another gate. Not called for what waited at start. */
+  /**
+   * A job newly waits on Nick: a question, an approval card, or another gate. Called once the change that made it is
+   * saved and carried out, so answering from inside it is safe. Not called for what already waited at start.
+   */
   onWait?: (job: Job, wait: WaitNotice) => void;
   /** The method, hook and safe-remove to use. Default: the engine's own, beside its code. Only tests set it. */
   assets?: EngineAssets;
@@ -101,7 +104,9 @@ export function createEngine(ports: EnginePorts): Engine {
       const now = waitNoticesOf(job);
       const before = seen.get(job.id) ?? [];
       seen.set(job.id, now.map((n) => n.key));
-      for (const n of now) if (!before.includes(n.key)) onWait?.(job, n.notice);
+      // Told once the dispatch that made it has finished, so the host may answer at once from inside onWait.
+      const fresh = now.filter((n) => !before.includes(n.key));
+      if (onWait && fresh.length > 0) setImmediate(() => fresh.forEach((n) => onWait(job, n.notice)));
     },
   });
   const projects: Projects = new Projects({ dataDir: ports.dataDir, store, add: (input) => runner.add(input), repos: () => repos.list() });

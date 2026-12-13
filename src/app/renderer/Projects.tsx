@@ -14,6 +14,7 @@ import type { AppState } from '../api.js';
 import { COLUMNS } from '../board.js';
 import { type ProjectLine, moreLabel, projectLinesOf, runningLabel, waitingLabel } from '../projectLine.js';
 import { AddRepo } from './AddRepo.js';
+import { useHostWindow } from './apiContext.js';
 
 const KEEP_GOING_WHY = 'Start offered jobs by themselves, one per repo. Plan approval, PRs, merges, Jira writes and cards stay yours.';
 
@@ -75,6 +76,7 @@ export function Projects({
  * switch sit beside it, never inside it, so using them doesn't open anything.
  */
 function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject: (name: string) => void }) {
+  const window = useHostWindow();
   const { busy, why, act } = useAct();
   const running = runningLabel(line.running);
   const waiting = waitingLabel(line.waiting);
@@ -125,6 +127,7 @@ function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject:
 
 /** One project full size, on its project screen: its name, goal, phase line and switch, then the whole plan. */
 export function ProjectBlock({ project, open }: { project: ProjectView; open: (jobId: string) => void }) {
+  const window = useHostWindow();
   const { busy, why, act } = useAct();
   return (
     <div className="project panel full">
@@ -165,6 +168,7 @@ export interface MoveSaid {
  * a refusal or a question shows on the job's row until the next action here.
  */
 export function ProjectPhases({ project, open }: { project: ProjectView; open: (jobId: string) => void }) {
+  const window = useHostWindow();
   const { busy, why, act } = useAct();
   const [moving, setMoving] = useState(false);
   const [said, setSaid] = useState<MoveSaid | null>(null);
@@ -415,6 +419,7 @@ function PlannedActions({
   act: Act;
   open: (jobId: string) => void;
 }) {
+  const window = useHostWindow();
   const start = (anyway: boolean): Promise<void> => act(() => window.workLoop.projectStart(project, job.id, anyway));
   const jobLink = job.jobId && (
     <button type="button" className="link" onClick={() => open(job.jobId ?? '')}>

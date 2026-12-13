@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { mergeViewOf } from '../board.js';
+import { useHostWindow } from './apiContext.js';
 
 /**
  * - Merge, enabled only when it is safe; otherwise greyed, with why beside it.
@@ -16,6 +17,7 @@ import { mergeViewOf } from '../board.js';
  * - A PR not on GitHub: Open the PR in Azure DevOps (or TFS), which only opens it. It never merges.
  */
 export function MergeControl({ job, bringUpToDate = false, compact = false }: { job: Job; bringUpToDate?: boolean; compact?: boolean }) {
+  const window = useHostWindow();
   const [asking, setAsking] = useState<{ text: string; whenChecksPass: boolean } | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   /** What the app is doing for Nick's last click, shown in place of the buttons until it answers. */
