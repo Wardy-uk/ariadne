@@ -52,6 +52,24 @@ const built = [...understoodInvisible, started('build', 'B'), finished('build', 
 const reviewedWithFindings = [...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 2 })];
 const fixed = [...reviewedWithFindings, started('fix', 'B'), finished('fix')];
 
+describe('friction notes', () => {
+  it("StepEnded keeps the step's note on the job whatever the outcome, and no note adds nothing", () => {
+    const { job } = drive(
+      newJob({ kind: 'build', ticketKey: null }),
+      { type: 'SlotGranted' },
+      started('understand', 'A'),
+      { type: 'StepEnded', step: 'understand', outcome: { kind: 'finished', check: { briefExists: true, doneWhenExists: true, visibleChange: false } }, friction: 'none' },
+      started('build', 'B'),
+      { type: 'StepEnded', step: 'build', outcome: { kind: 'failed', reason: 'crashed' }, friction: 'kept hitting a card for npm run build' },
+    );
+    expect(job.friction).toEqual([
+      { step: 'understand', note: 'none' },
+      { step: 'build', note: 'kept hitting a card for npm run build' },
+    ]);
+    expect(drive(newJob({ kind: 'build', ticketKey: null }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', {})).job.friction).toBeUndefined();
+  });
+});
+
 describe('starting', () => {
   it('a new job is queued and waits on nobody', () => {
     const job = newJob();

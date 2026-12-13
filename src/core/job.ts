@@ -286,6 +286,23 @@ export interface Job {
    * goes once its tool says it is signed in (SignedIn), or with an answer by hand. Read through `holdsOf`/`holdOn`.
    */
   signIn?: SignInHold[];
+
+  /**
+   * Each Claude step's friction note, as it ended (`friction.md`: cards it kept hitting, unclear parts of the brief,
+   * workarounds; `none` when there was nothing). Raised as one feedback item when the job enters Done. Missing in jobs
+   * saved before it: read through `frictionNotesOf`.
+   */
+  friction?: FrictionNote[];
+}
+
+export interface FrictionNote {
+  step: StepName;
+  note: string;
+}
+
+/** The job's friction notes: none for a job saved before them. */
+export function frictionNotesOf(job: Job): FrictionNote[] {
+  return Array.isArray(job.friction) ? job.friction : [];
 }
 
 /** The job's sign-in holds: none for a job saved before them (or held on one tool, as a single object, before lists). */

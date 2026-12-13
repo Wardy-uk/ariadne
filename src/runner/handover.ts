@@ -19,7 +19,18 @@ export type HandoverFile =
   | 'question.md'
   | 'stop.md'
   | 'found.md'
-  | 'update.md';
+  | 'update.md'
+  | 'friction.md';
+
+/**
+ * A step's friction note (`friction.md`: cards it kept hitting, unclear parts of the brief, workarounds; or `none`),
+ * read and removed at once, so a resumed step's next note isn't the same one counted twice. Null when there is none.
+ */
+export function takeFriction(folder: string): string | null {
+  const text = readHandover(folder, 'friction.md');
+  removeHandover(folder, 'friction.md');
+  return text === null || text.trim() === '' ? null : text.trim();
+}
 
 /** The handover files the job screen shows, in its order. */
 export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md'];

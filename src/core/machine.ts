@@ -20,6 +20,7 @@ import {
   type Wait,
   createRemoteQuestion,
   deployQuestion,
+  frictionNotesOf,
   hasGap,
   holdOn,
   holdsOf,
@@ -155,7 +156,8 @@ export type StepOutcome =
 export type JobEvent =
   | { type: 'SlotGranted' }
   | { type: 'SessionStarted'; step: StepName; sessionId: string }
-  | { type: 'StepEnded'; step: StepName; outcome: StepOutcome }
+  /** `friction`: the step's friction.md, read as it ended (whatever the outcome), kept on the job. */
+  | { type: 'StepEnded'; step: StepName; outcome: StepOutcome; friction?: string | null }
   | { type: 'ApprovalRequested'; approval: PendingApproval }
   | { type: 'ApprovalAnswered'; id: string; allow: boolean }
   | { type: 'QuestionAnswered'; answer: string }
@@ -256,7 +258,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'StepEnded':
       if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
-      return stepEnded({ ...job, running: false, approvals: [] }, event.step, event.outcome, at);
+      return stepEnded(
+        { ...job, running: false, approvals: [], ...(event.friction ? { friction: [...frictionNotesOf(job), { step: event.step, note: event.friction }] } : {}) },
+        event.step,
+        event.outcome,
+        at,
+      );
 
     case 'ApprovalRequested': {
       if (!job.running) return reject(job, 'no step is running');

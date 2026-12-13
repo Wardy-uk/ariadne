@@ -720,6 +720,53 @@ describe('ending a job early', () => {
   });
 });
 
+describe('friction notes (check 5)', () => {
+  const FRICTION = '.work-loop/friction.md';
+
+  it("keeps each step's note on the job as it ends (a reviewer's from its own copy), removes the file, and hands a cancelled job's notes to onJobEnded once", async () => {
+    const ended: Job[] = [];
+    const runner = await startRunner(
+      {
+        understand: [{ write: { ...BRIEF_NO, [FRICTION]: 'none\n' } }],
+        build: [{ write: { 'greet.txt': 'hello', [FRICTION]: 'kept hitting a card for npm run build\n' } }],
+        review: [{ write: { ...findings(0), [FRICTION]: 'done-when.md named no test file\n' } }],
+      },
+      { onJobEnded: (job) => ended.push(job) },
+    );
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(jobOf().friction).toEqual([
+      { step: 'understand', note: 'none' },
+      { step: 'build', note: 'kept hitting a card for npm run build' },
+      { step: 'review', note: 'done-when.md named no test file' },
+    ]);
+    const jobDir = resolve(workspaceOf()?.worktree ?? '');
+    // Read and removed, so a resumed step's next note isn't the same one counted twice.
+    expect(existsSync(join(jobDir, FRICTION))).toBe(false);
+    expect(ended).toEqual([]);
+
+    // Cancelled: the worktree goes at once, but the notes were kept on the job as each step ended.
+    expect(runner.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+    expect(ended).toHaveLength(1);
+    expect(ended[0]).toMatchObject({ id: 'job-1', stage: 'done', closed: { reason: 'cancelled by Nick' } });
+    expect(ended[0]?.friction?.map((f) => f.step)).toEqual(['understand', 'build', 'review']);
+    // Moves inside Done (Clear) don't call it again.
+    expect(runner.dispatch('job-1', { type: 'Clear' })).toBeNull();
+    expect(ended).toHaveLength(1);
+    // Cancel's removal and Clear's (which waits for it) both end before the store closes.
+    const removing = (runner as unknown as { removing: Map<string, unknown> }).removing;
+    await until('both removals ended', () => !existsSync(jobDir) && removing.size === 0);
+  });
+
+  it('keeps no note for a step that wrote none', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'not this repo\n' } }] });
+    await addJob(runner);
+    await until('the job to end', () => jobOf().closed !== null);
+    expect(jobOf().friction ?? []).toEqual([]);
+    await until('the worktree removed', () => existsSync(join(state, 'removes.log')));
+  });
+});
+
 describe('clearing done jobs', () => {
   const removes = (): string[][] =>
     existsSync(join(state, 'removes.log')) ? readFileSync(join(state, 'removes.log'), 'utf8').trim().split(/\r?\n/).map((l) => JSON.parse(l) as string[]) : [];

@@ -23,6 +23,10 @@ the repo's commands, and any answer or message.
   turn at once. Don't guess at anything that changes the outcome. The app clears the question once you have the
   answer: never delete it yourself.
 - Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
+- Before you end your turn, finished or asking, write `.work-loop/friction.md`: a few lines on approval cards you
+  kept hitting, parts of the brief that were unclear, and anything you had to work around. Name files, commands and
+  steps only: never paste code, file contents, ticket text or customer details. Write `none` if there was nothing.
+  The app reads it as the step ends, removes it, and raises it as feedback once the job is done.
 
 ## This step
 

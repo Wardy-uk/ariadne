@@ -3,6 +3,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedAccount } from '../core/account.js';
+import type { FeedbackItem } from '../core/feedback.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
 import { isSignInTool } from '../core/signin.js';
 import type { Dismissal } from '../core/upnext.js';
@@ -53,6 +54,48 @@ export interface ApprovalRecord {
   answer: string | null;
 }
 
+/** A feedback item in the outbox: queued until sent, then its key. Kept after it is sent. */
+export interface FeedbackRecord {
+  id: number;
+  item: FeedbackItem;
+  state: 'queued' | 'sent';
+  key: string | null;
+  /** Sent as a comment on a similar open item (`key`), not a new one. */
+  commented: boolean;
+  /** Why it is still kept, while queued. */
+  error: string | null;
+  /** Sends that reached twg. */
+  tries: number;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+interface FeedbackRow {
+  id: number;
+  json: string;
+  state: string;
+  key: string | null;
+  commented: number;
+  error: string | null;
+  tries: number;
+  created_at: string;
+  sent_at: string | null;
+}
+
+function feedbackOf(r: FeedbackRow): FeedbackRecord {
+  return {
+    id: Number(r.id),
+    item: JSON.parse(r.json) as FeedbackItem,
+    state: r.state === 'sent' ? 'sent' : 'queued',
+    key: r.key,
+    commented: Number(r.commented) === 1,
+    error: r.error,
+    tries: Number(r.tries),
+    createdAt: r.created_at,
+    sentAt: r.sent_at,
+  };
+}
+
 export class Store {
   private readonly db: DatabaseSync;
 
@@ -73,6 +116,10 @@ export class Store {
       CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_switches (name TEXT PRIMARY KEY, keep_going INTEGER NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS accounts (tool TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, login TEXT, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, job_id TEXT, json TEXT NOT NULL,
+        state TEXT NOT NULL, key TEXT, commented INTEGER NOT NULL DEFAULT 0, error TEXT, tries INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, sent_at TEXT);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -193,6 +240,48 @@ export class Store {
   /** Yes to "Is this you?": replaces the tool's confirmed account. Only these fields are written. */
   confirmAccount(a: ConfirmedAccount): void {
     this.db.prepare('INSERT OR REPLACE INTO accounts (tool, account_id, name, login, at) VALUES (?, ?, ?, ?, ?)').run(a.tool, a.id, a.name, a.login, a.at);
+  }
+
+  /** Keeps a feedback item, queued, before any send is tried: nothing is lost if the send (or the app) fails. */
+  saveFeedback(item: FeedbackItem, createdAt: string): number {
+    const r = this.db
+      .prepare("INSERT INTO feedback (source, job_id, json, state, created_at) VALUES (?, ?, ?, 'queued', ?)")
+      .run(item.source, item.jobId, JSON.stringify(item), createdAt);
+    return Number(r.lastInsertRowid);
+  }
+
+  feedback(id: number): FeedbackRecord | null {
+    const row = this.db.prepare('SELECT * FROM feedback WHERE id = ?').get(id) as FeedbackRow | undefined;
+    return row ? feedbackOf(row) : null;
+  }
+
+  /** The items not sent yet, oldest first. */
+  queuedFeedback(): FeedbackRecord[] {
+    return (this.db.prepare("SELECT * FROM feedback WHERE state = 'queued' ORDER BY id").all() as unknown as FeedbackRow[]).map(feedbackOf);
+  }
+
+  /** Sent: the work item's key, and whether it was a comment on a similar item. Only a queued item is marked. */
+  feedbackSent(id: number, key: string, commented: boolean, sentAt: string): void {
+    this.db
+      .prepare("UPDATE feedback SET state = 'sent', key = ?, commented = ?, error = NULL, sent_at = ? WHERE id = ? AND state = 'queued'")
+      .run(key, commented ? 1 : 0, sentAt, id);
+  }
+
+  /** Still queued, with why; `tried` counts a send that reached twg. */
+  feedbackKept(id: number, why: string, tried: boolean): void {
+    this.db.prepare(`UPDATE feedback SET error = ?, tries = tries + ? WHERE id = ? AND state = 'queued'`).run(why, tried ? 1 : 0, id);
+  }
+
+  /** Agent items sent since a time (an ISO string): the daily cap counts these. */
+  agentFeedbackSentSince(at: string): number {
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM feedback WHERE source = 'agent' AND state = 'sent' AND sent_at >= ?").get(at) as { n: number };
+    return Number(row.n);
+  }
+
+  /** A job's agent item (the newest), sent or kept: the job screen shows its key or why. */
+  agentFeedbackFor(jobId: string): FeedbackRecord | null {
+    const row = this.db.prepare("SELECT * FROM feedback WHERE source = 'agent' AND job_id = ? ORDER BY id DESC LIMIT 1").get(jobId) as FeedbackRow | undefined;
+    return row ? feedbackOf(row) : null;
   }
 
   endRun(

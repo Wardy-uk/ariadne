@@ -36,6 +36,17 @@ describe('the method plugin', () => {
     }
   });
 
+  it('has every step write friction.md, or none, naming files and steps and never code or file contents', () => {
+    for (const step of STEPS) {
+      const flat = skill(step).replace(/\s+/g, ' ');
+      expect(flat, step).toContain('write `.work-loop/friction.md`');
+      expect(flat, step).toContain('approval cards you kept hitting, parts of the brief that were unclear, and anything you had to work around');
+      expect(flat, step).toContain('Name files, commands and steps only: never paste code, file contents, ticket text or customer details');
+      expect(flat, step).toContain('Write `none` if there was nothing.');
+    }
+    expect(readFileSync(join(METHOD_DIR, 'README.md'), 'utf8')).toContain('| `friction.md` | every step');
+  });
+
   it('lets understand end a job that does not belong, through stop.md', () => {
     expect(skill('understand')).toContain('`.work-loop/stop.md`');
     expect(skill('understand')).toContain("**If the request doesn't belong in this repo**");

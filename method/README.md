@@ -20,6 +20,7 @@ What the app reads back is fixed, and every skill must keep it:
 | `findings.md` | review, recheck | a last line `Open findings: N`; for the PR, the headings `## N. <what> (open\|cleared)` and a `Tests: <command> <result>` line |
 | `question.md` | any step | the question for the engineer; the step ends at once. The app clears it when it passes the answer on |
 | `stop.md` | understand | that it exists, and its text as the reason: the request doesn't belong in this repo, or the engineer said stop. The app ends the job |
+| `friction.md` | every step, as it ends (finished or asking) | its text, or `none`: approval cards it kept hitting, unclear parts of the brief, workarounds; files, commands and steps by name only, never code, file contents, ticket text or customer details. Read and removed as the step ends (a reviewer's from its own copy), kept on the job, and raised as one feedback item in Jira when the job enters Done (`docs/feedback.md`); `none` raises nothing |
 | `update.md` | update (Bring up to date) | shown on the job screen: each conflicted file and how it was resolved, and the checks run. The app pushes only once the merge is committed (no `MERGE_HEAD`, the trunk in `HEAD`, nothing uncommitted) |
 
 Every skill tells its step to read files with the Read, Grep and Glob tools, never shell loops or `cat` chains: a

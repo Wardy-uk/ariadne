@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { APP_NAME } from '../about.js';
-import type { AppState, WorkLoopApi } from '../api.js';
+import type { AppState, FeedbackShot, WorkLoopApi } from '../api.js';
+import type { FeedbackScreen } from '../../core/feedback.js';
+import { FeedbackForm } from './Feedback.js';
 import { boardOf } from '../board.js';
 import { singleFlight } from '../refresh.js';
 import { About } from './About.js';
@@ -45,6 +47,8 @@ function App() {
   const [now, setNow] = useState(Date.now());
 
   const [refreshing, setRefreshing] = useState(false);
+  // The Feedback form, open over the screen, with the screenshot taken as it opened (null if none could be).
+  const [feedback, setFeedback] = useState<{ shot: FeedbackShot | null } | null>(null);
 
   // Rereads the whole state, repos.json and projects included: on the app's changed signal, on focus, from the box's
   // refresh link and from the header's Refresh. Returns the read, so Refresh can wait for it; a rejection keeps the
@@ -100,6 +104,13 @@ function App() {
     setJobId(null);
     setView(v);
   };
+  // The screen the Feedback form says it came from: a job's or a project's over the view, else the view.
+  const screen: FeedbackScreen = job ? 'job' : project ? 'project' : view;
+  // The screenshot is taken first, so it shows the window as it was, not the form.
+  const openFeedback = async (): Promise<void> => {
+    const shot = await (window.workLoop.feedbackScreenshot?.() ?? Promise.resolve(null)).catch(() => null);
+    setFeedback({ shot });
+  };
 
   return (
     <AccountHoldContext.Provider value={state.jiraHold ?? null}>
@@ -127,10 +138,14 @@ function App() {
         >
           Setup{setupNeedsYou(state.setup) && <span className="setup-dot" aria-label="needs you" />}
         </button>
+        <button type="button" onClick={() => void openFeedback()} title="Tell the ARIADNE team about a bug, something confusing, or an idea">
+          Feedback
+        </button>
         <button type="button" onClick={() => show('about')}>
           About
         </button>
       </header>
+      {feedback && <FeedbackForm screen={screen} jobId={job?.id ?? null} shot={feedback.shot} close={() => setFeedback(null)} />}
       <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} update={state.update} />
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
