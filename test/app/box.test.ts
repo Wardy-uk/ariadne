@@ -1,4 +1,4 @@
-// The box's three modes: New job, New project and Open project, chosen by tabs and remembered; each mode's fields and
+// The box's four modes: New job, New project, Open project and Add a repo, chosen by tabs and remembered; each mode's fields and
 // what its submit sends; Open project's list and the project screen. Rendered with renderToStaticMarkup, as the
 // PR line's test is: the components touch window.workLoop only in their handlers.
 
@@ -27,13 +27,16 @@ import {
   sendPlanNext,
 } from '../../src/app/box.js';
 import { briefsDir } from '../../src/app/briefs.js';
+import { AddRepo } from '../../src/app/renderer/AddRepo.js';
 import { StartBox } from '../../src/app/renderer/Board.js';
 import { NewProject } from '../../src/app/renderer/NewProject.js';
 import { OpenProject } from '../../src/app/renderer/OpenProject.js';
 import { PlanNextPhase, ProjectScreen } from '../../src/app/renderer/ProjectScreen.js';
+import { UpNextColumn } from '../../src/app/renderer/UpNextColumn.js';
 import { type Job, createJob } from '../../src/core/job.js';
 import type { PlannedView, ProjectView } from '../../src/core/project.js';
 import type { ProjectsView } from '../../src/runner/projects.js';
+import type { UpNextView } from '../../src/runner/upnext.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (...parts: string[]): string => readFileSync(join(ROOT, ...parts), 'utf8');
@@ -156,11 +159,11 @@ describe('the modes and their memory (check 1)', () => {
     expect(selectedTab(renderBox(() => junk))).toBe('New job');
   });
 
-  it('shows the three tabs, in order, at the top of the box', () => {
+  it('shows the four tabs, in order, at the top of the box', () => {
     const html = renderBox(() => memory());
     expect(html).toContain('role="tablist"');
     const tabs = [...html.matchAll(/role="tab"[^>]*>([^<]+)<\/button>/g)].map((m) => m[1]);
-    expect(tabs).toEqual(['New job', 'New project', 'Open project']);
+    expect(tabs).toEqual(['New job', 'New project', 'Open project', 'Add a repo']);
     expect(html.indexOf('role="tablist"')).toBeLessThan(html.indexOf('role="tabpanel"'));
   });
 
@@ -395,6 +398,75 @@ describe('the project screen (checks 10, 11 and 12)', () => {
     expect(html).not.toContain('not merged yet');
     expect(html).not.toContain('role="note"');
     expect(planNextButton([], false)).toEqual({ label: 'Plan the next phase', go: true });
+  });
+});
+
+describe('the Add a repo tab', () => {
+  /** The box's panel only, so a tab's own label doesn't count as the panel's. */
+  const panelOf = (html: string): string => html.slice(html.indexOf('role="tabpanel"'));
+  const onAddRepo = (): ReturnType<typeof memory> => {
+    const storage = memory();
+    saveMode(() => storage, 'add-repo');
+    return storage;
+  };
+
+  it('is a mode, and is remembered as the others are; an unknown value still gives New job', () => {
+    expect(modeOf('add-repo')).toBe('add-repo');
+    expect(modeOf('add-a-repo')).toBe('new-job');
+    const storage = onAddRepo();
+    expect(storage.items.get(BOX_MODE_KEY)).toBe('add-repo');
+    expect(loadMode(() => storage)).toBe('add-repo');
+    expect(selectedTab(renderBox(() => storage))).toBe('Add a repo');
+  });
+
+  it('shows the form at once: The repo, Clone URL, Business repo or personal? and Clone; no Close and no link', () => {
+    const panel = panelOf(renderBox(() => onAddRepo()));
+    expect(panel).toContain('>The repo</span>');
+    expect(panel).toContain('>Clone it</option>');
+    expect(panel).toContain('>Already cloned</option>');
+    expect(panel).toContain('>Clone URL</span>');
+    expect(panel).toContain('>Business repo or personal?</span>');
+    expect(panel).toContain('>Clone</button>');
+    expect(buttonTag(panel, 'Clone')).toContain('disabled');
+    expect(panel).not.toContain('>Close</button>');
+    expect(panel).not.toContain('>Add a repo</button>');
+    expect(panel).not.toContain('<select id="start-repo"');
+    expect(panel).not.toContain('>Start job</button>');
+  });
+
+  it('choosing New job after it shows the text field, the Repo list and Start job, as before', () => {
+    const storage = onAddRepo();
+    saveMode(() => storage, 'new-job');
+    const html = renderBox(() => storage);
+    expect(selectedTab(html)).toBe('New job');
+    expect(html).toContain('placeholder="ND-1244, or what you want done in plain words"');
+    expect(html).toContain('<select id="start-repo"');
+    expect(html).toContain('>Start job</button>');
+    expect(html).not.toContain('>Clone URL</span>');
+  });
+
+  it('is gone from the Up next column', () => {
+    const upNext: UpNextView = { suggestion: null, askOthers: 0, readAt: AT, reading: false, error: null, product: null, repoPath: null };
+    const html = renderToStaticMarkup(createElement(UpNextColumn, { state: { ...boxState(), jobs: [], upNext } as unknown as AppState }));
+    expect(html).toContain('Up next');
+    expect(html).not.toContain('Add a repo');
+    expect(html).not.toContain('Clone URL');
+    expect(read('src', 'app', 'renderer', 'UpNextColumn.tsx')).not.toContain('AddRepo');
+  });
+
+  it("keeps its link and Close where it is filled in for its context: an investigation's found repo, a project's step", () => {
+    const url = 'https://github.com/PropertyTechnology/leadpro-admin.git';
+    // RepoFound's use: open, with the found URL in it, and Close.
+    const found = renderToStaticMarkup(createElement(AddRepo, { initialUrl: url, startOpen: true }));
+    expect(found).toContain(`value="${url}"`);
+    expect(found).toContain('>Close</button>');
+    expect(found).toContain('>Clone</button>');
+    // Projects' use: the link, which opens the form with the URL filled in.
+    const step = renderToStaticMarkup(createElement(AddRepo, { initialUrl: url }));
+    expect(step).toContain('>Add a repo</button>');
+    expect(step).not.toContain('Clone URL');
+    expect(read('src', 'app', 'renderer', 'RepoFound.tsx')).toContain('<AddRepo initialUrl={isCloneUrl(repo) ? repo : \'\'} startOpen />');
+    expect(read('src', 'app', 'renderer', 'Projects.tsx')).toContain("<AddRepo initialUrl={job.cloneUrl ?? ''} />");
   });
 });
 

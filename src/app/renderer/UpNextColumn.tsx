@@ -1,11 +1,10 @@
 // Up next: one suggestion from the ND queue, with its reason, and Start / Skip / Not mine. It only suggests.
 // Once none of Nick's own is left, it asks before suggesting tickets not assigned to him.
-// Below it, Add a repo clones one, or adds one already cloned.
+// (Add a repo is the box's tab, not this column's.)
 
 import { useState } from 'react';
 import type { AppState } from '../api.js';
 import { INVESTIGATE } from '../board.js';
-import { AddRepo } from './AddRepo.js';
 
 export function UpNextColumn({ state }: { state: AppState }) {
   const { suggestion, askOthers, readAt, reading, error, product } = state.upNext;
@@ -97,7 +96,6 @@ export function UpNextColumn({ state }: { state: AppState }) {
       {why && <p className="error">{why}</p>}
       {error && <p className="error">{error}</p>}
       {readAt && <p className="muted small">Read {new Date(readAt).toLocaleTimeString()}</p>}
-      <AddRepo />
     </div>
   );
 }

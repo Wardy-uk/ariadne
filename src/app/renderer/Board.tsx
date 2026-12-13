@@ -7,6 +7,7 @@ import type { AppState } from '../api.js';
 import { boardOf, formatDuration } from '../board.js';
 import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, repoOptions, saveMode, sendNewJob } from '../box.js';
 import type { TicketAsk } from '../request.js';
+import { AddRepo } from './AddRepo.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
 import { MergeControl } from './MergeControl.js';
@@ -128,7 +129,8 @@ export function useBoxMode(storage: () => ModeStorage | null): { mode: BoxMode; 
 }
 
 /**
- * The box: three tabs, New job (a ticket or plain words, in a repo), New project and Open project. It opens on the
+ * The box: four tabs, New job (a ticket or plain words, in a repo), New project, Open project and Add a repo (clone a
+ * repo, or add one already cloned). It opens on the
  * tab used last. Board passes its `box`, so it can choose the tab too; without one the box keeps its own. `storage`
  * is for tests; the window uses its localStorage.
  */
@@ -170,8 +172,10 @@ export function StartBox({
           <NewJob state={state} reload={reload} />
         ) : mode === 'new-project' ? (
           <NewProject projects={state.projects.projects.map((p) => p.name)} />
-        ) : (
+        ) : mode === 'open-project' ? (
           <OpenProject projects={state.projects} open={openProject} />
+        ) : (
+          <AddRepo inTab />
         )}
       </div>
     </section>

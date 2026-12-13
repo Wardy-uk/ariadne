@@ -114,7 +114,10 @@ input, select { height: 40px; box-sizing: border-box; }
 .start-row button { height: 40px; }
 .start-row .wide { flex-basis: 100%; margin: 0; }
 .start .new-repo { flex-wrap: wrap; gap: 12px; align-items: flex-end; }
-/* The box's three tabs, across its top: the chosen one underlined in the accent. */
+/* The Add a repo tab: Choose… sits beside its folder at the height of the other fields. */
+.add-repo .row { align-items: center; min-height: 40px; }
+.add-repo .row button.link { height: auto; }
+/* The box's four tabs, across its top: the chosen one underlined in the accent. */
 .box-tabs { display: flex; gap: 4px; border-bottom: 1px solid var(--line); }
 .box-tabs .tab { border: 0; border-bottom: 3px solid transparent; border-radius: 0; background: none; color: var(--muted); font-weight: 600; padding: 0 12px; min-height: 40px; margin-bottom: -1px; }
 .box-tabs .tab.selected { color: var(--accent); border-bottom-color: var(--accent); }
