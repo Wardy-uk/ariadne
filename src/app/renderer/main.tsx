@@ -131,15 +131,15 @@ function App() {
           About
         </button>
       </header>
-      <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} />
+      <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} update={state.update} />
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
       ) : project ? (
         <ProjectScreen project={project} jobs={state.jobs} open={setJobId} back={() => setProjectName(null)} />
       ) : view === 'about' ? (
-        <About back={() => show('agents')} />
+        <About back={() => show('agents')} update={state.update} />
       ) : view === 'setup' ? (
-        <Setup rows={state.setup} back={() => show('agents')} />
+        <Setup rows={state.setup} back={() => show('agents')} loginItem={state.loginItem ?? null} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : view === 'plans' ? (

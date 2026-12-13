@@ -28,6 +28,10 @@ import { opensInBrowser } from '../core/tfs.js';
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
 import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
+import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
+import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, updateLogFile } from '../runner/appupdate.js';
+import { LoginItem } from '../runner/loginitem.js';
+import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
@@ -38,7 +42,7 @@ import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
 import { applyAction } from './phone.js';
 import { currentWaits, reportOf } from './report.js';
-import { investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { NO_REPOS_YET, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -83,8 +87,16 @@ let quitting = false;
 const activity = new Map<string, { at: string; text: string }[]>();
 /** What each job waited on when last seen, so a notification goes out only when something new needs Nick. */
 const lastWaits = new Map<string, string[]>();
-/** A real node, for the scripts the app runs: in Electron, process.execPath is the app itself. */
-const nodePath = findNode();
+/**
+ * An installed copy (the installer's, under %LOCALAPPDATA%\Programs\work-loop), not a checkout. It may have no Node on
+ * the laptop, so it runs the approvals hook and safe-remove on its own exe as node (ELECTRON_RUN_AS_NODE=1, given only
+ * to those, never to claude or a step), and it updates itself from GitHub releases. A checkout runs them on a real
+ * node, as before, and updates with npm run update.
+ */
+const installed = app.isPackaged;
+/** The node for the scripts the app runs: in Electron, process.execPath is the app itself, so a checkout finds node. */
+const nodePath = installed ? process.execPath : findNode();
+const nodeEnv: Record<string, string> | undefined = installed ? { ELECTRON_RUN_AS_NODE: '1' } : undefined;
 
 const runner: Runner = new Runner({
   store,
@@ -102,10 +114,13 @@ const runner: Runner = new Runner({
   safeRemove: join(root, 'scripts', 'safe-remove', 'safe-remove.cjs'),
   approvalTimeoutMs: 30 * 60_000,
   assessApprovals: true,
-  // In Electron, process.execPath is the app itself, not node: the approvals hook needs a real node.
+  // In Electron, process.execPath is the app itself, not node: a checkout's hook needs a real node, an installed
+  // copy's runs on the app's own exe as node.
   nodePath,
-  // restart-self, the last step of ARIADNE's own deploy recipe.
-  restartApp: (checkout) => restartFrom(checkout),
+  ...(nodeEnv ? { nodeEnv } : {}),
+  // restart-self, the last step of ARIADNE's own deploy recipe: it starts ARIADNE again from its checkout, so only a
+  // copy run from a checkout has it. An installed copy updates from releases instead (Restart to install).
+  ...(installed ? {} : { restartApp: (checkout: string) => restartFrom(checkout) }),
   notify: (jobId, text) => noteActivity(jobId, text),
   onChange: (job) => {
     noticeWaits(job);
@@ -233,8 +248,83 @@ const reporter = new Reporter({
 let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
+/**
+ * An installed copy's own updates: a check at startup and daily, through the engineer's own gh, from the update source
+ * (<data>/update.json, else the default). None in a checkout, which never checks.
+ */
+const updater: AppUpdater | null = installed ? new AppUpdater({ exec, dataDir, version: app.getVersion(), onChange: () => changed() }) : null;
+/** Start ARIADNE when I sign in to Windows: Windows' own Run value, an installed copy only. */
+const loginItem: LoginItem | null = installed ? new LoginItem(exec, process.execPath) : null;
+/** The switch as last read (reg query is a process, so the window's state reads this). */
+let loginOn: boolean | null = null;
+/** Restart to install has begun: it waits for running steps, then quits for the installer. */
+let restarting = false;
+/** `ctl upgrade`: the same calls the window's About and banner make. */
+const upgrade: UpgradeControl | undefined = updater
+  ? { view: () => updater.view(), check: () => updater.check(), setSource: (t) => updater.setSource(t), restart: () => restartToInstall() }
+  : undefined;
 // `ctl deploy`: app code run here, not a step, so the step permission rules don't apply to it.
-const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }), setup);
+const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }), setup, upgrade);
+
+/** The update's view: the updater's in an installed copy; in a checkout, `off`, with the source as it reads. */
+function updateView(): UpdateView {
+  if (updater) return updater.view();
+  const s = readUpdateSource(dataDir);
+  return { state: { kind: 'off' }, source: s.text, sourceError: s.error, checkedAt: null, current: app.getVersion() };
+}
+
+/**
+ * Starts the install helper for a staged update (a hidden PowerShell, detached, so it outlives this process): it waits
+ * for this process to exit, runs the installer silently as an update, and the installer starts the new ARIADNE. The
+ * attempt is recorded first, so a start on the old version knows the install didn't happen. Resolves to why it
+ * couldn't start, or null once it has: the caller then quits.
+ */
+function startInstaller(staged: StagedUpdate): Promise<string | null> {
+  if (!updater) return Promise.resolve('only an installed copy installs updates');
+  if (!existsSync(staged.file)) return Promise.resolve(`the downloaded installer ${staged.file} has gone: Check now downloads it again`);
+  updater.recordAttempt(staged);
+  mkdirSync(logsDir(dataDir), { recursive: true });
+  return new Promise((resolve) => {
+    const env = installHelperEnv(process.env, { pid: process.pid, installer: staged.file, log: updateLogFile(dataDir), appExe: process.execPath });
+    const child = spawn('powershell.exe', installHelperArgs(), { env, detached: true, stdio: 'ignore', windowsHide: true });
+    child.once('error', (err) => {
+      updater.forgetAttempt();
+      resolve(err.message);
+    });
+    child.once('spawn', () => {
+      child.unref();
+      resolve(null);
+    });
+  });
+}
+
+/**
+ * Restart to install, and Try again after a failed install (A2's rules, as restart-self): the queue is held, so no
+ * queued job starts; while any step runs it waits, saying how many; once none runs, it quits for the installer. Never
+ * mid-step. Returns why not, or null once it has begun.
+ */
+function restartToInstall(): string | null {
+  if (!updater) return 'ARIADNE updates itself only as an installed copy.';
+  if (restarting) return null;
+  if (updater.view().state.kind === 'install-failed') updater.forgetAttempt();
+  const staged = updater.staged();
+  if (!staged) return 'No update is ready: Check now looks for one.';
+  restarting = true;
+  const giveUp = (why: string): void => {
+    // Quit meanwhile (the tray's Quit): nothing installs now; the staged update installs at the next start.
+    if (quitting) return;
+    restarting = false;
+    runner.releaseHold('update');
+    updater.ready(staged.version);
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why }).show();
+  };
+  void runner
+    .restartWhenIdle('update', (running) => updater.waiting(staged.version, running))
+    .then(() => startInstaller(staged))
+    .then((why) => (why === null ? quit() : giveUp(why)))
+    .catch((err: unknown) => giveUp(err instanceof Error ? err.message : String(err)));
+  return null;
+}
 
 function findNode(): string {
   try {
@@ -395,8 +485,13 @@ function showSetup(): void {
   showAndSend(CHANNELS.showSetup);
 }
 
+/**
+ * Quits, and only quits: it never starts the installer, so quitting mid-step can't install anything. A staged update
+ * installs at the next start, before any step starts or resumes.
+ */
 function quit(): void {
   quitting = true;
+  updater?.stop();
   setup.stop();
   reporter.stop();
   unwatchDestinations();
@@ -486,7 +581,37 @@ function handle(): void {
       destinations: reporter.status(),
     };
     const rows = setup.rows();
-    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner, setup: rows, jiraHold: jiraHoldOf(rows) };
+    return {
+      jobs,
+      repos: list.repos,
+      reposError: list.error,
+      upNext: upNext.view(),
+      projects: projects.views(),
+      banner,
+      setup: rows,
+      jiraHold: jiraHoldOf(rows),
+      update: updateView(),
+      loginItem: loginOn,
+    };
+  });
+
+  // ARIADNE's own updates (an installed copy's): Check now, Restart to install (or Try again), the update's log.
+  ipcMain.handle(CHANNELS.updateCheck, async (): Promise<void> => {
+    await updater?.check();
+  });
+  ipcMain.handle(CHANNELS.updateRestart, (): string | null => restartToInstall());
+  ipcMain.handle(CHANNELS.openUpdateLog, async (): Promise<string | null> => {
+    const log = updateLogFile(dataDir);
+    if (!existsSync(log)) return 'There is no update log yet.';
+    return (await shell.openPath(log)) || null;
+  });
+  // Setup's "Start ARIADNE when I sign in to Windows": Windows' own Run value, read back after each change.
+  ipcMain.handle(CHANNELS.setLoginItem, async (_e, on: unknown): Promise<string | null> => {
+    if (!loginItem) return 'Only an installed ARIADNE starts at sign-in.';
+    const why = await loginItem.set(on === true);
+    loginOn = await loginItem.get();
+    changed();
+    return why;
   });
 
   // Setup: a check again, an Install tab or the tool's own Sign in tab. Each tool keeps its own login.
@@ -586,7 +711,7 @@ function handle(): void {
     const ticket = upNext.find(text(key));
     if (!ticket) return 'That ticket is no longer in Up next: refresh it.';
     // A ticket job never falls back to a repo: the ticket's product names it, Nick picks it, or he investigates first.
-    if (!text(repoPath)) return 'Pick the repo this ticket is about, or investigate first.';
+    if (!text(repoPath)) return knownRepos(dataDir).length === 0 ? `${NO_REPOS_YET} Or investigate first.` : 'Pick the repo this ticket is about, or investigate first.';
     // The request doesn't start with the key, so the key is passed, not found in the text again.
     const titled = { title: ticketTitle(ticket.key, ticket.summary), summary: ticket.summary ? oneLine(ticket.summary) : null };
     if (text(repoPath) === INVESTIGATE) {
@@ -748,6 +873,20 @@ void app
 
 async function startUp(): Promise<void> {
   Menu.setApplicationMenu(null);
+  // An update staged before the last quit installs now, before the runner starts: no step is running and none has
+  // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
+  // version is said (install-failed), never tried again by itself.
+  if (updater) {
+    const decided = updater.atStart();
+    if (decided.act === 'install') {
+      const why = await startInstaller(decided.staged);
+      if (why === null) {
+        quit();
+        return;
+      }
+      updater.ready(decided.staged.version);
+    }
+  }
   handle();
   // A repo added to repos.json by hand or by another tool shows in the window with no restart.
   // A repo becoming known may clear a planned job's problem, so keep going looks again too.
@@ -783,4 +922,13 @@ async function startUp(): Promise<void> {
   });
   void upNext.refresh();
   setInterval(() => void upNext.refresh(), UP_NEXT_EVERY_MS);
+  // An installed copy: look for a newer release now and daily (through gh, from the update source), and read the
+  // start at login switch.
+  updater?.start();
+  if (loginItem) {
+    void loginItem.get().then((on) => {
+      loginOn = on;
+      changed();
+    });
+  }
 }

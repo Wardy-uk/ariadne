@@ -79,6 +79,12 @@ input, select { height: 40px; box-sizing: border-box; }
 .usage-note { color: var(--muted); }
 /* "NEURO: not reached", before the usage bars: amber, why in its tooltip. */
 .link-note { flex: none; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--wait-line); background: var(--wait-bg); color: var(--wait-text); font-weight: 600; cursor: default; }
+/* ARIADNE's own update: "ARIADNE 0.2.0 is ready · Restart to install" on the banner, and on About. */
+.update-note { display: inline-flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-note.compact { flex: none; flex-wrap: nowrap; padding: 0 4px 0 10px; border-radius: 999px; border: 1px solid var(--line); font-weight: 600; }
+.update-note.compact button { height: 22px; min-height: 0; padding: 0 8px; font-size: 12px; }
+.update-note.install-failed { color: var(--stop-text); }
+.setup-login { margin-top: 16px; }
 .chip {
   --edge: var(--line);
   flex: none; display: inline-flex; align-items: center; gap: 8px;

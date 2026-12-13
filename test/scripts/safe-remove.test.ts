@@ -41,6 +41,48 @@ describe('the shipped safe-remove', () => {
     }
   });
 
+  describe("on an engineer's data folder holding a junction, as the uninstaller deletes it", () => {
+    let scratch: string;
+    let data: string;
+    let outside: string;
+    let link: string;
+    beforeEach(() => {
+      scratch = realpathSync(mkdtempSync(join(tmpdir(), 'safe-remove-data-')));
+      // A data folder as ARIADNE leaves it: a job folder whose node_modules links to a folder outside the data.
+      data = join(scratch, 'work-loop');
+      outside = join(scratch, 'another-checkout');
+      mkdirSync(join(outside, 'src'), { recursive: true });
+      writeFileSync(join(outside, 'src', 'keep.txt'), 'keep\n');
+      mkdirSync(join(data, 'work', 'jobs', 'job-1', 'node_modules'), { recursive: true });
+      writeFileSync(join(data, 'jobs.sqlite'), 'db');
+      writeFileSync(join(data, 'repos.json'), '{}');
+      link = join(data, 'work', 'jobs', 'job-1', 'node_modules', 'linked');
+      symlinkSync(outside, link, 'junction');
+    });
+    afterEach(() => {
+      if (existsSync(link)) {
+        try {
+          unlinkSync(link);
+        } catch {
+          rmdirSync(link);
+        }
+      }
+      rmSync(scratch, { recursive: true, force: true });
+    });
+
+    it('deletes the data folder and leaves the folder outside, and its files, untouched', () => {
+      // As build/installer.nsh runs it: the folder, no --worktree.
+      const r = safeRemove(data);
+      expect(r.status, r.stderr).toBe(0);
+      expect(r.stdout).toMatch(/unlinked .*linked/);
+      expect(existsSync(data)).toBe(false);
+      expect(readFileSync(join(outside, 'src', 'keep.txt'), 'utf8')).toBe('keep\n');
+    });
+    // The same run on the installed ARIADNE.exe as node is the CI smoke check's (scripts/installer-smoke-lib.mjs:
+    // --delete-ariadne-data through a junction), on the real installed copy; test/runner/installed.test.ts runs the
+    // hook on Electron as node here.
+  });
+
   describe('on a worktree holding a link', () => {
     let scratch: string;
     let worktree: string;

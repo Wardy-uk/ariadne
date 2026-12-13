@@ -65,7 +65,8 @@ supplies itself, and adds `onWait` and `assets`.
 |---|---|---|---|
 | `claude` | `ClaudeCommand \| null \| () => ClaudeCommand \| null` | Every step and resume, the sign-in check before each step, and the safety check on a card. Null (not installed): the step stops held on claude. | `resolveClaude`, found once, looked for again while missing |
 | `env` | `NodeJS.ProcessEnv` | Each step's environment, read each time (`childEnv` takes `ANTHROPIC_API_KEY` and the like out: steps run on the subscription login only). | `process.env` |
-| `nodePath` | `string` | The node that runs the approvals hook and safe-remove. | A real node found with `where.exe` (in Electron, `process.execPath` is the app) |
+| `nodePath` | `string` | The node that runs the approvals hook and safe-remove. | A real node found with `where.exe` (in Electron, `process.execPath` is the app); an installed copy, its own `ARIADNE.exe` |
+| `nodeEnv` | `Record<string, string>` | Variables `nodePath` needs to run as node, given to the hook's command (as `NAME=value` before it, with the hook's `shell: "bash"`: Git Bash on Windows) and to safe-remove, never to claude, a step or a repo's setup. Upper-case names, plain values. Without it the hook's command is as before. | None from a checkout; an installed copy, `{ ELECTRON_RUN_AS_NODE: '1' }` (it needs no Node on the laptop) |
 | `exec` | `Exec` | Every git, gh, twg and az call. | The real one (`src/runner/exec.ts`) |
 
 ### The repo list
@@ -121,7 +122,8 @@ it is answered or times out.
 
 `slots` (jobs at once, 3), `now` (the clock, for tests), `autoClearEveryMs` (done jobs clear after 7 days; hourly),
 `prWatchEveryMs` (is each open PR merged; 3 minutes), `prMergeEveryMs`, `prMergeRecheckMs`, `mergeWatchEveryMs`,
-`mergeShaRetryMs` (reading a PR's merge state), `restartPollMs` (restart-self's wait) and `deployTools` (a deploy's
+`mergeShaRetryMs` (reading a PR's merge state), `restartPollMs` (restart-self's wait, and `restartWhenIdle`'s, which the
+desktop's Restart to install uses) and `deployTools` (a deploy's
 `fetch`, `%APPDATA%` and clocks) keep their defaults unless a test changes them.
 
 ### The engine's own files

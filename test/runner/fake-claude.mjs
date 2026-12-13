@@ -23,6 +23,14 @@ import { createInterface } from 'node:readline';
 const argv = process.argv.slice(2);
 const out = (event) => process.stdout.write(`${JSON.stringify(event)}\n`);
 
+/** Git Bash, as Claude Code finds it: beside git's cmd\git.exe (never WSL's bash.exe in System32); sh off Windows. */
+function gitBash() {
+  if (process.platform !== 'win32') return 'sh';
+  const found = spawnSync('where.exe', ['git'], { encoding: 'utf8' }).stdout ?? '';
+  const cmdGit = found.split(/\r?\n/).find((l) => /\\cmd\\git\.exe$/i.test(l.trim()));
+  return cmdGit ? join(dirname(dirname(cmdGit.trim())), 'bin', 'bash.exe') : 'C:/Program Files/Git/bin/bash.exe';
+}
+
 if (argv[0] === 'auth' && argv[1] === 'status') {
   // FAKE_STATE/auth, when there, says the sign-in now: `signed-out`, or an authMethod. A test changes it mid-run.
   const authFile = process.env.FAKE_STATE ? join(process.env.FAKE_STATE, 'auth') : null;
@@ -80,7 +88,7 @@ const merging =
         unmerged: spawnSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/).filter(Boolean),
       }
     : {};
-log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), ...merging });
+log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), ...merging });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });
@@ -114,9 +122,14 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const permissions = [action.permission ?? []].flat();
 for (const [i, permission] of permissions.entries()) {
   const settings = JSON.parse(readFileSync(arg('--settings'), 'utf8'));
-  const command = settings.hooks.PermissionRequest[0].hooks[0].command;
+  const hook = settings.hooks.PermissionRequest[0].hooks[0];
   const input = { session_id: sessionId, hook_event_name: 'PermissionRequest', tool_name: permission.tool, tool_input: permission.input };
-  const r = spawnSync(command, { shell: true, input: JSON.stringify(input), encoding: 'utf8' });
+  // `shell: "bash"` runs the command in Git Bash on Windows, as Claude Code does (sh elsewhere); else the default shell.
+  const r =
+    hook.shell === 'bash'
+      ? spawnSync(gitBash(), ['-c', hook.command], { input: JSON.stringify(input), encoding: 'utf8' })
+      : spawnSync(hook.command, { shell: true, input: JSON.stringify(input), encoding: 'utf8' });
+  if (r.status !== 0) log({ step, hookFailed: r.stderr || String(r.error) });
   const decision = JSON.parse(r.stdout).hookSpecificOutput.decision;
   log({ step, decision });
   // As a real session would carry on thinking after a no; a list goes straight on to its next prompt.
