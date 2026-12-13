@@ -98,18 +98,24 @@ export function shortcutPath(appData) {
 }
 
 /**
- * Makes the shortcut through WScript.Shell. The paths go in as environment variables, never into the script's text,
- * so a folder name with a quote or a $ in it is only ever data.
+ * Makes the shortcut through WScript.Shell, twice: in the Start menu (ARIADNE_LNK) and on the desktop. The desktop is
+ * Windows' own Desktop folder (GetFolderPath), so a desktop OneDrive has moved is found. The paths go in as
+ * environment variables or come from Windows, never into the script's text, so a folder name with a quote or a $ in
+ * it is only ever data.
  */
 export const SHORTCUT_SCRIPT = [
   '$ErrorActionPreference = "Stop"',
   '$ProgressPreference = "SilentlyContinue"',
-  '$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ARIADNE_LNK)',
-  '$s.TargetPath = $env:ARIADNE_TARGET',
-  '$s.Arguments = $env:ARIADNE_ARGS',
-  '$s.WorkingDirectory = $env:ARIADNE_CWD',
-  '$s.Description = "ARIADNE"',
-  '$s.Save()',
+  '$shell = New-Object -ComObject WScript.Shell',
+  "$places = @($env:ARIADNE_LNK, (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ARIADNE.lnk'))",
+  'foreach ($place in $places) {' +
+    ' $s = $shell.CreateShortcut($place);' +
+    ' $s.TargetPath = $env:ARIADNE_TARGET;' +
+    ' $s.Arguments = $env:ARIADNE_ARGS;' +
+    ' $s.WorkingDirectory = $env:ARIADNE_CWD;' +
+    ' $s.Description = "ARIADNE";' +
+    ' $s.Save()' +
+    ' }',
 ].join('; ');
 
 /** The shortcut's settings, as the environment SHORTCUT_SCRIPT reads. The checkout argument is quoted. */
@@ -181,9 +187,9 @@ export async function runSetup(tools) {
   }
   const shortcut = await tools.makeShortcut();
   if (shortcut) {
-    say(`Couldn't make the Start menu shortcut: ${shortcut}. You can still start ARIADNE with npm run app.`);
+    say(`Couldn't make the shortcuts: ${shortcut}. You can still start ARIADNE with npm run app.`);
     return 1;
   }
-  say('ARIADNE is set up. Start it from the Start menu: ARIADNE.');
+  say('ARIADNE is set up. Start it from the Start menu or the desktop: ARIADNE.');
   return 0;
 }

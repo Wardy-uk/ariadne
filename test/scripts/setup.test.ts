@@ -195,7 +195,7 @@ describe('runSetup', () => {
     const t = fakeTools();
     expect(await runSetup(t.tools)).toBe(0);
     expect(t.calls).toEqual(['npm ci', 'npm run app:build', 'shortcut']);
-    expect(t.said.at(-1)).toBe('ARIADNE is set up. Start it from the Start menu: ARIADNE.');
+    expect(t.said.at(-1)).toBe('ARIADNE is set up. Start it from the Start menu or the desktop: ARIADNE.');
   });
 
   it('stops before npm ci when Node is missing or too old, or git is', async () => {
@@ -228,7 +228,7 @@ describe('runSetup', () => {
     expect(ci.said.at(-1)).toMatch(/npm ci failed/);
     const shortcut = fakeTools({ makeShortcut: async () => 'access denied' });
     expect(await runSetup(shortcut.tools)).toBe(1);
-    expect(shortcut.said.at(-1)).toMatch(/Couldn't make the Start menu shortcut: access denied/);
+    expect(shortcut.said.at(-1)).toMatch(/Couldn't make the shortcuts: access denied/);
   });
 
   it('makes no shortcut off Windows, saying so', async () => {
@@ -265,5 +265,14 @@ describe('the launch and the shortcut', () => {
     for (const name of ['ARIADNE_LNK', 'ARIADNE_TARGET', 'ARIADNE_ARGS', 'ARIADNE_CWD']) expect(SHORTCUT_SCRIPT).toContain(`$env:${name}`);
     expect(read('scripts', 'setup.mjs')).toContain('shortcutEnv(checkout, appData)');
     expect(read('scripts', 'update.mjs')).toContain('launchOf(checkout)');
+  });
+
+  it("is saved in the Start menu and on Windows' own Desktop folder, the same shortcut in both", () => {
+    // GetFolderPath, not %USERPROFILE%\Desktop: OneDrive can move the desktop.
+    expect(SHORTCUT_SCRIPT).toContain("Join-Path ([Environment]::GetFolderPath('Desktop')) 'ARIADNE.lnk'");
+    expect(SHORTCUT_SCRIPT).toMatch(/\$places = @\(\$env:ARIADNE_LNK, \(Join-Path/);
+    expect(SHORTCUT_SCRIPT).toMatch(/foreach \(\$place in \$places\) \{ \$s = \$shell\.CreateShortcut\(\$place\);/);
+    expect(SHORTCUT_SCRIPT.match(/\.Save\(\)/g)).toHaveLength(1);
+    expect(SHORTCUT_SCRIPT).not.toMatch(/USERPROFILE|[A-Z]:\\/i);
   });
 });
