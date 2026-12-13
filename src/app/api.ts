@@ -2,6 +2,8 @@
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
 import type { Job, NewRepoSpec } from '../core/job.js';
+import type { ToolName } from '../core/signin.js';
+import type { SetupRow } from '../runner/setup.js';
 import type { ProjectMove } from '../core/project.js';
 import type { JobEvent } from '../core/machine.js';
 import type { DestinationStatus } from '../runner/destinations.js';
@@ -27,6 +29,8 @@ export interface AppState {
   projects: ProjectsView;
   /** What the banner needs beyond the jobs. Memory and the existing runs table only: nothing new is stored. */
   banner: BannerData;
+  /** The Setup screen's rows: each tool's last check (state, words, time: memory only) and any tab being watched. */
+  setup: SetupRow[];
 }
 
 export interface BannerData {
@@ -50,8 +54,8 @@ export interface JobDetails {
   session: SessionPlace | string;
   /** What the app said about this job since it started, newest last. */
   activity: { at: string; text: string }[];
-  /** The claude the app found at startup, which runs every step and every resume. */
-  claude: { file: string; version: string | null };
+  /** The claude the app found, which runs every step and every resume; null while it isn't installed. */
+  claude: { file: string; version: string | null } | null;
 }
 
 /** What's happening's data: the step runs it needs, and each running step's signs of life (memory only). */
@@ -65,8 +69,8 @@ export interface DashboardData {
 export interface AboutInfo {
   /** Electron's app.getVersion(): package.json's version. */
   version: string;
-  /** The claude the app found at startup, which runs every step and every resume. */
-  claude: { file: string; version: string | null };
+  /** The claude the app found, which runs every step and every resume; null while it isn't installed. */
+  claude: { file: string; version: string | null } | null;
 }
 
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
@@ -175,11 +179,19 @@ export interface WorkLoopApi {
    * not (shown on the row), or a question to ask first, sent again with `confirmed` on Yes.
    */
   projectMove(project: string, plannedId: string, move: ProjectMove, confirmed: boolean): Promise<string | { ask: string } | null>;
+  /** Setup: checks one tool's row again, or every row. Never reads or stores a token: it asks each tool. */
+  setupCheck(tool: ToolName | null): Promise<void>;
+  /** Setup: opens the tool's Install tab (winget, or twg's documented installer) and watches its row. Returns why not, or null. */
+  setupInstall(tool: ToolName): Promise<string | null>;
+  /** Setup: opens the tool's own sign-in in a tab and watches its row until it reports signed in. Returns why not, or null. */
+  setupSignIn(tool: ToolName): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
   /** The tray asked to show the About screen. */
   onShowAbout(listener: () => void): () => void;
+  /** The startup check found a row not ticked (or a notification asked): show the Setup screen. */
+  onShowSetup(listener: () => void): () => void;
 }
 
 export const CHANNELS = {
@@ -217,4 +229,8 @@ export const CHANNELS = {
   showJob: 'work-loop:show-job',
   about: 'work-loop:about',
   showAbout: 'work-loop:show-about',
+  setupCheck: 'work-loop:setup-check',
+  setupInstall: 'work-loop:setup-install',
+  setupSignIn: 'work-loop:setup-sign-in',
+  showSetup: 'work-loop:show-setup',
 } as const;

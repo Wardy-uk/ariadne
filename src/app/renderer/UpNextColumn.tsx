@@ -4,10 +4,13 @@
 
 import { useState } from 'react';
 import type { AppState } from '../api.js';
+import { signInLine } from '../../core/signin.js';
 import { INVESTIGATE } from '../board.js';
+import { SignInButton } from './Setup.js';
 
 export function UpNextColumn({ state }: { state: AppState }) {
   const { suggestion, askOthers, readAt, reading, error, product } = state.upNext;
+  const signIn = state.upNext.signIn ?? null;
   const [picked, setPicked] = useState('');
   const [remember, setRemember] = useState(true);
   const [why, setWhy] = useState<string | null>(null);
@@ -90,11 +93,22 @@ export function UpNextColumn({ state }: { state: AppState }) {
             </button>
           </div>
         </div>
+      ) : signIn ? (
+        // twg said it is signed out: the sign-in, not twg's raw error. Up next reads again once twg is signed in.
+        <div className="card">
+          <span className="card-title">
+            <strong>{signInLine(signIn)}</strong>
+          </span>
+          <span className="card-now">Up next reads Jira through twg, as you. It reads again once twg {signIn.missing ? 'is installed and signed in' : 'is signed in'}.</span>
+          <div className="buttons">
+            <SignInButton hold={signIn} />
+          </div>
+        </div>
       ) : (
         <p className="muted">{reading ? 'Reading Jira…' : readAt ? 'Nothing to suggest.' : 'Not read yet.'}</p>
       )}
       {why && <p className="error">{why}</p>}
-      {error && <p className="error">{error}</p>}
+      {error && !signIn && <p className="error">{error}</p>}
       {readAt && <p className="muted small">Read {new Date(readAt).toLocaleTimeString()}</p>}
     </div>
   );

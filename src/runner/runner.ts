@@ -25,6 +25,7 @@ import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepO
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { plannedState } from '../core/project.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
+import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
@@ -105,7 +106,17 @@ export interface RunnerOptions {
   store: Store;
   /** Worktrees and per-step settings files go here. Keep it outside any folder with a CLAUDE.md. */
   dataDir: string;
-  claude: ClaudeCommand;
+  /**
+   * The claude every step runs, or a function giving it now: null while claude isn't installed (the app starts anyway,
+   * and Setup finds it once it is). A step with no claude stops with "claude isn't installed: install it".
+   */
+  claude: ClaudeCommand | null | (() => ClaudeCommand | null);
+  /**
+   * Asks a tool whether it is signed in (Setup's probe), after a Jira call (twg) or a PR step on GitHub (gh) fails. A
+   * tool that says it is signed out puts a sign-in hold on the job; one that says it is signed in leaves an ordinary
+   * failure. Without it, those failures are only ever ordinary. claude is asked through `claude auth status` itself.
+   */
+  signInProbe?: (tool: SignInTool) => Promise<'missing' | 'signed-out' | 'ok'>;
   /** Absolute path to hook/permission-request.mjs. */
   hookScript: string;
   /** The method plugin's folder. Default: method/ in this repo. */
@@ -153,6 +164,16 @@ export interface RunnerOptions {
   mergeShaRetryMs?: number;
 }
 
+/** A failure the tool behind it explained: it said it is signed out, or it isn't installed. */
+class SignInError extends Error {
+  constructor(
+    readonly hold: SignInHold,
+    why: string,
+  ) {
+    super(why);
+  }
+}
+
 /** How often the app asks GitHub whether each open PR has merged. */
 const PR_WATCH_EVERY_MS = 3 * 60 * 1000;
 /** How often an armed job's PR is read again, to merge it soon after its checks pass. */
@@ -191,7 +212,6 @@ export class Runner {
   private readonly store: Store;
   private readonly server: ApprovalServer;
   private readonly exec: Exec;
-  private readonly env: NodeJS.ProcessEnv;
   private readonly now: () => string;
   private readonly methodDir: string;
   private readonly live = new Map<string, Live>();
@@ -236,7 +256,6 @@ export class Runner {
   constructor(private readonly opts: RunnerOptions) {
     this.store = opts.store;
     this.exec = opts.exec ?? realExec;
-    this.env = childEnv(opts.env ?? process.env);
     this.now = opts.now ?? (() => new Date().toISOString());
     this.methodDir = opts.methodDir ?? METHOD_DIR;
     this.server = new ApprovalServer(
@@ -271,6 +290,64 @@ export class Runner {
   }
 
   /**
+   * The environment steps run in, read each time: Setup puts the fresh Path into the app's own environment once a tool
+   * is installed, and a step started after that must see it.
+   */
+  private get env(): NodeJS.ProcessEnv {
+    return childEnv(this.opts.env ?? process.env);
+  }
+
+  /** The claude steps run with now, or null while it isn't installed. */
+  private claude(): ClaudeCommand | null {
+    const c = this.opts.claude;
+    return typeof c === 'function' ? c() : c;
+  }
+
+  /**
+   * Asks the tool behind a failure whether it is signed in. A hold when it says signed out or isn't installed; null
+   * when it says signed in, or can't be asked (no probe): the failure is then an ordinary one.
+   */
+  private async holdFor(tool: SignInTool): Promise<SignInHold | null> {
+    if (tool === 'claude') {
+      const claude = this.claude();
+      if (claude === null) return { tool, missing: true };
+      let refusal: string | null;
+      try {
+        refusal = await checkSubscription(this.exec, claude, this.env);
+      } catch {
+        // The claude found at startup can't be started any more: uninstalled.
+        return { tool, missing: true };
+      }
+      return refusal === null ? null : { tool, missing: false };
+    }
+    if (!this.opts.signInProbe) return null;
+    const found = await this.opts.signInProbe(tool).catch(() => 'ok' as const);
+    return found === 'ok' ? null : { tool, missing: found === 'missing' };
+  }
+
+  /** The tools some job is held on: Setup checks each of them every minute until it reports signed in. */
+  heldOn(): SignInTool[] {
+    const tools = new Set<SignInTool>();
+    for (const job of this.store.allJobs()) {
+      const hold = job.signIn ?? null;
+      if (hold !== null && job.cleared === null) tools.add(hold.tool);
+    }
+    return [...tools];
+  }
+
+  /**
+   * A tool reports it is signed in (or installed) again: every job held on it carries on by itself. A stopped step
+   * resumes and a failed Jira read is read again; a failed Jira write goes back to its card. Returns how many moved.
+   */
+  signedIn(tool: SignInTool): number {
+    let moved = 0;
+    for (const job of this.store.allJobs()) {
+      if (job.signIn?.tool === tool && this.dispatch(job.id, { type: 'SignedIn', tool }) === null) moved++;
+    }
+    return moved;
+  }
+
+  /**
    * Starts the app's side: the approval server, then picks up whatever was running when it last stopped. In a repo
    * that asks on startup, a job that was mid-step waits for Nick instead, and nothing of it is touched: a `claude` it
    * left running is only noted, to be ended when he chooses Resume or Cancel.
@@ -281,10 +358,12 @@ export class Runner {
       const job = this.store.getJob(jobId);
       return job !== null && guardrailsOf(loadRepoConfig(this.opts.dataDir, job.repoPath)).askOnStartup;
     };
+    const claudeFile = this.claude()?.file ?? null;
     for (const run of this.store.unfinishedRuns()) {
-      if (run.pid !== null) {
-        if (!asks(run.jobId)) killIfStill(run.pid, this.opts.claude.file);
-        else this.noteLeftover(run.jobId, run.pid);
+      // With no claude found, a left-behind process can't be told from another program: it is left alone.
+      if (run.pid !== null && claudeFile !== null) {
+        if (!asks(run.jobId)) killIfStill(run.pid, claudeFile);
+        else this.noteLeftover(run.jobId, run.pid, claudeFile);
       }
       this.store.endRun(run.id, this.now(), 'interrupted');
     }
@@ -344,7 +423,11 @@ export class Runner {
       this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today) });
     } catch (err) {
       this.jiraUser = null;
-      this.dispatch(jobId, { type: 'JiraReadFailed', moment, reason: err instanceof Error ? err.message : String(err) });
+      const reason = err instanceof Error ? err.message : String(err);
+      // twg is asked whether it is signed in, rather than its error read: signed out puts the sign-in card on the job.
+      const hold = await this.holdFor('twg');
+      if (this.halted) return;
+      this.dispatch(jobId, hold === null ? { type: 'JiraReadFailed', moment, reason } : { type: 'JiraReadFailed', moment, reason, signIn: hold });
     }
   }
 
@@ -352,13 +435,16 @@ export class Runner {
     try {
       this.dispatch(jobId, { type: 'JiraWriteEnded', id: write.id, ok: true, result: await writeJira(this.exec, write) });
     } catch (err) {
-      this.dispatch(jobId, { type: 'JiraWriteEnded', id: write.id, ok: false, result: err instanceof Error ? err.message : String(err) });
+      const result = err instanceof Error ? err.message : String(err);
+      const hold = await this.holdFor('twg');
+      if (this.halted) return;
+      this.dispatch(jobId, hold === null ? { type: 'JiraWriteEnded', id: write.id, ok: false, result } : { type: 'JiraWriteEnded', id: write.id, ok: false, result, signIn: hold });
     }
   }
 
   /** A `claude` an interrupted job left running, if it is still the one the app started. */
-  private noteLeftover(jobId: string, pid: number): void {
-    const want = basename(this.opts.claude.file).toLowerCase().replace(/\.exe$/, '');
+  private noteLeftover(jobId: string, pid: number, claudeFile: string): void {
+    const want = basename(claudeFile).toLowerCase().replace(/\.exe$/, '');
     const identity = processIdentity(pid);
     if (identity === null || identity.split('|')[0]?.replace(/\.exe$/, '') !== want) return;
     this.leftovers.set(jobId, [...(this.leftovers.get(jobId) ?? []), { pid, identity }]);
@@ -1086,8 +1172,18 @@ export class Runner {
         await hold.released;
         if (this.halted) return;
       }
-      const refusal = await checkSubscription(this.exec, this.opts.claude, this.env);
-      if (refusal !== null) throw new Error(refusal);
+      const claude = this.claude();
+      if (claude === null) {
+        throw new SignInError({ tool: 'claude', missing: true }, "claude isn't installed: install it from the Setup screen, and the step carries on");
+      }
+      let refusal: string | null;
+      try {
+        refusal = await checkSubscription(this.exec, claude, this.env);
+      } catch (err) {
+        throw new SignInError({ tool: 'claude', missing: true }, `claude can't be started: ${err instanceof Error ? err.message : String(err)}`);
+      }
+      // Not on a claude.ai login (signed out, or on another method): signing in again on the Setup screen fixes it.
+      if (refusal !== null) throw new SignInError({ tool: 'claude', missing: false }, `${refusal}: sign in again on the Setup screen`);
       await this.moving.get(jobId);
       const job = this.mustGetJob(jobId);
       const known = await this.workspace(job);
@@ -1143,8 +1239,8 @@ export class Runner {
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
-        this.store.setRunClaude(id, this.opts.claude.file, this.opts.claude.version ?? null);
-        const claude = startClaude(this.opts.claude, stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }), {
+        this.store.setRunClaude(id, claude.file, claude.version ?? null);
+        const running = startClaude(claude, stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }), {
           cwd: dir,
           env: this.env,
           prompt,
@@ -1172,19 +1268,19 @@ export class Runner {
             this.store.setRunApiKeySource(id, init.apiKeySource);
             if (init.apiKeySource !== 'none') {
               live.refused = `the step ran with apiKeySource "${init.apiKeySource}", not the claude.ai login, so the app ended it`;
-              claude.kill();
+              running.kill();
               return;
             }
             const notLoaded = methodNotLoaded(init, this.methodDir);
             if (notLoaded !== null) {
               live.refused = `${notLoaded}, so the app ended the step`;
-              claude.kill();
+              running.kill();
             }
           },
         });
-        live.claude = claude;
-        if (claude.pid !== undefined) this.store.setRunPid(id, claude.pid);
-        return { id, done: claude.done };
+        live.claude = running;
+        if (running.pid !== undefined) this.store.setRunPid(id, running.pid);
+        return { id, done: running.done };
       };
 
       let attempt = runOnce();
@@ -1220,9 +1316,16 @@ export class Runner {
       }
     } catch (err) {
       if (this.halted) return;
-      outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) };
+      outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err), ...(err instanceof SignInError ? { signIn: err.hold } : {}) };
     } finally {
       if (this.live.get(jobId) === live) this.live.delete(jobId);
+    }
+    // A claude run that failed may have lost its sign-in on the way (it lapsed mid-step): claude is asked, not its
+    // error read. Signed in, the failure stays an ordinary one.
+    if (outcome.kind === 'failed' && !outcome.signIn && result !== null && !live.cancelled && live.refused === null) {
+      const hold = await this.holdFor('claude');
+      if (this.halted) return;
+      if (hold !== null) outcome = { ...outcome, signIn: hold };
     }
     if (runId !== null) {
       const r = result?.result;
@@ -1305,10 +1408,21 @@ export class Runner {
       if (!w) throw new Error('the job has no worktree');
       outcome = { kind: 'finished', check: await work(w, job) };
     } catch (err) {
-      outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) };
+      const reason = err instanceof Error ? err.message : String(err);
+      // A PR step on GitHub runs gh as the engineer: gh is asked whether it is signed in, rather than its error read.
+      const hold = step !== 'leave-update' && (await this.onGitHub(jobId)) ? await this.holdFor('gh') : null;
+      outcome = hold === null ? { kind: 'failed', reason } : { kind: 'failed', reason: `${reason} (${signInLine(hold)})`, signIn: hold };
     }
     if (this.halted) return;
     this.dispatch(jobId, { type: 'StepEnded', step, outcome });
+  }
+
+  /** The job's repo is on GitHub, by its worktree's origin. */
+  private async onGitHub(jobId: string): Promise<boolean> {
+    const w = this.store.getWorkspace(jobId);
+    if (!w || !existsSync(w.worktree)) return false;
+    const r = await this.exec('git', ['remote', 'get-url', 'origin'], { cwd: w.worktree }).catch(() => null);
+    return r !== null && r.code === 0 && hostOf(r.stdout.trim()) === 'github';
   }
 
   private async workspace(job: Job): Promise<Workspace> {
@@ -1368,10 +1482,11 @@ export class Runner {
     if (must === null && approval.tool === 'Bash' && typeof input['command'] === 'string' && isRepoCommandWithEnv(input['command'], live.commands)) {
       return this.ranWithoutAsking(jobId, job, approval, 'a repo command with variables set before it');
     }
-    if (!this.opts.assessApprovals) return { ...approval, reason: must ?? "this step's rules don't let it through on their own" };
+    const claude = this.claude();
+    if (!this.opts.assessApprovals || claude === null) return { ...approval, reason: must ?? "this step's rules don't let it through on their own" };
     const git = async (args: string[]): Promise<string> =>
       (await this.exec('git', ['-C', live.folder ?? '', ...args]).catch(() => null))?.stdout ?? '';
-    const verdict = await assess(this.exec, this.opts.claude, this.env, this.opts.dataDir, {
+    const verdict = await assess(this.exec, claude, this.env, this.opts.dataDir, {
       step: job.step ?? 'unknown',
       folder: live.folder,
       request: job.request,

@@ -27,6 +27,7 @@ import {
   shortSha,
   stageOf,
 } from './job.js';
+import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -137,10 +138,14 @@ export interface StepCheck {
   pushed?: boolean;
 }
 
+/**
+ * `signIn` on a failure: the runner asked the tool behind it, and it said it is signed out (or isn't installed). The
+ * job stops with the hold beside its stop, and carries on by itself once the tool says it is signed in (SignedIn).
+ */
 export type StepOutcome =
   | { kind: 'finished'; check: StepCheck }
   | { kind: 'question'; text: string }
-  | { kind: 'failed'; reason: string };
+  | { kind: 'failed'; reason: string; signIn?: SignInHold };
 
 export type JobEvent =
   | { type: 'SlotGranted' }
@@ -199,11 +204,19 @@ export type JobEvent =
   /** The app restarted, and the job's repo asks before anything carries on (repos.json `askOnStartup`). */
   | { type: 'Interrupted' }
   | { type: 'JiraWritesProposed'; moment: JiraMoment; writes: DraftWrite[] }
-  | { type: 'JiraReadFailed'; moment: JiraMoment; reason: string }
+  /** `signIn`: twg, asked after the failure, said it is signed out (or isn't installed). */
+  | { type: 'JiraReadFailed'; moment: JiraMoment; reason: string; signIn?: SignInHold }
   /** Nick approves the next write, with the note as he edited it. Approving a failed write tries it again. */
   | { type: 'JiraWriteApproved'; id: string; value?: string }
   | { type: 'JiraWriteSkipped'; id: string }
-  | { type: 'JiraWriteEnded'; id: string; ok: boolean; result: string }
+  /** `signIn` on a failure: twg, asked after it, said it is signed out (or isn't installed). */
+  | { type: 'JiraWriteEnded'; id: string; ok: boolean; result: string; signIn?: SignInHold }
+  /**
+   * The tool a job is held on says it is signed in again (Setup's check, or the Sign in tab's watch). A stopped step
+   * carries on as Resume does, and a failed Jira read is read again. A failed Jira write goes back to its card: Jira is
+   * never written without an approval in that job.
+   */
+  | { type: 'SignedIn'; tool: SignInTool }
   /** Nick's answer to a new repo's card: Yes makes the remote and pushes; No keeps the local repo and ends the job. */
   | { type: 'CreateRemoteAnswered'; yes: boolean }
   /** The app made the new repo's remote and pushed (ok), or couldn't (the card stays, with why). */
@@ -576,42 +589,74 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'JiraReadFailed': {
       const read = job.jiraWrites.find((w) => w.id === readId(event.moment));
       if (!read || read.state !== 'writing') return reject(job, `no read for the ${event.moment} writes is going`);
-      return ok(replaceWrite(job, { ...read, state: 'failed', result: event.reason }), [
-        notify(job, `couldn't read Jira for the ${event.moment} writes: ${event.reason}`),
-      ]);
+      const failed = replaceWrite(job, { ...read, state: 'failed', result: event.reason });
+      if (event.signIn) return ok({ ...failed, signIn: event.signIn }, [notify(job, `couldn't read Jira for the ${event.moment} writes: ${signInLine(event.signIn)}`)]);
+      return ok(failed, [notify(job, `couldn't read Jira for the ${event.moment} writes: ${event.reason}`)]);
     }
 
     case 'JiraWriteApproved': {
       const next = nextJiraWrite(job);
       if (next === null || next.id !== event.id) return reject(job, next ? `approve ${next.title} first: writes are made in order` : 'no Jira write is waiting');
       if (next.state !== 'proposed' && next.state !== 'failed') return reject(job, `${next.title} is already being written`);
+      // Nick's answer by hand: a twg hold on this write has done its job.
+      const answered = clearHold(job, 'twg');
       if (next.kind === 'read') {
-        return ok(replaceWrite(job, { ...next, state: 'writing', result: null }), [{ type: 'ProposeJira', moment: next.value as JiraMoment }]);
+        return ok(replaceWrite(answered, { ...next, state: 'writing', result: null }), [{ type: 'ProposeJira', moment: next.value as JiraMoment }]);
       }
       const value = event.value?.trim() ? event.value.trim() : next.value;
       if (hasGap(value)) return reject(job, 'fill in the parts in square brackets first');
       const writing: JiraWrite = { ...next, value, state: 'writing', result: null };
-      return ok(replaceWrite(job, writing), [{ type: 'WriteJira', write: writing }]);
+      return ok(replaceWrite(answered, writing), [{ type: 'WriteJira', write: writing }]);
     }
 
     case 'JiraWriteSkipped': {
       const next = nextJiraWrite(job);
       if (next === null || next.id !== event.id) return reject(job, next ? `${next.title} comes first` : 'no Jira write is waiting');
       if (next.state === 'writing') return reject(job, `${next.title} is already being written`);
-      return afterClaim(ok(replaceWrite(job, { ...next, state: 'skipped', result: 'skipped by Nick' })), at);
+      return afterClaim(ok(replaceWrite(clearHold(job, 'twg'), { ...next, state: 'skipped', result: 'skipped by Nick' })), at);
     }
 
     case 'JiraWriteEnded': {
       const w = job.jiraWrites.find((x) => x.id === event.id);
       if (!w || w.state !== 'writing') return reject(job, `no Jira write ${event.id} is being written`);
+      const ended = replaceWrite(job, { ...w, state: event.ok ? 'done' : 'failed', result: event.result });
+      const hold = !event.ok && event.signIn ? event.signIn : null;
       return afterClaim(
-        ok(replaceWrite(job, { ...w, state: event.ok ? 'done' : 'failed', result: event.result }), [
-          notify(job, `${w.title}: ${event.ok ? 'done' : `FAILED: ${event.result}`}`),
+        ok(hold ? { ...ended, signIn: hold } : ended, [
+          notify(job, `${w.title}: ${event.ok ? 'done' : `FAILED: ${hold ? signInLine(hold) : event.result}`}`),
         ]),
         at,
       );
     }
+
+    case 'SignedIn': {
+      const hold = job.signIn ?? null;
+      if (hold === null || hold.tool !== event.tool) return reject(job, `the job isn't held on ${event.tool}'s sign-in`);
+      const freed: Job = { ...job, signIn: null };
+      const said = notify(job, `${hold.tool} is ${hold.missing ? 'installed' : 'signed in'} again: carrying on`);
+      // A stopped step carries on exactly as Resume does: its session is told why it stopped.
+      if (hold.tool !== 'twg' && freed.stopped !== null && freed.step !== null) {
+        const resumed = transition(freed, { type: 'Resume' }, at);
+        return resumed.rejected === null ? { ...resumed, effects: [said, ...resumed.effects] } : ok(freed);
+      }
+      const next = nextJiraWrite(freed);
+      if (hold.tool === 'twg' && next?.state === 'failed' && next.kind === 'read') {
+        // A read writes nothing, so it is made again by itself.
+        return ok(replaceWrite(freed, { ...next, state: 'writing', result: null }), [said, { type: 'ProposeJira', moment: next.value as JiraMoment }]);
+      }
+      if (next?.state === 'failed') {
+        // A write is never made again without Nick's approval in this job: it goes back to its card.
+        return ok(freed, [notify(job, `${hold.tool} is signed in again: approve ${next.title} to try it again`)]);
+      }
+      return ok(freed, [said]);
+    }
   }
+}
+
+/** Takes off a hold on one of `tools`, if the job has one: an answer by hand settles it. */
+function clearHold(job: Job, ...tools: SignInTool[]): Job {
+  const hold = job.signIn ?? null;
+  return hold !== null && tools.includes(hold.tool) ? { ...job, signIn: null } : job;
 }
 
 /**
@@ -771,7 +816,12 @@ export function conflictRefusal(job: Job): string {
 }
 
 function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): Transition {
-  if (outcome.kind === 'failed') return stop(job, `${step} failed: ${outcome.reason}`);
+  if (outcome.kind === 'failed') {
+    const stopped = stop(job, `${step} failed: ${outcome.reason}`);
+    if (!outcome.signIn) return stopped;
+    // The hold sits beside the stop: the card shows the sign-in, and the step carries on once the tool is signed in.
+    return ok({ ...stopped.job, signIn: outcome.signIn }, [notify(job, `${step} stopped: ${signInLine(outcome.signIn)}`)]);
+  }
   if (outcome.kind === 'question') return wait(job, { kind: 'question', text: outcome.text });
 
   const check = outcome.check;
@@ -862,7 +912,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
 function runStep(job: Job, step: ClaudeStep, session: SessionPlan, message: string | null, at: string): Transition {
   const next: Job = {
-    ...moveStage(job, stageOf(step), at),
+    // A step starting settles a hold on its stop (claude's or gh's); a twg hold sits on a Jira write, and stays.
+    ...moveStage(clearHold(job, 'claude', 'gh'), stageOf(step), at),
     step,
     running: true,
     stepSessionId: session.mode === 'resume' ? session.sessionId : null,
@@ -882,7 +933,7 @@ function startCheckPr(job: Job, at: string): Transition {
 
 function startAppStep(job: Job, step: AppStep, effect: Effect, at: string): Transition {
   const next: Job = {
-    ...moveStage(job, 'pr', at),
+    ...moveStage(clearHold(job, 'claude', 'gh'), 'pr', at),
     step,
     running: true,
     stepSessionId: null,
@@ -912,6 +963,7 @@ function close(job: Job, reason: string, at: string): Transition {
     stopped: null,
     prMerge: null,
     mergeWhenReady: null,
+    signIn: null,
     closed: { reason },
     // A write already going finishes; nothing more is written for a job that has ended without a merge.
     jiraWrites: job.jiraWrites.map((w) => (w.state === 'proposed' || w.state === 'failed' ? { ...w, state: 'skipped', result: `not made: ${reason}` } : w)),

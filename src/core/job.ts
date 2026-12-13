@@ -1,6 +1,8 @@
 // The job model. A job is one card: one request, one worktree, several short sessions.
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
+import type { SignInHold } from './signin.js';
+
 /** The board's columns. */
 export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
 
@@ -264,6 +266,14 @@ export interface Job {
   merging?: { at: string } | null;
   /** Why the last merge failed (gh's reason), until the next Merge or the PR leaves. Null otherwise: read `?? null`. */
   mergeError?: string | null;
+
+  /**
+   * The step stopped, or the Jira call failed, because a tool said it is signed out (or isn't installed). It always
+   * sits beside the stop or the failed Jira write it explains, so `waitsOnYou` already counts it; the board shows it in
+   * their place, as "twg is signed out: sign in again". Cleared once the tool says it is signed in (SignedIn), or by
+   * any answer by hand. Null otherwise, and in jobs saved before it: read `?? null`.
+   */
+  signIn?: SignInHold | null;
 }
 
 /** When a merged PR deploys: at once, once Nick says yes on the card, or never. */
@@ -424,6 +434,7 @@ export function createJob(input: NewJob, at: string): Job {
     mergeWhenReady: null,
     merging: null,
     mergeError: null,
+    signIn: null,
   };
 }
 

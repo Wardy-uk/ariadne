@@ -14,12 +14,14 @@ import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
 import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
+import { Setup } from './Setup.js';
+import { setupNeedsYou } from '../setup.js';
 
 /**
- * My agents (the board), What's happening, Plans (every project's plan), or About. A job's screen opens over the
- * first three, and Back returns to it.
+ * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
+ * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'setup' | 'about';
 
 declare global {
   interface Window {
@@ -65,11 +67,17 @@ function App() {
       setJobId(null);
       setView('about');
     });
+    // The startup check found a tool not ticked (always on a first run), or a Setup notification was clicked.
+    const offSetup = window.workLoop.onShowSetup(() => {
+      setJobId(null);
+      setView('setup');
+    });
     const tick = setInterval(() => setNow(Date.now()), 30_000);
     return () => {
       offChanged();
       offShow();
       offAbout();
+      offSetup();
       clearInterval(tick);
     };
   }, [load, setJobId]);
@@ -106,6 +114,15 @@ function App() {
           {board.running} running · <span className={board.waitingOnYou > 0 ? 'hot' : ''}>{board.waitingOnYou} waiting on you</span>
         </span>
         <RefreshButton busy={refreshing} onClick={() => void refresh()} />
+        <button
+          type="button"
+          className="nav"
+          aria-current={!job && !project && view === 'setup' ? 'page' : undefined}
+          title={setupNeedsYou(state.setup) ? 'A tool needs installing or signing in' : 'Every tool is installed and signed in'}
+          onClick={() => show('setup')}
+        >
+          Setup{setupNeedsYou(state.setup) && <span className="setup-dot" aria-label="needs you" />}
+        </button>
         <button type="button" onClick={() => show('about')}>
           About
         </button>
@@ -117,6 +134,8 @@ function App() {
         <ProjectScreen project={project} jobs={state.jobs} open={setJobId} back={() => setProjectName(null)} />
       ) : view === 'about' ? (
         <About back={() => show('agents')} />
+      ) : view === 'setup' ? (
+        <Setup rows={state.setup} back={() => show('agents')} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : view === 'plans' ? (

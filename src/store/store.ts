@@ -240,6 +240,7 @@ function parseJob(json: string): Job {
     mergeWhenReady: null,
     merging: null,
     mergeError: null,
+    signIn: null,
     ...(JSON.parse(json) as Partial<Job>),
   } as Job;
 }

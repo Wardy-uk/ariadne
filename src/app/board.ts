@@ -20,6 +20,7 @@ import {
   waitsOnYou,
 } from '../core/job.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
+import { type SignInHold, signInLine } from '../core/signin.js';
 import { displayTitle } from '../core/title.js';
 
 export { conflictOf };
@@ -52,16 +53,28 @@ export type WaitItem =
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite }
   /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
-  | { kind: 'deploy'; deploy: Deploy };
+  | { kind: 'deploy'; deploy: Deploy }
+  /**
+   * A tool's sign-in lapsed (or it isn't installed): "twg is signed out: sign in again", with Sign in. It stands in place
+   * of the stop (claude, gh) or the failed Jira write (twg) it explains, which `on` holds for the panel's other answers.
+   */
+  | { kind: 'sign-in'; hold: SignInHold; on: { kind: 'stopped'; reason: string } | { kind: 'jira-write'; write: JiraWrite } };
 
 /** What the job waits on Nick for: empty exactly when waitsOnYou(job) is false. */
 export function waitItems(job: Job): WaitItem[] {
   if (!waitsOnYou(job)) return [];
+  const hold = job.signIn ?? null;
   const items: WaitItem[] = job.approvals.map((approval) => ({ kind: 'approval', approval }));
   if (job.waiting) items.push(job.waiting);
-  if (job.stopped) items.push({ kind: 'stopped', reason: job.stopped.reason });
+  if (job.stopped) {
+    const stopped = { kind: 'stopped' as const, reason: job.stopped.reason };
+    items.push(hold !== null && hold.tool !== 'twg' ? { kind: 'sign-in', hold, on: stopped } : stopped);
+  }
   const write = nextJiraWrite(job);
-  if (write && (write.state === 'proposed' || write.state === 'failed')) items.push({ kind: 'jira-write', write });
+  if (write && (write.state === 'proposed' || write.state === 'failed')) {
+    const item = { kind: 'jira-write' as const, write };
+    items.push(hold?.tool === 'twg' && write.state === 'failed' ? { kind: 'sign-in', hold, on: item } : item);
+  }
   if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
   return items;
 }
@@ -127,6 +140,8 @@ export function waitLabel(item: StripItem): string {
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
     case 'deploy':
       return item.deploy.state === 'failed' ? `Waiting on you: ${deployFailedLine(item.deploy)}` : `Waiting on you: ${deployQuestion(item.deploy)}`;
+    case 'sign-in':
+      return signInLine(item.hold);
   }
 }
 

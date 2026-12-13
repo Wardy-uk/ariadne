@@ -25,7 +25,10 @@ import { newRepoSpec } from '../runner/newrepo.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
 import { Projects, watchProjects } from '../runner/projects.js';
 import { Runner } from '../runner/runner.js';
+import { Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
+import { TOOLS, type ToolName } from '../core/signin.js';
+import { opensOnSetup } from './setup.js';
 import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { windowActions } from './actions.js';
@@ -47,13 +50,23 @@ if (!app.requestSingleInstanceLock()) {
   process.exit(0);
 }
 
-// The one claude every step, sign-in check and resume uses, found once now: a resume must meet the same install.
-let claude: ClaudeCommand;
-try {
-  claude = resolveClaude(childEnv(process.env));
-} catch (err) {
-  dialog.showErrorBox(APP_NAME, err instanceof Error ? err.message : String(err));
-  process.exit(1);
+// The one claude every step, sign-in check and resume uses, found once: a resume must meet the same install. Without
+// one the app starts anyway, so a new engineer reaches the Setup screen: claude's row says it isn't installed, a step
+// stops saying so, and the claude is found once Setup's Install has put it on the Path.
+let claude: ClaudeCommand | null = findClaude();
+
+function findClaude(): ClaudeCommand | null {
+  try {
+    return resolveClaude(childEnv(process.env));
+  } catch {
+    return null;
+  }
+}
+
+/** The claude the app runs, looked for again while there is none. */
+function claudeNow(): ClaudeCommand | null {
+  claude ??= findClaude();
+  return claude;
 }
 
 const root = app.getAppPath();
@@ -75,7 +88,9 @@ const nodePath = findNode();
 const runner: Runner = new Runner({
   store,
   dataDir,
-  claude,
+  claude: () => claudeNow(),
+  // A Jira call or a PR step that fails asks the tool whether it is signed in: signed out, the job gets the card.
+  signInProbe: (tool) => setup.probe(tool),
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),
   safeRemove: join(root, 'scripts', 'safe-remove', 'safe-remove.cjs'),
@@ -115,6 +130,39 @@ const upNext = new UpNext({
       return [];
     }
   },
+  signInProbe: (tool) => setup.probe(tool),
+});
+/**
+ * The Setup screen: whether claude, git, gh and twg are installed and signed in, their Install and Sign in tabs, and
+ * the loop (startup, daily, every minute while a job is held on a tool). It only ever asks each tool: no token is read.
+ */
+const setup: Setup = new Setup({
+  exec,
+  // winget and twg's installer change the Path in the registry: the app takes the fresh one before each check, so its
+  // own twg, gh and claude calls find a tool installed while it runs.
+  setPath: (path) => (process.env.PATH = path),
+  claude: () => claudeNow(),
+  repos: () => {
+    try {
+      return knownRepos(dataDir);
+    } catch {
+      return [];
+    }
+  },
+  openTab: (args) => openTab(args),
+  notify: (text) => {
+    if (!Notification.isSupported()) return;
+    const n = new Notification({ title: `${APP_NAME} Setup`, body: text });
+    n.on('click', () => showSetup());
+    n.show();
+  },
+  held: () => runner.heldOn(),
+  onSignedIn: (tool) => {
+    // Every job held on the tool carries on by itself; Up next reads again if twg's sign-in was what stopped it.
+    runner.signedIn(tool);
+    if (tool === 'twg' && upNext.heldOnSignIn()) void upNext.refresh();
+  },
+  onChange: () => changed(),
 });
 /** The window's repo list: the last one that parsed, while repos.json doesn't. */
 const repos = repoList(dataDir);
@@ -159,7 +207,7 @@ let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
 // `ctl deploy`: app code run here, not a step, so the step permission rules don't apply to it.
-const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }));
+const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }), setup);
 
 function findNode(): string {
   try {
@@ -185,11 +233,25 @@ function noteActivity(jobId: string, text: string): void {
   changed();
 }
 
-/** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. */
+/** Opens a new repo once in a terminal tab, so Nick can accept Claude Code's folder trust. Not before claude is installed. */
 function trustTab(repo: { name: string; path: string }): void {
-  const tab = spawn('wt.exe', trustTabArgs(claude, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+  const found = claudeNow();
+  if (found === null) return;
+  const tab = spawn('wt.exe', trustTabArgs(found, repo.path, `Trust ${repo.name}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
   tab.on('error', () => {});
   tab.unref();
+}
+
+/** A Windows Terminal tab for Setup's Install or Sign in: resolves once wt has started, or rejects with why not. */
+function openTab(args: string[]): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const tab = spawn('wt.exe', args, { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+    tab.once('error', (err) => reject(err));
+    tab.once('spawn', () => {
+      tab.unref();
+      resolve();
+    });
+  });
 }
 
 /** A desktop notification when a job starts waiting on something new. Uses waitsOnYou, through waitItems. */
@@ -212,6 +274,7 @@ function waitKey(item: WaitItem): string {
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
+  if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;
   return item.kind;
 }
 
@@ -300,8 +363,13 @@ function showAbout(): void {
   showAndSend(CHANNELS.showAbout);
 }
 
+function showSetup(): void {
+  showAndSend(CHANNELS.showSetup);
+}
+
 function quit(): void {
   quitting = true;
+  setup.stop();
   reporter.stop();
   unwatchDestinations();
   projects.stop();
@@ -343,12 +411,14 @@ function openFolderInCode(folder: string): void {
 function openSession(jobId: string): string {
   const place = runner.sessionPlace(jobId);
   if (typeof place === 'string') return `The session can't be opened: ${place}.`;
+  const found = claudeNow();
+  if (found === null) return "The session can't be opened: claude isn't installed. Install it on the Setup screen.";
   const job = store.getJob(jobId);
   const title = job?.ticketKey ?? jobId;
-  const tab = spawn('wt.exe', resumeTabArgs(claude, place, title), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+  const tab = spawn('wt.exe', resumeTabArgs(found, place, title), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
   tab.on('error', () => {});
   tab.unref();
-  return `Opening the session in a Windows Terminal tab, in ${place.folder}, with ${claude.file} --resume ${place.sessionId}`;
+  return `Opening the session in a Windows Terminal tab, in ${place.folder}, with ${found.file} --resume ${place.sessionId}`;
 }
 
 /** Opens the step's folder (or the job's worktree) in VS Code, without its session. */
@@ -361,6 +431,12 @@ function openFolder(jobId: string): string {
 }
 
 const text = (v: unknown): string => (typeof v === 'string' ? v : '');
+
+/** The claude the app runs, for the job screen and About; null while it isn't installed. */
+function claudeInfo(): { file: string; version: string | null } | null {
+  const found = claudeNow();
+  return found === null ? null : { file: found.file, version: found.version ?? null };
+}
 
 function isFile(path: string): boolean {
   try {
@@ -380,7 +456,21 @@ function handle(): void {
       usage: runner.usage(),
       destinations: reporter.status(),
     };
-    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner };
+    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner, setup: setup.rows() };
+  });
+
+  // Setup: a check again, an Install tab or the tool's own Sign in tab. Each tool keeps its own login.
+  const toolOf = (v: unknown): ToolName | null => (TOOLS as readonly unknown[]).includes(v) ? (v as ToolName) : null;
+  ipcMain.handle(CHANNELS.setupCheck, async (_e, tool: unknown): Promise<void> => {
+    await setup.check(toolOf(tool) ?? undefined);
+  });
+  ipcMain.handle(CHANNELS.setupInstall, (_e, tool: unknown): Promise<string | null> | string => {
+    const t = toolOf(tool);
+    return t === null ? 'There is no such tool.' : setup.install(t);
+  });
+  ipcMain.handle(CHANNELS.setupSignIn, (_e, tool: unknown): Promise<string | null> | string => {
+    const t = toolOf(tool);
+    return t === null ? 'There is no such tool.' : setup.signIn(t);
   });
 
   ipcMain.handle(CHANNELS.projectStart, (_e, name: unknown, plannedId: unknown, anyway: unknown) =>
@@ -569,7 +659,7 @@ function handle(): void {
       worktree,
       session: runner.sessionPlace(id),
       activity: activity.get(id) ?? [],
-      claude: { file: claude.file, version: claude.version ?? null },
+      claude: claudeInfo(),
     };
   });
 
@@ -577,7 +667,7 @@ function handle(): void {
     const from = Number.isNaN(Date.parse(text(since))) ? new Date().toISOString() : new Date(text(since)).toISOString();
     return { runs: [...store.runsEndedSince(from), ...store.unfinishedRuns()], activity: runner.activity() };
   });
-  ipcMain.handle(CHANNELS.about, (): AboutInfo => ({ version: app.getVersion(), claude: { file: claude.file, version: claude.version ?? null } }));
+  ipcMain.handle(CHANNELS.about, (): AboutInfo => ({ version: app.getVersion(), claude: claudeInfo() }));
 
   ipcMain.handle(CHANNELS.openSession, (_e, jobId: unknown): string => openSession(text(jobId)));
 
@@ -604,7 +694,15 @@ app.on('second-instance', () => showWindow());
 app.on('window-all-closed', () => {});
 
 // Not a top-level await: Electron emits `ready` only once the main module has finished, so awaiting it there hangs.
-void app.whenReady().then(async () => {
+void app
+  .whenReady()
+  .then(startUp)
+  .catch((err: unknown) => {
+    dialog.showErrorBox(APP_NAME, `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`);
+    quit();
+  });
+
+async function startUp(): Promise<void> {
   Menu.setApplicationMenu(null);
   handle();
   // A repo added to repos.json by hand or by another tool shows in the window with no restart.
@@ -634,6 +732,11 @@ void app.whenReady().then(async () => {
   tray.on('click', () => showWindow());
   updateTray();
   showWindow();
+  // Every tool checked now (and daily after): any of claude, git, gh or twg not ticked opens the window on Setup, which
+  // on a first run is always. Decided from this check, never a stored flag.
+  void setup.start().then((rows) => {
+    if (opensOnSetup(rows)) showSetup();
+  });
   void upNext.refresh();
   setInterval(() => void upNext.refresh(), UP_NEXT_EVERY_MS);
-});
+}

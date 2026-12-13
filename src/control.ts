@@ -5,7 +5,10 @@ import { randomBytes } from 'node:crypto';
 import { type Job, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
+import { signInLine } from './core/signin.js';
 import { deployStatus, mergeViewOf } from './app/board.js';
+import { setupLine } from './app/setup.js';
+import type { Setup } from './runner/setup.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type Projects, projectsDir } from './runner/projects.js';
 import type { Deploy } from './runner/deploy.js';
@@ -21,6 +24,7 @@ export function control(
   upNext?: UpNext,
   projects?: Projects,
   deploy?: Deploy,
+  setup?: Pick<Setup, 'check'>,
 ): (line: string, say?: (line: string) => void) => Promise<string> {
   return async (line, say) => {
     const words = line.split(/\s+/);
@@ -97,6 +101,12 @@ export function control(
           const lines: string[] = [];
           const last = await deploy(repo, sha, dryRun, say ?? ((l) => lines.push(l)));
           return [...lines, last].join('\n');
+        }
+        case 'setup': {
+          // The Setup screen in text: every row checked now, a line each. Install and Sign in are the window's (they
+          // open a Terminal tab the engineer watches).
+          if (!setup) return 'setup is not set up here';
+          return (await setup.check()).map(setupLine).join('\n');
         }
         case 'jobs': {
           // Cleared jobs are off the board; `jobs --all` lists them too.
@@ -203,7 +213,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, setup, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -220,6 +230,7 @@ function describe(job: Job): string {
   if (job.waiting) lines.push(`    waiting: ${describeWait(job.waiting)}`);
   for (const a of job.approvals) lines.push(`    approval ${a.id}: ${a.summary}`);
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
+  if (job.signIn) lines.push(`    ${signInLine(job.signIn)} (Setup screen, or: setup)`);
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
