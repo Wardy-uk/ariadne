@@ -15,10 +15,10 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
  *   resuming the build's session)
  */
 // open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
-// that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session at the PR:
-// the app starts merging the trunk into the job's branch, the step settles the conflicts, tests and commits, and the
-// app pushes the job's branch. leave-update is the app's own: Leave it as it was, putting the branch back where it was
-// before the update, then back to the open PR.
+// that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session started at
+// the PR, run in Building: the app starts merging the trunk into the job's branch, the step settles the conflicts,
+// tests and commits, and the app pushes the job's branch, back at the PR. leave-update is the app's own, at the PR:
+// Leave it as it was, putting the branch back where it was before the update, then back to the open PR.
 // plan-phase is a planning job's one step (author session): it reads a brief and writes a project phase's jobs.
 export type StepName =
   | 'understand'
@@ -536,6 +536,8 @@ export function stageOf(step: StepName): Stage {
     case 'plan-phase':
       return 'plan';
     case 'build':
+    // Bring up to date is building again: the card leaves the PR column while it runs, and goes back once pushed.
+    case 'update':
       return 'building';
     case 'review':
     case 'fix':
@@ -543,10 +545,17 @@ export function stageOf(step: StepName): Stage {
       return 'review';
     case 'open-pr':
     case 'check-pr':
-    case 'update':
     case 'leave-update':
       return 'pr';
   }
+}
+
+/**
+ * The job has an open PR: at the PR, or bringing it up to date (which runs in Building), so a refusal meanwhile says
+ * the update is on the job, not that no PR is open.
+ */
+export function hasOpenPr(job: Job): job is Job & { prUrl: string } {
+  return job.prUrl !== null && (job.stage === 'pr' || job.step === 'update');
 }
 
 /** The PR conflicts with its trunk, by the last read: the trunk and the files. Null otherwise, or away from the PR. */

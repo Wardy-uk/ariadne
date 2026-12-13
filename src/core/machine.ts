@@ -22,6 +22,7 @@ import {
   deployQuestion,
   frictionNotesOf,
   hasGap,
+  hasOpenPr,
   holdOn,
   holdsOf,
   isSha,
@@ -395,7 +396,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'PrMerged': {
-      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      if (!hasOpenPr(job)) return reject(job, 'no PR is open');
       // The sha goes into git and the recipe's commands: nothing but a sha is taken.
       if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
       if (job.step !== null) return reject(job, `${job.step} is on the job: wait for it to end`);
@@ -508,7 +509,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'BringUpToDate':
-      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      if (!hasOpenPr(job)) return reject(job, 'no PR is open');
       if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
       if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: wait for it to end');
       if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
@@ -957,8 +958,9 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         return stop(job, `the update ended without finishing the merge with ${job.baseBranch}: nothing was pushed`);
       }
       if (check.pushed !== true) return stop(job, `the merge with ${job.baseBranch} is committed but was not pushed`);
-      // Back to the open PR, read again: the host has to see the pushed branch before it says it can merge.
-      return ok({ ...job, step: null, stepSessionId: null, prMerge: null }, [
+      // Back to the open PR (the update ran in Building), read again: the host has to see the pushed branch before it
+      // says it can merge.
+      return ok({ ...moveStage(job, 'pr', at), step: null, stepSessionId: null, prMerge: null }, [
         notify(job, `brought up to date with ${job.baseBranch} and pushed`),
         { type: 'ReadPrMerge' },
       ]);
