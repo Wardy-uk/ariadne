@@ -4,7 +4,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -43,6 +43,7 @@ import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type Feedb
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
 import { applyAction } from './phone.js';
+import { AppLife } from './quit.js';
 import { currentWaits, reportOf } from './report.js';
 import { NO_REPOS_YET, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
@@ -80,12 +81,27 @@ const root = app.getAppPath();
 // Outside any folder with a CLAUDE.md: a step's session would load one from a parent folder of its worktree.
 const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
 mkdirSync(dataDir, { recursive: true });
+/**
+ * Quitting (quit.ts): every timer here is armed through it, so quit clears them all before the store closes, and once
+ * quitting has begun a timer or handler that fires anyway does nothing. An uncaught error while quitting goes to the
+ * relaunch log, never a dialog: Electron's box kept the old process alive and the relauncher gave up (13 Dec 2026).
+ */
+const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => dialog.showErrorBox(title, text) });
+process.on('uncaughtException', (err) => life.uncaught(err, 'uncaught exception'));
+process.on('unhandledRejection', (reason) => life.uncaught(reason, 'unhandled rejection'));
+
+/** One line in <data>/logs/relaunch.log, the file the relauncher writes the new app's start to. */
+function relaunchLog(line: string): void {
+  const logs = logsDir(dataDir);
+  mkdirSync(logs, { recursive: true });
+  appendFileSync(join(logs, 'relaunch.log'), `${line}\n`);
+}
+
 const store = new Store(join(dataDir, 'jobs.sqlite'));
 const token = randomBytes(16).toString('hex');
 
 let window: BrowserWindow | null = null;
 let tray: Tray | null = null;
-let quitting = false;
 const activity = new Map<string, { at: string; text: string }[]>();
 /** What each job waited on when last seen, so a notification goes out only when something new needs Nick. */
 const lastWaits = new Map<string, string[]>();
@@ -127,6 +143,8 @@ const runner: Runner = new Runner({
   // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
   onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
   onChange: (job) => {
+    // A step killed by quit still ends: nothing to notify, redraw or start then.
+    if (life.isQuitting) return;
     noticeWaits(job);
     changed();
     // A step started or ended, a card came or was answered, a job moved: NEURO hears of it (debounced).
@@ -183,6 +201,8 @@ function jiraHold(): string | null {
 /** The hold as last seen: once it lifts, Up next reads if it was held, and the next Jira draft reads who twg is. */
 let lastJiraHold: string | null = TWG_NOT_CHECKED;
 function setupChanged(): void {
+  // A Setup check still in flight as the app quits: its hold is no one's business now, and reading it reads the store.
+  if (life.isQuitting) return;
   const hold = jiraHold();
   if (hold !== lastJiraHold && hold === null) {
     runner.jiraAccountChanged();
@@ -220,6 +240,7 @@ const setup: Setup = new Setup({
   // Who each tool is signed in as, once the engineer says Yes: the one thing Setup keeps past a restart.
   accounts: confirmedAccounts,
   onSignedIn: (tool) => {
+    if (life.isQuitting) return;
     // Every job held on the tool carries on by itself; Up next reads again if twg's sign-in was what stopped it.
     runner.signedIn(tool);
     if (tool === 'twg' && upNext.heldOnSignIn()) void upNext.refresh();
@@ -334,7 +355,7 @@ function restartToInstall(): string | null {
   restarting = true;
   const giveUp = (why: string): void => {
     // Quit meanwhile (the tray's Quit): nothing installs now; the staged update installs at the next start.
-    if (quitting) return;
+    if (life.isQuitting) return;
     restarting = false;
     runner.releaseHold('update');
     updater.ready(staged.version);
@@ -359,6 +380,7 @@ function findNode(): string {
 
 /** A line in the job's activity (the job screen's), from the runner or from an answer that came from the phone. */
 function noteActivity(jobId: string, text: string): void {
+  if (life.isQuitting) return;
   const log = activity.get(jobId) ?? [];
   log.push({ at: new Date().toISOString(), text });
   activity.set(jobId, log.slice(-100));
@@ -418,15 +440,13 @@ function waitKey(item: WaitItem): string {
   return item.kind;
 }
 
-let pending: NodeJS.Timeout | null = null;
-/** Tells the window to redraw, and updates the tray: at most every 100 ms. */
+/** Tells the window to redraw, and updates the tray: at most every 100 ms. Quit clears a pending one; none after. */
+const redraw = life.debounced(100, () => {
+  window?.webContents.send(CHANNELS.changed);
+  updateTray();
+});
 function changed(): void {
-  if (pending) return;
-  pending = setTimeout(() => {
-    pending = null;
-    window?.webContents.send(CHANNELS.changed);
-    updateTray();
-  }, 100);
+  redraw();
 }
 
 function trayIcon(waiting: boolean): Electron.NativeImage {
@@ -445,7 +465,7 @@ function trayIcon(waiting: boolean): Electron.NativeImage {
 }
 
 function updateTray(): void {
-  if (!tray) return;
+  if (!tray || life.isQuitting) return;
   const jobs = store.allJobs();
   const running = jobs.filter((j) => j.running).length;
   const waiting = jobs.filter(waitsOnYou).length;
@@ -469,7 +489,7 @@ function showWindow(): BrowserWindow {
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
   w.on('close', (e) => {
-    if (quitting) return;
+    if (life.isQuitting) return;
     e.preventDefault();
     w.hide();
   });
@@ -509,22 +529,30 @@ function showSetup(): void {
 
 /**
  * Quits, and only quits: it never starts the installer, so quitting mid-step can't install anything. A staged update
- * installs at the next start, before any step starts or resumes.
+ * installs at the next start, before any step starts or resumes. Only the first call does anything. Every timer is
+ * cleared, then everything that can reach the store is stopped and the tray destroyed, and only then the store closes.
  */
 function quit(): void {
-  quitting = true;
-  updater?.stop();
-  setup.stop();
-  feedback.stop();
-  reporter.stop();
-  unwatchDestinations();
-  projects.stop();
-  unwatchRepos();
-  unwatchProjects();
-  runner.stop();
-  store.close();
-  tray?.destroy();
-  app.quit();
+  life.quit({
+    stops: [
+      { name: 'Up next', stop: () => upNext.stop() },
+      { name: 'the updater', stop: () => updater?.stop() },
+      { name: 'Setup', stop: () => setup.stop() },
+      { name: 'feedback', stop: () => feedback.stop() },
+      { name: 'the reporter', stop: () => reporter.stop() },
+      { name: 'the destinations watch', stop: () => unwatchDestinations() },
+      { name: 'projects', stop: () => projects.stop() },
+      { name: 'the repos watch', stop: () => unwatchRepos() },
+      { name: 'the projects watch', stop: () => unwatchProjects() },
+      { name: 'the runner', stop: () => runner.stop() },
+    ],
+    destroyTray: () => {
+      tray?.destroy();
+      tray = null;
+    },
+    closeStore: () => store.close(),
+    appQuit: () => app.quit(),
+  });
 }
 
 /**
@@ -977,7 +1005,7 @@ async function startUp(): Promise<void> {
     if (opensOnSetup(rows)) showSetup();
   });
   void upNext.refresh();
-  setInterval(() => void upNext.refresh(), UP_NEXT_EVERY_MS);
+  life.every(UP_NEXT_EVERY_MS, () => void upNext.refresh());
   // An installed copy: look for a newer release now and daily (through gh, from the update source), and read the
   // start at login switch.
   updater?.start();
