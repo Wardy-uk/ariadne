@@ -242,6 +242,7 @@ describe('a title in the strip and on the job screen (check 5)', () => {
 
 describe('a PR that conflicts with its trunk', () => {
   const prCard = (j: Job) => boardOf([j], Date.parse(AT)).columns.find((c) => c.stage === 'pr')?.cards[0];
+  const buildingCard = (j: Job) => boardOf([j], Date.parse(AT)).columns.find((c) => c.stage === 'building')?.cards[0];
   const atPr = (prMerge: Job['prMerge']): Job => job({ stage: 'pr', prUrl: 'https://x/pr/1', prMerge });
   const read = (state: 'mergeable' | 'conflicts' | 'unknown', files: string[] = []): Job['prMerge'] => ({ state, files, at: AT });
 
@@ -263,12 +264,23 @@ describe('a PR that conflicts with its trunk', () => {
 
   it('while Bring up to date runs, shows the step and neither button; once it asks or stops, offers Leave it as it was', () => {
     const conflicting = atPr(read('conflicts', ['a.txt']));
-    const running = { ...conflicting, step: 'update' as const, running: true };
-    expect(prCard(running)).toMatchObject({ now: 'Bring up to date: running', conflicts: null });
+    const running = { ...conflicting, stage: 'building' as const, step: 'update' as const, running: true };
+    expect(buildingCard(running)).toMatchObject({ now: 'Bring up to date: running', conflicts: null });
     expect(prViewOf(running)).toMatchObject({ conflict: null, merged: false, bringUpToDate: false, leaveUpdate: false });
-    const asked = { ...conflicting, step: 'update' as const, waiting: { kind: 'question' as const, text: 'Which?' } };
+    const asked = { ...conflicting, stage: 'building' as const, step: 'update' as const, waiting: { kind: 'question' as const, text: 'Which?' } };
     expect(prViewOf(asked)).toMatchObject({ merged: false, bringUpToDate: false, leaveUpdate: true });
-    expect(prViewOf({ ...conflicting, step: 'update' as const, stopped: { reason: 'x' } }).leaveUpdate).toBe(true);
+    expect(prViewOf({ ...conflicting, stage: 'building' as const, step: 'update' as const, stopped: { reason: 'x' } }).leaveUpdate).toBe(true);
+  });
+
+  it('puts the card in Building while Bring up to date runs, not in the PR column, and back at the PR once pushed', () => {
+    const conflicting = atPr(read('conflicts', ['a.txt']));
+    const running = transition(conflicting, { type: 'BringUpToDate' }, AT).job;
+    expect(running).toMatchObject({ stage: 'building', step: 'update', running: true });
+    expect(buildingCard(running)?.id).toBe(running.id);
+    expect(prCard(running)).toBeUndefined();
+    const pushed = transition(running, { type: 'StepEnded', step: 'update', outcome: { kind: 'finished', check: { mergeDone: true, pushed: true } } }, AT).job;
+    expect(prCard(pushed)?.id).toBe(pushed.id);
+    expect(buildingCard(pushed)).toBeUndefined();
   });
 
   it('no conflict shows away from an open PR', () => {
