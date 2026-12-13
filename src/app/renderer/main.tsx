@@ -15,6 +15,7 @@ import { Plans } from './Plans.js';
 import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
 import { Setup } from './Setup.js';
+import { ApiProvider } from './apiContext.js';
 import { setupNeedsYou } from '../setup.js';
 
 /**
@@ -147,5 +148,11 @@ function App() {
   );
 }
 
+// The desktop window's API is its preload's, handed to every screen through the provider, as NEURO hands over its own.
 const root = document.getElementById('root');
-if (root) createRoot(root).render(<App />);
+if (root)
+  createRoot(root).render(
+    <ApiProvider api={window.workLoop}>
+      <App />
+    </ApiProvider>,
+  );

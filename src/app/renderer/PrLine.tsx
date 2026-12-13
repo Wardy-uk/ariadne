@@ -5,6 +5,7 @@ import type { Job } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { prLinkLabel, prViewOf } from '../board.js';
 import { MergeControl } from './MergeControl.js';
+import { useHostWindow } from './apiContext.js';
 
 /**
  * The PR link and what can be done with it: "It is merged", or, while it conflicts with its trunk, the files and Bring
@@ -14,6 +15,7 @@ import { MergeControl } from './MergeControl.js';
  * (`.pr-link`): a URL has no break points, so as a plain inline button it spilled under It is merged.
  */
 export function PrLine({ job }: { job: Job }) {
+  const window = useHostWindow();
   const [said, setSaid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const view = prViewOf(job);

@@ -6,6 +6,7 @@ import { useState } from 'react';
 import type { Job, PrDraft } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { mergeViewOf } from '../board.js';
+import { useHostWindow } from './apiContext.js';
 
 /**
  * - Merge, enabled only when it is safe; otherwise greyed, with why beside it.
@@ -17,6 +18,7 @@ import { mergeViewOf } from '../board.js';
  *   TFS it opens TFS's create-PR page, with the PR's title and description beside it to copy (`DraftCopy`).
  */
 export function MergeControl({ job, bringUpToDate = false, compact = false }: { job: Job; bringUpToDate?: boolean; compact?: boolean }) {
+  const window = useHostWindow();
   const [asking, setAsking] = useState<{ text: string; whenChecksPass: boolean } | null>(null);
   const [said, setSaid] = useState<string | null>(null);
   /** What the app is doing for Nick's last click, shown in place of the buttons until it answers. */
@@ -117,6 +119,7 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
  * Open the PR button beside it still only opens the link.
  */
 function BringUpToDate({ jobId, compact }: { jobId: string; compact: boolean }) {
+  const window = useHostWindow();
   const [working, setWorking] = useState(false);
   const [said, setSaid] = useState<string | null>(null);
   if (working) return <span className="meta">Starting Bring up to date…</span>;

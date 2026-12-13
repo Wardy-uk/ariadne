@@ -12,17 +12,19 @@ import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
 import { DeploySteps, WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
+import { useApi } from './apiContext.js';
 
 const STATE_LABEL: Record<StepState, string> = { done: 'Done', running: 'Running', waiting: 'Waiting on you', stopped: 'Stopped', later: 'Not yet' };
 
 export function JobScreen({ job, repos, version, back }: { job: Job; repos: KnownRepo[]; version: number; back: () => void }) {
+  const api = useApi();
   const [details, setDetails] = useState<JobDetails | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
   const [showFile, setShowFile] = useState<string | null>(null);
 
   useEffect(() => {
     let live = true;
-    void window.workLoop.details(job.id).then((d) => live && setDetails(d));
+    void api.details(job.id).then((d) => live && setDetails(d));
     return () => {
       live = false;
     };
@@ -63,10 +65,10 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
         </div>
         {hasFolder && (
           <>
-            <button type="button" onClick={() => void window.workLoop.openSession(job.id).then(setOpened)}>
+            <button type="button" onClick={() => void api.openSession(job.id).then(setOpened)}>
               Open session in terminal
             </button>
-            <button type="button" onClick={() => void window.workLoop.openFolder(job.id).then(setOpened)}>
+            <button type="button" onClick={() => void api.openFolder(job.id).then(setOpened)}>
               Open folder in VS Code
             </button>
           </>
@@ -220,6 +222,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
  * after Not now, and the log. The card itself (Yes / Not now, Retry) is the wait panel beside it.
  */
 function DeploySection({ job }: { job: Job }) {
+  const api = useApi();
   const [said, setSaid] = useState<string | null>(null);
   const status = deployStatus(job);
   const d = job.deploy ?? null;
@@ -231,12 +234,12 @@ function DeploySection({ job }: { job: Job }) {
       <DeploySteps deploy={d} />
       <div className="actions">
         {d.state === 'not-now' && job.cleared === null && (
-          <button type="button" className="primary" onClick={() => void window.workLoop.answer(job.id, { type: 'DeployAnswered', choice: 'yes' }).then(setSaid)}>
+          <button type="button" className="primary" onClick={() => void api.answer(job.id, { type: 'DeployAnswered', choice: 'yes' }).then(setSaid)}>
             Deploy now
           </button>
         )}
         {d.log && (
-          <button type="button" onClick={() => void window.workLoop.openDeployLog(job.id).then(setSaid)}>
+          <button type="button" onClick={() => void api.openDeployLog(job.id).then(setSaid)}>
             Open log
           </button>
         )}
@@ -247,12 +250,13 @@ function DeploySection({ job }: { job: Job }) {
 }
 
 function MessageBox({ job }: { job: Job }) {
+  const api = useApi();
   const [text, setText] = useState('');
   const [result, setResult] = useState<string | null>(null);
   const canSend = job.running && job.step !== 'open-pr' && job.step !== 'check-pr' && job.step !== 'leave-update';
 
   const send = async (): Promise<void> => {
-    const why = await window.workLoop.tell(job.id, text);
+    const why = await api.tell(job.id, text);
     setResult(why ?? 'Sent. It joins the step after the tool that is running now.');
     if (!why) setText('');
   };

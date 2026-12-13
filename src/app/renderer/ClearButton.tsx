@@ -7,15 +7,17 @@ import type { Job } from '../../core/job.js';
 import { PR_OPEN_QUESTION } from '../../core/machine.js';
 import { displayTitle } from '../../core/title.js';
 import type { ClearedView } from '../board.js';
+import { useApi } from './apiContext.js';
 
 /** Clear under one Done card. */
 export function ClearButton({ jobId, prOpen }: { jobId: string; prOpen: boolean }) {
+  const api = useApi();
   const [asking, setAsking] = useState(false);
   const [why, setWhy] = useState<string | null>(null);
 
   const clear = async (anyway: boolean): Promise<void> => {
     setAsking(false);
-    const refused = await window.workLoop.answer(jobId, { type: 'Clear', anyway });
+    const refused = await api.answer(jobId, { type: 'Clear', anyway });
     // The app's record may know of an open PR the window didn't have yet: ask then.
     if (refused === PR_OPEN_QUESTION) setAsking(true);
     else setWhy(refused);
@@ -72,6 +74,7 @@ export function ClearedList({ cleared, open }: { cleared: ClearedView[]; open: (
  * still open, and says which it couldn't clear and why.
  */
 export function ClearAllDone({ jobs }: { jobs: Job[] }) {
+  const api = useApi();
   const [busy, setBusy] = useState(false);
   const [asking, setAsking] = useState<Job[]>([]);
   const [refusals, setRefusals] = useState<string[]>([]);
@@ -83,7 +86,7 @@ export function ClearAllDone({ jobs }: { jobs: Job[] }) {
     const open: Job[] = [];
     const refused: string[] = [];
     for (const job of done) {
-      const why = await window.workLoop.answer(job.id, { type: 'Clear' });
+      const why = await api.answer(job.id, { type: 'Clear' });
       if (why === PR_OPEN_QUESTION) open.push(job);
       else if (why !== null) refused.push(`${displayTitle(job)}: ${why}`);
     }
@@ -95,7 +98,7 @@ export function ClearAllDone({ jobs }: { jobs: Job[] }) {
   const answer = async (job: Job, yes: boolean): Promise<void> => {
     setAsking((list) => list.filter((j) => j.id !== job.id));
     if (!yes) return;
-    const why = await window.workLoop.answer(job.id, { type: 'Clear', anyway: true });
+    const why = await api.answer(job.id, { type: 'Clear', anyway: true });
     if (why !== null) setRefusals((list) => [...list, `${displayTitle(job)}: ${why}`]);
   };
 

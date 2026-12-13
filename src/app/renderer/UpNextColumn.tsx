@@ -7,8 +7,10 @@ import type { AppState } from '../api.js';
 import { signInLine } from '../../core/signin.js';
 import { INVESTIGATE } from '../board.js';
 import { SignInButton } from './Setup.js';
+import { useApi } from './apiContext.js';
 
 export function UpNextColumn({ state }: { state: AppState }) {
+  const api = useApi();
   const { suggestion, askOthers, readAt, reading, error, product } = state.upNext;
   const signIn = state.upNext.signIn ?? null;
   const [picked, setPicked] = useState('');
@@ -37,7 +39,7 @@ export function UpNextColumn({ state }: { state: AppState }) {
     <div className="column up-next">
       <h2>
         Up next{' '}
-        <button type="button" className="link small" disabled={reading} onClick={() => void act(() => window.workLoop.upNextRefresh())}>
+        <button type="button" className="link small" disabled={reading} onClick={() => void act(() => api.upNextRefresh())}>
           {reading ? 'reading…' : 'refresh'}
         </button>
       </h2>
@@ -67,13 +69,13 @@ export function UpNextColumn({ state }: { state: AppState }) {
             </label>
           )}
           <div className="buttons">
-            <button type="button" className="primary" disabled={busy || !repo} onClick={() => void act(() => window.workLoop.upNextStart(key, repo, rememberable && remember))}>
+            <button type="button" className="primary" disabled={busy || !repo} onClick={() => void act(() => api.upNextStart(key, repo, rememberable && remember))}>
               {repo === INVESTIGATE ? 'Investigate' : 'Start'}
             </button>
-            <button type="button" disabled={busy} onClick={() => void act(() => window.workLoop.upNextSkip(key))}>
+            <button type="button" disabled={busy} onClick={() => void act(() => api.upNextSkip(key))}>
               Skip
             </button>
-            <button type="button" disabled={busy} onClick={() => void act(() => window.workLoop.upNextNotMine(key))}>
+            <button type="button" disabled={busy} onClick={() => void act(() => api.upNextNotMine(key))}>
               Not mine
             </button>
           </div>
@@ -88,7 +90,7 @@ export function UpNextColumn({ state }: { state: AppState }) {
             else&apos;s). Suggest them?
           </span>
           <div className="buttons">
-            <button type="button" className="primary" disabled={busy} onClick={() => void act(() => window.workLoop.upNextAllowOthers())}>
+            <button type="button" className="primary" disabled={busy} onClick={() => void act(() => api.upNextAllowOthers())}>
               Yes, suggest them
             </button>
           </div>

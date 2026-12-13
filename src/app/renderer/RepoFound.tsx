@@ -6,8 +6,10 @@ import { isCloneUrl, matchRepo } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { AddRepo } from './AddRepo.js';
 import { CancelButton } from './CancelButton.js';
+import { useApi } from './apiContext.js';
 
 export function RepoFound({ job, repo, why, repos }: { job: Job; repo: string; why: string; repos: KnownRepo[] }) {
+  const api = useApi();
   const known = matchRepo(repo, repos);
   const [picked, setPicked] = useState(known?.path ?? '');
   const [error, setError] = useState<string | null>(null);
@@ -15,7 +17,7 @@ export function RepoFound({ job, repo, why, repos }: { job: Job; repo: string; w
   const start = async (): Promise<void> => {
     setBusy(true);
     setError(null);
-    const said = await window.workLoop.investigateStart(job.id, picked);
+    const said = await api.investigateStart(job.id, picked);
     setBusy(false);
     if (said) setError(said);
   };

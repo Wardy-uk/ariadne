@@ -7,15 +7,17 @@ import type { DashboardData } from '../api.js';
 import { formatDuration } from '../board.js';
 import { dashboardOf, localMidnight } from '../dashboard.js';
 import { JobId } from './JobId.js';
+import { useApi } from './apiContext.js';
 
 export function Dashboard({ jobs, version, now, open }: { jobs: Job[]; version: number; now: number; open: (jobId: string) => void }) {
+  const api = useApi();
   const [data, setData] = useState<DashboardData | null>(null);
   const dayStart = localMidnight(now);
 
   // Read again on every change the app sends (a tool call, a step ending), and when the day turns.
   useEffect(() => {
     let current = true;
-    void window.workLoop.dashboard(new Date(dayStart).toISOString()).then((d) => {
+    void api.dashboard(new Date(dayStart).toISOString()).then((d) => {
       if (current) setData(d);
     });
     return () => {

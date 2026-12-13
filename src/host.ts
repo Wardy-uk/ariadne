@@ -10,14 +10,11 @@ import { join } from 'node:path';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { control, controlRoute } from './control.js';
-import { childEnv, resolveClaude } from './runner/claude.js';
+import { childEnv, createEngine, resolveClaude, watchProjects } from './engine/index.js';
 import { deployer } from './runner/deploy.js';
 import { exec } from './runner/exec.js';
-import { Projects, watchProjects } from './runner/projects.js';
 import { knownRepos } from './runner/repos.js';
-import { Runner } from './runner/runner.js';
 import { Setup } from './runner/setup.js';
-import { Store } from './store/store.js';
 
 function option(name: string, fallback: string): string {
   const i = process.argv.indexOf(name);
@@ -30,26 +27,30 @@ const approvalMinutes = Number(option('--approval-minutes', '30'));
 mkdirSync(dataDir, { recursive: true });
 
 const token = randomBytes(16).toString('hex');
-const store = new Store(join(dataDir, 'jobs.sqlite'));
 const say = (text: string): void => console.log(`${new Date().toLocaleTimeString()}  ${text}`);
 
 // The one claude every step and resume uses, found once now.
 const claude = resolveClaude(childEnv(process.env));
 say(`claude ${claude.version ?? '(version unknown)'} at ${claude.file}`);
 
-const runner: Runner = new Runner({
-  store,
+// The engine through its ports, as NEURO hosts it: its store in <data>/jobs.sqlite, its own method, hook and
+// safe-remove, repos.json for the repo list, and keep going looking again whenever a job changes.
+const engine = createEngine({
   dataDir,
   claude,
-  hookScript: fileURLToPath(new URL('../hook/permission-request.mjs', import.meta.url)),
-  safeRemove: fileURLToPath(new URL('../scripts/safe-remove/safe-remove.cjs', import.meta.url)),
+  // This checkout's own, as the engine would find them by itself.
+  assets: {
+    root: fileURLToPath(new URL('..', import.meta.url)),
+    methodDir: fileURLToPath(new URL('../method', import.meta.url)),
+    hookScript: fileURLToPath(new URL('../hook/permission-request.mjs', import.meta.url)),
+    safeRemove: fileURLToPath(new URL('../scripts/safe-remove/safe-remove.cjs', import.meta.url)),
+  },
   approvalTimeoutMs: approvalMinutes * 60_000,
   notify: (_jobId, text) => say(text),
-  // Keep going looks again whenever a job changes: one merged may offer the next.
-  onChange: () => void projects.tick(),
   extraRoute: controlRoute(token, (line, sayLine) => command(line, sayLine)),
   signInProbe: (tool) => setup.probe(tool),
 });
+const { runner, store, projects } = engine;
 // `ctl setup` lists the rows here too. No window, so no Install or Sign in tabs; a tool signed in again frees its jobs.
 const setup: Setup = new Setup({
   exec,
@@ -61,22 +62,18 @@ const setup: Setup = new Setup({
     if (runner.signedIn(tool) > 0) say(`${tool} is signed in again: its jobs carry on`);
   },
 });
-const projects: Projects = new Projects({ dataDir, store, add: (input) => runner.add(input) });
 const deploy = deployer({ exec, fetch, dataDir, appData: process.env.APPDATA });
 const command = control(runner, store, shutdown, undefined, projects, deploy, setup);
 const unwatchProjects = watchProjects(dataDir, () => void projects.tick());
 
 function shutdown(): void {
   setup.stop();
-  projects.stop();
   unwatchProjects();
-  runner.stop();
-  store.close();
+  engine.stop();
   setTimeout(() => process.exit(0), 100);
 }
 
-await runner.start();
-void projects.tick();
+await engine.start();
 void setup.start();
 // pid: npm run update waits for this process to be gone after it asks it to quit.
 writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token, pid: process.pid }));

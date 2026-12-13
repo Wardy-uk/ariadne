@@ -3,8 +3,10 @@
 
 import { useState } from 'react';
 import { type JiraWrite, type Job, hasGap } from '../../core/job.js';
+import { useApi } from './apiContext.js';
 
 export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
+  const api = useApi();
   const [note, setNote] = useState(write.value);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -14,7 +16,7 @@ export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
   const send = async (approve: boolean): Promise<void> => {
     setBusy(true);
     setError(null);
-    const why = await window.workLoop.answer(
+    const why = await api.answer(
       job.id,
       approve ? { type: 'JiraWriteApproved', id: write.id, ...(isNote ? { value: note } : {}) } : { type: 'JiraWriteSkipped', id: write.id },
     );

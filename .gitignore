@@ -13,3 +13,6 @@ data/
 # Secrets, should any ever appear
 .env
 .env.*
+
+# The engine and screens packages (npm run engine:build): NEURO checks in their npm pack tarballs, not this folder.
+release/
