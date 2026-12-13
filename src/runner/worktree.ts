@@ -1,7 +1,7 @@
 // A git worktree per job, on its own branch. The handover files live in it, in a folder git ignores through
 // the repo's .git/info/exclude, so ticket content never reaches a commit and the repo's .gitignore is untouched.
 //
-// A worktree is only ever removed through safe-remove.js --worktree, never rm -rf, git clean or git worktree
+// A worktree is only ever removed through the repo's scripts/safe-remove/safe-remove.cjs --worktree, never rm -rf, git clean or git worktree
 // remove: a repo's setup (npm ci in an npm workspace) leaves links in node_modules, and deleting through one has
 // deleted the main checkout before. test/runner/removal.test.ts holds the app to this.
 
@@ -18,7 +18,7 @@ export interface WorktreeTools {
   exec: Exec;
   /** The repo's setup command line from repos.json (e.g. `npm ci`), run in every new worktree. */
   setup: string | undefined;
-  /** Absolute path to safe-remove.js. */
+  /** Absolute path to the repo's scripts/safe-remove/safe-remove.cjs. */
   safeRemove: string;
   /** The node that runs it. In the desktop app, process.execPath is Electron's, not node. */
   node: string;

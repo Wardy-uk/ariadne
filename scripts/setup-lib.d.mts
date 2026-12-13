@@ -1,0 +1,43 @@
+// Types for setup-lib.mjs, so the TypeScript tests can import it (tsconfig has no allowJs).
+
+export const NODE_DOWNLOAD: string;
+export const GIT_DOWNLOAD: string;
+export const GIT_NEEDED: string;
+export function versionParts(text: string | null | undefined): [number, number, number] | null;
+export function requiredNode(engines: string | undefined): { parts: [number, number, number]; text: string };
+export function checkNode(found: string | null, required: { parts: [number, number, number]; text: string }): string | null;
+export function parseGitVersion(output: string | null | undefined): string | null;
+export function checkGit(found: string | null): string | null;
+
+export interface SetupFs {
+  existsSync(path: string): boolean;
+  readFileSync(path: string, encoding: 'utf8'): string;
+}
+export function electronFilesProblem(dir: string, fs: SetupFs): string | null;
+
+export interface Launch {
+  file: string;
+  args: string[];
+  cwd: string;
+}
+export function launchOf(checkout: string, platform?: NodeJS.Platform): Launch;
+export function shortcutPath(appData: string): string;
+export const SHORTCUT_SCRIPT: string;
+export function shortcutEnv(
+  checkout: string,
+  appData: string,
+): { ARIADNE_LNK: string; ARIADNE_TARGET: string; ARIADNE_ARGS: string; ARIADNE_CWD: string };
+
+export interface SetupTools {
+  say(line: string): void;
+  nodeVersion: string | null;
+  gitVersion: string | null;
+  engines: string | undefined;
+  npm(args: string[]): Promise<number>;
+  node(args: string[]): Promise<number>;
+  electronDir: string;
+  fs: SetupFs;
+  platform: NodeJS.Platform;
+  makeShortcut(): Promise<string | null>;
+}
+export function runSetup(tools: SetupTools): Promise<number>;
