@@ -42,9 +42,13 @@ const api: WorkLoopApi = {
   projectSkip: (project, plannedId) => ipcRenderer.invoke(CHANNELS.projectSkip, project, plannedId),
   projectKeepGoing: (project, on) => ipcRenderer.invoke(CHANNELS.projectKeepGoing, project, on),
   projectMove: (project, plannedId, move, confirmed) => ipcRenderer.invoke(CHANNELS.projectMove, project, plannedId, move, confirmed),
+  setupCheck: (tool) => ipcRenderer.invoke(CHANNELS.setupCheck, tool),
+  setupInstall: (tool) => ipcRenderer.invoke(CHANNELS.setupInstall, tool),
+  setupSignIn: (tool) => ipcRenderer.invoke(CHANNELS.setupSignIn, tool),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
   onShowAbout: (listener) => listen(CHANNELS.showAbout, listener),
+  onShowSetup: (listener) => listen(CHANNELS.showSetup, listener),
 };
 
 contextBridge.exposeInMainWorld('workLoop', api);

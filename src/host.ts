@@ -14,7 +14,9 @@ import { childEnv, resolveClaude } from './runner/claude.js';
 import { deployer } from './runner/deploy.js';
 import { exec } from './runner/exec.js';
 import { Projects, watchProjects } from './runner/projects.js';
+import { knownRepos } from './runner/repos.js';
 import { Runner } from './runner/runner.js';
+import { Setup } from './runner/setup.js';
 import { Store } from './store/store.js';
 
 function option(name: string, fallback: string): string {
@@ -46,13 +48,26 @@ const runner: Runner = new Runner({
   // Keep going looks again whenever a job changes: one merged may offer the next.
   onChange: () => void projects.tick(),
   extraRoute: controlRoute(token, (line, sayLine) => command(line, sayLine)),
+  signInProbe: (tool) => setup.probe(tool),
+});
+// `ctl setup` lists the rows here too. No window, so no Install or Sign in tabs; a tool signed in again frees its jobs.
+const setup: Setup = new Setup({
+  exec,
+  setPath: (path) => (process.env.PATH = path),
+  claude: () => claude,
+  repos: () => knownRepos(dataDir),
+  held: () => runner.heldOn(),
+  onSignedIn: (tool) => {
+    if (runner.signedIn(tool) > 0) say(`${tool} is signed in again: its jobs carry on`);
+  },
 });
 const projects: Projects = new Projects({ dataDir, store, add: (input) => runner.add(input) });
 const deploy = deployer({ exec, fetch, dataDir, appData: process.env.APPDATA });
-const command = control(runner, store, shutdown, undefined, projects, deploy);
+const command = control(runner, store, shutdown, undefined, projects, deploy, setup);
 const unwatchProjects = watchProjects(dataDir, () => void projects.tick());
 
 function shutdown(): void {
+  setup.stop();
   projects.stop();
   unwatchProjects();
   runner.stop();
@@ -62,6 +77,7 @@ function shutdown(): void {
 
 await runner.start();
 void projects.tick();
+void setup.start();
 // pid: npm run update waits for this process to be gone after it asks it to quit.
 writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token, pid: process.pid }));
 say(`ARIADNE dev host on 127.0.0.1:${runner.serverPort}, data in ${dataDir}`);

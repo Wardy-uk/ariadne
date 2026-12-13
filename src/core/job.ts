@@ -1,6 +1,8 @@
 // The job model. A job is one card: one request, one worktree, several short sessions.
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
+import type { SignInHold } from './signin.js';
+
 /** The board's columns. */
 export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
 
@@ -264,6 +266,26 @@ export interface Job {
   merging?: { at: string } | null;
   /** Why the last merge failed (gh's reason), until the next Merge or the PR leaves. Null otherwise: read `?? null`. */
   mergeError?: string | null;
+
+  /**
+   * The step stopped, or the Jira call failed, because a tool said it is signed out (or isn't installed): at most one
+   * hold per tool, since a claude stop and a twg write failure can stand on one job together, each carrying on once its
+   * own tool signs in. Each sits beside the stop (claude, gh) or the failed Jira write (twg) it explains, so
+   * `waitsOnYou` already counts it; the board shows it in their place, as "twg is signed out: sign in again". A hold
+   * goes once its tool says it is signed in (SignedIn), or with an answer by hand. Read through `holdsOf`/`holdOn`.
+   */
+  signIn?: SignInHold[];
+}
+
+/** The job's sign-in holds: none for a job saved before them (or held on one tool, as a single object, before lists). */
+export function holdsOf(job: Job): SignInHold[] {
+  const v = job.signIn as SignInHold[] | SignInHold | null | undefined;
+  return Array.isArray(v) ? v : v ? [v] : [];
+}
+
+/** The job's hold on one tool, or null. */
+export function holdOn(job: Job, tool: SignInHold['tool']): SignInHold | null {
+  return holdsOf(job).find((h) => h.tool === tool) ?? null;
 }
 
 /** When a merged PR deploys: at once, once Nick says yes on the card, or never. */
@@ -424,6 +446,7 @@ export function createJob(input: NewJob, at: string): Job {
     mergeWhenReady: null,
     merging: null,
     mergeError: null,
+    signIn: [],
   };
 }
 

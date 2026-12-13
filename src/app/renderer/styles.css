@@ -310,3 +310,11 @@ span.moscow-tag { display: inline-block; }
 .plan-group[open] > summary::before { content: '▾'; }
 .plan-group .badge.on { color: var(--accent); }
 .small { font-size: 12px; }
+/* Setup: one row per tool, a tick or what's missing, and one button. The header's link carries a dot while a row needs you. */
+.setup-dot { display: inline-block; width: 8px; height: 8px; margin-left: 6px; border-radius: 50%; background: #d08a00; vertical-align: middle; }
+.setup .setup-rows { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px; max-width: 860px; }
+.setup-row { display: flex; align-items: center; gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 10px 14px; }
+.setup-row.needs { background: var(--wait-bg); border-color: var(--wait-line); }
+.setup-mark { flex: none; width: 24px; text-align: center; font-weight: 700; color: #1f8a4c; }
+.setup-row.needs .setup-mark { color: var(--wait-text); }
+.setup-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }

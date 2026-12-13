@@ -3,6 +3,7 @@
 
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
+import type { SignInHold } from '../core/signin.js';
 import { type Candidate, type Suggestion, type UpNextPick, TIERS, type Tier, pickNext, skipUntil } from '../core/upnext.js';
 import type { Store } from '../store/store.js';
 import type { Exec } from './exec.js';
@@ -46,6 +47,11 @@ export interface UpNextView {
   reading: boolean;
   /** Why the last read failed, or null. */
   error: string | null;
+  /**
+   * The last read failed and twg, asked, said it is signed out (or isn't installed): Up next says so with the button
+   * instead of twg's error. Null otherwise, and once a read gets through.
+   */
+  signIn: SignInHold | null;
   /** The suggestion's Nurtur Product, once read; null if none or not read yet. */
   product: string | null;
   /** The repo that serves that product, when exactly one does: Start offers it first. */
@@ -64,6 +70,8 @@ export interface UpNextOptions {
   productOf?: (key: string) => Promise<string | null>;
   /** The repos that serve a product (repos.json `products`). */
   reposFor?: (product: string) => { path: string }[];
+  /** Asks twg whether it is signed in, after a read fails (Setup's probe). Without it, a failed read only shows its error. */
+  signInProbe?: (tool: 'twg') => Promise<'missing' | 'signed-out' | 'ok'>;
 }
 
 export class UpNext {
@@ -71,6 +79,7 @@ export class UpNext {
   private readAt: string | null = null;
   private reading: Promise<void> | null = null;
   private error: string | null = null;
+  private signIn: SignInHold | null = null;
   private readonly products = new Map<string, string | null>();
   private readonly productReads = new Set<string>();
   /**
@@ -97,6 +106,7 @@ export class UpNext {
       readAt: this.readAt,
       reading: this.reading !== null,
       error: this.error,
+      signIn: this.signIn,
       product,
       repoPath: repos.length === 1 ? (repos[0]?.path ?? null) : null,
     };
@@ -156,11 +166,20 @@ export class UpNext {
       this.candidates = found.map(({ linkedNt, ...c }) => ({ ...c, overdueNt: linkedNt.find((k) => overdue.has(k)) ?? null }));
       this.readAt = this.now().toISOString();
       this.error = note;
+      this.signIn = null;
       // A read that finds one of Nick's own ends the yes to others, even before the window shows it.
       this.pick();
     } catch (err) {
       this.error = err instanceof Error ? err.message : String(err);
+      // twg is asked whether it is signed in, rather than its error read.
+      const found = this.opts.signInProbe ? await this.opts.signInProbe('twg').catch(() => 'ok' as const) : 'ok';
+      this.signIn = found === 'ok' ? null : { tool: 'twg', missing: found === 'missing' };
     }
+  }
+
+  /** Whether the last read failed on twg's sign-in: once twg is signed in again, the app reads again. */
+  heldOnSignIn(): boolean {
+    return this.signIn !== null;
   }
 
   /** A ticket's Nurtur Product, if it has been read. */

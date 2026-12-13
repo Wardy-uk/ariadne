@@ -40,7 +40,8 @@ export function trayMenu(actions: { open: () => void; about: () => void; quit: (
   ];
 }
 
-/** The claude every step runs with, as the job screen and About show it. */
-export function claudeLine(claude: { file: string; version: string | null }): string {
+/** The claude every step runs with, as the job screen and About show it; or that there is none yet. */
+export function claudeLine(claude: { file: string; version: string | null } | null): string {
+  if (claude === null) return "claude isn't installed: install it on the Setup screen, and steps run with it";
   return `Steps run with claude ${claude.version ?? '(version unknown)'} at ${claude.file}`;
 }

@@ -10,6 +10,7 @@ import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
 import { MergeControl } from './MergeControl.js';
 import { RepoFound } from './RepoFound.js';
+import { SignInButton } from './Setup.js';
 
 /** `onDismiss`: takes a "PR opened" panel away (Waiting on you only). */
 export function WaitPanel({
@@ -208,6 +209,38 @@ export function WaitPanel({
       // Keyed by the write and its state, so a retry or the next write starts from its own draft.
       body = <JiraWritePanel key={`${item.write.id}:${item.write.state}`} job={job} write={item.write} />;
       break;
+    case 'sign-in': {
+      // In place of the stop or the failed Jira write it explains: the job carries on by itself once the tool reports
+      // it is signed in. The answers by hand stay, under the button.
+      const on = item.on;
+      body = (
+        <>
+          <p>
+            {on.kind === 'stopped'
+              ? `The step stopped because ${item.hold.tool} ${item.hold.missing ? "isn't installed" : 'is signed out'}. Once it is ${item.hold.missing ? 'installed and signed in' : 'signed in again'}, the step carries on by itself.`
+              : `${on.write.title} failed because twg ${item.hold.missing ? "isn't installed" : 'is signed out'}. ${on.write.kind === 'read' ? 'Once twg is signed in again, the read runs again by itself.' : 'Once twg is signed in again, the write comes back here for you to approve again: nothing is written to Jira without that.'}`}
+          </p>
+          <div className="actions">
+            <SignInButton hold={item.hold} />
+          </div>
+          <details>
+            <summary>Details</summary>
+            <pre className="quote">{on.kind === 'stopped' ? on.reason : (on.write.result ?? '')}</pre>
+            <div className="actions">
+              {on.kind === 'stopped' ? (
+                <>
+                  {button('Resume anyway', () => answer({ type: 'Resume' }))}
+                  <CancelButton job={job} done={(said, cancelled) => setError(cancelled ? null : said)} />
+                </>
+              ) : (
+                button('Skip this write', () => answer({ type: 'JiraWriteSkipped', id: on.write.id }))
+              )}
+            </div>
+          </details>
+        </>
+      );
+      break;
+    }
     case 'deploy': {
       // Only asking or failed reach here: while the recipe runs, nothing waits on Nick (waitsOnYou).
       const d = item.deploy;
@@ -238,7 +271,7 @@ export function WaitPanel({
   }
 
   return (
-    <section className={`wait ${item.kind === 'stopped' ? 'stopped' : ''}`}>
+    <section className={`wait ${item.kind === 'stopped' || item.kind === 'sign-in' ? 'stopped' : ''}`}>
       <h3>{waitLabel(item)}</h3>
       {body}
       {error && <p className="error">{error}</p>}
