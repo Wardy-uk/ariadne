@@ -78,14 +78,9 @@ describe('the shipped safe-remove', () => {
       expect(existsSync(data)).toBe(false);
       expect(readFileSync(join(outside, 'src', 'keep.txt'), 'utf8')).toBe('keep\n');
     });
-
-    it.runIf(existsSync(join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe')))('does the same run on Electron as node, as the installed ARIADNE.exe runs it', () => {
-      const electron = join(ROOT, 'node_modules', 'electron', 'dist', 'electron.exe');
-      const r = spawnSync(electron, [SAFE_REMOVE, data], { encoding: 'utf8', env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } });
-      expect(r.status, r.stderr).toBe(0);
-      expect(existsSync(data)).toBe(false);
-      expect(readFileSync(join(outside, 'src', 'keep.txt'), 'utf8')).toBe('keep\n');
-    }, 120_000); // Electron's first start under the whole suite's load is slow
+    // The same run on the installed ARIADNE.exe as node is the CI smoke check's (scripts/installer-smoke-lib.mjs:
+    // --delete-ariadne-data through a junction), on the real installed copy; test/runner/installed.test.ts runs the
+    // hook on Electron as node here.
   });
 
   describe('on a worktree holding a link', () => {

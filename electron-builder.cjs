@@ -1,6 +1,8 @@
 // The Windows installer: electron-builder's NSIS target, built by `npm run dist` (CI's release job, from a tag) into
-// release/installer/. Per-user (no admin prompt), into %LOCALAPPDATA%\Programs\ARIADNE, with a Start menu entry and
-// an uninstaller in Apps & features. test/scripts/installer.test.ts holds every line here to what it is for.
+// release/installer/. Per-user (no admin prompt), into %LOCALAPPDATA%\Programs\work-loop (a one-click per-user install
+// is named after package.json's name, which keeps the old name until its own job; the exe, shortcuts and Apps & features
+// entry say ARIADNE), with a Start menu entry and an uninstaller in Apps & features. test/scripts/installer.test.ts
+// holds every line here to what it is for.
 //
 // The app ships as plain files, not an asar archive: claude reads the method plugin (--plugin-dir), Claude Code runs the
 // approvals hook, and safe-remove runs on the app's own exe as node; none of them can read inside an asar. The app is

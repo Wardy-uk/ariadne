@@ -88,7 +88,7 @@ const activity = new Map<string, { at: string; text: string }[]>();
 /** What each job waited on when last seen, so a notification goes out only when something new needs Nick. */
 const lastWaits = new Map<string, string[]>();
 /**
- * An installed copy (the installer's, under %LOCALAPPDATA%\Programs\ARIADNE), not a checkout. It may have no Node on
+ * An installed copy (the installer's, under %LOCALAPPDATA%\Programs\work-loop), not a checkout. It may have no Node on
  * the laptop, so it runs the approvals hook and safe-remove on its own exe as node (ELECTRON_RUN_AS_NODE=1, given only
  * to those, never to claude or a step), and it updates itself from GitHub releases. A checkout runs them on a real
  * node, as before, and updates with npm run update.

@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest';
 import type { Exec } from '../../src/runner/exec.js';
 import { LoginItem, RUN_KEY, RUN_VALUE, runValueOf } from '../../src/runner/loginitem.js';
 
-const EXE = 'C:\\Users\\pilot\\AppData\\Local\\Programs\\ARIADNE\\ARIADNE.exe';
+const EXE = 'C:\\Users\\pilot\\AppData\\Local\\Programs\\work-loop\\ARIADNE.exe';
 
 /** reg.exe over one value: query, add and delete, as Windows answers them. */
 function fakeReg(start: string | null, opts: { refuse?: boolean } = {}) {

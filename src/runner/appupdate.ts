@@ -228,8 +228,21 @@ export class AppUpdater {
   }
 
   private async checkOnce(): Promise<UpdateState> {
-    // Nothing to fetch while an install is on its way or one failed: that is said until Try again.
-    if (['waiting', 'installing', 'install-failed'].includes(this.state.kind)) return this.state;
+    // Nothing to fetch while an install is on its way.
+    if (this.state.kind === 'waiting' || this.state.kind === 'installing') return this.state;
+    // After a failed install the checks go on, so a release that fixes the broken one still arrives: only a version
+    // newer than the failed one is fetched (and installs at the next start). Anything else, a gh failure included,
+    // leaves the failure on show until Try again; the failed version is never fetched or installed again by itself.
+    if (this.state.kind === 'install-failed') {
+      const failed = this.state;
+      const found = await this.fetchNewer(failed.version);
+      return found.kind === 'ready' ? found : this.set(failed);
+    }
+    return this.fetchNewer(this.opts.version);
+  }
+
+  /** One check: the newest release, downloaded and checked when it is newer than `than`. */
+  private async fetchNewer(than: string): Promise<UpdateState> {
     const { source, error } = this.source();
     if (!source) return this.set({ kind: 'failed', why: error ?? 'no update source' });
     this.set({ kind: 'checking' });
@@ -242,7 +255,7 @@ export class AppUpdater {
     } catch {
       return this.set({ kind: 'failed', why: `gh's answer about ${source.text} wasn't JSON` });
     }
-    const picked = pickRelease(typeof release === 'object' && release !== null ? release : {}, this.opts.version);
+    const picked = pickRelease(typeof release === 'object' && release !== null ? release : {}, than);
     if ('none' in picked) return this.set({ kind: 'current', newest: picked.newest ?? null, why: picked.none });
 
     // Already downloaded and checked (an earlier check, or this one after a restart): nothing to fetch again.

@@ -104,12 +104,12 @@ describe("the hook's command", () => {
 
   it("with nodeEnv, sets it before the app's own exe and runs in Git Bash", () => {
     expect(
-      hookCommand('C:\\Users\\x\\AppData\\Local\\Programs\\ARIADNE\\ARIADNE.exe', 'C:\\Users\\x\\AppData\\Local\\Programs\\ARIADNE\\resources\\app\\hook\\permission-request.mjs', 'http://127.0.0.1:5/permission/job-1', {
+      hookCommand('C:\\Users\\x\\AppData\\Local\\Programs\\work-loop\\ARIADNE.exe', 'C:\\Users\\x\\AppData\\Local\\Programs\\work-loop\\resources\\app\\hook\\permission-request.mjs', 'http://127.0.0.1:5/permission/job-1', {
         ELECTRON_RUN_AS_NODE: '1',
       }),
     ).toEqual({
       command:
-        'ELECTRON_RUN_AS_NODE=1 "C:/Users/x/AppData/Local/Programs/ARIADNE/ARIADNE.exe" "C:/Users/x/AppData/Local/Programs/ARIADNE/resources/app/hook/permission-request.mjs" http://127.0.0.1:5/permission/job-1',
+        'ELECTRON_RUN_AS_NODE=1 "C:/Users/x/AppData/Local/Programs/work-loop/ARIADNE.exe" "C:/Users/x/AppData/Local/Programs/work-loop/resources/app/hook/permission-request.mjs" http://127.0.0.1:5/permission/job-1',
       shell: 'bash',
     });
   });

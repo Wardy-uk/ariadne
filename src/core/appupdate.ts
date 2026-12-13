@@ -168,11 +168,15 @@ export type AtStart =
 
 /**
  * At startup: a staged update newer than the running copy is installed (the app quits for the installer), unless an
- * install of that version was already tried and the app came back on the old one, which is said, not retried.
+ * install of that version was already tried and the app came back on the old one, which is said, not retried. A
+ * staged version newer than the failed attempt (a fixed release, found after the failure) installs as usual.
  */
 export function installAtStart(staged: StagedUpdate | null, attempt: InstallAttempt | null, current: string): AtStart {
-  if (attempt && newerThan(attempt.version, current)) return { act: 'failed', attempt };
-  if (staged && newerThan(staged.version, current)) return { act: 'install', staged };
+  const newerStaged = staged !== null && newerThan(staged.version, current);
+  if (attempt && newerThan(attempt.version, current) && !(newerStaged && newerThan(staged.version, attempt.version))) {
+    return { act: 'failed', attempt };
+  }
+  if (newerStaged) return { act: 'install', staged };
   if (staged || attempt) return { act: 'clean' };
   return { act: 'none' };
 }

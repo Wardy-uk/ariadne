@@ -88,7 +88,8 @@ looked, and **Check now**.
 
 If gh can't reach the update repo (signed out, or no access), About says so in a sentence and nothing changes; it
 tries again at the next check. If an install fails, ARIADNE starts again on the version you had and says "The update to
-<version> didn't install", with **Open log** and **Try again**: it never retries by itself.
+<version> didn't install", with **Open log** and **Try again**: it never retries that version by itself, but a newer
+release that fixes it still arrives and installs at the next start.
 
 When the update repo moves (for example to the company's GitHub Enterprise), you'll be told the new `OWNER/REPO` (or
 `HOST/OWNER/REPO`). Put `{ "source": "<the new repo>" }` in `update.json` in ARIADNE's data folder

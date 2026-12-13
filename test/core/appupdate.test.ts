@@ -109,6 +109,12 @@ describe('an update at startup', () => {
     expect(installAtStart(null, attempt('0.2.0'), '0.1.0')).toEqual({ act: 'failed', attempt: attempt('0.2.0') });
   });
 
+  it('installs a staged version newer than a failed attempt: a release that fixes the broken one', () => {
+    expect(installAtStart(staged('0.2.1'), attempt('0.2.0'), '0.1.0')).toEqual({ act: 'install', staged: staged('0.2.1') });
+    // An older or the same staged version still counts as the failure.
+    expect(installAtStart(staged('0.1.5'), attempt('0.2.0'), '0.1.0')).toEqual({ act: 'failed', attempt: attempt('0.2.0') });
+  });
+
   it('tidies away an update that has installed, or is stale', () => {
     expect(installAtStart(staged('0.2.0'), attempt('0.2.0'), '0.2.0')).toEqual({ act: 'clean' });
     expect(installAtStart(staged('0.1.0'), null, '0.2.0')).toEqual({ act: 'clean' });

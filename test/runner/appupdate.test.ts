@@ -253,6 +253,39 @@ describe('installing on the next restart, never mid-job', () => {
     expect(updater(fakeGh({}).exec).atStart().act).toBe('install');
   });
 
+  it('after a failed install, still finds a newer release (a fix for the broken one) at the next check', async () => {
+    const first = updater(fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.0' } }).exec);
+    await first.check();
+    const s = first.staged();
+    if (!s) throw new Error('expected a staged update');
+    first.recordAttempt(s);
+    // The 0.2.0 install failed: the app is back on 0.1.0, and 0.2.1 has since been released to fix it.
+    const gh = fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.1' } });
+    const back = updater(gh.exec);
+    expect(back.atStart().act).toBe('failed');
+    const state = await back.check();
+    expect(gh.calls.map((c) => c.args[1])).toEqual(['view', 'download']);
+    expect(state).toEqual({ kind: 'ready', version: '0.2.1' });
+    // And the next start installs 0.2.1: the failed 0.2.0 attempt doesn't hold back a newer staged version.
+    expect(updater(fakeGh({}).exec).atStart()).toMatchObject({ act: 'install', staged: { version: '0.2.1' } });
+  });
+
+  it('after a failed install, a check that finds nothing newer than the broken version keeps saying it failed, and fetches nothing', async () => {
+    const first = await stageNewer();
+    const s = first.staged();
+    if (!s) throw new Error('expected a staged update');
+    first.recordAttempt(s);
+    for (const gh of [fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.0' } }), fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.1.0' } }), fakeGh({})]) {
+      const back = updater(gh.exec);
+      expect(back.atStart().act).toBe('failed');
+      expect(await back.check()).toMatchObject({ kind: 'install-failed', version: '0.2.0' });
+      expect(gh.calls.map((c) => c.args[1])).toEqual(['view']);
+      expect(back.view().checkedAt).not.toBeNull();
+    }
+    // Still never retried by itself (done-when 19).
+    expect(updater(fakeGh({}).exec).atStart().act).toBe('failed');
+  });
+
   it('tidies the update away once the new version is running', async () => {
     const u = await stageNewer();
     const s = u.staged();
