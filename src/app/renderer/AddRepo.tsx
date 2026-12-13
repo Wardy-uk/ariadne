@@ -1,11 +1,15 @@
 // Add a repo: clone one (under the work folder, or into a folder Nick chooses), or add one he has already cloned.
 // Either way it asks whether the repo is business or personal, which sets its guardrails.
+// The box's Add a repo tab shows it open (`inTab`), laid out as the box's other tabs, with no Close: the tabs are the
+// way out. Elsewhere (an investigation's repo-found card, a project's Add a repo step) it is a link that opens a card
+// with the clone URL filled in, and Close folds it back.
 
 import { useState } from 'react';
 import type { RepoKind } from '../../runner/repos.js';
 
-export function AddRepo({ initialUrl = '', startOpen = false }: { initialUrl?: string; startOpen?: boolean }) {
-  const [open, setOpen] = useState(startOpen);
+export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: { initialUrl?: string; startOpen?: boolean; inTab?: boolean }) {
+  const [opened, setOpen] = useState(startOpen);
+  const open = inTab || opened;
   const [mode, setMode] = useState<'clone' | 'existing'>('clone');
   const [url, setUrl] = useState(initialUrl);
   const [folder, setFolder] = useState('');
@@ -39,7 +43,7 @@ export function AddRepo({ initialUrl = '', startOpen = false }: { initialUrl?: s
   };
   const ready = kind !== '' && (mode === 'clone' ? url.trim() !== '' : folder !== '');
   return (
-    <div className="card">
+    <div className={inTab ? 'start-row add-repo' : 'card'}>
       <label className="field">
         <span>The repo</span>
         <select value={mode} onChange={(e) => setMode(e.target.value as 'clone' | 'existing')}>
@@ -48,7 +52,7 @@ export function AddRepo({ initialUrl = '', startOpen = false }: { initialUrl?: s
         </select>
       </label>
       {mode === 'clone' && (
-        <label className="field">
+        <label className={inTab ? 'field grow' : 'field'}>
           <span>Clone URL</span>
           <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://… or git@…" />
         </label>
@@ -74,11 +78,13 @@ export function AddRepo({ initialUrl = '', startOpen = false }: { initialUrl?: s
         <button type="button" className="primary" disabled={busy || !ready} onClick={() => void add()}>
           {busy ? 'Working…' : mode === 'clone' ? 'Clone' : 'Add it'}
         </button>
-        <button type="button" disabled={busy} onClick={() => setOpen(false)}>
-          Close
-        </button>
+        {!inTab && (
+          <button type="button" disabled={busy} onClick={() => setOpen(false)}>
+            Close
+          </button>
+        )}
       </div>
-      {said && <p className={said.ok ? 'muted' : 'error'}>{said.text}</p>}
+      {said && <p className={said.ok ? 'muted wide' : 'error wide'}>{said.text}</p>}
     </div>
   );
 }

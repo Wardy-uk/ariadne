@@ -1,4 +1,4 @@
-// The box's three modes (New job, New project, Open project) and what each sends. Pure, and imports types only, so the
+// The box's four modes (New job, New project, Open project, Add a repo) and what each sends. Pure, and imports types only, so the
 // window bundles it and the tests run it without a DOM: the components call these and draw what they say.
 
 import type { NewRepoSpec } from '../core/job.js';
@@ -6,13 +6,14 @@ import { type ProjectView, phaseLine } from '../core/project.js';
 import type { StartResult, WorkLoopApi } from './api.js';
 import type { KnownRepo } from './request.js';
 
-export const BOX_MODES = ['new-job', 'new-project', 'open-project'] as const;
+export const BOX_MODES = ['new-job', 'new-project', 'open-project', 'add-repo'] as const;
 export type BoxMode = (typeof BOX_MODES)[number];
 
 export const BOX_MODE_LABELS: Record<BoxMode, string> = {
   'new-job': 'New job',
   'new-project': 'New project',
   'open-project': 'Open project',
+  'add-repo': 'Add a repo',
 };
 
 /** Where the window keeps the last mode used (its localStorage). */
