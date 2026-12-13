@@ -1,0 +1,189 @@
+// npm run setup's logic, with everything it touches passed in, so tests can run it with fakes.
+//
+// It runs before npm ci, on whatever Node the machine has, so it has no dependencies and keeps to syntax an old
+// Node still parses (no ?., no ??, no top-level await): a Node that is too old gets the sentence saying so, not a
+// syntax error. test/scripts/setup.test.ts holds it to that.
+
+import { join, posix, win32 } from 'node:path';
+
+export const NODE_DOWNLOAD = 'https://nodejs.org';
+export const GIT_DOWNLOAD = 'https://git-scm.com';
+/** git 2.38 brought `git merge-tree --write-tree`, which the app uses to list a PR's conflicting files. */
+export const GIT_NEEDED = '2.38';
+const AGAIN = 'then run npm run setup again.';
+
+/** The leading numbers of a version, `v22.11.0` or `2.47.1.windows.2`, as [major, minor, patch]; null if none. */
+export function versionParts(text) {
+  const m = /^v?(\d+)(?:\.(\d+))?(?:\.(\d+))?/.exec(String(text || '').trim());
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2] || 0), Number(m[3] || 0)];
+}
+
+/** Whether version a is at least version b, both as [major, minor, patch]. */
+function atLeast(a, b) {
+  for (let i = 0; i < 3; i++) {
+    if (a[i] !== b[i]) return a[i] > b[i];
+  }
+  return true;
+}
+
+/** The Node version package.json's `engines.node` asks for (`>=24` or `>=24.1.0`): its parts and how to say it. */
+export function requiredNode(engines) {
+  const m = /^\s*>=\s*v?(\d+(?:\.\d+){0,2})\s*$/.exec(String(engines || ''));
+  if (!m) throw new Error(`package.json's engines.node is "${engines}": setup understands only ">=<version>".`);
+  return { parts: versionParts(m[1]), text: m[1] };
+}
+
+/** null when the Node found will do; else what's wrong, what's needed and where to get it, in one sentence. */
+export function checkNode(found, required) {
+  const needs = `ARIADNE needs Node ${required.text} or later.`;
+  if (!found) return `Node.js isn't installed (or isn't on PATH): ${needs} Install it from ${NODE_DOWNLOAD}, ${AGAIN}`;
+  const parts = versionParts(found);
+  const shown = String(found).trim().replace(/^v/, '');
+  if (!parts) return `Couldn't read Node's version ("${shown}"): ${needs} Install it from ${NODE_DOWNLOAD}, ${AGAIN}`;
+  if (atLeast(parts, required.parts)) return null;
+  return `Node ${shown} is too old: ${needs} Install it from ${NODE_DOWNLOAD}, ${AGAIN}`;
+}
+
+/** The version in `git --version`'s output (`git version 2.47.1.windows.2` gives `2.47.1.windows.2`), else null. */
+export function parseGitVersion(output) {
+  const m = /git version\s+(\S+)/.exec(String(output || ''));
+  return m ? m[1] : null;
+}
+
+/** null when the git found will do; else the sentence. */
+export function checkGit(found) {
+  const needs = `ARIADNE needs git ${GIT_NEEDED} or later.`;
+  if (!found) return `git isn't installed (or isn't on PATH): ${needs} Install it from ${GIT_DOWNLOAD}, ${AGAIN}`;
+  const parts = versionParts(found);
+  if (!parts) return `Couldn't read git's version ("${found}"): ${needs} Install it from ${GIT_DOWNLOAD}, ${AGAIN}`;
+  if (atLeast(parts, versionParts(GIT_NEEDED))) return null;
+  return `git ${found} is too old: ${needs} Install a newer one from ${GIT_DOWNLOAD}, ${AGAIN}`;
+}
+
+/**
+ * null when Electron's own files are there, else what is missing. `dir` is node_modules/electron. The same three
+ * things Electron's install.js checks: path.txt names the executable, dist/version is this package's version, and
+ * the executable is in dist. `fs` needs existsSync and readFileSync.
+ */
+export function electronFilesProblem(dir, fs) {
+  const pkg = join(dir, 'package.json');
+  if (!fs.existsSync(pkg)) return `the electron package isn't installed (no ${pkg})`;
+  const version = JSON.parse(fs.readFileSync(pkg, 'utf8')).version;
+  const pathTxt = join(dir, 'path.txt');
+  if (!fs.existsSync(pathTxt)) return `${pathTxt} is missing`;
+  const versionFile = join(dir, 'dist', 'version');
+  if (!fs.existsSync(versionFile)) return `${versionFile} is missing`;
+  const distVersion = fs.readFileSync(versionFile, 'utf8').trim().replace(/^v/, '');
+  if (distVersion !== version) return `${versionFile} says ${distVersion}, not Electron ${version}`;
+  const exe = join(dir, 'dist', fs.readFileSync(pathTxt, 'utf8').trim());
+  if (!fs.existsSync(exe)) return `${exe} is missing`;
+  return null;
+}
+
+/**
+ * How ARIADNE is started from a checkout without a terminal: Electron's own executable with the checkout as its app,
+ * which is what `electron .` runs. The Start menu shortcut and npm run update's restart both use this.
+ */
+export function launchOf(checkout, platform) {
+  const p = platform || process.platform;
+  const path = p === 'win32' ? win32 : posix;
+  const exe = p === 'win32' ? 'electron.exe' : p === 'darwin' ? 'Electron.app/Contents/MacOS/Electron' : 'electron';
+  return { file: path.join(checkout, 'node_modules', 'electron', 'dist', exe), args: [checkout], cwd: checkout };
+}
+
+/** The Start menu shortcut, in the user's own Programs folder (`appData` is %APPDATA%). */
+export function shortcutPath(appData) {
+  return win32.join(appData, 'Microsoft', 'Windows', 'Start Menu', 'Programs', 'ARIADNE.lnk');
+}
+
+/**
+ * Makes the shortcut through WScript.Shell. The paths go in as environment variables, never into the script's text,
+ * so a folder name with a quote or a $ in it is only ever data.
+ */
+export const SHORTCUT_SCRIPT = [
+  '$ErrorActionPreference = "Stop"',
+  '$ProgressPreference = "SilentlyContinue"',
+  '$s = (New-Object -ComObject WScript.Shell).CreateShortcut($env:ARIADNE_LNK)',
+  '$s.TargetPath = $env:ARIADNE_TARGET',
+  '$s.Arguments = $env:ARIADNE_ARGS',
+  '$s.WorkingDirectory = $env:ARIADNE_CWD',
+  '$s.Description = "ARIADNE"',
+  '$s.Save()',
+].join('; ');
+
+/** The shortcut's settings, as the environment SHORTCUT_SCRIPT reads. The checkout argument is quoted. */
+export function shortcutEnv(checkout, appData) {
+  const launch = launchOf(checkout, 'win32');
+  return {
+    ARIADNE_LNK: shortcutPath(appData),
+    ARIADNE_TARGET: launch.file,
+    ARIADNE_ARGS: launch.args.map((a) => `"${a}"`).join(' '),
+    ARIADNE_CWD: launch.cwd,
+  };
+}
+
+/**
+ * npm run setup, stage by stage, stopping at the first that fails. Returns the exit code.
+ *
+ * tools: say(line); nodeVersion (process.version, or null); gitVersion (git's version, or null); engines
+ * (package.json's engines.node); npm(args) and node(args), each resolving to an exit code, output shown as it comes;
+ * electronDir (node_modules/electron); fs (existsSync, readFileSync); platform; makeShortcut(), resolving to null or
+ * why it failed.
+ */
+export async function runSetup(tools) {
+  const say = tools.say;
+  const problems = [checkNode(tools.nodeVersion, requiredNode(tools.engines)), checkGit(tools.gitVersion)].filter(Boolean);
+  if (problems.length) {
+    for (const p of problems) say(p);
+    say('Nothing was installed.');
+    return 1;
+  }
+  say(`Node ${String(tools.nodeVersion).replace(/^v/, '')} and git ${tools.gitVersion}: fine.`);
+
+  // Plain npm ci: package.json's allowScripts approves electron's and esbuild's install scripts by version, and every
+  // other package's stay blocked. Never --allow-scripts or --ignore-scripts here.
+  say('Installing packages (npm ci)…');
+  const ci = await tools.npm(['ci']);
+  if (ci !== 0) {
+    // On Windows a running ARIADNE holds Electron's files open, and npm ci can't replace them.
+    say(`npm ci failed (exit code ${ci}): its reason is above. If ARIADNE is running, quit it first. Fix that, ${AGAIN}`);
+    return 1;
+  }
+
+  let missing = electronFilesProblem(tools.electronDir, tools.fs);
+  if (missing) {
+    // Electron 45 has no install script: it downloads its binary on first use, through its own install.js.
+    say(`Electron's files aren't there yet (${missing}): downloading them…`);
+    await tools.node([join(tools.electronDir, 'install.js')]);
+    missing = electronFilesProblem(tools.electronDir, tools.fs);
+    if (missing) {
+      say(
+        `Electron's files are still missing: ${missing}. Its download failed, most likely the network or a proxy ` +
+          `(its reason is above). Fix that, ${AGAIN}`,
+      );
+      return 1;
+    }
+  }
+  say("Electron's files are there.");
+
+  say('Building the app (npm run app:build)…');
+  const build = await tools.npm(['run', 'app:build']);
+  if (build !== 0) {
+    say(`The app's build failed (exit code ${build}): its reason is above.`);
+    return 1;
+  }
+
+  if (tools.platform !== 'win32') {
+    say('Not Windows, so no Start menu shortcut: start ARIADNE with npm run app.');
+    say('ARIADNE is set up.');
+    return 0;
+  }
+  const shortcut = await tools.makeShortcut();
+  if (shortcut) {
+    say(`Couldn't make the Start menu shortcut: ${shortcut}. You can still start ARIADNE with npm run app.`);
+    return 1;
+  }
+  say('ARIADNE is set up. Start it from the Start menu: ARIADNE.');
+  return 0;
+}

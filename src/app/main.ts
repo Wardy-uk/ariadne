@@ -73,7 +73,7 @@ const runner: Runner = new Runner({
   claude,
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),
-  safeRemove: join(homedir(), '.claude', 'hooks', 'safe-remove.js'),
+  safeRemove: join(root, 'scripts', 'safe-remove', 'safe-remove.cjs'),
   approvalTimeoutMs: 30 * 60_000,
   assessApprovals: true,
   // In Electron, process.execPath is the app itself, not node: the approvals hook needs a real node.
@@ -397,7 +397,7 @@ function handle(): void {
     projects.planNext(text(project), text(brief), text(note), isFile),
   );
   ipcMain.handle(CHANNELS.pickBrief, async (): Promise<string | null> => {
-    const start = briefsDir(homedir(), existsSync);
+    const start = briefsDir(app.getPath('documents'), existsSync);
     const options: Electron.OpenDialogOptions = {
       properties: ['openFile'],
       filters: [
@@ -590,7 +590,8 @@ void app.whenReady().then(async () => {
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
   void projects.tick();
-  writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token }));
+  // pid: npm run update waits for this process to be gone before it starts the app again.
+  writeFileSync(join(dataDir, 'control.json'), JSON.stringify({ port: runner.serverPort, token, pid: process.pid }));
   tray = new Tray(trayIcon(false));
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());

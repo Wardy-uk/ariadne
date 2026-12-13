@@ -110,7 +110,7 @@ export interface RunnerOptions {
   hookScript: string;
   /** The method plugin's folder. Default: method/ in this repo. */
   methodDir?: string;
-  /** Absolute path to safe-remove.js: the only way the app removes a worktree. */
+  /** Absolute path to scripts/safe-remove/safe-remove.cjs: the only way the app removes a worktree. */
   safeRemove: string;
   /** How long an approval may wait before the step is paused as a question. */
   approvalTimeoutMs: number;
