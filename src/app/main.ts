@@ -26,10 +26,11 @@ import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposFo
 import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
-import { Setup } from '../runner/setup.js';
+import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
+import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
-import { opensOnSetup } from './setup.js';
+import { jiraHoldOf, opensOnSetup } from './setup.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
@@ -93,6 +94,8 @@ const runner: Runner = new Runner({
   claude: () => claudeNow(),
   // A Jira call or a PR step that fails asks the tool whether it is signed in: signed out, the job gets the card.
   signInProbe: (tool) => setup.probe(tool),
+  // No Jira write until twg's account is confirmed on Setup: approving one says why instead.
+  jiraAccountHold: () => jiraHold(),
   // The engine's own assets in this checkout (as assetsIn(root) names them), written out: test/scripts pins safeRemove.
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),
@@ -134,7 +137,26 @@ const upNext = new UpNext({
     }
   },
   signInProbe: (tool) => setup.probe(tool),
+  // Up next reads Jira as twg: not until twg's account is confirmed.
+  accountHold: () => jiraHold(),
 });
+/** Each tool's confirmed account, in the store: only its id, name, login and time (Setup's Yes). Never a token. */
+const confirmedAccounts: ConfirmedAccounts = { list: () => store.confirmedAccounts(), confirm: (a) => store.confirmAccount(a) };
+/** Why Up next and the Jira writes wait on twg's account, or null. */
+function jiraHold(): string | null {
+  return jiraHoldOf(setup.rows());
+}
+/** The hold as last seen: once it lifts, Up next reads if it was held, and the next Jira draft reads who twg is. */
+let lastJiraHold: string | null = TWG_NOT_CHECKED;
+function setupChanged(): void {
+  const hold = jiraHold();
+  if (hold !== lastJiraHold && hold === null) {
+    runner.jiraAccountChanged();
+    if (upNext.heldOnAccount()) void upNext.refresh();
+  }
+  lastJiraHold = hold;
+  changed();
+}
 /**
  * The Setup screen: whether claude, git, gh and twg are installed and signed in, their Install and Sign in tabs, and
  * the loop (startup, daily, every minute while a job is held on a tool). It only ever asks each tool: no token is read.
@@ -160,12 +182,14 @@ const setup: Setup = new Setup({
     n.show();
   },
   held: () => runner.heldOn(),
+  // Who each tool is signed in as, once the engineer says Yes: the one thing Setup keeps past a restart.
+  accounts: confirmedAccounts,
   onSignedIn: (tool) => {
     // Every job held on the tool carries on by itself; Up next reads again if twg's sign-in was what stopped it.
     runner.signedIn(tool);
     if (tool === 'twg' && upNext.heldOnSignIn()) void upNext.refresh();
   },
-  onChange: () => changed(),
+  onChange: () => setupChanged(),
 });
 /** The window's repo list: the last one that parsed, while repos.json doesn't. */
 const repos = repoList(dataDir);
@@ -459,7 +483,8 @@ function handle(): void {
       usage: runner.usage(),
       destinations: reporter.status(),
     };
-    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner, setup: setup.rows() };
+    const rows = setup.rows();
+    return { jobs, repos: list.repos, reposError: list.error, upNext: upNext.view(), projects: projects.views(), banner, setup: rows, jiraHold: jiraHoldOf(rows) };
   });
 
   // Setup: a check again, an Install tab or the tool's own Sign in tab. Each tool keeps its own login.
@@ -474,6 +499,15 @@ function handle(): void {
   ipcMain.handle(CHANNELS.setupSignIn, (_e, tool: unknown): Promise<string | null> | string => {
     const t = toolOf(tool);
     return t === null ? 'There is no such tool.' : setup.signIn(t);
+  });
+  // Yes to "Is this you?" (the Setup row, or Waiting on you's changed sign-in), and Switch account.
+  ipcMain.handle(CHANNELS.setupConfirm, (_e, tool: unknown, id: unknown): string | null => {
+    const t = toolOf(tool);
+    return t === null ? 'There is no such tool.' : setup.confirm(t, text(id));
+  });
+  ipcMain.handle(CHANNELS.setupSwitch, (_e, tool: unknown): Promise<string | null> | string => {
+    const t = toolOf(tool);
+    return t === null ? 'There is no such tool.' : setup.switchAccount(t);
   });
 
   ipcMain.handle(CHANNELS.projectStart, (_e, name: unknown, plannedId: unknown, anyway: unknown) =>

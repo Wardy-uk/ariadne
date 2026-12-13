@@ -446,7 +446,7 @@ describe('the Add a repo tab', () => {
   });
 
   it('is gone from the Up next column', () => {
-    const upNext: UpNextView = { suggestion: null, askOthers: 0, readAt: AT, reading: false, error: null, signIn: null, product: null, repoPath: null };
+    const upNext: UpNextView = { suggestion: null, askOthers: 0, readAt: AT, reading: false, error: null, signIn: null, accountHold: null, product: null, repoPath: null };
     const html = renderToStaticMarkup(createElement(UpNextColumn, { state: { ...boxState(), jobs: [], upNext } as unknown as AppState }));
     expect(html).toContain('Up next');
     expect(html).not.toContain('Add a repo');

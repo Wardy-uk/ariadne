@@ -4,6 +4,8 @@
 // Built into release/ariadne-screens by scripts/build-engine.mjs, with react and react-dom left to the host (>=18).
 
 export { ApiProvider, NO_API, useApi, useHostWindow } from './renderer/apiContext.js';
+export { AccountHoldContext } from './renderer/accountHold.js';
+export { type AccountWait, accountWaits } from './setup.js';
 export { CardMerge, JobCard, WaitingOnYou } from './renderer/Board.js';
 export { JobScreen } from './renderer/JobScreen.js';
 export { WaitPanel } from './renderer/WaitPanel.js';

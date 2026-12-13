@@ -105,8 +105,10 @@ describe('the store', () => {
       'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version',
     ]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
-    // project_switches is the projects' keep going switch, not activity.
-    expect(tables).toEqual(['approvals', 'dismissals', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    // project_switches is the projects' keep going switch, and accounts Setup's confirmed accounts: neither is activity.
+    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    // The accounts table holds only the account: no token, no other field a tool reports.
+    expect(columns('accounts')).toEqual(['tool', 'account_id', 'name', 'login', 'at']);
   });
 
   it('reads a job saved before deploys as having no deploy, so it shows none and nothing waits', () => {

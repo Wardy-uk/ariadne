@@ -3,10 +3,12 @@
 
 import { useState } from 'react';
 import { type JiraWrite, type Job, hasGap } from '../../core/job.js';
+import { useAccountHold } from './accountHold.js';
 import { useApi } from './apiContext.js';
 
 export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
   const api = useApi();
+  const accountHold = useAccountHold();
   const [note, setNote] = useState(write.value);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -25,6 +27,8 @@ export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
   };
 
   const gap = isNote && hasGap(note);
+  // twg's account isn't confirmed on Setup: a write waits (the app refuses it too); Read again only reads.
+  const hold = write.kind === 'read' ? null : accountHold;
   return (
     <>
       <p>
@@ -40,8 +44,9 @@ export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
         write.comment && <pre className="quote">{write.comment}</pre>
       )}
       {gap && <p className="muted">Fill in the parts in square brackets first.</p>}
+      {hold && <p className="error">{hold}</p>}
       <div className="actions">
-        <button type="button" className="primary" disabled={busy || gap} onClick={() => void send(true)}>
+        <button type="button" className="primary" disabled={busy || gap || hold !== null} onClick={() => void send(true)}>
           {failed ? 'Retry' : write.kind === 'read' ? 'Read again' : 'Write it'}
         </button>
         {write.kind !== 'read' && (

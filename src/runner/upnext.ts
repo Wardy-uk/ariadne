@@ -52,6 +52,11 @@ export interface UpNextView {
    * instead of twg's error. Null otherwise, and once a read gets through.
    */
   signIn: SignInHold | null;
+  /**
+   * Why Up next isn't reading Jira now: twg's account isn't confirmed (`accountHold`), so a read would be as someone
+   * the engineer hasn't said is them. Null when it may read.
+   */
+  accountHold: string | null;
   /** The suggestion's Nurtur Product, once read; null if none or not read yet. */
   product: string | null;
   /** The repo that serves that product, when exactly one does: Start offers it first. */
@@ -72,6 +77,12 @@ export interface UpNextOptions {
   reposFor?: (product: string) => { path: string }[];
   /** Asks twg whether it is signed in, after a read fails (Setup's probe). Without it, a failed read only shows its error. */
   signInProbe?: (tool: 'twg') => Promise<'missing' | 'signed-out' | 'ok'>;
+  /**
+   * Why Jira mustn't be read now (twg's account isn't confirmed on Setup), or null. While it gives a why, a refresh
+   * reads nothing and the view says why; `heldOnAccount` then tells the app to refresh once it is null. Without it,
+   * Up next always reads.
+   */
+  accountHold?: () => string | null;
 }
 
 export class UpNext {
@@ -80,6 +91,8 @@ export class UpNext {
   private reading: Promise<void> | null = null;
   private error: string | null = null;
   private signIn: SignInHold | null = null;
+  /** A refresh found the account hold on and read nothing: the app refreshes once the hold lifts. */
+  private skippedOnHold = false;
   private readonly products = new Map<string, string | null>();
   private readonly productReads = new Set<string>();
   /**
@@ -107,6 +120,7 @@ export class UpNext {
       reading: this.reading !== null,
       error: this.error,
       signIn: this.signIn,
+      accountHold: this.opts.accountHold?.() ?? null,
       product,
       repoPath: repos.length === 1 ? (repos[0]?.path ?? null) : null,
     };
@@ -115,7 +129,7 @@ export class UpNext {
   /** The product of the ticket shown, read once. Without it Nick still picks the repo himself. */
   private readProduct(key: string): void {
     const productOf = this.opts.productOf;
-    if (!productOf || this.products.has(key) || this.productReads.has(key)) return;
+    if (!productOf || this.products.has(key) || this.productReads.has(key) || (this.opts.accountHold?.() ?? null) !== null) return;
     this.productReads.add(key);
     void productOf(key)
       .then((p) => this.products.set(key, p), () => this.products.set(key, null))
@@ -137,8 +151,14 @@ export class UpNext {
     this.opts.onChange();
   }
 
-  /** Reads the queues from Jira. A read already going is shared, not repeated. */
+  /** Reads the queues from Jira. A read already going is shared, not repeated. Reads nothing while the account hold is on. */
   refresh(): Promise<void> {
+    if (this.reading === null && (this.opts.accountHold?.() ?? null) !== null) {
+      this.skippedOnHold = true;
+      this.opts.onChange();
+      return Promise.resolve();
+    }
+    this.skippedOnHold = false;
     this.reading ??= this.read().finally(() => {
       this.reading = null;
       this.opts.onChange();
@@ -180,6 +200,11 @@ export class UpNext {
   /** Whether the last read failed on twg's sign-in: once twg is signed in again, the app reads again. */
   heldOnSignIn(): boolean {
     return this.signIn !== null;
+  }
+
+  /** Whether a refresh was skipped on the account hold: once twg's account is confirmed, the app reads again. */
+  heldOnAccount(): boolean {
+    return this.skippedOnHold;
   }
 
   /** A ticket's Nurtur Product, if it has been read. */

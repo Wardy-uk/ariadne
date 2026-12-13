@@ -16,7 +16,8 @@ import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
 import { Setup } from './Setup.js';
 import { ApiProvider } from './apiContext.js';
-import { setupNeedsYou } from '../setup.js';
+import { setupNeedsYou, waitingCount } from '../setup.js';
+import { AccountHoldContext } from './accountHold.js';
 
 /**
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
@@ -85,6 +86,8 @@ function App() {
 
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
+  // Every job that waits on you, and each tool now signed in to another account than the one confirmed.
+  const waiting = waitingCount(board.waitingOnYou, state.setup);
   const job = jobId ? state.jobs.find((j) => j.id === jobId) : undefined;
   // A project that has gone (its file removed or broken) falls back to the board.
   const project = projectName ? state.projects.projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase()) : undefined;
@@ -99,7 +102,7 @@ function App() {
   };
 
   return (
-    <>
+    <AccountHoldContext.Provider value={state.jiraHold ?? null}>
       <header className="top">
         <button type="button" className="brand" aria-current={!job && view === 'agents' ? 'page' : undefined} onClick={() => show('agents')}>
           {APP_NAME}
@@ -112,7 +115,7 @@ function App() {
         </button>
         <span className="grow" />
         <span>
-          {board.running} running · <span className={board.waitingOnYou > 0 ? 'hot' : ''}>{board.waitingOnYou} waiting on you</span>
+          {board.running} running · <span className={waiting > 0 ? 'hot' : ''}>{waiting} waiting on you</span>
         </span>
         <RefreshButton busy={refreshing} onClick={() => void refresh()} />
         <button
@@ -142,9 +145,9 @@ function App() {
       ) : view === 'plans' ? (
         <Plans projects={state.projects} open={setJobId} openProject={openProject} />
       ) : (
-        <Board state={state} now={now} open={setJobId} openProject={openProject} reload={load} />
+        <Board state={state} now={now} open={setJobId} openProject={openProject} reload={load} openSetup={() => show('setup')} />
       )}
-    </>
+    </AccountHoldContext.Provider>
   );
 }
 

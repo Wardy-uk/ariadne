@@ -22,6 +22,7 @@ import {
   holdOn,
   holdsOf,
   isGitHubPr,
+  nextJiraWrite,
 } from '../core/job.js';
 import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
@@ -130,6 +131,12 @@ export interface RunnerOptions {
    * failure. Without it, those failures are only ever ordinary. claude is asked through `claude auth status` itself.
    */
   signInProbe?: (tool: SignInTool) => Promise<'missing' | 'signed-out' | 'ok'>;
+  /**
+   * Why Jira writes must wait now (the desktop: twg's account isn't confirmed on Setup), or null. While it gives a why,
+   * approving a Jira write is refused with it and nothing reaches twg; a read the writes are drafted from still runs.
+   * Without it, nothing waits.
+   */
+  jiraAccountHold?: () => string | null;
   /** Absolute path to hook/permission-request.mjs. */
   hookScript: string;
   /** The method plugin's folder. Default: method/ in this repo. */
@@ -545,11 +552,21 @@ export class Runner {
     return this.add({ ...input, repoPath, baseBranch: 'main', waiting: { kind: 'create-remote', state: 'asking', error: null, ...spec } });
   }
 
+  /** twg's account changed (or was confirmed): the next draft reads who twg is again, so a claim assigns to them. */
+  jiraAccountChanged(): void {
+    this.jiraUser = null;
+  }
+
   /** Feeds an event to a job. Returns null, or why the event does not apply. */
   dispatch(jobId: string, event: JobEvent): string | null {
     if (this.halted) return 'the app is stopping';
     const before = this.store.getJob(jobId);
     if (!before) return `no job ${jobId}`;
+    if (event.type === 'JiraWriteApproved') {
+      // Only a write waits on twg's account; Read again only reads.
+      const hold = this.opts.jiraAccountHold?.() ?? null;
+      if (hold !== null && nextJiraWrite(before)?.kind !== 'read') return hold;
+    }
     const t = transition(before, event, this.now());
     if (t.rejected !== null) return t.rejected;
     this.store.saveJob(t.job);

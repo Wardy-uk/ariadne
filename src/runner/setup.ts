@@ -2,13 +2,16 @@
 // that install it or sign in to it (each in a Windows Terminal tab the engineer watches), and the loop that checks
 // again at startup, daily, while a job is held on a tool, and while a tab is open.
 //
-// Never a secret: ARIADNE only asks each tool whether it is signed in. It never runs a command that prints a token,
-// never reads a tool's own credential files, and keeps nothing from a check but its state, words and time. A row's
-// words come from fields it parsed (a version, a plan's name, repo names), never from a tool's raw output.
+// Never a secret: ARIADNE only asks each tool whether it is signed in, and as whom. It never runs a command that prints
+// a token, never reads a tool's own credential files, and keeps nothing from a check but its state, words, account
+// (id, name and login) and time. A row's words come from fields it parsed (a version, a plan's name, repo names, an
+// account's name), never from a tool's raw output. The only thing kept past a restart is the account the engineer
+// said Yes to, through the `accounts` port.
 
 import { existsSync } from 'node:fs';
 import { win32 } from 'node:path';
 import { GIT_NEEDED, parseGitVersion, versionParts } from '../../scripts/setup-lib.mjs';
+import type { Account, ConfirmedAccount } from '../core/account.js';
 import { type SignInTool, type ToolName, TOOLS, isSignInTool } from '../core/signin.js';
 import { type ClaudeCommand, childEnv } from './claude.js';
 import type { Exec, ExecOptions, ExecResult } from './exec.js';
@@ -32,6 +35,11 @@ export interface ToolCheck {
    * `<owner>/<name>, …`), or `no GitHub repos added yet` (gh ok).
    */
   detail: string | null;
+  /**
+   * Who the tool says is signed in (twg's `user get`, `gh api user`, claude's `auth status`): only the fields named in
+   * `Account`. Null when not signed in, or when the tool didn't say (git, a probe of gh).
+   */
+  account: Account | null;
   at: string;
 }
 
@@ -52,6 +60,8 @@ export const CHECK_COMMANDS = {
   gitVersion: ['--version'],
   ghVersion: ['--version'],
   ghStatus: ['auth', 'status', '--hostname', 'github.com'],
+  // GitHub's GET /user: who gh is signed in as. Only login, id and name are read from it.
+  ghUser: ['api', 'user'],
   ghRepo: (slug: string): string[] => ['repo', 'view', slug, '--json', 'name'],
   gitOrigin: (path: string): string[] => ['-C', path, 'remote', 'get-url', 'origin'],
   twgUser: ['user', 'get', '-o', 'json', '--output-summary', 'none'],
@@ -68,6 +78,7 @@ export const SETUP_COMMANDS: { file: string; args: readonly string[] }[] = [
   { file: 'git', args: CHECK_COMMANDS.gitVersion },
   { file: 'gh', args: CHECK_COMMANDS.ghVersion },
   { file: 'gh', args: CHECK_COMMANDS.ghStatus },
+  { file: 'gh', args: CHECK_COMMANDS.ghUser },
   { file: 'gh', args: CHECK_COMMANDS.ghRepo('<owner>/<name>') },
   { file: 'git', args: CHECK_COMMANDS.gitOrigin('<repo path>') },
   { file: 'twg', args: CHECK_COMMANDS.twgUser },
@@ -130,6 +141,35 @@ export function signInArgs(tool: SignInTool, command: { file: string; args: stri
   return tab(signInTitle(tool), [command.file, ...command.args, ...SIGN_IN_COMMANDS[tool]]);
 }
 
+/** Each tool's own sign-out, after the tool's command: Switch account runs it, then the tool's sign-in. */
+export const SIGN_OUT_COMMANDS: Record<SignInTool, string[]> = {
+  claude: ['auth', 'logout'],
+  gh: ['auth', 'logout', '--hostname', 'github.com'],
+  twg: ['logout'],
+};
+
+export function switchTitle(tool: SignInTool): string {
+  return `Switch ${tool} account`;
+}
+
+/** A PowerShell single-quoted word: nothing in it is expanded, and a `'` is doubled. */
+function psWord(text: string): string {
+  return `'${text.replace(/'/g, "''")}'`;
+}
+
+/**
+ * The Switch account tab: the tool's own sign-out, then its sign-in once the sign-out has ended (whatever it ended
+ * with: a tool already signed out still signs in). A tab runs one command, so both go in one PowerShell script.
+ */
+export function switchScript(tool: SignInTool, command: { file: string; args: string[] }): string {
+  const line = (rest: string[]): string => `& ${[command.file, ...command.args, ...rest].map(psWord).join(' ')}`;
+  return [line(SIGN_OUT_COMMANDS[tool]), line(SIGN_IN_COMMANDS[tool])].join('\n');
+}
+
+export function switchArgs(tool: SignInTool, command: { file: string; args: string[] }): string[] {
+  return tab(switchTitle(tool), ['powershell', '-NoProfile', '-EncodedCommand', encodedCommand(switchScript(tool, command))]);
+}
+
 /** `owner/name` from a GitHub origin URL (https or ssh, with or without `.git`), or null for any other host. */
 export function githubSlug(url: string): string | null {
   const m = /github\.com[/:]([^/\s:]+)\/([^/\s]+?)(?:\.git)?\/?$/i.exec(url.trim());
@@ -174,7 +214,7 @@ function atLeast(a: [number, number, number], b: [number, number, number]): bool
  * Nothing a tool prints is kept: each answer is read for its exit code or a few named fields, then dropped.
  */
 export async function checkTool(tool: ToolName, ctx: CheckContext, deep = true): Promise<ToolCheck> {
-  const row = (state: ToolState, detail: string | null = null): ToolCheck => ({ tool, state, detail, at: ctx.now });
+  const row = (state: ToolState, detail: string | null = null, account: Account | null = null): ToolCheck => ({ tool, state, detail, account, at: ctx.now });
   const env = childEnv(ctx.env);
   const opts: ExecOptions = { env };
   switch (tool) {
@@ -182,13 +222,16 @@ export async function checkTool(tool: ToolName, ctx: CheckContext, deep = true):
       const r = await attempt(ctx.exec, ctx.claude?.file ?? 'claude', [...(ctx.claude?.args ?? []), ...CHECK_COMMANDS.claudeStatus], opts);
       if (r === 'missing') return row('missing');
       const s = jsonOf(r.stdout);
-      // Only these three fields are read.
+      // Only these six fields are read: the sign-in, and who (claude reports an email and an organisation, no name).
       const loggedIn = s?.['loggedIn'];
       const method = typeof s?.['authMethod'] === 'string' ? s['authMethod'] : null;
       const plan = typeof s?.['subscriptionType'] === 'string' ? s['subscriptionType'] : null;
       if (s === null || loggedIn === false || method !== 'claude.ai') return row('signed-out', loggedIn === true && method ? method : null);
-      if (plan !== 'team') return row('not-team', plan);
-      return row('ok');
+      const email = text(s['email']);
+      const orgId = text(s['orgId']);
+      const account = email === null ? null : { id: `${email}|${orgId ?? ''}`, name: email, login: text(s['orgName']) };
+      if (plan !== 'team') return row('not-team', plan, account);
+      return row('ok', null, account);
     }
     case 'git': {
       const r = await attempt(ctx.exec, 'git', CHECK_COMMANDS.gitVersion, opts);
@@ -205,32 +248,52 @@ export async function checkTool(tool: ToolName, ctx: CheckContext, deep = true):
       // The exit code only: gh's own words are dropped unread.
       if (status === 'missing' || status.code !== 0) return row('signed-out');
       if (!deep) return row('ok');
+      const account = await ghAccount(ctx.exec, opts);
       const slugs: string[] = [];
       for (const repo of ctx.repos) {
         const origin = await attempt(ctx.exec, 'git', CHECK_COMMANDS.gitOrigin(repo.path), opts);
         const slug = origin === 'missing' || origin.code !== 0 ? null : githubSlug(origin.stdout);
         if (slug !== null && !slugs.some((s) => s.toLowerCase() === slug.toLowerCase())) slugs.push(slug);
       }
-      if (slugs.length === 0) return row('ok', 'no GitHub repos added yet');
+      if (slugs.length === 0) return row('ok', 'no GitHub repos added yet', account);
       const unread: string[] = [];
       for (const slug of slugs) {
         const r = await attempt(ctx.exec, 'gh', CHECK_COMMANDS.ghRepo(slug), opts);
         if (r === 'missing' || r.code !== 0) unread.push(slug);
       }
-      return unread.length > 0 ? row('cant-read', unread.join(', ')) : row('ok');
+      return unread.length > 0 ? row('cant-read', unread.join(', '), account) : row('ok', null, account);
     }
     case 'twg': {
       const me = await attempt(ctx.exec, 'twg', CHECK_COMMANDS.twgUser, opts);
       if (me === 'missing') return row('missing');
-      const data = me.code === 0 ? jsonOf(me.stdout)?.['data'] : undefined;
-      const accountId = data !== null && typeof data === 'object' ? (data as Record<string, unknown>)['accountId'] : undefined;
-      if (typeof accountId !== 'string' || accountId === '') return row('signed-out');
-      if (!deep) return row('ok');
+      const raw = me.code === 0 ? jsonOf(me.stdout)?.['data'] : undefined;
+      const data = raw !== null && typeof raw === 'object' && !Array.isArray(raw) ? (raw as Record<string, unknown>) : {};
+      // Only these three fields are read.
+      const accountId = text(data['accountId']);
+      if (accountId === null) return row('signed-out');
+      const email = text(data['email']);
+      const account: Account = { id: accountId, name: text(data['name']) ?? email ?? accountId, login: email };
+      if (!deep) return row('ok', null, account);
       const nd = await attempt(ctx.exec, 'twg', CHECK_COMMANDS.twgReadNd, opts);
       const issues = nd === 'missing' || nd.code !== 0 ? null : (jsonOf(nd.stdout)?.['data'] as { issues?: unknown } | undefined)?.issues;
-      return Array.isArray(issues) && issues.length > 0 ? row('ok') : row('cant-read', JIRA_PROJECT);
+      return Array.isArray(issues) && issues.length > 0 ? row('ok', null, account) : row('cant-read', JIRA_PROJECT, account);
     }
   }
+}
+
+/** A non-empty string field, or null. */
+function text(v: unknown): string | null {
+  return typeof v === 'string' && v.trim() !== '' ? v.trim() : null;
+}
+
+/** Who gh is signed in as, from `gh api user`: its login, id and name only. Null if gh doesn't say. */
+async function ghAccount(exec: Exec, opts: ExecOptions): Promise<Account | null> {
+  const r = await attempt(exec, 'gh', CHECK_COMMANDS.ghUser, opts);
+  const u = r === 'missing' || r.code !== 0 ? null : jsonOf(r.stdout);
+  const login = text(u?.['login']);
+  const id = u?.['id'];
+  if (login === null || (typeof id !== 'number' && typeof id !== 'string') || String(id) === '') return null;
+  return { id: String(id), name: text(u?.['name']) ?? login, login };
 }
 
 /** Whether a tool is signed in, for the runner after a failure: the sign-in alone, nothing it can read. */
@@ -282,19 +345,32 @@ export async function freshPath(exec: Exec, env: NodeJS.ProcessEnv, exists: (pat
   return parts.join(';');
 }
 
-/** An Install or Sign in tab the app watches: waiting for the tool, done (the tab can close), or gave up after 10 min. */
+/**
+ * An Install, Sign in or Switch account tab the app watches: waiting for the tool, done (the tab can close), or gave
+ * up after 10 min.
+ */
 export interface Watch {
-  action: 'install' | 'sign-in';
+  action: 'install' | 'sign-in' | 'switch';
   tab: string;
   state: 'waiting' | 'done' | 'gave-up';
 }
 
-/** One row of the Setup screen: the last check (null before the first), whether one is going, and any watch. */
+/**
+ * One row of the Setup screen: the last check (null before the first), whether one is going, any watch, and the
+ * account the engineer confirmed for the tool (null for none, and always for git).
+ */
 export interface SetupRow {
   tool: ToolName;
   check: ToolCheck | null;
   checking: boolean;
   watch: Watch | null;
+  confirmed: ConfirmedAccount | null;
+}
+
+/** Where confirmed accounts are kept (the app's store): the id, name, login and time, never a token. */
+export interface ConfirmedAccounts {
+  list(): ConfirmedAccount[];
+  confirm(account: ConfirmedAccount): void;
 }
 
 export interface SetupOptions {
@@ -314,6 +390,8 @@ export interface SetupOptions {
   onSignedIn?: (tool: SignInTool) => void;
   /** The tools some job is held on (`Runner.heldOn`): each is checked every minute until it is signed in. */
   held?: () => SignInTool[];
+  /** The accounts the engineer confirmed. None in the dev host: there, no row is confirmed and Yes says so. */
+  accounts?: ConfirmedAccounts;
   onChange?: () => void;
   now?: () => string;
   /** While a tab is open, how often its row is checked, and for how long. Defaults: 5 s, 10 min. */
@@ -333,7 +411,12 @@ export const CHECK_EVERY_MS = 24 * 60 * 60_000;
 export class Setup {
   private readonly checks = new Map<ToolName, ToolCheck>();
   private readonly going = new Map<ToolName, Promise<ToolCheck>>();
-  private readonly watches = new Map<ToolName, { watch: Watch; timer: NodeJS.Timeout | null; until: number }>();
+  /**
+   * Each watched tab. A Switch account watch also keeps the account id the tool reported when it opened (`from`) and
+   * whether a check since found the tool signed out (`sawOut`): it is done only on a new sign-in, never on a check
+   * that ran before the sign-out.
+   */
+  private readonly watches = new Map<ToolName, { watch: Watch; timer: NodeJS.Timeout | null; until: number; from: string | null; sawOut: boolean }>();
   private timers: NodeJS.Timeout[] = [];
   private stopped = false;
 
@@ -351,14 +434,31 @@ export class Setup {
     return { exec: this.opts.exec, env: this.env(), claude: this.opts.claude?.() ?? null, repos: this.opts.repos?.() ?? [], now: this.now() };
   }
 
-  /** Every row, in the screen's order. Memory only: state, words and time. */
+  /** Every row, in the screen's order. Memory only (state, words, account and time), and each confirmed account. */
   rows(): SetupRow[] {
+    const confirmed = this.opts.accounts?.list() ?? [];
     return TOOLS.map((tool) => ({
       tool,
       check: this.checks.get(tool) ?? null,
       checking: this.going.has(tool),
       watch: this.watches.get(tool)?.watch ?? null,
+      confirmed: confirmed.find((a) => a.tool === tool) ?? null,
     }));
+  }
+
+  /**
+   * Yes to "Is this you?": records the account the last check saw for the tool (its id, name and login, and the
+   * time). `id` is the account the engineer was shown: refused if the tool reports another one now. Returns why not.
+   */
+  confirm(tool: ToolName, id: string): string | null {
+    if (!isSignInTool(tool)) return `${tool} has no account`;
+    const account = this.checks.get(tool)?.account ?? null;
+    if (account === null) return `${tool} isn't signed in: check again`;
+    if (account.id !== id) return 'the account changed meanwhile: check again';
+    if (!this.opts.accounts) return 'accounts are confirmed only in the app';
+    this.opts.accounts.confirm({ tool, id: account.id, name: account.name, login: account.login, at: this.now() });
+    this.opts.onChange?.();
+    return null;
   }
 
   /** Checks at once, then every day, and every minute each tool a job is held on. */
@@ -401,7 +501,7 @@ export class Setup {
     if (already) return already;
     const going = (async (): Promise<ToolCheck> => {
       const before = this.checks.get(tool)?.state;
-      const c = await checkTool(tool, this.context()).catch((): ToolCheck => ({ tool, state: 'missing', detail: null, at: this.now() }));
+      const c = await checkTool(tool, this.context()).catch((): ToolCheck => ({ tool, state: 'missing', detail: null, account: null, at: this.now() }));
       this.checks.set(tool, c);
       if (isSignInTool(tool) && isSignedIn(c.state) && (!isSignedIn(before) || (this.opts.held?.() ?? []).includes(tool))) {
         this.opts.onSignedIn?.(tool);
@@ -434,8 +534,24 @@ export class Setup {
   async signIn(tool: ToolName): Promise<string | null> {
     if (!isSignInTool(tool)) return `${tool} has no sign-in`;
     await this.refreshPath();
-    const command = tool === 'claude' && this.opts.claude?.() ? (this.opts.claude() as ClaudeCommand) : { file: await this.locate(tool), args: [] };
-    return this.openAndWatch(tool, 'sign-in', signInTitle(tool), signInArgs(tool, command));
+    return this.openAndWatch(tool, 'sign-in', signInTitle(tool), signInArgs(tool, await this.commandOf(tool)));
+  }
+
+  /**
+   * Switch account: the tool's own sign-out and then its sign-in, in one tab, then watches the row until the tool
+   * reports a new sign-in (another account, or signed in again after being seen signed out). Returns why not, or null.
+   */
+  async switchAccount(tool: ToolName): Promise<string | null> {
+    if (!isSignInTool(tool)) return `${tool} has no account`;
+    await this.refreshPath();
+    const from = this.checks.get(tool)?.account?.id ?? null;
+    return this.openAndWatch(tool, 'switch', switchTitle(tool), switchArgs(tool, await this.commandOf(tool)), from);
+  }
+
+  /** The command a tab runs the tool with: the app's own claude, or the tool's full path on the fresh Path. */
+  private async commandOf(tool: SignInTool): Promise<{ file: string; args: string[] }> {
+    const claude = tool === 'claude' ? (this.opts.claude?.() ?? null) : null;
+    return claude ?? { file: await this.locate(tool), args: [] };
   }
 
   /**
@@ -449,7 +565,7 @@ export class Setup {
     return first ?? tool;
   }
 
-  private async openAndWatch(tool: ToolName, action: Watch['action'], title: string, args: string[]): Promise<string | null> {
+  private async openAndWatch(tool: ToolName, action: Watch['action'], title: string, args: string[], from: string | null = null): Promise<string | null> {
     if (!this.opts.openTab) return `${title} opens a Windows Terminal tab, so it runs only in the app: run it yourself, then check again`;
     try {
       await this.opts.openTab(args);
@@ -460,7 +576,7 @@ export class Setup {
     if (old?.timer) clearInterval(old.timer);
     const timer = setInterval(() => void this.watchTick(tool), this.opts.watchEveryMs ?? WATCH_EVERY_MS);
     timer.unref();
-    this.watches.set(tool, { watch: { action, tab: title, state: 'waiting' }, timer, until: Date.now() + (this.opts.watchForMs ?? WATCH_FOR_MS) });
+    this.watches.set(tool, { watch: { action, tab: title, state: 'waiting' }, timer, until: Date.now() + (this.opts.watchForMs ?? WATCH_FOR_MS), from, sawOut: false });
     this.opts.onChange?.();
     return null;
   }
@@ -481,7 +597,13 @@ export class Setup {
   private afterCheck(tool: ToolName, c: ToolCheck): void {
     const w = this.watches.get(tool);
     if (!w || w.watch.state !== 'waiting') return;
-    const done = w.watch.action === 'sign-in' ? isSignedIn(c.state) : c.state !== 'missing' && c.state !== 'old';
+    if (!isSignedIn(c.state)) w.sawOut = true;
+    const done =
+      w.watch.action === 'install'
+        ? c.state !== 'missing' && c.state !== 'old'
+        : w.watch.action === 'sign-in'
+          ? isSignedIn(c.state)
+          : isSignedIn(c.state) && c.account !== null && (c.account.id !== w.from || w.sawOut);
     if (!done) return;
     this.endWatch(tool, 'done');
     this.opts.notify?.(`You can close the ${w.watch.tab} tab`);

@@ -1,17 +1,23 @@
 // The Setup screen's checks, commands and loop, with a fake Exec and a fake tab: no real winget, wt, gh, twg or claude.
 
-import { readFileSync, readdirSync } from 'node:fs';
+import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { rowViewOf } from '../../src/app/setup.js';
+import { accountWaits, rowViewOf } from '../../src/app/setup.js';
+import type { ConfirmedAccount } from '../../src/core/account.js';
 import type { Exec, ExecOptions } from '../../src/runner/exec.js';
+import { Store } from '../../src/store/store.js';
 import {
   CHECK_EVERY_MS,
   type CheckContext,
   SETUP_COMMANDS,
   SIGN_IN_COMMANDS,
   Setup,
+  type SetupRow,
+  switchArgs,
   TWG_INSTALL_URL,
   WATCH_FOR_MS,
   checkTool,
@@ -50,13 +56,25 @@ function fakeExec(answers: Record<string, Answer> | (() => Record<string, Answer
 }
 
 const json = (v: unknown): string => JSON.stringify(v);
+
+/** Every row of the store's accounts table, every column, read straight from the file. */
+function rawAccounts(file: string): unknown[] {
+  const db = new DatabaseSync(file);
+  try {
+    return db.prepare('SELECT * FROM accounts').all();
+  } finally {
+    db.close();
+  }
+}
 const ctx = (exec: Exec, repos: CheckContext['repos'] = []): CheckContext => ({ exec, env: {}, claude: null, repos, now: T });
 
 const CLAUDE = 'claude auth status';
 const GH = { 'gh --version': { stdout: 'gh version 2.106.1' }, 'gh auth status --hostname github.com': { code: 0 } };
 const TWG_USER = 'twg user get -o json --output-summary none';
 const TWG_ND = 'twg jira workitem query --jql project = ND --fields summary --limit 1 -o json --output-summary none';
-const TWG_OK = { [TWG_USER]: { stdout: json({ data: { accountId: 'acc-1', name: 'A Pilot' } }) }, [TWG_ND]: { stdout: json({ data: { issues: [{ key: 'ND-1' }] } }) } };
+const TWG_OK = { [TWG_USER]: { stdout: json({ data: { accountId: 'acc-1', name: 'A Pilot', email: 'a@x.test' } }) }, [TWG_ND]: { stdout: json({ data: { issues: [{ key: 'ND-1' }] } }) } };
+const GH_USER = 'gh api user';
+const CLAUDE_TEAM = { loggedIn: true, authMethod: 'claude.ai', subscriptionType: 'team', email: 'a@x.test', orgId: 'org-1', orgName: 'Org' };
 
 describe("each row's states (check 1)", () => {
   it('claude: missing, signed out, signed in with something else, not a Team seat, and signed in', async () => {
@@ -138,6 +156,209 @@ describe("each row's states (check 1)", () => {
   });
 });
 
+describe('each row reads who the tool says is signed in (done-when 1 to 3)', () => {
+  it("twg: data.accountId, data.name and data.email from user get", async () => {
+    const c = await checkTool('twg', ctx(fakeExec(TWG_OK)));
+    expect(c.account).toEqual({ id: 'acc-1', name: 'A Pilot', login: 'a@x.test' });
+    expect(rowViewOf({ tool: 'twg', check: c, checking: false, watch: null, confirmed: null }).words).toBe('Signed in as A Pilot (a@x.test)');
+    // The runner's probe reads it too, from the one call it makes.
+    expect((await checkTool('twg', ctx(fakeExec(TWG_OK)), false)).account?.id).toBe('acc-1');
+  });
+
+  it('gh: login, id and name from gh api user; a null name shows the login alone; no answer is no account', async () => {
+    const calls: string[] = [];
+    const c = await checkTool('gh', ctx(fakeExec({ ...GH, [GH_USER]: { stdout: json({ login: 'apilot', id: 42, name: 'A Pilot' }) } }, calls)));
+    expect(c).toMatchObject({ state: 'ok', account: { id: '42', name: 'A Pilot', login: 'apilot' } });
+    expect(calls).toContain(GH_USER);
+    expect(rowViewOf({ tool: 'gh', check: c, checking: false, watch: null, confirmed: null }).words).toBe('Signed in as A Pilot (apilot) · no GitHub repos added yet');
+    const nameless = await checkTool('gh', ctx(fakeExec({ ...GH, [GH_USER]: { stdout: json({ login: 'apilot', id: 42, name: null }) } })));
+    expect(nameless.account).toEqual({ id: '42', name: 'apilot', login: 'apilot' });
+    expect(rowViewOf({ tool: 'gh', check: { ...nameless, detail: null }, checking: false, watch: null, confirmed: null }).words).toBe('Signed in as apilot');
+    expect((await checkTool('gh', ctx(fakeExec({ ...GH, [GH_USER]: { code: 1 } })))).account).toBeNull();
+    expect(SETUP_COMMANDS).toContainEqual({ file: 'gh', args: ['api', 'user'] });
+  });
+
+  it("claude: email, orgId and orgName from auth status (it reports no name and no account id)", async () => {
+    const c = await checkTool('claude', ctx(fakeExec({ [CLAUDE]: { stdout: json(CLAUDE_TEAM) } })));
+    expect(c).toMatchObject({ state: 'ok', account: { id: 'a@x.test|org-1', name: 'a@x.test', login: 'Org' } });
+    expect(rowViewOf({ tool: 'claude', check: c, checking: false, watch: null, confirmed: null }).words).toBe('Signed in as a@x.test (Org)');
+    // The same email in another organisation is another account.
+    const other = await checkTool('claude', ctx(fakeExec({ [CLAUDE]: { stdout: json({ ...CLAUDE_TEAM, orgId: 'org-2' }) } })));
+    expect(other.account?.id).not.toBe(c.account?.id);
+    // Signed out: no account.
+    expect((await checkTool('claude', ctx(fakeExec({ [CLAUDE]: { code: 1, stdout: json({ loggedIn: false }) } })))).account).toBeNull();
+  });
+});
+
+describe('Yes records the account, and nothing else (done-when 5, 6, 8)', () => {
+  let dir: string;
+  beforeEach(() => (dir = mkdtempSync(join(tmpdir(), 'work-loop-accounts-'))));
+  afterEach(() => rmSync(dir, { recursive: true, force: true }));
+
+  function withStore(store: Store, table: () => Record<string, Answer>) {
+    const accounts = { list: () => store.confirmedAccounts(), confirm: (a: ConfirmedAccount) => store.confirmAccount(a) };
+    return new Setup({ exec: fakeExec(table), platform: 'linux', accounts, now: () => T });
+  }
+
+  it('asks first, records the id, name and login with the time, and reads it back after the store is reopened', async () => {
+    const file = join(dir, 'jobs.sqlite');
+    let store = new Store(file);
+    const setup = withStore(store, () => TWG_OK);
+    await setup.check('twg');
+    const twg = (): SetupRow => setup.rows().find((r) => r.tool === 'twg') ?? never();
+    expect(rowViewOf(twg())).toMatchObject({ ticked: false, ask: 'first', askId: 'acc-1' });
+
+    expect(setup.confirm('twg', 'acc-1')).toBeNull();
+    expect(rowViewOf(twg())).toMatchObject({ ticked: true, ask: null });
+    store.close();
+
+    store = new Store(file);
+    expect(store.confirmedAccounts()).toEqual([{ tool: 'twg', id: 'acc-1', name: 'A Pilot', login: 'a@x.test', at: T }]);
+    const raw = rawAccounts(file);
+    expect(raw).toEqual([{ tool: 'twg', account_id: 'acc-1', name: 'A Pilot', login: 'a@x.test', at: T }]);
+    // A new run of the app: confirmed, so it asks nothing.
+    const again = withStore(store, () => TWG_OK);
+    await again.check('twg');
+    expect(rowViewOf(again.rows().find((r) => r.tool === 'twg') ?? never()).ticked).toBe(true);
+    store.close();
+  });
+
+  it('refuses Yes for an account other than the one the tool reports now, and for git', async () => {
+    const store = new Store(join(dir, 'jobs.sqlite'));
+    const setup = withStore(store, () => TWG_OK);
+    expect(setup.confirm('twg', 'acc-1')).toBe("twg isn't signed in: check again");
+    await setup.check('twg');
+    expect(setup.confirm('twg', 'acc-2')).toBe('the account changed meanwhile: check again');
+    expect(setup.confirm('git', 'x')).toBe('git has no account');
+    expect(store.confirmedAccounts()).toEqual([]);
+    expect(new Setup({ exec: fakeExec(TWG_OK), platform: 'linux' }).confirm('twg', 'acc-1')).toBe("twg isn't signed in: check again");
+    store.close();
+  });
+
+  it('a later check finding another account asks again and raises the item; Yes on it records the new one', async () => {
+    const store = new Store(join(dir, 'jobs.sqlite'));
+    let who = { accountId: 'acc-1', name: 'A Pilot', email: 'a@x.test' };
+    const setup = withStore(store, () => ({ ...TWG_OK, [TWG_USER]: { stdout: json({ data: who }) } }));
+    await setup.check('twg');
+    setup.confirm('twg', 'acc-1');
+    await setup.check('twg');
+    expect(accountWaits(setup.rows())).toEqual([]);
+
+    who = { accountId: 'acc-2', name: 'B Other', email: 'b@x.test' };
+    await setup.check('twg');
+    expect(rowViewOf(setup.rows().find((r) => r.tool === 'twg') ?? never()).ask).toBe('changed');
+    expect(accountWaits(setup.rows()).map((w) => w.line)).toEqual(['twg is now signed in as B Other, not A Pilot: is this right?']);
+
+    expect(setup.confirm('twg', 'acc-2')).toBeNull();
+    expect(accountWaits(setup.rows())).toEqual([]);
+    expect(store.confirmedAccounts()).toEqual([{ tool: 'twg', id: 'acc-2', name: 'B Other', login: 'b@x.test', at: T }]);
+    store.close();
+  });
+
+  it('a token-like field in any tool\'s output reaches neither the check, the row nor the stored account (done-when 4)', async () => {
+    const secret = 'gho_FAKEFAKEFAKE0123456789';
+    const file = join(dir, 'jobs.sqlite');
+    const store = new Store(file);
+    const setup = withStore(store, () => ({
+      ...GH,
+      [GH_USER]: { stdout: json({ login: 'apilot', id: 42, name: 'A Pilot', token: secret, oauthToken: secret }) },
+      ...TWG_OK,
+      [TWG_USER]: { stdout: json({ data: { accountId: 'acc-1', name: 'A Pilot', email: 'a@x.test', token: secret, accessToken: secret } }) },
+      [CLAUDE]: { stdout: json({ ...CLAUDE_TEAM, oauthToken: secret, token: secret }) },
+    }));
+    const rows = await setup.check();
+    for (const tool of ['claude', 'gh', 'twg'] as const) {
+      const id = rows.find((r) => r.tool === tool)?.check?.account?.id ?? never();
+      expect(setup.confirm(tool, id)).toBeNull();
+    }
+    const all = JSON.stringify([setup.rows(), setup.rows().map(rowViewOf), store.confirmedAccounts(), rawAccounts(file)]);
+    expect(all).not.toContain(secret);
+    expect(all).not.toMatch(/token/i);
+    expect(store.confirmedAccounts()).toHaveLength(3);
+    store.close();
+  });
+});
+
+describe("Switch account opens the tool's own sign-out, then its sign-in (done-when 9)", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  const scriptOf = (args: string[]): string => Buffer.from(args[args.length - 1] ?? '', 'base64').toString('utf16le');
+
+  it('one wt tab per tool, a PowerShell script with the sign-out and then the sign-in', () => {
+    const twg = switchArgs('twg', { file: 'twg', args: [] });
+    expect(twg.slice(0, 8)).toEqual(['-w', '0', 'new-tab', '--title', 'Switch twg account', 'powershell', '-NoProfile', '-EncodedCommand']);
+    expect(twg).toHaveLength(9);
+    expect(scriptOf(twg).split('\n')).toEqual(["& 'twg' 'logout'", "& 'twg' 'login'"]);
+    expect(scriptOf(switchArgs('gh', { file: 'C:/Program Files/GitHub CLI/gh.exe', args: [] })).split('\n')).toEqual([
+      "& 'C:/Program Files/GitHub CLI/gh.exe' 'auth' 'logout' '--hostname' 'github.com'",
+      "& 'C:/Program Files/GitHub CLI/gh.exe' 'auth' 'login' '--web' '--hostname' 'github.com'",
+    ]);
+    expect(scriptOf(switchArgs('claude', { file: "C:/Users/o'neil/claude.exe", args: [] })).split('\n')).toEqual([
+      "& 'C:/Users/o''neil/claude.exe' 'auth' 'logout'",
+      "& 'C:/Users/o''neil/claude.exe' 'auth' 'login'",
+    ]);
+    // Nothing wt would split on reaches it, and no token command.
+    for (const t of ['claude', 'gh', 'twg'] as const) {
+      const args = switchArgs(t, { file: t, args: [] });
+      expect(args.join(' ')).not.toContain(';');
+      expect(scriptOf(args)).not.toMatch(/token|credential/i);
+    }
+  });
+
+  it("opens the tab with the app's claude, and watches the row until the tool reports a new account", async () => {
+    const tabs: string[][] = [];
+    const notes: string[] = [];
+    let status: object = CLAUDE_TEAM;
+    const setup = new Setup({
+      exec: fakeExec(() => ({ 'C:/bin/claude.exe auth status': { stdout: json(status) } })),
+      platform: 'linux',
+      claude: () => ({ file: 'C:/bin/claude.exe', args: [] }),
+      openTab: async (a) => void tabs.push(a),
+      notify: (n) => notes.push(n),
+    });
+    await setup.check('claude');
+    expect(setup.rows()[0]?.check?.account?.id).toBe('a@x.test|org-1');
+    expect(await setup.switchAccount('claude')).toBeNull();
+    expect(tabs).toHaveLength(1);
+    expect(scriptOf(tabs[0] ?? []).split('\n')).toEqual(["& 'C:/bin/claude.exe' 'auth' 'logout'", "& 'C:/bin/claude.exe' 'auth' 'login'"]);
+
+    // A check before the sign-out has happened still sees the old account: not done.
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(setup.rows()[0]?.watch).toMatchObject({ action: 'switch', state: 'waiting' });
+    expect(rowViewOf(setup.rows()[0] ?? never()).words).toBe('Waiting for claude to report the new sign-in…');
+
+    status = { ...CLAUDE_TEAM, email: 'b@x.test' };
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(setup.rows()[0]?.watch?.state).toBe('done');
+    expect(notes).toEqual(['You can close the Switch claude account tab']);
+    // Back to the question, for the new account.
+    expect(rowViewOf(setup.rows()[0] ?? never())).toMatchObject({ ask: 'first', askId: 'b@x.test|org-1' });
+    setup.stop();
+  });
+
+  it('is done when the same account signs in again after the tool was seen signed out', async () => {
+    let out = false;
+    const setup = new Setup({ exec: fakeExec(() => (out ? { [TWG_USER]: { code: 1 } } : TWG_OK)), platform: 'linux', openTab: async () => {} });
+    await setup.check('twg');
+    await setup.switchAccount('twg');
+    out = true;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(setup.rows().find((r) => r.tool === 'twg')?.watch?.state).toBe('waiting');
+    out = false;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(setup.rows().find((r) => r.tool === 'twg')?.watch?.state).toBe('done');
+    setup.stop();
+  });
+
+  it('git has no account to switch', async () => {
+    const tabs: string[][] = [];
+    const setup = new Setup({ exec: fakeExec({}), platform: 'linux', openTab: async (a) => void tabs.push(a) });
+    expect(await setup.switchAccount('git')).toBe('git has no account');
+    expect(tabs).toEqual([]);
+  });
+});
+
 describe('Install runs the right thing (check 2)', () => {
   it('winget with the package id for gh, git and claude, in a wt tab with wt options before new-tab', () => {
     expect(installArgs('gh')).toEqual(['-w', '0', 'new-tab', '--title', 'Install gh', 'winget', 'install', '--id', 'GitHub.cli', '-e', '--source', 'winget']);
@@ -207,7 +428,7 @@ describe('the watch ticks the row (check 4)', () => {
     return { setup, tabs, notes, signedIn, row };
   }
 
-  it('stays unticked while twg is signed out, then ticks once it is, says the tab can close, and notifies once', async () => {
+  it('stays unticked while twg is signed out, then asks Is this you once it is, says the tab can close, and notifies once', async () => {
     let signedInNow = false;
     const w = watched(() => (signedInNow ? TWG_OK : { [TWG_USER]: { code: 1 } }));
     await w.setup.check('twg');
@@ -224,7 +445,8 @@ describe('the watch ticks the row (check 4)', () => {
     signedInNow = true;
     await vi.advanceTimersByTimeAsync(5_000);
     view = rowViewOf(w.row('twg') ?? never());
-    expect(view.ticked).toBe(true);
+    // A first sign-in: signed in, and not ticked until the engineer says it is them.
+    expect(view).toMatchObject({ ticked: false, words: 'Signed in as A Pilot (a@x.test)', ask: 'first' });
     expect(view.note).toBe('You can close the Sign in to twg tab.');
     expect(w.notes).toEqual(['You can close the Sign in to twg tab']);
     expect(w.signedIn).toEqual(['twg']);
@@ -341,6 +563,8 @@ describe('nothing reads or stores a token (check 6)', () => {
     ...SETUP_COMMANDS.map((c) => `${c.file} ${c.args.join(' ')}`),
     ...(['claude', 'git', 'gh', 'twg'] as const).map((t) => installArgs(t).join(' ')),
     ...(['claude', 'gh', 'twg'] as const).map((t) => signInArgs(t, { file: t, args: [] }).join(' ')),
+    ...(['claude', 'gh', 'twg'] as const).map((t) => switchArgs(t, { file: t, args: [] }).join(' ')),
+    ...(['claude', 'gh', 'twg'] as const).map((t) => Buffer.from(switchArgs(t, { file: t, args: [] })[8] ?? '', 'base64').toString('utf16le')),
     Buffer.from(installArgs('twg')[9] ?? '', 'base64').toString('utf16le'),
   ];
 
@@ -381,10 +605,14 @@ describe('nothing reads or stores a token (check 6)', () => {
     expect(found).toEqual([]);
   });
 
-  it('keeps no store: Setup has no store or data folder, and main.ts gives it none', () => {
+  it('keeps no store of its own: only the confirmed accounts, through the accounts port, which main.ts backs with the store', () => {
     const main = readFileSync(join(ROOT, 'src', 'app', 'main.ts'), 'utf8');
     const block = main.slice(main.indexOf('new Setup({'), main.indexOf('});', main.indexOf('new Setup({')));
     expect(block).not.toMatch(/store|dataDir:|writeFile/);
+    const whole = main.slice(main.indexOf('new Setup({'), main.indexOf('onChange: () => setupChanged(),'));
+    expect(whole).toContain('accounts: confirmedAccounts,');
+    expect(whole.replace('accounts: confirmedAccounts,', '')).not.toMatch(/store|dataDir:|writeFile/);
+    expect(main).toContain('const confirmedAccounts: ConfirmedAccounts = { list: () => store.confirmedAccounts(), confirm: (a) => store.confirmAccount(a) };');
     expect(readFileSync(join(ROOT, 'src', 'runner', 'setup.ts'), 'utf8')).not.toMatch(/writeFile|Store\b|appendFile/);
   });
 });

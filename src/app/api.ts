@@ -31,6 +31,8 @@ export interface AppState {
   banner: BannerData;
   /** The Setup screen's rows: each tool's last check (state, words, time: memory only) and any tab being watched. */
   setup: SetupRow[];
+  /** Why Up next and the Jira writes wait on twg's account (`jiraHoldOf`), or null. */
+  jiraHold: string | null;
 }
 
 export interface BannerData {
@@ -185,6 +187,13 @@ export interface WorkLoopApi {
   setupInstall(tool: ToolName): Promise<string | null>;
   /** Setup: opens the tool's own sign-in in a tab and watches its row until it reports signed in. Returns why not, or null. */
   setupSignIn(tool: ToolName): Promise<string | null>;
+  /**
+   * Setup's Yes to "Is this you?": records the account the tool reports, `id` being the one shown (refused if it has
+   * changed since). Only its id, name and login are kept. Returns why not, or null.
+   */
+  setupConfirm(tool: ToolName, id: string): Promise<string | null>;
+  /** Setup's Switch account: the tool's own sign-out, then its sign-in, in a tab, and the row watched. Returns why not. */
+  setupSwitch(tool: ToolName): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -232,5 +241,7 @@ export const CHANNELS = {
   setupCheck: 'work-loop:setup-check',
   setupInstall: 'work-loop:setup-install',
   setupSignIn: 'work-loop:setup-sign-in',
+  setupConfirm: 'work-loop:setup-confirm',
+  setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
 } as const;

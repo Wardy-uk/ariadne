@@ -9,10 +9,12 @@ import { INVESTIGATE } from '../board.js';
 import { SignInButton } from './Setup.js';
 import { useApi } from './apiContext.js';
 
-export function UpNextColumn({ state }: { state: AppState }) {
+export function UpNextColumn({ state, openSetup }: { state: AppState; openSetup?: () => void }) {
   const api = useApi();
   const { suggestion, askOthers, readAt, reading, error, product } = state.upNext;
   const signIn = state.upNext.signIn ?? null;
+  // twg's account isn't confirmed: Up next reads nothing as it until it is, and says so instead of a suggestion.
+  const accountHold = state.upNext.accountHold ?? null;
   const [picked, setPicked] = useState('');
   const [remember, setRemember] = useState(true);
   const [why, setWhy] = useState<string | null>(null);
@@ -43,7 +45,21 @@ export function UpNextColumn({ state }: { state: AppState }) {
           {reading ? 'reading…' : 'refresh'}
         </button>
       </h2>
-      {suggestion && key ? (
+      {accountHold ? (
+        <div className="card">
+          <span className="card-title">
+            <strong>{accountHold}</strong>
+          </span>
+          <span className="card-now">Up next reads Jira through twg, as you. It reads once you confirm on Setup that twg is signed in as you.</span>
+          {openSetup && (
+            <div className="buttons">
+              <button type="button" className="primary" onClick={openSetup}>
+                Open Setup
+              </button>
+            </div>
+          )}
+        </div>
+      ) : suggestion && key ? (
         <div className="card">
           <span className="card-top">
             <strong>{key}</strong>
@@ -110,7 +126,7 @@ export function UpNextColumn({ state }: { state: AppState }) {
         <p className="muted">{reading ? 'Reading Jira…' : readAt ? 'Nothing to suggest.' : 'Not read yet.'}</p>
       )}
       {why && <p className="error">{why}</p>}
-      {error && !signIn && <p className="error">{error}</p>}
+      {error && !signIn && !accountHold && <p className="error">{error}</p>}
       {readAt && <p className="muted small">Read {new Date(readAt).toLocaleTimeString()}</p>}
     </div>
   );
