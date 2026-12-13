@@ -1014,7 +1014,8 @@ describe('a PR that conflicts with its trunk', () => {
     const { job, effects } = drive(atPr('conflicts'), { type: 'BringUpToDate' });
     expect(job).toMatchObject({ stage: 'pr', step: 'update', running: true, stepSessionId: null });
     expect(effects).toEqual([{ type: 'RunStep', step: 'update', session: { mode: 'new' }, message: updateMessage('main') }]);
-    expect(updateMessage('main')).toContain('started merging origin/main into this branch');
+    // Not "origin/main": the trunk comes from the repo's PR remote, which may not be origin.
+    expect(updateMessage('main')).toContain('started merging the fetched main into this branch');
     // While it runs, "It is merged" is refused too.
     expect(transition(job, { type: 'PrMerged' }, T1).rejected).toBe('update is on the job: wait for it to end');
     // Its session is its own: the builder's is kept for the PR.

@@ -1,9 +1,10 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkRecipe } from '../../src/core/deploy.js';
-import type { Exec } from '../../src/runner/exec.js';
+import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import {
   addRepoEntry,
   cloneRepo,
@@ -11,13 +12,16 @@ import {
   deployModeOf,
   isRepoCommandWithEnv,
   loadRepoConfig,
+  prRemoteOf,
   readKnownRepos,
   recipeOf,
   registerRepo,
   rememberProduct,
+  remoteUrlOf,
   repoList,
   repoNameOf,
   reposForProduct,
+  tfsAddedLine,
   watchRepos,
   workRoot,
 } from '../../src/runner/repos.js';
@@ -156,6 +160,85 @@ describe('a folder Nick chooses', () => {
     await expect(registerRepo(notGit, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
     const inside: Exec = async () => ({ code: 0, stdout: dir.replace(/\\/g, '/'), stderr: '' });
     await expect(registerRepo(inside, dir, folder, 'personal')).rejects.toThrow("isn't the top of a git checkout");
+  });
+});
+
+describe('Add a repo on an on-premises TFS (check 3)', () => {
+  const TFS = 'https://nickw@tfs.example.com/Coll/Proj/_git/Members-Hub';
+  const entry = (path: string): Record<string, unknown> => (reposJson() as Record<string, Record<string, unknown>>)[path] ?? {};
+
+  /** A real checkout with these remotes. */
+  function checkout(name: string, remotes: Record<string, string>): string {
+    const folder = join(dir, name);
+    execFileSync('git', ['init', '-q', '-b', 'main', folder]);
+    for (const [remote, url] of Object.entries(remotes)) execFileSync('git', ['remote', 'add', remote, url], { cwd: folder });
+    return folder;
+  }
+
+  it('a clone from a TFS URL gets "prRemote": "origin", and its message says its PRs go through TFS', async () => {
+    const ok: Exec = async () => ({ code: 0, stdout: '', stderr: '' });
+    const repo = await cloneRepo(ok, dir, TFS, 'business');
+    expect(repo).toMatchObject({ name: 'Members-Hub', prRemote: 'origin' });
+    expect(entry(repo.path)).toEqual({ name: 'Members-Hub', protectTrunk: true, askOnStartup: true, prRemote: 'origin' });
+    expect(tfsAddedLine(repo)).toBe(
+      "Its remote is on TFS, so its PRs open through TFS's create-PR page (prRemote: origin). Pushing uses your own git login to TFS.",
+    );
+    // A TFS served only on http clones too.
+    const http = await cloneRepo(ok, dir, 'http://tfs:8080/tfs/Coll/Proj/_git/Leads', 'business');
+    expect(entry(http.path)['prRemote']).toBe('origin');
+  });
+
+  it('a clone from GitHub or cloud Azure DevOps has no prRemote, and its message is as before', async () => {
+    const ok: Exec = async () => ({ code: 0, stdout: '', stderr: '' });
+    for (const url of ['https://github.com/someone/tally.git', 'https://dev.azure.com/o/p/_git/leadpro']) {
+      const repo = await cloneRepo(ok, dir, url, 'personal');
+      expect(repo).toEqual({ name: repo.name, path: repo.path });
+      expect(entry(repo.path)).not.toHaveProperty('prRemote');
+      expect(tfsAddedLine(repo)).toBeNull();
+    }
+    // Plain http is still refused for anything but TFS.
+    await expect(cloneRepo(ok, dir, 'http://github.com/someone/x.git', 'personal')).rejects.toThrow('https or ssh clone URL');
+  });
+
+  it('a checkout already there whose origin is on TFS gets "prRemote": "origin"', async () => {
+    const folder = checkout('members-hub', { origin: TFS });
+    const repo = await registerRepo(realExec, dir, folder, 'business');
+    expect(repo).toMatchObject({ prRemote: 'origin' });
+    expect(entry(repo.path)['prRemote']).toBe('origin');
+    expect(tfsAddedLine(repo)).toContain('prRemote: origin');
+  });
+
+  it('a checkout on GitHub has no prRemote, and its message is as before', async () => {
+    const folder = checkout('neuro', { origin: 'https://github.com/Wardy-uk/neuro.git' });
+    const repo = await registerRepo(realExec, dir, folder, 'personal');
+    expect(repo).toEqual({ name: 'neuro', path: repo.path });
+    expect(entry(repo.path)).toEqual({ name: 'neuro', protectTrunk: false, askOnStartup: false });
+    expect(tfsAddedLine(repo)).toBeNull();
+  });
+
+  it("names a TFS remote that isn't origin (NOVA's azdo), and sets nothing", async () => {
+    const folder = checkout('nova', { origin: 'https://github.com/Wardy-uk/NOVA.git', azdo: 'https://nickw@tfs.example.com/BYM2020/Core/_git/N.O.V.A' });
+    const repo = await registerRepo(realExec, dir, folder, 'business');
+    expect(repo).toMatchObject({ otherTfsRemote: 'azdo' });
+    expect(entry(repo.path)).not.toHaveProperty('prRemote');
+    expect(tfsAddedLine(repo)).toContain('add "prRemote": "azdo" to its entry in repos.json');
+  });
+
+  it("reads a remote's URL as configured when insteadOf points it somewhere else", async () => {
+    const folder = checkout('mirrored', { origin: TFS });
+    execFileSync('git', ['config', `url.${join(dir, 'elsewhere.git').replace(/\\/g, '/')}.insteadOf`, TFS], { cwd: folder });
+    expect(await remoteUrlOf(realExec, folder, 'origin')).toBe(TFS);
+    await expect(remoteUrlOf(realExec, folder, 'nope')).rejects.toThrow('the repo has no remote "nope"');
+    await expect(remoteUrlOf(realExec, folder, '--upload-pack=x')).rejects.toThrow(`"--upload-pack=x" isn't a git remote's name`);
+  });
+});
+
+describe('prRemote in repos.json', () => {
+  it('is origin when missing, and refuses anything but a plain name', () => {
+    expect(prRemoteOf({})).toBe('origin');
+    expect(prRemoteOf({ prRemote: 'azdo' })).toBe('azdo');
+    expect(() => prRemoteOf({ prRemote: '--upload-pack=x' })).toThrow('prRemote in repos.json is "--upload-pack=x"');
+    expect(() => prRemoteOf({ prRemote: 'C:/x' })).toThrow('prRemote in repos.json');
   });
 });
 

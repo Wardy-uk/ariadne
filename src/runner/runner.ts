@@ -47,14 +47,16 @@ import {
   isRepoCommandWithEnv,
   knownRepos,
   loadRepoConfig,
+  prRemoteOf,
   recipeOf,
+  remoteUrlOf,
   repoKey,
   repoNameOf,
   resolveTrunk,
   withBase,
   workRoot,
 } from './repos.js';
-import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, readPrMerge } from './pr.js';
+import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, tfsMergeOf } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, type PlanningContext, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
@@ -394,7 +396,8 @@ export class Runner {
   /**
    * One round of the PR watch: each job sitting at an open GitHub PR (stage pr, a PR link, no step running, not
    * cleared) is asked about with `gh pr view`. A merged one gets PrMerged with its merge commit, exactly as It is
-   * merged does; open, closed unmerged or a failed read change nothing, and the next round asks again.
+   * merged does; open, closed unmerged or a failed read change nothing, and the next round asks again. A job at a TFS
+   * PR is read with git alone (`tfsMergeOf`): its branch commit in the trunk fetched from its PR remote is merged.
    */
   async watchPrs(): Promise<void> {
     if (this.watching || this.halted) return;
@@ -402,7 +405,14 @@ export class Runner {
     try {
       for (const job of this.store.allJobs()) {
         if (job.stage !== 'pr' || job.prUrl === null || job.running || job.step !== null || job.cleared !== null) continue;
-        if (hostOf(job.prUrl) !== 'github') continue;
+        const host = hostOf(job.prUrl);
+        if (host === 'tfs') {
+          const tfs = await this.tfsMerge(job).catch(() => null);
+          if (this.halted) return;
+          if (tfs?.merged && tfs.sha !== null) this.dispatch(job.id, { type: 'PrMerged', sha: tfs.sha });
+          continue;
+        }
+        if (host !== 'github') continue;
         const state = await prMergeState(this.exec, existsSync(job.repoPath) ? job.repoPath : undefined, job.prUrl).catch(() => null);
         if (this.halted) return;
         if (state?.merged) this.dispatch(job.id, state.sha === null ? { type: 'PrMerged' } : { type: 'PrMerged', sha: state.sha });
@@ -410,6 +420,19 @@ export class Runner {
     } finally {
       this.watching = false;
     }
+  }
+
+  /** The remote the job's PR goes to (repos.json `prRemote`, or origin). Throws, naming it, on a name that isn't plain. */
+  private prRemote(job: Job): string {
+    return prRemoteOf(loadRepoConfig(this.opts.dataDir, job.repoPath));
+  }
+
+  /** A TFS job's merge, read with git in its worktree, after any merge-state read there (so two fetches don't meet). */
+  private async tfsMerge(job: Job): Promise<{ merged: boolean; sha: string | null }> {
+    const w = this.store.getWorkspace(job.id);
+    if (!w || !existsSync(w.worktree)) throw new Error("the job's worktree is gone");
+    await this.mergeReads.get(job.id)?.going;
+    return tfsMergeOf(this.exec, w, this.prRemote(job));
   }
 
   /** Reads the job's ticket and drafts the moment's Jira writes, for Nick to approve one by one. */
@@ -490,9 +513,8 @@ export class Runner {
     // The id goes into a branch name, a URL and a hook command: letters, digits, - and _ only.
     if (!/^[\w-]+$/.test(input.id)) throw new Error(`job id "${input.id}" may only use letters, digits, - and _`);
     // A job with no repo (an investigation, a planning job) has no trunk either.
-    const baseBranch =
-      input.baseBranch ??
-      (input.repoPath === '' ? '' : await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
+    const config = input.repoPath === '' ? null : loadRepoConfig(this.opts.dataDir, input.repoPath);
+    const baseBranch = input.baseBranch ?? (config === null ? '' : await resolveTrunk(this.exec, input.repoPath, config, prRemoteOf(config)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
     if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
@@ -655,13 +677,15 @@ export class Runner {
       case 'OpenPr':
         this.track(
           after.id,
-          this.appStep(after.id, 'open-pr', async (w, job) => ({
-            prUrl: await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings),
-          })),
+          this.appStep(after.id, 'open-pr', async (w, job) => {
+            const prUrl = await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings, this.prRemote(job));
+            // On TFS the link is its create-PR page: the title and description are kept for Nick to paste there.
+            return hostOf(prUrl) === 'tfs' ? { prUrl, prDraft: prText(w, job, effect.openFindings) } : { prUrl };
+          }),
         );
         return;
       case 'CheckPr':
-        this.track(after.id, this.appStep(after.id, 'check-pr', (w) => checkPr(this.exec, w)));
+        this.track(after.id, this.appStep(after.id, 'check-pr', (w, job) => checkPr(this.exec, w, this.prRemote(job))));
         return;
       case 'CloseJob':
         void this.closeJob(after, effect.approvals);
@@ -773,6 +797,12 @@ export class Runner {
 
   private readMergeSha(job: Job): Promise<string> {
     if (job.prUrl === null) return Promise.reject(new Error('the job has no PR link'));
+    if (hostOf(job.prUrl) === 'tfs') {
+      return this.tfsMerge(job).then((m) => {
+        if (!m.merged || m.sha === null) throw new Error(`${job.baseBranch} doesn't hold the job's branch yet, so there is no merge commit to deploy`);
+        return m.sha;
+      });
+    }
     return mergeShaOf(this.exec, existsSync(job.repoPath) ? job.repoPath : undefined, job.prUrl);
   }
 
@@ -931,7 +961,7 @@ export class Runner {
     const entry: { at: number; going: Promise<boolean> | null } = { at: Date.now(), going: null };
     entry.going = (async () => {
       try {
-        const read = await readPrMerge(this.exec, w, prUrl);
+        const read = await readPrMerge(this.exec, w, prUrl, this.prRemote(job));
         if (this.halted) return false;
         // GitHub can still say CONFLICTING just after a push that settled the conflict (PR #20, after Bring up to
         // date): when the trunk merges in cleanly here, it is taken as still being worked out and read again, until
@@ -1143,7 +1173,7 @@ export class Runner {
     const w = this.store.getWorkspace(job.id);
     if (!w || w.baseBranch === branch) return;
     try {
-      this.store.saveWorkspace(await moveBase(this.exec, job.repoPath, w, branch));
+      this.store.saveWorkspace(await moveBase(this.exec, job.repoPath, w, branch, this.prRemote(job)));
     } catch (err) {
       this.opts.notify?.(job.id, `couldn't move the base to ${branch}: ${err instanceof Error ? err.message : String(err)}`);
       this.dispatch(job.id, { type: 'BaseChanged', branch: w.baseBranch });
@@ -1192,7 +1222,7 @@ export class Runner {
       // against the trunk commit it merges, so `<base>` and the check at its end use it. A resumed step's merge is kept.
       // A merge-state read still going fetches in the same repo: it ends first, so two fetches don't meet.
       if (e.step === 'update') await this.mergeReads.get(jobId)?.going;
-      const w = e.step === 'update' ? { ...known, baseCommit: await startMerge(this.exec, known) } : known;
+      const w = e.step === 'update' ? { ...known, baseCommit: await startMerge(this.exec, known, this.prRemote(job)) } : known;
       let resume = e.session.mode === 'resume';
       const sessionId = e.session.mode === 'resume' ? e.session.sessionId : randomUUID();
       if (!resume) {
@@ -1304,7 +1334,7 @@ export class Runner {
       if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled) {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
-        await pushJobBranch(this.exec, w);
+        await pushJobBranch(this.exec, w, this.prRemote(job));
         await endUpdate(this.exec, w);
         this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
         outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
@@ -1418,12 +1448,16 @@ export class Runner {
     this.dispatch(jobId, { type: 'StepEnded', step, outcome });
   }
 
-  /** The job's repo is on GitHub, by its worktree's origin. */
+  /** The job's PRs go to GitHub, by its worktree's PR remote. */
   private async onGitHub(jobId: string): Promise<boolean> {
     const w = this.store.getWorkspace(jobId);
-    if (!w || !existsSync(w.worktree)) return false;
-    const r = await this.exec('git', ['remote', 'get-url', 'origin'], { cwd: w.worktree }).catch(() => null);
-    return r !== null && r.code === 0 && hostOf(r.stdout.trim()) === 'github';
+    const job = this.store.getJob(jobId);
+    if (!w || !job || !existsSync(w.worktree)) return false;
+    try {
+      return hostOf(await remoteUrlOf(this.exec, w.worktree, this.prRemote(job))) === 'github';
+    } catch {
+      return false;
+    }
   }
 
   private async workspace(job: Job): Promise<Workspace> {
@@ -1440,7 +1474,14 @@ export class Runner {
       this.store.saveWorkspace(plain);
       return plain;
     }
-    const w = await createWorktree(this.tools(job), job.repoPath, join(workRoot(this.opts.dataDir), 'jobs', job.id), job.id, job.baseBranch);
+    const w = await createWorktree(
+      this.tools(job),
+      job.repoPath,
+      join(workRoot(this.opts.dataDir), 'jobs', job.id),
+      job.id,
+      job.baseBranch,
+      this.prRemote(job),
+    );
     this.store.saveWorkspace(w);
     return w;
   }

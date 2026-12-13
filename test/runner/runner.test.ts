@@ -1037,7 +1037,7 @@ describe('a PR that conflicts with its trunk', () => {
     expect(run).toMatchObject({ resume: false, mergeHead: true, unmerged: ['greet.txt'] });
     expect(resolve(run?.cwd ?? '')).toBe(resolve(worktree));
     expect(run?.prompt).toContain(`The base commit: ${main}`);
-    expect(run?.prompt).toContain('started merging origin/main into this branch');
+    expect(run?.prompt).toContain('started merging the fetched main into this branch');
     // Fix's rules, with the trunk guarded (a repo with no settings counts as business).
     const rules = settingsOf(run).permissions;
     expect(rules.allow).toContain('Bash');

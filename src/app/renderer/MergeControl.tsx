@@ -3,7 +3,7 @@
 // fresh before it merges, and the machine refuses a merge that isn't safe on that reading.
 
 import { useState } from 'react';
-import type { Job } from '../../core/job.js';
+import type { Job, PrDraft } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { mergeViewOf } from '../board.js';
 
@@ -13,7 +13,8 @@ import { mergeViewOf } from '../board.js';
  * - Bring up to date beside a conflict, when `bringUpToDate` (the job screen's PR line has its own).
  * - Clicking Merge (or Merge when checks pass) asks one question in place: "Merge PR #20 into main, then restart
  *   ARIADNE?", Yes, merge / No. Nothing else asks.
- * - A PR not on GitHub: Open the PR in Azure DevOps (or TFS), which only opens it. It never merges.
+ * - A PR not on GitHub: Open the PR in Azure DevOps (or TFS), which only opens it. It never merges. On an on-premises
+ *   TFS it opens TFS's create-PR page, with the PR's title and description beside it to copy (`DraftCopy`).
  */
 export function MergeControl({ job, bringUpToDate = false, compact = false }: { job: Job; bringUpToDate?: boolean; compact?: boolean }) {
   const [asking, setAsking] = useState<{ text: string; whenChecksPass: boolean } | null>(null);
@@ -26,11 +27,15 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
 
   if (view.kind === 'open-in') {
     return (
-      <div className="merge-control">
-        <button type="button" className={small} onClick={() => void window.workLoop.openPr(view.url)}>
-          {view.label}
-        </button>
-      </div>
+      <>
+        <div className="merge-control">
+          <button type="button" className={view.tfs ? `primary ${small}` : small} onClick={() => void window.workLoop.openPr(view.url)}>
+            {view.label}
+          </button>
+          {view.draft && compact && <DraftCopy draft={view.draft} compact />}
+        </div>
+        {view.draft && !compact && <DraftCopy draft={view.draft} compact={false} />}
+      </>
     );
   }
 
@@ -102,6 +107,45 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
         </button>
       )}
       {error && <span className="error small">{error}</span>}
+    </div>
+  );
+}
+
+/**
+ * A TFS PR's title and description, for Nick to paste into TFS's create-PR page: each with its Copy button, "Copied"
+ * for 2 s after a click. Compact (the card) shows only the two buttons.
+ */
+export function DraftCopy({ draft, compact }: { draft: PrDraft; compact: boolean }) {
+  const [copied, setCopied] = useState<'title' | 'body' | null>(null);
+  const copy = (what: 'title' | 'body'): void => {
+    void navigator.clipboard.writeText(what === 'title' ? draft.title : draft.body).then(
+      () => {
+        setCopied(what);
+        setTimeout(() => setCopied((now) => (now === what ? null : now)), 2000);
+      },
+      () => setCopied(null),
+    );
+  };
+  const button = (what: 'title' | 'body', label: string) => (
+    <button type="button" className="small" onClick={() => copy(what)}>
+      {copied === what ? 'Copied' : label}
+    </button>
+  );
+  if (compact) {
+    return (
+      <>
+        {button('title', 'Copy title')}
+        {button('body', 'Copy description')}
+      </>
+    );
+  }
+  return (
+    <div className="pr-draft" aria-label="The PR's title and description">
+      <p className="pr-draft-title">
+        <strong>{draft.title}</strong> {button('title', 'Copy title')}
+      </p>
+      <pre className="pr-draft-body">{draft.body}</pre>
+      <div className="actions">{button('body', 'Copy description')}</div>
     </div>
   );
 }

@@ -12,6 +12,7 @@ import {
   type Job,
   type PendingApproval,
   type PrChecks,
+  type PrDraft,
   type PrMerge,
   type PrState,
   type Stage,
@@ -132,6 +133,8 @@ export interface StepCheck {
   openFindings?: number | null;
   /** From open-pr (the new PR) or check-pr (a PR already open from the branch, if any). */
   prUrl?: string | null;
+  /** From open-pr on an on-premises TFS: the PR's title and description, for Nick to paste into TFS's create-PR page. */
+  prDraft?: PrDraft | null;
   /** From check-pr. */
   branchPushed?: boolean;
   /** From update: no merge left in progress, the trunk is in HEAD, and nothing is left uncommitted. */
@@ -819,7 +822,7 @@ export const FIX_MESSAGE =
 /** What Bring up to date's step is told: the app has already started the merge it is to finish. */
 export function updateMessage(trunk: string): string {
   return (
-    `The PR conflicts with ${trunk}. The app has fetched ${trunk} and started merging origin/${trunk} into this branch ` +
+    `The PR conflicts with ${trunk}. The app has fetched ${trunk} and started merging the fetched ${trunk} into this branch ` +
     '(git status shows it). Settle the conflicts, run the checks and commit the merge. The app pushes the branch once the merge is committed.'
   );
 }
@@ -894,7 +897,12 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'open-pr':
       if (!check.prUrl) return stop(job, 'open-pr ended without a PR link');
-      return withJira(ok({ ...job, step: null, prUrl: check.prUrl, prOpenedAt: at }, [notify(job, `PR opened: ${check.prUrl}`)]), 'pr');
+      return withJira(
+        ok({ ...job, step: null, prUrl: check.prUrl, prOpenedAt: at, prDraft: check.prDraft ?? null }, [
+          notify(job, check.prDraft ? `branch pushed: make the PR at ${check.prUrl}` : `PR opened: ${check.prUrl}`),
+        ]),
+        'pr',
+      );
 
     case 'check-pr': {
       if (check.branchPushed === undefined) return stop(job, 'check-pr ended without saying whether the branch is pushed');

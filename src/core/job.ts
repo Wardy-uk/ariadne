@@ -49,6 +49,12 @@ export interface PrMerge {
   checks?: PrChecks | null;
 }
 
+/** A PR's title and description, ready to paste into a host's own create-PR page. */
+export interface PrDraft {
+  title: string;
+  body: string;
+}
+
 /** Whether the PR is open, a draft, closed unmerged, or merged, by the host. */
 export type PrState = 'open' | 'draft' | 'closed' | 'merged';
 
@@ -234,6 +240,11 @@ export interface Job {
   prMerge: PrMerge | null;
   /** When the job's PR link was set (opened, or an earlier one taken over): What's happening counts PRs opened today. */
   prOpenedAt: string | null;
+  /**
+   * The PR's title and description, kept where the app can't open the PR itself (an on-premises TFS: `prUrl` is TFS's
+   * create-PR page), for Nick to copy into it. Null otherwise, and in jobs saved before it: read `?? null`.
+   */
+  prDraft?: PrDraft | null;
 
   /** The Jira writes proposed for this job, in the order they must be made. Each is Nick's to approve or skip. */
   jiraWrites: JiraWrite[];
@@ -438,6 +449,7 @@ export function createJob(input: NewJob, at: string): Job {
     prUrl: null,
     prMerge: null,
     prOpenedAt: null,
+    prDraft: null,
     jiraWrites: [],
     project: input.project ?? null,
     planning: input.planning ?? null,

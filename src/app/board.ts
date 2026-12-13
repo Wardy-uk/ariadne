@@ -8,6 +8,7 @@ import {
   type JiraWrite,
   type Job,
   type PendingApproval,
+  type PrDraft,
   type Stage,
   type StepName,
   deployQuestion,
@@ -22,6 +23,7 @@ import {
 } from '../core/job.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
+import { isOnPremTfs } from '../core/tfs.js';
 import { displayTitle } from '../core/title.js';
 
 export { conflictOf };
@@ -358,7 +360,8 @@ export function prViewOf(job: Job): PrView {
  * - merge: a GitHub PR. `block` null enables Merge, else it is why not, in words, beside the greyed button;
  *   `offerWhenPass` while only running checks hold it back; `armed` once Nick chose Merge when checks pass, with
  *   `armedLine`; `merging` while the app merges; `conflict` to put Bring up to date beside it; `error` gh's last refusal.
- * - open-in: any other PR (Azure DevOps, TFS) is merged on its own page, never from ARIADNE.
+ * - open-in: any other PR (Azure DevOps, TFS) is merged on its own page, never from ARIADNE. On an on-premises TFS
+ *   (`tfs`) the link is TFS's create-PR page for the pushed branch, and `draft` is the title and description to paste.
  */
 export type MergeView =
   | {
@@ -371,13 +374,25 @@ export type MergeView =
       conflict: boolean;
       error: string | null;
     }
-  | { kind: 'open-in'; label: string; url: string };
+  | { kind: 'open-in'; label: string; url: string; tfs?: true; draft?: PrDraft | null };
+
+/**
+ * What stands before a PR link: "PR:", or "Make the PR:" for a link to an on-premises TFS's create-PR page (the app
+ * pushed the branch; the PR is made there).
+ */
+export function prLinkLabel(prUrl: string | null): string {
+  return prUrl !== null && isOnPremTfs(prUrl) && /\/pullrequestcreate(?:[?#]|$)/i.test(prUrl) ? 'Make the PR:' : 'PR:';
+}
+
+/** The line over a TFS create-PR link on the PR opened panel. */
+export const TFS_PUSHED_LINE = 'The branch is pushed to TFS. Make the PR there:';
 
 export function mergeViewOf(job: Job): MergeView | null {
   if (!atOpenPr(job) || job.prUrl === null) return null;
   if (!isGitHubPr(job.prUrl)) {
     const where = /dev\.azure\.com|\.visualstudio\.com/i.test(job.prUrl) ? 'Azure DevOps' : 'TFS';
-    return { kind: 'open-in', label: `Open the PR in ${where}`, url: job.prUrl };
+    const open = { kind: 'open-in' as const, label: `Open the PR in ${where}`, url: job.prUrl };
+    return isOnPremTfs(job.prUrl) ? { ...open, tfs: true, draft: job.prDraft ?? null } : open;
   }
   const armed = (job.mergeWhenReady ?? null) !== null;
   const checks = job.prMerge?.checks ?? null;

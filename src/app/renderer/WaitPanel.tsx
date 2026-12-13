@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { type StripItem, deployFailedLine, waitLabel } from '../board.js';
+import { type StripItem, TFS_PUSHED_LINE, deployFailedLine, prLinkLabel, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
@@ -101,8 +101,9 @@ export function WaitPanel({
     case 'pr-opened':
       body = (
         <>
+          {prLinkLabel(item.prUrl) !== 'PR:' && <p>{TFS_PUSHED_LINE}</p>}
           <p className="pr-line">
-            <span>PR:</span>
+            <span>{prLinkLabel(item.prUrl)}</span>
             <button type="button" className="link pr-link" onClick={() => void window.workLoop.openPr(item.prUrl)}>
               {item.prUrl}
             </button>
