@@ -9,14 +9,14 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { AppState } from '../../src/app/api.js';
-import { BOX_MODE_KEY, type ModeStorage } from '../../src/app/box.js';
+import { BOX_MODE_KEY, HIDE_DONE_KEY, type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../../src/app/box.js';
 import { isProjectJob, moreLabel, projectLineOf, projectLinesOf } from '../../src/app/projectLine.js';
 import { Board } from '../../src/app/renderer/Board.js';
 import { Plans } from '../../src/app/renderer/Plans.js';
 import { ProjectScreen } from '../../src/app/renderer/ProjectScreen.js';
-import { Projects, RowSaid } from '../../src/app/renderer/Projects.js';
+import { ProjectPhases, Projects, RowSaid } from '../../src/app/renderer/Projects.js';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
-import type { PlannedView, ProjectView } from '../../src/core/project.js';
+import { type PlannedView, type ProjectView, doneCount, hideDone, stepMove, stepTarget } from '../../src/core/project.js';
 import { TITLE_MAX, plannedTitle, shortTitle } from '../../src/core/title.js';
 import type { ProjectsView } from '../../src/runner/projects.js';
 
@@ -551,9 +551,12 @@ describe('MoSCoW on the project screen and the main row', () => {
     expect(tagOf(ends, 'T', 'down')).not.toContain('disabled');
     expect(tagOf(ends, 'U', 'down')).toContain('disabled=""');
     expect(tagOf(ends, 'U', 'up')).not.toContain('disabled');
-    // Each sends a step, which the main process turns into the drop it means (stepTarget) and checks with moveOf, as a drag.
-    expect(PROJECTS_TSX).toContain('step={(dir) => void send(j.id, { step: dir })}');
-    expect(PROJECTS_TSX).toContain('disabled={disabled || stepTarget(project, job.id, dir) === null}');
+    // Each sends a step, which the main process turns into the drop it means (stepTarget) and checks with moveOf, as a
+    // drag; with done rows hidden, the drop worked out on the rows shown (stepMove, below).
+    expect(PROJECTS_TSX).toContain('const move = stepMove(shown, j.id, dir, hidden);');
+    expect(PROJECTS_TSX).toContain('if (move !== null) void send(j.id, move);');
+    expect(PROJECTS_TSX).toContain('disabled={disabled || stepTarget(plan, job.id, dir) === null}');
+    expect(PROJECTS_TSX).toContain('plan={shown}');
     expect(PROJECTS_TSX).toContain('void send(id, { to: { phase, moscow, before } })');
     expect(PROJECTS_TSX).toContain('choose={canMove ? (m) => void send(j.id, { rate: m }) : null}');
     expect(PROJECTS_TSX).toContain('await window.workLoop.projectMove(project.name, id, move, confirmed)');
@@ -580,5 +583,183 @@ describe('MoSCoW on the project screen and the main row', () => {
     // It sits in the job's own row, and Yes sends the move again with confirmed.
     expect(PROJECTS_TSX).toMatch(/\{said\?\.id === j\.id && \(\s*<RowSaid/);
     expect(PROJECTS_TSX).toContain('yes={(move) => void send(j.id, move, true)}');
+  });
+});
+
+describe('Hide done on the plan', () => {
+  /**
+   * Phase "Built": A1 (Must) and A2 (Should, done elsewhere), both merged. Phase "Now", listed so: M1 Must merged, M2
+   * Must offered, M3 Must waiting, S1 Should running, S2 Should planned, S3 Should ended, C1 Could merged, X1 Could an
+   * Add a repo step whose repo is added.
+   */
+  const mixed = (): ProjectView => ({
+    name: 'Mixed',
+    goal: 'Prove Hide done',
+    file: 'mixed.json',
+    keepGoing: false,
+    phases: [
+      {
+        name: 'Built',
+        progress: { name: 'Built', planned: 0, running: 0, merged: 2, wont: 0 },
+        jobs: [
+          planned('A1', { moscow: 'must', state: 'merged', jobId: 'job-a1', jobStage: 'done', movable: false }),
+          planned('A2', { moscow: 'should', state: 'merged', done: 'shipped by hand', movable: false }),
+        ],
+      },
+      {
+        name: 'Now',
+        progress: { name: 'Now', planned: 4, running: 1, merged: 3, wont: 0 },
+        jobs: [
+          planned('M1', { moscow: 'must', state: 'merged', jobId: 'job-m1', jobStage: 'done', movable: false }),
+          planned('M2', { moscow: 'must', state: 'offered' }),
+          planned('M3', { moscow: 'must', state: 'waiting', dependsOn: ['M2'], waitsOn: ['M2'] }),
+          planned('S1', { moscow: 'should', state: 'running', jobId: 'job-s1', jobStage: 'building', movable: false }),
+          planned('S2', { moscow: 'should', state: 'planned', skipped: true }),
+          planned('S3', { moscow: 'should', state: 'ended', jobId: 'job-s3', jobStage: 'done', endedReason: 'Cancelled' }),
+          planned('C1', { moscow: 'could', state: 'merged', jobId: 'job-c1', jobStage: 'done', movable: false }),
+          planned('X1', { moscow: 'could', state: 'merged', kind: 'add-repo', repo: 'nuero', cloneUrl: 'https://github.com/o/nuero.git', movable: false }),
+        ],
+      },
+    ],
+  });
+  const MERGED = ['A1', 'A2', 'M1', 'C1', 'X1'];
+  const NOT_DONE = ['M2', 'M3', 'S1', 'S2', 'S3'];
+  const storing = (value: string | null): ModeStorage & { items: Map<string, string> } => {
+    const s = memory();
+    if (value !== null) s.items.set(HIDE_DONE_KEY, value);
+    return s;
+  };
+  const draw = (project: ProjectView, storage: () => ModeStorage | null = () => storing(null)): string =>
+    renderToStaticMarkup(createElement(ProjectPhases, { project, open: () => {}, storage }));
+  const ids = (html: string): string[] => [...html.matchAll(/<span class="planned-id">([^<]+)<\/span>/g)].map((m) => m[1] ?? '');
+  const buttonOf = (html: string): string => /<button[^>]*class="link hide-done"[^>]*>[^<]*<\/button>/.exec(html)?.[0] ?? '';
+  const phaseOf = (html: string, name: string): string => {
+    const at = html.indexOf(`<strong>${name}</strong>`);
+    const next = html.indexOf('<div class="phase">', at);
+    return html.slice(at, next === -1 ? undefined : next);
+  };
+  const heads = (html: string): string[] => [...html.matchAll(/class="band-head[^"]*"[^>]*>([^<]+)</g)].map((m) => m[1] ?? '');
+  const stepTag = (html: string, id: string, dir: string): string =>
+    new RegExp(`<button(?:(?!<button)[^>])*aria-label="Move ${id} ${dir}"[^>]*>`).exec(html)?.[0] ?? '';
+
+  it('hideDone leaves out the merged jobs only, ended ones staying, and doneCount counts them (check 1)', () => {
+    const view = mixed();
+    const hidden = hideDone(view);
+    const left = hidden.phases.flatMap((p) => p.jobs.map((j) => j.id));
+    expect(left).toEqual(NOT_DONE);
+    expect(doneCount(view)).toBe(MERGED.length);
+    expect(doneCount(hidden)).toBe(0);
+    // The view it was given is left as it was.
+    expect(view.phases.flatMap((p) => p.jobs).map((j) => j.id)).toEqual(['A1', 'A2', 'M1', 'M2', 'M3', 'S1', 'S2', 'S3', 'C1', 'X1']);
+  });
+
+  it('shows Hide done while the done jobs are drawn, and once hidden draws none of them and every other row (check 1)', () => {
+    const shown = draw(mixed());
+    expect(buttonOf(shown)).toContain('>Hide done</button>');
+    expect(ids(shown)).toEqual(['A1', 'A2', 'M1', 'M2', 'M3', 'S1', 'S2', 'S3', 'C1', 'X1']);
+    const hidden = draw(mixed(), () => storing('1'));
+    for (const id of MERGED) expect(ids(hidden), id).not.toContain(id);
+    expect(ids(hidden)).toEqual(NOT_DONE);
+    // The button sits at the top of the plan, before the first phase.
+    expect(hidden.indexOf('hide-done')).toBeLessThan(hidden.indexOf('<div class="phase">'));
+  });
+
+  it('reads "Show done (n)" once hidden, n the merged jobs in the project, and toggles through saveHideDone (check 2)', () => {
+    expect(hideDoneLabel(true, 4)).toBe('Show done (4)');
+    expect(hideDoneLabel(false, 4)).toBe('Hide done');
+    expect(buttonOf(draw(mixed(), () => storing('1')))).toContain('>Show done (5)</button>');
+    expect(buttonOf(draw(mixed(), () => storing('1')))).toContain('aria-pressed="true"');
+    expect(buttonOf(draw(mixed()))).toContain('aria-pressed="false"');
+    // A click flips it and saves the new choice; Show done draws them again (the shown markup above).
+    expect(PROJECTS_TSX).toMatch(/className="link hide-done"[\s\S]{0,120}onClick=\{\(\) => \{\s*saveHideDone\(storage, !hidden\);\s*setHidden\(!hidden\);\s*\}\}/);
+    expect(PROJECTS_TSX).toContain('const shown = hidden ? hideDone(project) : project;');
+  });
+
+  it('has no button on a project with nothing merged, and draws its plan exactly as before (check 3)', () => {
+    const none = ariadne();
+    none.phases = [{ ...none.phases[1]!, jobs: none.phases[1]!.jobs.filter((j) => j.state !== 'merged') }];
+    expect(doneCount(none)).toBe(0);
+    const plain = draw(none);
+    expect(plain).not.toContain('hide-done');
+    expect(draw(none, () => storing('1'))).toBe(plain);
+    expect(ids(plain)).toEqual(['B1', 'B2', 'B3']);
+  });
+
+  it("keeps each phase's heading and progress line, the merged count with the hidden ones in it (check 4)", () => {
+    const view = mixed();
+    const hidden = hideDone(view);
+    expect(hidden.phases.map((p) => p.name)).toEqual(['Built', 'Now']);
+    expect(hidden.phases.map((p) => p.progress)).toEqual(view.phases.map((p) => p.progress));
+    const html = draw(mixed(), () => storing('1'));
+    // Built is all merged: its heading and progress line are still drawn, with no rows.
+    expect(phaseOf(html, 'Built')).toContain('0 planned · 0 running · 2 merged');
+    expect(phaseOf(html, 'Built')).not.toContain('planned-job');
+    expect(phaseOf(html, 'Now')).toContain('4 planned · 1 running · 3 merged');
+  });
+
+  it('counts only the rows shown in a band heading, and drops a band of only merged rows (check 5)', () => {
+    expect(heads(phaseOf(draw(mixed()), 'Now'))).toEqual(['Must · 3', 'Should · 3', 'Could · 2']);
+    expect(heads(phaseOf(draw(mixed(), () => storing('1')), 'Now'))).toEqual(['Must · 2', 'Should · 3']);
+    expect(heads(phaseOf(draw(mixed(), () => storing('1')), 'Built'))).toEqual([]);
+    // Bands are drawn from the plan as shown, so a band hidden empty still opens while a job is being dragged.
+    expect(PROJECTS_TSX).toContain('{shown.phases.map((phase) => (');
+    expect(PROJECTS_TSX).toContain('if (rows.length === 0 && dragging === null) return null;');
+  });
+
+  it('steps ▲ / ▼ over hidden rows, past a shown one, and is off with no shown row left to pass (check 6)', () => {
+    // M0 Must offered, M1 Must merged, M2 Must offered: up from M2 passes M1 shown, M0 hidden.
+    const one = (jobs: PlannedView[]): ProjectView => ({ ...mixed(), phases: [{ name: 'Only', progress: { name: 'Only', planned: 2, running: 0, merged: 1, wont: 0 }, jobs }] });
+    const m1 = planned('M1', { moscow: 'must', state: 'merged', movable: false });
+    const view = one([planned('M0', { moscow: 'must' }), m1, planned('M2', { moscow: 'must' })]);
+    expect(stepTarget(view, 'M2', 'up')).toEqual({ phase: 'Only', moscow: 'must', before: 'M1' });
+    expect(stepTarget(hideDone(view), 'M2', 'up')).toEqual({ phase: 'Only', moscow: 'must', before: 'M0' });
+    // Hidden, the window sends that drop itself (the main process works a step out on the file, beside M1).
+    expect(stepMove(hideDone(view), 'M2', 'up', true)).toEqual({ to: { phase: 'Only', moscow: 'must', before: 'M0' } });
+    expect(stepMove(view, 'M2', 'up', false)).toEqual({ step: 'up' });
+    // Only a merged row above: shown, ▲ is on (it would go before M1); hidden, nothing shown is left to pass, so off.
+    const top = one([m1, planned('M2', { moscow: 'must' })]);
+    expect(stepTarget(top, 'M2', 'up')).not.toBeNull();
+    expect(stepMove(hideDone(top), 'M2', 'up', true)).toBeNull();
+    expect(stepTag(draw(top), 'M2', 'up')).not.toContain('disabled');
+    expect(stepTag(draw(top, () => storing('1')), 'M2', 'up')).toContain('disabled=""');
+    expect(stepTag(draw(top, () => storing('1')), 'M2', 'down')).not.toContain('disabled');
+  });
+
+  it('remembers the choice in storage, and with storage missing or throwing starts shown and still works (check 7)', () => {
+    const s = storing(null);
+    expect(loadHideDone(() => s)).toBe(false);
+    saveHideDone(() => s, true);
+    expect(s.items.get(HIDE_DONE_KEY)).toBe('1');
+    expect(loadHideDone(() => s)).toBe(true);
+    // Drawn again with the same storage, the plan starts hidden.
+    expect(ids(draw(mixed(), () => s))).toEqual(NOT_DONE);
+    saveHideDone(() => s, false);
+    expect(loadHideDone(() => s)).toBe(false);
+    expect(ids(draw(mixed(), () => s))).toContain('M1');
+
+    expect(loadHideDone(() => storing('yes'))).toBe(false);
+    expect(loadHideDone(() => null)).toBe(false);
+    const throwsOnRead: ModeStorage = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+    };
+    const noStorage = (): ModeStorage => {
+      throw new Error('no storage');
+    };
+    expect(loadHideDone(() => throwsOnRead)).toBe(false);
+    expect(loadHideDone(noStorage)).toBe(false);
+    expect(() => saveHideDone(() => throwsOnRead, true)).not.toThrow();
+    expect(() => saveHideDone(noStorage, true)).not.toThrow();
+    for (const storage of [() => throwsOnRead, noStorage]) {
+      const html = draw(mixed(), storage);
+      expect(buttonOf(html)).toContain('>Hide done</button>');
+      expect(ids(html)).toContain('M1');
+    }
+    // With no storage given, the window's own; outside a window (these tests, other hosts) that throws and is caught.
+    expect(ids(renderToStaticMarkup(createElement(ProjectPhases, { project: mixed(), open: () => {} })))).toContain('M1');
   });
 });

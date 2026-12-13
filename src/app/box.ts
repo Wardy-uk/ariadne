@@ -47,6 +47,32 @@ export function saveMode(storage: () => ModeStorage | null | undefined, mode: Bo
   }
 }
 
+/** Where the window keeps the plan's Hide done choice (one for every project). */
+export const HIDE_DONE_KEY = 'work-loop:hide-done';
+
+/** Whether the plan hides its done jobs: only once Hide done was chosen; a storage missing or throwing shows them all. */
+export function loadHideDone(storage: () => ModeStorage | null | undefined): boolean {
+  try {
+    return storage()?.getItem(HIDE_DONE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Remembers Hide done; a storage that throws only means it isn't remembered. */
+export function saveHideDone(storage: () => ModeStorage | null | undefined, hidden: boolean): void {
+  try {
+    storage()?.setItem(HIDE_DONE_KEY, hidden ? '1' : '0');
+  } catch {
+    // Not remembered: the button still works, and the plan shows everything next time.
+  }
+}
+
+/** The plan's button: "Hide done" while the done jobs show, "Show done (n)" once hidden, n how many are done. */
+export function hideDoneLabel(hidden: boolean, n: number): string {
+  return hidden ? `Show done (${n})` : 'Hide done';
+}
+
 /** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
 export const NEW_REPO = 'new-repo';
 

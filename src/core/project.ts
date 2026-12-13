@@ -378,6 +378,20 @@ export function progressLine(p: PhaseProgress): string {
   return `${p.planned} planned · ${p.running} running · ${p.merged} merged${p.wont > 0 ? ` · ${p.wont} won't` : ''}`;
 }
 
+/** How many of a project's planned jobs are done: merged, done outside the project, or an Add a repo step whose repo is added. */
+export function doneCount(view: ProjectView): number {
+  return view.phases.reduce((n, phase) => n + phase.jobs.filter((j) => j.state === 'merged').length, 0);
+}
+
+/**
+ * The plan with its done jobs left out, for Hide done: each phase keeps its name and its `progress` as they were (the
+ * progress line still counts the hidden ones), only its `jobs` lose the merged rows. An ended job (closed without
+ * merging) isn't done: it offers Start again, so it stays.
+ */
+export function hideDone(view: ProjectView): ProjectView {
+  return { ...view, phases: view.phases.map((phase) => ({ ...phase, jobs: phase.jobs.filter((j) => j.state !== 'merged') })) };
+}
+
 /** The phase a project is on: numbered from 1, with its merged count of its planned jobs and its Won'ts not started. */
 export interface CurrentPhase {
   number: number;
@@ -606,6 +620,17 @@ export function stepTarget(plan: PlanShape, plannedId: string, dir: 'up' | 'down
     }
   }
   return places[dir === 'up' ? here - 1 : here + 1] ?? null;
+}
+
+/**
+ * What ▲ / ▼ sends from the plan as drawn (`shown`). With nothing hidden, a step, which the main process works out on
+ * the file as now. With rows hidden (Hide done), the drop worked out on the rows shown, since a step worked out on the
+ * file would land beside a hidden row and look like nothing happened. Null where `stepTarget` is (the button is off).
+ */
+export function stepMove(shown: PlanShape, plannedId: string, dir: 'up' | 'down', hidden: boolean): ProjectMove | null {
+  const to = stepTarget(shown, plannedId, dir);
+  if (to === null) return null;
+  return hidden ? { to } : { step: dir };
 }
 
 /**
