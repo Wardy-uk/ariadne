@@ -23,13 +23,12 @@ import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, watchRepos } from '../runner/repos.js';
-import { Projects, watchProjects } from '../runner/projects.js';
-import { Runner } from '../runner/runner.js';
+// The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
+import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
 import { Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { opensOnSetup } from './setup.js';
-import { Store } from '../store/store.js';
 import { APP_NAME, trayMenu, trayTooltip } from './about.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type JobDetails, type StartResult } from './api.js';
@@ -88,9 +87,12 @@ const nodePath = findNode();
 const runner: Runner = new Runner({
   store,
   dataDir,
+  // The repo list port: repos.json in the data folder, read fresh each time, as it always was.
+  repos: reposJson(dataDir),
   claude: () => claudeNow(),
   // A Jira call or a PR step that fails asks the tool whether it is signed in: signed out, the job gets the card.
   signInProbe: (tool) => setup.probe(tool),
+  // The engine's own assets in this checkout (as assetsIn(root) names them), written out: test/scripts pins safeRemove.
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),
   safeRemove: join(root, 'scripts', 'safe-remove', 'safe-remove.cjs'),

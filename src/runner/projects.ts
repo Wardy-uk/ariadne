@@ -43,7 +43,7 @@ import {
 } from '../core/project.js';
 import { skipUntil } from '../core/upnext.js';
 // Pure: the planning job the box made before projects could be created here, so both build it the same way.
-import { planPhaseJobOf } from '../app/request.js';
+import { planPhaseJobOf } from './planning.js';
 import type { Store } from '../store/store.js';
 import { knownRepos } from './repos.js';
 

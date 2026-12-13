@@ -2,25 +2,15 @@
 // further in only asks whether the work is on that ticket ("…investigating ND-615…" is about something else). The
 // repo is the one picked, or the one the text names. Pure, so it is tested without a window.
 
-import { randomBytes } from 'node:crypto';
-import type { JobKind, Planning } from '../core/job.js';
-import { oneLine, shortTitle, ticketTitle } from '../core/title.js';
+import { oneLine, ticketTitle } from '../core/title.js';
+import { type JobInput, newJobId, planPhaseJobOf } from '../runner/planning.js';
+
+export type { JobInput };
 
 export interface KnownRepo {
   /** What Nick calls it: repos.json's `name`, or the folder's name. */
   name: string;
   path: string;
-}
-
-export interface JobInput {
-  id: string;
-  request: string;
-  /** The job's short title, if known when it starts: a ticket job's `<KEY> · <summary>`. Else understand sets it. */
-  title: string | null;
-  summary: string | null;
-  kind: JobKind;
-  ticketKey: string | null;
-  repoPath: string;
 }
 
 /** The text names a ticket, but not first: the box asks before making it a ticket job. */
@@ -137,36 +127,8 @@ export function investigationOf(
   };
 }
 
-/**
- * A planning job for a project (New project's first phase, or Open project's next) from a brief, a full path to a file
- * (Explorer's "Copy as path" quotes it: the quotes go), with Nick's note, if any, to the planner. No repo, no ticket.
- * Returns the job, or what is missing. Whether the file is there is the app's to check.
- */
-export function planPhaseJobOf(
-  project: string,
-  brief: string,
-  note: string,
-  id: () => string = () => newJobId(null),
-): (JobInput & { baseBranch: string; planning: Planning }) | string {
-  const name = project.trim();
-  const path = brief.trim().replace(/^"(.*)"$/, '$1').trim();
-  if (!name) return 'Name the project.';
-  if (!path) return "Give the brief's full path: the note or file the phase is planned from.";
-  if (!/^([A-Za-z]:[\\/]|\\\\|\/)/.test(path)) return `Give the brief's full path, from the drive (C:\\…): ${path} isn't one.`;
-  const file = path.split(/[\\/]/).pop() ?? path;
-  const words = note.trim();
-  return {
-    id: id(),
-    request: `Plan a phase of ${name} from ${path}${words ? `\n\nNick's note: ${words}` : ''}`,
-    title: shortTitle(`Plan ${name}: ${file.replace(/\.md$/i, '')}`),
-    summary: null,
-    kind: 'plan-phase',
-    ticketKey: null,
-    repoPath: '',
-    baseBranch: '',
-    planning: { project: name, brief: path },
-  };
-}
+// A planning job is the engine's (projects.ts makes them), so it lives there; the box's tests still find it here.
+export { planPhaseJobOf };
 
 /** The first ticket key the text names, anywhere, upper-cased, or null. */
 export function ticketKeyIn(text: string): string | null {
@@ -176,11 +138,6 @@ export function ticketKeyIn(text: string): string | null {
 /** The ticket key the text is, or starts with (`ND-615`, `nd-615 fix the export`, `ND-615: …`), upper-cased, or null. */
 export function leadingTicketKey(text: string): string | null {
   return LEADING_TICKET_KEY.exec(text.trim())?.[1]?.toUpperCase() ?? null;
-}
-
-/** Letters, digits and - only: the id goes into a branch name, a URL and a hook command. */
-function newJobId(ticketKey: string | null): string {
-  return `${(ticketKey ?? 'job').toLowerCase()}-${randomBytes(3).toString('hex')}`;
 }
 
 function escape(s: string): string {

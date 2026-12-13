@@ -38,6 +38,7 @@ import { jiraMe, readFacts, writeJira } from './jira.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
 import { type DeployTools, runDeploy } from './deploy.js';
+import { type Approver, type ApproverAnswer, type RepoSource, reposJson } from './ports.js';
 import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import {
   type RepoCommands,
@@ -45,8 +46,6 @@ import {
   deployModeOf,
   guardrailsOf,
   isRepoCommandWithEnv,
-  knownRepos,
-  loadRepoConfig,
   recipeOf,
   repoKey,
   repoNameOf,
@@ -108,6 +107,16 @@ export interface RunnerOptions {
   store: Store;
   /** Worktrees and per-step settings files go here. Keep it outside any folder with a CLAUDE.md. */
   dataDir: string;
+  /**
+   * The repo list: the repos jobs may run in, and each one's trunk, setup, commands, guardrails and deploy. Default:
+   * `<data>/repos.json`, read fresh each time (ports.ts `reposJson`), as the desktop app has it.
+   */
+  repos?: RepoSource;
+  /**
+   * The host's trust model, asked before a card about each prompt that asking.ts doesn't send to Nick whatever happens
+   * (ports.ts). Default: none, so the safety check (with `assessApprovals`) and the step's rules decide, as before.
+   */
+  approver?: Approver;
   /**
    * The claude every step runs, or a function giving it now: null while claude isn't installed (the app starts anyway,
    * and Setup finds it once it is). A step with no claude stops with "claude isn't installed: install it".
@@ -216,6 +225,7 @@ export class Runner {
   private readonly exec: Exec;
   private readonly now: () => string;
   private readonly methodDir: string;
+  private readonly repos: RepoSource;
   private readonly live = new Map<string, Live>();
   /** Dev only: a step to hold each job before, for a check to change the job's branch first. One-shot. */
   private readonly holds = new Map<string, { step: ClaudeStep; release: () => void; released: Promise<void> }>();
@@ -260,6 +270,7 @@ export class Runner {
     this.exec = opts.exec ?? realExec;
     this.now = opts.now ?? (() => new Date().toISOString());
     this.methodDir = opts.methodDir ?? METHOD_DIR;
+    this.repos = opts.repos ?? reposJson(opts.dataDir);
     this.server = new ApprovalServer(
       {
         decide: (jobId, approval, input) =>
@@ -357,7 +368,7 @@ export class Runner {
     this.port = await this.server.listen();
     const asks = (jobId: string): boolean => {
       const job = this.store.getJob(jobId);
-      return job !== null && guardrailsOf(loadRepoConfig(this.opts.dataDir, job.repoPath)).askOnStartup;
+      return job !== null && guardrailsOf(this.repos.config(job.repoPath)).askOnStartup;
     };
     const claudeFile = this.claude()?.file ?? null;
     for (const run of this.store.unfinishedRuns()) {
@@ -492,7 +503,7 @@ export class Runner {
     // A job with no repo (an investigation, a planning job) has no trunk either.
     const baseBranch =
       input.baseBranch ??
-      (input.repoPath === '' ? '' : await resolveTrunk(this.exec, input.repoPath, loadRepoConfig(this.opts.dataDir, input.repoPath)));
+      (input.repoPath === '' ? '' : await resolveTrunk(this.exec, input.repoPath, this.repos.config(input.repoPath)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
     if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
@@ -727,7 +738,7 @@ export class Runner {
       this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'card', repo, sha, restart: false, lines: [], error });
     };
     try {
-      config = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      config = this.repos.config(job.repoPath);
     } catch (err) {
       fail(repoNameOf(job.repoPath, {}), err);
       return;
@@ -788,7 +799,7 @@ export class Runner {
     const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null): string | null =>
       this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error });
     try {
-      const config = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const config = this.repos.config(job.repoPath);
       const recipe = recipeOf(config);
       if (recipe === null) throw new Error(`the recipe for ${repoNameOf(job.repoPath, config)} is gone from repos.json`);
       sha ??= await this.readMergeSha(job).catch((err: unknown) => {
@@ -901,7 +912,7 @@ export class Runner {
       if (!job.planning) throw new Error('the job has no project to add the phase to');
       const planMd = w ? readHandover(w.worktree, 'plan.md') : null;
       if (planMd === null) throw new Error("the job's plan.md is gone");
-      const { file, added } = addPhase(this.opts.dataDir, job.planning.project, planMd, knownRepos(this.opts.dataDir));
+      const { file, added } = addPhase(this.opts.dataDir, job.planning.project, planMd, this.repos.list());
       this.opts.notify?.(jobId, added ? `added the phase to ${file}` : `${file} already had the phase: nothing written`);
     } catch (err) {
       this.dispatch(jobId, { type: 'PhaseAdded', ok: false, error: err instanceof Error ? err.message : String(err) });
@@ -994,7 +1005,7 @@ export class Runner {
   private followOf(job: Job): MergeFollow {
     let config: RepoConfig = {};
     try {
-      config = loadRepoConfig(this.opts.dataDir, job.repoPath);
+      config = this.repos.config(job.repoPath);
       const repo = repoNameOf(job.repoPath, config);
       const recipe = recipeOf(config);
       const mode = deployModeOf(config);
@@ -1219,10 +1230,10 @@ export class Runner {
       const planning = job.kind === 'plan-phase' ? this.planningContext(job) : null;
       // No repo of its own: no repo config, commands or trunk to guard.
       const plain = investigating || planning !== null;
-      const repo = plain ? {} : loadRepoConfig(this.opts.dataDir, job.repoPath);
+      const repo = plain ? {} : this.repos.config(job.repoPath);
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
-      const searchRepos = investigating ? knownRepos(this.opts.dataDir) : null;
+      const searchRepos = investigating ? this.repos.list() : null;
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
@@ -1362,7 +1373,7 @@ export class Runner {
   /** A planning job's context: its project as it stands now (or null for a new one), its brief, and the known repos. */
   private planningContext(job: Job): PlanningContext {
     if (!job.planning) throw new Error('the planning job has no project or brief');
-    const repos = knownRepos(this.opts.dataDir);
+    const repos = this.repos.list();
     const project = this.projectNamed(job.planning.project, repos);
     const jobs = this.store.allJobs();
     return {
@@ -1390,7 +1401,7 @@ export class Runner {
     const planMd = readHandover(w.worktree, 'plan.md');
     if (planMd === null) return 'plan.md is missing';
     if (!job.planning) return 'the job has no project';
-    const repos = knownRepos(this.opts.dataDir);
+    const repos = this.repos.list();
     const project = projectForPlan(this.opts.dataDir, job.planning.project, repos);
     if (typeof project === 'string') return project;
     const checked = parsePhasePlan(planMd, project, repos);
@@ -1483,8 +1494,17 @@ export class Runner {
     if (must === null && approval.tool === 'Bash' && typeof input['command'] === 'string' && isRepoCommandWithEnv(input['command'], live.commands)) {
       return this.ranWithoutAsking(jobId, job, approval, 'a repo command with variables set before it');
     }
+    // The host's trust model, asked only about what asking.ts doesn't send to Nick whatever happens: it can let a prompt
+    // through or refuse it with no card, or insist on one. With no approver (the desktop app), nothing here changes.
+    let hostWhy: string | null = null;
+    if (must === null && this.opts.approver) {
+      const said = await this.askApprover(job, approval, input, live.folder);
+      if (said?.decision === 'allow') return this.ranWithoutAsking(jobId, job, approval, said.why);
+      if (said?.decision === 'deny') return this.deniedWithoutAsking(jobId, job, approval, said.why);
+      if (said?.decision === 'ask') hostWhy = said.why ?? "the host's approver asks you";
+    }
     const claude = this.claude();
-    if (!this.opts.assessApprovals || claude === null) return { ...approval, reason: must ?? "this step's rules don't let it through on their own" };
+    if (!this.opts.assessApprovals || claude === null) return { ...approval, reason: must ?? hostWhy ?? "this step's rules don't let it through on their own" };
     const git = async (args: string[]): Promise<string> =>
       (await this.exec('git', ['-C', live.folder ?? '', ...args]).catch(() => null))?.stdout ?? '';
     const verdict = await assess(this.exec, claude, this.env, this.opts.dataDir, {
@@ -1496,8 +1516,41 @@ export class Runner {
       recent: [...live.recent],
       changes: `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`,
     });
-    if (must === null && verdict.call === 'allow' && verdict.local) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
-    return { ...approval, reason: must ?? checkReason(verdict), verdict };
+    if (must === null && hostWhy === null && verdict.call === 'allow' && verdict.local) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
+    return { ...approval, reason: must ?? hostWhy ?? checkReason(verdict), verdict };
+  }
+
+  /** The host's approver's answer; one that throws or answers something else is taken as ask, so a card shows. */
+  private async askApprover(job: Job, approval: PendingApproval, input: Record<string, unknown>, folder: string): Promise<ApproverAnswer> {
+    const approver = this.opts.approver;
+    if (!approver) return null;
+    try {
+      const said = await approver({
+        job,
+        step: job.step ?? 'unknown',
+        tool: approval.tool,
+        input,
+        summary: approval.summary,
+        ...(approval.description ? { description: approval.description } : {}),
+        folder,
+      });
+      if (said === null || said === undefined || said.decision === 'pass') return null;
+      if (said.decision === 'allow' || said.decision === 'deny') {
+        return typeof said.why === 'string' && said.why.trim() ? said : { decision: 'ask', why: "the host's approver gave no reason" };
+      }
+      if (said.decision === 'ask') return said;
+      return { decision: 'ask', why: "the host's approver gave an answer the app doesn't know" };
+    } catch (err) {
+      return { decision: 'ask', why: `the host's approver failed: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  /** Refuses a prompt with no card, as the host's approver said, and logs it on the job with why. */
+  private deniedWithoutAsking(jobId: string, job: Job, approval: PendingApproval, why: string): Decision {
+    const at = this.now();
+    this.store.approvalAsked({ ...approval, jobId, step: job.step ?? 'unknown', askedAt: at });
+    this.store.approvalAnswered(approval.id, at, `denied without asking, because ${why}`);
+    return { behavior: 'deny', message: `Refused: ${why}` };
   }
 
   /** Allows a prompt with no card, and logs it on the job with why. */
@@ -1509,7 +1562,7 @@ export class Runner {
   }
 
   private tools(job: Job): WorktreeTools {
-    const setup = loadRepoConfig(this.opts.dataDir, job.repoPath).setup;
+    const setup = this.repos.config(job.repoPath).setup;
     return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, node: this.opts.nodePath ?? process.execPath, env: this.env };
   }
 
