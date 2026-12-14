@@ -336,12 +336,24 @@ export interface Deploy {
   restart: boolean;
   state: DeployState;
   steps: DeployStepRecord[];
-  /** The log of the last run, under <data>/deploys/, or null before any. */
+  /** The log of the current attempt, under <data>/deploys/: null from a (re)start until the attempt has made its file. */
   log: string | null;
   /** Why it failed, in a line. */
   error: string | null;
-  /** While restart-self waits: how many steps are still running. Null otherwise. */
+  /** While restart-self waits: how many steps are still running; 0 once none is and ARIADNE is restarting. Null otherwise. */
   waitingFor: number | null;
+  /**
+   * When restart-self began waiting for running steps (the hold), or null while it isn't. Missing in deploys saved
+   * before it: read `?? null`.
+   */
+  heldSince?: string | null;
+  /** restart-self found ARIADNE already runs this commit (or a later one), so it didn't restart. Read `?? false`. */
+  alreadyRunning?: boolean;
+}
+
+/** restart-self is waiting for running steps to end (the queue held meanwhile). */
+export function restartHeld(d: Deploy | null | undefined): boolean {
+  return d?.state === 'running' && d.waitingFor !== null && d.waitingFor > 0;
 }
 
 /** The deploy card's question: "Deploy 1a2b3c4 of neuro?" or "Restart ARIADNE with 1a2b3c4?". */

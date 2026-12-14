@@ -1,8 +1,16 @@
 import { describe, expect, it } from 'vitest';
-import { healthOf } from '../../src/app/banner.js';
+import { healthOf, restartNoteOf } from '../../src/app/banner.js';
 import {
+  type HeldRestart,
   PR_OPENED_SHOW_MS,
+  RESTART_NOW_AFTER_MS,
+  type StripItem,
+  atWorkItems,
   boardOf,
+  heldLine,
+  heldRestartOf,
+  restartNowLabel,
+  restartNowQuestion,
   cardState,
   conflictOf,
   deployStatus,
@@ -15,7 +23,7 @@ import {
   waitLabel,
 } from '../../src/app/board.js';
 import { type Deploy, type Job, type StepName, createJob, waitsOnYou } from '../../src/core/job.js';
-import { type JobEvent, transition } from '../../src/core/machine.js';
+import { type JobEvent, OPENING_PR_REFUSAL, transition } from '../../src/core/machine.js';
 import { displayTitle } from '../../src/core/title.js';
 import type { StepRun } from '../../src/store/store.js';
 
@@ -74,7 +82,7 @@ describe('the deploy after the merge', () => {
     const [restart] = waitItems(done(deploy('asking', { repo: 'ariadne', restart: true })));
     expect(restart && waitLabel(restart)).toBe('Waiting on you: Restart ARIADNE with 1a2b3c4?');
     const [failed] = waitItems(done(deploy('failed')));
-    expect(failed && waitLabel(failed)).toBe('Waiting on you: deploy of 1a2b3c4 failed at run bash scripts/deploy.sh 1a2b3c4');
+    expect(failed && waitLabel(failed)).toBe('Deploy failed: run bash scripts/deploy.sh 1a2b3c4: run bash scripts/deploy.sh 1a2b3c4 failed');
   });
 
   it("says on the job screen what the deploy did, including no recipe and restart-self's wait", () => {
@@ -84,7 +92,121 @@ describe('the deploy after the merge', () => {
     expect(deployStatus(done(deploy('running', { restart: true, waitingFor: 2 })))).toBe(
       'Waiting for 2 running steps to finish before restarting. No queued job starts meanwhile.',
     );
-    expect(deployStatus(done(deploy('failed')))).toBe('Deploy of 1a2b3c4 failed at run bash scripts/deploy.sh 1a2b3c4: run bash scripts/deploy.sh 1a2b3c4 failed');
+    expect(deployStatus(done(deploy('failed')))).toBe('Deploy failed: run bash scripts/deploy.sh 1a2b3c4: run bash scripts/deploy.sh 1a2b3c4 failed');
+  });
+});
+
+describe('a held restart', () => {
+  const SHA = '1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5';
+  const NOW = Date.parse('2026-12-12T21:20:00.000Z');
+  const min = (n: number): string => new Date(NOW - n * 60_000).toISOString();
+  /** D3, merged, its restart held for `waitingFor` steps since `heldFor` minutes ago. */
+  const merged = (waitingFor: number, heldFor: number): Job =>
+    job({
+      id: 'd3',
+      title: 'D3 · Banner',
+      stage: 'done',
+      prUrl: 'https://github.com/x/y/pull/3',
+      deploy: { sha: SHA, repo: 'ariadne', restart: true, state: 'running', steps: [{ line: 'restart', state: 'running', output: null }], log: null, error: null, waitingFor, heldSince: min(heldFor) },
+    });
+  const runningJob = (id: string, title: string, step: StepName, createdMin: number): Job =>
+    job({ id, title, stage: step === 'plan' ? 'plan' : 'building', step, running: true, createdAt: min(createdMin) });
+  const openRun = (id: number, jobId: string, step: StepName, startedMin: number): StepRun => run(step, { id, jobId, startedAt: min(startedMin), endedAt: null, outcome: null });
+
+  const d7 = runningJob('d7', 'D7 · Merge button', 'build', 120);
+  const d14 = runningJob('d14', 'D14 · Plans page', 'plan', 60);
+  const runs = [openRun(1, 'd7', 'build', 34), openRun(2, 'd14', 'plan', 5)];
+
+  it("lists each running step with its job, step name and time so far, oldest job first, never the deploy's own job", () => {
+    const held = heldRestartOf(merged(2, 6), [merged(2, 6), d14, d7], runs, NOW);
+    expect(held).toMatchObject({ sha7: '1a2b3c4', waitedMs: 6 * 60_000, offerNow: false, blocked: null });
+    expect(held?.steps).toEqual([
+      { jobId: 'd7', title: 'D7 · Merge button', step: 'Build', runMs: 34 * 60_000 },
+      { jobId: 'd14', title: 'D14 · Plans page', step: 'Plan', runMs: 5 * 60_000 },
+    ]);
+    expect(heldLine(held as HeldRestart)).toBe('Restart with 1a2b3c4 held: waiting for 2 steps · 6 min');
+  });
+
+  it('drops a step once it ends, and says when it is restarting', () => {
+    const d7Done = { ...d7, running: false, step: null, stage: 'pr' as const };
+    const held = heldRestartOf(merged(1, 7), [merged(1, 7), d14, d7Done], runs, NOW);
+    expect(held?.steps.map((s) => s.jobId)).toEqual(['d14']);
+    expect(heldRestartOf(merged(0, 7), [merged(0, 7)], [], NOW)).toBeNull();
+    expect(deployStatus(merged(0, 7))).toBe('Restarting ARIADNE with 1a2b3c4…');
+  });
+
+  it('is in Waiting on you with its steps, but never counts as waiting on Nick', () => {
+    const d3 = merged(2, 6);
+    expect(waitsOnYou(d3)).toBe(false);
+    const board = boardOf([d3, d7, d14], NOW, new Set(), runs);
+    expect(board.waitingOnYou).toBe(0);
+    const block = board.waiting.find((w) => w.job.id === 'd3');
+    expect(block?.items.map((i) => i.kind)).toEqual(['restart-held']);
+    expect(block && waitLabel(block.items[0] as StripItem)).toBe('Restart with 1a2b3c4 held: waiting for 2 steps · 6 min');
+  });
+
+  it('offers Restart now in Waiting on you from 15 minutes held, not before', () => {
+    const at = (heldFor: number) => (atWorkItems(merged(2, 0), NOW + heldFor, new Set(), { jobs: [merged(2, 0), d7, d14], runs })[0] as { held: HeldRestart }).held.offerNow;
+    expect(at(14 * 60_000 + 59_000)).toBe(false);
+    expect(at(15 * 60_000)).toBe(true);
+    expect(RESTART_NOW_AFTER_MS).toBe(15 * 60_000);
+  });
+
+  it("labels Restart now with how many steps it stops, and asks once naming each", () => {
+    const held = heldRestartOf(merged(2, 20), [merged(2, 20), d7, d14], runs, NOW) as HeldRestart;
+    expect(restartNowLabel(2)).toBe('Restart now (stops 2 running steps)');
+    expect(restartNowLabel(1)).toBe('Restart now (stops 1 running step)');
+    expect(restartNowQuestion(held.steps)).toBe(
+      'Restart ARIADNE now? This stops: D7 · Merge button (Build, 34 min); D14 · Plans page (Plan, 5 min). Each comes back stopped with Resume, its work kept.',
+    );
+  });
+
+  it('is blocked while a PR is being opened', () => {
+    const opening = runningJob('d9', 'D9', 'open-pr', 30);
+    expect(heldRestartOf(merged(1, 20), [merged(1, 20), opening], [], NOW)?.blocked).toBe(OPENING_PR_REFUSAL);
+  });
+
+  it('shows on the status bar with the steps in its tooltip, opening the job', () => {
+    const note = restartNoteOf([merged(2, 12), d7, d14], runs, NOW);
+    expect(note).toMatchObject({ jobId: 'd3', text: 'Restart held · 2 steps · 12 min' });
+    expect(note?.tooltip).toContain('D7 · Merge button: Build, 34 min');
+    expect(restartNoteOf([d7, d14], runs, NOW)).toBeNull();
+  });
+});
+
+describe('a failed deploy', () => {
+  const failed = job({
+    stage: 'done',
+    prUrl: 'https://github.com/x/y/pull/20',
+    deploy: {
+      sha: '1a2b3c4d5e6f708192a3b4c5d6e7f80912a3b4c5',
+      repo: 'ariadne',
+      restart: true,
+      state: 'failed',
+      steps: [
+        { line: 'fast-forward', state: 'failed', output: 'local changes in .claude/memory/mistakes.md: commit, stash or undo them in the checkout, then Deploy now\n(more)' },
+        { line: 'restart', state: 'pending', output: null },
+      ],
+      log: 'C:/data/deploys/a.log',
+      error: 'local changes in .claude/memory/mistakes.md: commit, stash or undo them in the checkout, then Deploy now',
+      waitingFor: null,
+    },
+  });
+  const LINE = 'Deploy failed: fast-forward: local changes in .claude/memory/mistakes.md: commit, stash or undo them in the checkout, then Deploy now';
+
+  it('says "Deploy failed: <step>: <reason>" on the job and in Waiting on you, and stays until a retry passes or Not now', () => {
+    expect(deployStatus(failed)).toBe(LINE);
+    const [item] = waitItems(failed);
+    expect(item && waitLabel(item)).toBe(LINE);
+    expect(nowLine(failed)).toBe('Done: deploy failed');
+    const retried = transition(failed, { type: 'DeployAnswered', choice: 'yes' }, AT).job;
+    expect(waitsOnYou(retried)).toBe(false);
+    expect(waitsOnYou(transition(retried, { type: 'DeployEnded', ok: false, steps: failed.deploy?.steps ?? [], sha: null, log: 'b', error: 'again' }, AT).job)).toBe(true);
+    expect(waitsOnYou(transition(failed, { type: 'DeployAnswered', choice: 'not-now' }, AT).job)).toBe(false);
+  });
+
+  it('turns the status light red, naming it', () => {
+    expect(healthOf([failed], {}, Date.parse(AT))).toEqual({ light: 'red', text: '1 deploy failed' });
   });
 });
 

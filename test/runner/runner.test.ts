@@ -5,9 +5,10 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSyn
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { deployStatus, waitItems } from '../../src/app/board.js';
+import { deployFailedLine, deployStatus, waitItems, waitLabel } from '../../src/app/board.js';
 import { type Deploy, type Job, type Wait, createJob, deployQuestion, waitsOnYou } from '../../src/core/job.js';
-import { describeWait } from '../../src/core/machine.js';
+import { OPENING_PR_REFUSAL, STOPPED_FOR_RESTART, describeWait } from '../../src/core/machine.js';
+import { deployLogOf } from '../../src/runner/deploy.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { SHOWN_HANDOVER } from '../../src/runner/handover.js';
 import { processImage } from '../../src/runner/processes.js';
@@ -1624,7 +1625,7 @@ describe('after the merge', () => {
     expect(d.steps.map((s) => s.state)).toEqual(['ok', 'failed', 'pending']);
     expect(d.steps[1]).toMatchObject({ line: 'fail', output: expect.stringContaining('boom: the deploy broke') });
     expect(d.error).toBe('exit 4: boom: the deploy broke');
-    expect(deployStatus(job())).toBe(`Deploy of ${SHORT} failed at fail: exit 4: boom: the deploy broke`);
+    expect(deployStatus(job())).toBe('Deploy failed: fail: exit 4: boom: the deploy broke');
     expect(ran()).toHaveLength(1);
     expect(d.log).not.toBeNull();
     expect(readFileSync(d.log as string, 'utf8')).toContain('boom: the deploy broke');
@@ -1757,6 +1758,234 @@ describe('after the merge', () => {
     await runner.watchPrs();
     await until('both deploys to end', () => ['job-1', 'job-2'].every((id) => ['done', 'failed'].includes(job(id).deploy?.state ?? '')));
     expect(existsSync(join(repo, 'overlap.txt'))).toBe(false);
+  });
+
+  describe('a held restart', () => {
+    /** The checkout's own HEAD: a commit after the trunk's (SHA), as an app run from a newer commit has. */
+    const head = (): string => execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim();
+    /** job-1 running understand (it sleeps a minute), and `merged` at its PR, then merged with an auto restart. */
+    async function heldBy(extra: Partial<RunnerOptions> = {}, sha = SHA): Promise<{ runner: Runner; restarts: string[] }> {
+      repoSettings({ name: 'ariadne', deployAfterMerge: 'auto', askOnStartup: false, deploy: RESTART });
+      seedAtPr('merged');
+      const restarts: string[] = [];
+      const runner = await start({ restartPollMs: 50, restartApp: (checkout) => restarts.push(checkout), ...extra }, { understand: [{ sleepMs: 60_000 }] });
+      await addJob(runner);
+      await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+      expect(runner.dispatch('merged', { type: 'PrMerged', sha })).toBeNull();
+      return { runner, restarts };
+    }
+
+    it.each([
+      ['that very commit', () => SHA],
+      ['a later commit', head],
+    ])('for a commit ARIADNE already runs (it runs %s) ends done at once: no hold, no restart', async (_, running) => {
+      const { runner, restarts } = await heldBy({ runningCommit: running() });
+      await until('the deploy to end', () => job('merged').deploy?.state === 'done');
+      expect(job('merged').deploy).toMatchObject({ alreadyRunning: true, waitingFor: null });
+      expect(deployStatus(job('merged'))).toBe(`ARIADNE already runs ${SHORT}: no restart needed.`);
+      expect(runner.restartHeld()).toBe(false);
+      // The queue isn't held: a new job starts at once, alongside job-1.
+      await runner.add({ id: 'job-3', request: 'Another change', kind: 'build', repoPath: repo });
+      await until('job-3 to start', () => job('job-3').running);
+      await new Promise((r) => setTimeout(r, 200));
+      expect(restarts).toEqual([]);
+    });
+
+    it('for an older commit than the one ARIADNE runs from, still holds and restarts', async () => {
+      // The app runs the trunk's commit; the merge is the newer HEAD.
+      const { runner, restarts } = await heldBy({ runningCommit: SHA }, head());
+      await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+      expect(runner.restartHeld()).toBe(true);
+      expect(runner.dispatch('job-1', { type: 'Cancel' })).toBeNull();
+      await until('the restart', () => restarts.length === 1);
+    });
+
+    it('Not now ends the hold: queued jobs start, no restart follows, and Deploy now runs it later', async () => {
+      const { runner, restarts } = await heldBy();
+      await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+      await runner.add({ id: 'job-3', request: 'Another change', kind: 'build', repoPath: repo });
+      await new Promise((r) => setTimeout(r, 300));
+      expect(job('job-3').stage).toBe('queued');
+
+      expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'not-now' })).toBeNull();
+      expect(job('merged').deploy).toMatchObject({ state: 'not-now', waitingFor: null, heldSince: null });
+      expect(runner.restartHeld()).toBe(false);
+      expect(waitsOnYou(job('merged'))).toBe(false);
+      await until('job-3 to start', () => job('job-3').running);
+
+      // Every step ends: nothing restarts, since the restart was put off.
+      runner.dispatch('job-1', { type: 'Cancel' });
+      runner.dispatch('job-3', { type: 'Cancel' });
+      await new Promise((r) => setTimeout(r, 400));
+      expect(restarts).toEqual([]);
+      expect(job('merged').deploy?.state).toBe('not-now');
+
+      // Deploy now runs the recipe again, and with nothing running, restarts.
+      expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+      await until('the restart', () => restarts.length === 1);
+      expect(job('merged').deploy?.state).toBe('done');
+    });
+
+    it('Not now is refused unless the restart is held for running steps', async () => {
+      const { runner } = await heldBy();
+      await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+      expect(runner.dispatch('job-1', { type: 'DeployAnswered', choice: 'not-now' })).not.toBeNull();
+      expect(runner.restartNow('job-1')).toBe("this job's restart isn't waiting for running steps");
+    });
+
+    it('Restart now stops each running step as a stop does, restarts, and the job resumes its own session after', async () => {
+      const { runner, restarts } = await heldBy();
+      await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+      const session = job().stepSessionId;
+      expect(session).not.toBeNull();
+      const worktree = (stores[0] as Store).getWorkspace('job-1')?.worktree as string;
+      writeFileSync(join(worktree, 'half-done.txt'), 'uncommitted work\n');
+
+      // Refused while a PR is being opened: nothing is stopped.
+      const store = stores[0] as Store;
+      seedAtPr('opening', { prUrl: null });
+      store.saveJob({ ...(store.getJob('opening') as Job), stage: 'pr', step: 'open-pr', running: true });
+      expect(runner.restartNow('merged')).toBe(OPENING_PR_REFUSAL);
+      expect(job().running).toBe(true);
+      store.saveJob({ ...(store.getJob('opening') as Job), step: null, running: false, stage: 'done', closed: { reason: 'test' } });
+
+      const understandRuns = runsOf('understand').length;
+      expect(runner.restartNow('merged')).toBeNull();
+      expect(job()).toMatchObject({ running: false, step: 'understand', stepSessionId: session, stopped: { reason: STOPPED_FOR_RESTART } });
+      expect(waitItems(job()).map((i) => i.kind)).toEqual(['stopped']);
+      expect(store.unfinishedRuns().filter((r) => r.jobId === 'job-1')).toEqual([]);
+      expect(store.runsFor('job-1').at(-1)?.outcome).toBe('stopped');
+      await until('the restart', () => restarts.length === 1);
+      expect(job('merged').deploy?.state).toBe('done');
+
+      // The killed claude's end changes nothing: no failure, no next step.
+      await new Promise((r) => setTimeout(r, 1500));
+      expect(job()).toMatchObject({ running: false, step: 'understand', stopped: { reason: STOPPED_FOR_RESTART } });
+      expect(runsOf('understand')).toHaveLength(understandRuns);
+      expect(readFileSync(join(worktree, 'half-done.txt'), 'utf8')).toBe('uncommitted work\n');
+
+      // The app comes back on the same store: the job stays stopped, as it was (no AppRestarted), in a repo that
+      // would resume a step left running.
+      for (const r of runners.splice(0)) r.stop();
+      const again = await start({}, { understand: [{ sleepMs: 60_000 }] });
+      await new Promise((r) => setTimeout(r, 500));
+      expect(job()).toMatchObject({ running: false, stopped: { reason: STOPPED_FOR_RESTART } });
+      expect(runsOf('understand')).toHaveLength(understandRuns);
+
+      expect(again.dispatch('job-1', { type: 'Resume' })).toBeNull();
+      await until('understand to resume', () => runsOf('understand').length === understandRuns + 1);
+      expect(runsOf('understand').at(-1)).toMatchObject({ resume: true, sessionId: session });
+      expect(existsSync(join(worktree, 'half-done.txt'))).toBe(true);
+    });
+
+    it("a retry writes its own log, and the job's log is the retry's from its start, even while held", async () => {
+      repoSettings({ name: 'ariadne', deployAfterMerge: 'auto', askOnStartup: false, deploy: recipe({ name: 'fail', type: 'run', command: 'node fail.cjs' }, { name: 'restart', type: 'restart-self' }) });
+      seedAtPr('merged');
+      const restarts: string[] = [];
+      const runner = await start({ restartPollMs: 50, restartApp: (c) => restarts.push(c) }, { understand: [{ sleepMs: 60_000 }] });
+      await addJob(runner);
+      await until('job-1 running', () => job().running);
+      runner.dispatch('merged', { type: 'PrMerged', sha: SHA });
+      await until('the deploy to fail', () => job('merged').deploy?.state === 'failed');
+      const first = job('merged').deploy?.log as string;
+      const firstText = readFileSync(first, 'utf8');
+      expect(deployFailedLine(job('merged').deploy as Deploy)).toBe('Deploy failed: fail: exit 4: boom: the deploy broke');
+      expect(waitItems(job('merged')).map((i) => waitLabel(i))).toEqual(['Deploy failed: fail: exit 4: boom: the deploy broke']);
+
+      writeFileSync(join(repo, 'fail.cjs'), 'process.exit(0);\n');
+      expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+      await until('the retry to hold', () => job('merged').deploy?.waitingFor === 1);
+      const second = job('merged').deploy?.log as string;
+      expect(second).not.toBe(first);
+      expect(readFileSync(first, 'utf8')).toBe(firstText);
+      expect(readFileSync(second, 'utf8')).toContain('ran fail');
+      expect(deployLogOf(join(root, 'data'), job('merged'))).toEqual({ path: resolve(second) });
+      // Once it succeeds the failure is gone from the job and Waiting on you.
+      runner.dispatch('job-1', { type: 'Cancel' });
+      await until('the restart', () => restarts.length === 1);
+      expect(waitsOnYou(job('merged'))).toBe(false);
+    });
+
+    it("keep going starts nothing while a merge's restart is held, and looks again once the hold ends without a restart", async () => {
+      const other = join(root, 'other-repo');
+      repoSettings({ name: 'ariadne', deployAfterMerge: 'auto', askOnStartup: false, deploy: RESTART });
+      mkdirSync(join(root, 'data', 'projects'), { recursive: true });
+      writeFileSync(
+        join(root, 'data', 'projects', 'p.json'),
+        JSON.stringify({
+          name: 'P',
+          goal: 'Prove the hold',
+          phases: [
+            { name: 'One', jobs: [{ id: 'A', request: 'Do A', repo: 'ariadne', doneWhen: 'A' }] },
+            { name: 'Two', jobs: [{ id: 'B', request: 'Do B', repo: 'other', dependsOn: ['A'], doneWhen: 'B' }] },
+          ],
+        }),
+      );
+      seedAtPr('merged', { project: { project: 'P', plannedId: 'A' } });
+      prs = { [PR]: { state: 'MERGED', sha: SHA } };
+      const added: string[] = [];
+      let projects: Projects | null = null;
+      const restarts: string[] = [];
+      const runner = await start(
+        { restartPollMs: 50, restartApp: (c) => restarts.push(c), onChange: () => void projects?.tick(), onHoldEnded: () => void projects?.tick() },
+        { understand: [{ sleepMs: 60_000 }] },
+      );
+      const store = stores[0] as Store;
+      projects = new Projects({
+        dataDir: join(root, 'data'),
+        store,
+        repos: () => [
+          { name: 'ariadne', path: repo },
+          { name: 'other', path: other },
+        ],
+        held: () => runner.restartHeld(),
+        newId: () => 'job-b',
+        add: async (input) => {
+          added.push(input.project?.plannedId ?? '?');
+          // Saved as ended, so the runner never tries to start it in a repo that isn't there.
+          const saved = { ...createJob({ ...input, baseBranch: 'main' }, new Date().toISOString()), stage: 'done' as const, closed: { reason: 'test' } };
+          store.saveJob(saved);
+          return saved;
+        },
+      });
+      store.setKeepGoing('P', true, new Date().toISOString());
+      await addJob(runner);
+      await until('job-1 running', () => job().running);
+      await projects.tick();
+      expect(added).toEqual([]);
+
+      // The PR watch sees the merge: B is offered and the restart is planned in the same moment. The hold comes first.
+      await runner.watchPrs();
+      expect(runner.restartHeld()).toBe(true);
+      expect(projects.view('P')?.phases[1]?.jobs[0]?.state).toBe('offered');
+      await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+      await new Promise((r) => setTimeout(r, 300));
+      await projects.tick();
+      expect(added).toEqual([]);
+
+      // Not now: the hold ends with no restart, and keep going looks again by itself.
+      expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'not-now' })).toBeNull();
+      await until('keep going to add B', () => added.length === 1);
+      expect(added).toEqual(['B']);
+      expect(restarts).toEqual([]);
+    });
+
+    it('after the restart the hold stays until the app quits, so keep going adds nothing either', async () => {
+      const { runner, restarts } = await heldBy();
+      await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+      runner.dispatch('job-1', { type: 'Cancel' });
+      await until('the restart', () => restarts.length === 1);
+      expect(runner.restartHeld()).toBe(true);
+    });
+
+    it('a deploy card asking holds nothing', async () => {
+      repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: RESTART });
+      seedAtPr('merged');
+      const runner = await start({ restartPollMs: 50, restartApp: () => {} });
+      runner.dispatch('merged', { type: 'PrMerged', sha: SHA });
+      expect(job('merged').deploy?.state).toBe('asking');
+      expect(runner.restartHeld()).toBe(false);
+    });
   });
 
   it('restart-self in the dev host (no restartApp) fails with why and waits', async () => {

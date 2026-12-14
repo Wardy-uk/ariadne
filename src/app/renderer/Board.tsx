@@ -42,7 +42,7 @@ export function Board({
 }) {
   // The "PR opened" panels Nick has dismissed, kept while the window is open; each also goes 2 minutes after its PR opened.
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const board = boardOf(state.jobs, now, dismissed);
+  const board = boardOf(state.jobs, now, dismissed, state.banner?.runs ?? []);
   // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
   // With no repos yet (a new engineer), it opens on Add a repo, whatever was saved.
   const box = useBoxMode(storage, state);
@@ -131,6 +131,7 @@ export function WaitingOnYou({
                 item={item}
                 repos={repos}
                 onOpen={() => open(job.id)}
+                openJob={open}
                 {...(dismiss ? { onDismiss: () => dismiss(job.id) } : {})}
               />
             ))}

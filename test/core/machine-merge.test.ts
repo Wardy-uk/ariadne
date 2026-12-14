@@ -221,6 +221,7 @@ describe('only Nick merges (check 9)', () => {
     RemoteCreated: { type: 'RemoteCreated', ok: true },
     PhaseAdded: { type: 'PhaseAdded', ok: true },
     SignedIn: { type: 'SignedIn', tool: 'gh' },
+    StoppedForRestart: { type: 'StoppedForRestart' },
   };
 
   /** Jobs a merge could start from: ready to merge; armed and waiting on checks; and mid-step at the PR, ready otherwise. */

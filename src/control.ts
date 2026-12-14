@@ -217,6 +217,10 @@ export function control(
           return send({ type: 'BringUpToDate' });
         case 'leave-update':
           return send({ type: 'LeaveUpdate' });
+        case 'restart-now':
+          // Restart now on a held restart: typing it is Nick's Yes, as with merge. Each running step stops with Resume.
+          if (!arg(0)) return 'usage: restart-now <job>';
+          return runner.restartNow(arg(0)) ?? `stopping the running steps: ARIADNE restarts with ${arg(0)}'s commit`;
         // A new repo's card: make the remote and push main, or keep the repo local and end the job.
         case 'remote-yes':
         case 'remote-no':
@@ -245,7 +249,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;

@@ -1,5 +1,17 @@
 import { describe, expect, it } from 'vitest';
-import { type CreateRemoteWait, type Deploy, type JiraWrite, type Job, type Wait, conflictOf, createJob, deployQuestion, prStillOpen, waitsOnYou } from '../../src/core/job.js';
+import {
+  type CreateRemoteWait,
+  type Deploy,
+  type JiraWrite,
+  type Job,
+  type Wait,
+  conflictOf,
+  createJob,
+  deployQuestion,
+  prStillOpen,
+  restartHeld,
+  waitsOnYou,
+} from '../../src/core/job.js';
 import type { DraftWrite } from '../../src/core/jira.js';
 import {
   AUTO_CLEAR_MS,
@@ -7,7 +19,9 @@ import {
   type Effect,
   type JobEvent,
   FIX_MESSAGE,
+  OPENING_PR_REFUSAL,
   PR_OPEN_QUESTION,
+  STOPPED_FOR_RESTART,
   describeWait,
   noRecipe,
   transition,
@@ -1357,6 +1371,74 @@ describe('deploying after the merge', () => {
       expect(after.deploy).toMatchObject({ state: 'failed', error: DEPLOY_INTERRUPTED, steps: [step('ok', 'a'), step('failed', 'b')] });
       expect(waitsOnYou(after)).toBe(true);
     }
+  });
+
+  describe('a held restart', () => {
+    const restartPlan = planned('auto', { repo: 'ariadne', restart: true, lines: ['restart'] });
+    const waiting = (n: number | null): JobEvent => ({ type: 'DeployProgress', steps: [step('running', 'restart')], waitingFor: n, sha: SHA, log: 'L2' });
+
+    it('keeps when the hold began, while it waits, and clears it once it stops waiting', () => {
+      const running = drive(merged(), restartPlan).job;
+      expect(running.deploy).toMatchObject({ heldSince: null, log: null, alreadyRunning: false });
+      const held = transition(running, waiting(2), T1).job;
+      expect(restartHeld(held.deploy)).toBe(true);
+      expect(held.deploy?.heldSince).toBe(T1);
+      expect(transition(held, waiting(1), T2).job.deploy?.heldSince).toBe(T1);
+      const restarting = transition(held, waiting(0), T2).job;
+      expect(restarting.deploy).toMatchObject({ waitingFor: 0, heldSince: null });
+      expect(restartHeld(restarting.deploy)).toBe(false);
+    });
+
+    it('Not now ends the hold: not deployed, nothing waits on Nick, and Deploy now runs it again', () => {
+      const held = drive(merged(), restartPlan, waiting(1)).job;
+      const t = transition(held, { type: 'DeployAnswered', choice: 'not-now' }, T2);
+      expect(t.rejected).toBeNull();
+      expect(t.job.deploy).toMatchObject({ state: 'not-now', waitingFor: null, heldSince: null, steps: [step('pending', 'restart')] });
+      expect(t.effects[0]).toEqual({ type: 'EndHold' });
+      expect(waitsOnYou(t.job)).toBe(false);
+      // The deploy's own end, arriving after, changes nothing.
+      expect(transition(t.job, ended(false), T2).rejected).toBe('no deploy is running');
+      expect(transition(t.job, { type: 'DeployAnswered', choice: 'yes' }, T2).effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    });
+
+    it('Not now is refused on a deploy running its recipe, or one that is restarting', () => {
+      const running = drive(merged(), restartPlan).job;
+      expect(transition(running, { type: 'DeployAnswered', choice: 'not-now' }, T2).rejected).toBe('the deploy is already running');
+      const restarting = drive(running, waiting(0)).job;
+      expect(transition(restarting, { type: 'DeployAnswered', choice: 'not-now' }, T2).rejected).toBe('the deploy is already running');
+    });
+
+    it('a restart not needed ends done, marked already running, with no failure', () => {
+      const running = drive(merged(), restartPlan).job;
+      const t = transition(running, { type: 'DeployEnded', ok: true, steps: [step('ok', 'restart')], sha: SHA, log: 'L', error: null, alreadyRunning: true }, T2);
+      expect(t.job.deploy).toMatchObject({ state: 'done', alreadyRunning: true, error: null });
+      expect(t.effects[0]).toMatchObject({ type: 'Notify', text: expect.stringContaining('ARIADNE already runs 1a2b3c4: no restart needed') });
+      expect(waitsOnYou(t.job)).toBe(false);
+    });
+
+    it('a retry starts with no log of its own yet, so Open log never opens the last attempt meanwhile', () => {
+      const failed = drive(merged(), planned('auto'), ended(false)).job;
+      expect(failed.deploy?.log).not.toBeNull();
+      expect(drive(failed, { type: 'DeployAnswered', choice: 'yes' }).job.deploy?.log).toBeNull();
+    });
+  });
+
+  describe('Restart now stopping a step', () => {
+    it('stops a running step as a stop does, keeping its session for Resume', () => {
+      const running: Job = { ...newJob(), stage: 'building', step: 'build', running: true, stepSessionId: 'S1' };
+      const t = transition(running, { type: 'StoppedForRestart' }, T2);
+      expect(t.rejected).toBeNull();
+      expect(t.job).toMatchObject({ running: false, step: 'build', stepSessionId: 'S1', stopped: { reason: STOPPED_FOR_RESTART } });
+      expect(waitsOnYou(t.job)).toBe(true);
+      const resumed = transition(t.job, { type: 'Resume' }, T2);
+      expect(resumed.effects).toContainEqual(expect.objectContaining({ type: 'RunStep', step: 'build', session: { mode: 'resume', sessionId: 'S1' } }));
+    });
+
+    it('is refused while the PR is being opened, or with no step running', () => {
+      const opening = { ...newJob(), stage: 'pr' as const, step: 'open-pr' as const, running: true };
+      expect(transition(opening, { type: 'StoppedForRestart' }, T2).rejected).toBe(OPENING_PR_REFUSAL);
+      expect(transition(newJob(), { type: 'StoppedForRestart' }, T2).rejected).toBe('no step is running');
+    });
   });
 
   it('Clear and AutoClear wait while the deploy asks, runs or failed; after Not now, a finished deploy or none they clear', () => {

@@ -116,6 +116,8 @@ it is answered or times out.
 | `signInProbe` | `(tool) => Promise<'missing' \| 'signed-out' \| 'ok'>` | After a failed Jira call (twg) or PR step on GitHub (gh): signed out holds the job on a sign-in card. Without it, those failures stay ordinary. claude is asked itself. | Setup's probe |
 | `jiraAccountHold` | `() => string \| null` | Each time a Jira write is approved: a why refuses the approval with it, so nothing reaches twg (a read the writes are drafted from still runs). Without it, nothing waits. `Runner.jiraAccountChanged()` makes the next draft read who twg is again. | Why twg's account isn't confirmed on Setup (`jiraHoldOf`), or null |
 | `restartApp` | `(checkout) => void` | A deploy recipe's last step, `restart-self`. Without it that step fails, saying so. | Relaunches the app from the checkout |
+| `runningCommit` | `string \| null` | When a restart-self deploy is planned or reaches its last step: a restart for this commit, or one it already contains (`git merge-base --is-ancestor` in the checkout), isn't needed, so the deploy ends done with no hold and no restart. Null or missing: every restart-self holds and restarts. | The checkout's HEAD at startup; null for an installed copy |
+| `onHoldEnded` | `() => void` | A restart hold is released without a restart (Not now, a failed or needless deploy): anything that held back starting jobs looks again. | Keep going's `projects.tick()` |
 | `onRepoReady` | `(repo) => void` | A new repo's remote is made and its repos.json entry added, before its job starts. | Opens it once in a terminal tab for Claude Code's folder trust |
 
 ### Timers and the rest

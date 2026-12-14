@@ -10,22 +10,25 @@ import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
 import { MergeControl } from './MergeControl.js';
 import { RepoFound } from './RepoFound.js';
+import { RestartHeld } from './RestartHeld.js';
 import { SignInButton } from './Setup.js';
 import { useApi } from './apiContext.js';
 
-/** `onDismiss`: takes a "PR opened" panel away (Waiting on you only). */
+/** `onDismiss`: takes a "PR opened" panel away (Waiting on you only). `openJob`: opens another job's screen (a held restart's steps). */
 export function WaitPanel({
   job,
   item,
   repos,
   onOpen,
   onDismiss,
+  openJob,
 }: {
   job: Job;
   item: StripItem;
   repos: KnownRepo[];
   onOpen?: () => void;
   onDismiss?: () => void;
+  openJob?: (jobId: string) => void;
 }) {
   const api = useApi();
   const [text, setText] = useState('');
@@ -114,6 +117,10 @@ export function WaitPanel({
           {onDismiss && <div className="actions">{button('Dismiss', onDismiss)}</div>}
         </>
       );
+      break;
+    // Not a wait on Nick either: the restart waits on other jobs' steps. Restart now from 15 minutes on.
+    case 'restart-held':
+      body = <RestartHeld job={job} held={item.held} offerNow={item.held.offerNow} {...(openJob ? { open: openJob } : {})} />;
       break;
     case 'findings-remain':
       body = (
@@ -251,19 +258,19 @@ export function WaitPanel({
       body = (
         <>
           <p className="ask">
-            <strong>{failed ? deployFailedLine(d).replace(/^./, (c) => c.toUpperCase()) : deployQuestion(d)}</strong>
+            <strong>{failed ? deployFailedLine(d) : deployQuestion(d)}</strong>
           </p>
           {failed && d.error && <pre className="quote">{d.error}</pre>}
           <DeploySteps deploy={d} />
           <p>
-            <strong>{failed ? 'Retry' : 'Yes'}:</strong> the app runs {d.repo}'s deploy recipe from its first step, in {job.repoPath}
+            <strong>{failed ? 'Deploy now' : 'Yes'}:</strong> the app runs {d.repo}'s deploy recipe from its first step, in {job.repoPath}
             {d.restart ? ', waits until no step is running (starting no queued job meanwhile), then closes ARIADNE and starts it again from there.' : '.'}
           </p>
           <p>
             <strong>Not now:</strong> nothing runs and this stops waiting on you. Deploy now on the job screen runs it later.
           </p>
           <div className="actions">
-            {button(failed ? 'Retry' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
+            {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
             {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
             {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
           </div>

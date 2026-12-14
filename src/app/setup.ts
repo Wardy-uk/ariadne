@@ -11,7 +11,18 @@ import {
   twgChangedHold,
 } from '../core/account.js';
 import { type SignInHold, type SignInTool, type ToolName, isSignInTool } from '../core/signin.js';
+import type { DestinationStatus } from '../runner/destinations.js';
 import type { SetupRow, ToolCheck, ToolState } from '../runner/setup.js';
+
+/** A destination's line when its last try found no key: "NEURO: no key in Credential Manager (ariadne-neuro)". */
+export function noKeyLine(d: DestinationStatus): string | null {
+  return d.noKey === true && d.credential ? `${d.name}: no key in Credential Manager (${d.credential})` : null;
+}
+
+/** The Setup screen's Reporting lines: one per destination with no key, gone once a round finds it. */
+export function reportingLines(destinations: readonly DestinationStatus[] | undefined): string[] {
+  return (destinations ?? []).map(noKeyLine).filter((l): l is string => l !== null);
+}
 
 /** The one button a row offers: the next thing to do. */
 export type SetupButton = 'install' | 'sign-in' | 'recheck';

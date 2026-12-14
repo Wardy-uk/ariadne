@@ -68,7 +68,8 @@ export function credentialReader(exec: Exec, env: NodeJS.ProcessEnv = process.en
   return async (target) => {
     if (!isCredentialTarget(target)) throw new Error(`"${target}" isn't a Credential Manager name ARIADNE reads`);
     const cmd = credentialCommand(target);
-    const r = await exec(cmd.file, cmd.args, { env: { ...env, ...cmd.env } });
+    // stdin closed: PowerShell can otherwise sit on the open pipe, and the read never answers.
+    const r = await exec(cmd.file, cmd.args, { env: { ...env, ...cmd.env }, closeStdin: true });
     if (r.code === NOT_FOUND) return null;
     // Never the output in the error: on a half-failed run it could hold the key.
     if (r.code !== 0) throw new Error(`PowerShell couldn't read Credential Manager (exit ${r.code})`);

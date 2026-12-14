@@ -22,9 +22,20 @@ import {
   holdOn,
   holdsOf,
   isGitHubPr,
+  isSha,
   nextJiraWrite,
+  restartHeld,
 } from '../core/job.js';
-import { type ClaudeStep, type Effect, type JobEvent, type StepCheck, type StepOutcome, describeWait, transition } from '../core/machine.js';
+import {
+  type ClaudeStep,
+  type Effect,
+  type JobEvent,
+  OPENING_PR_REFUSAL,
+  type StepCheck,
+  type StepOutcome,
+  describeWait,
+  transition,
+} from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { plannedState } from '../core/project.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
@@ -177,6 +188,16 @@ export interface RunnerOptions {
    * fails there with why). Called once the deploy is recorded as done and no step is running.
    */
   restartApp?: (checkout: string) => void;
+  /**
+   * The commit the app is running (its checkout's HEAD when it started), or null when unknown. restart-self for a commit
+   * this one already holds (the same, or a later one) is done at once, with no wait and no restart. Default: null.
+   */
+  runningCommit?: string | null;
+  /**
+   * A restart's hold on the queue has ended without a restart (Not now, a deploy that failed, Restart to install given
+   * up): what waited may start now. The desktop has keep going look again.
+   */
+  onHoldEnded?: () => void;
   /** How often restart-self looks again for running steps while it waits. Default: every 2 s. */
   restartPollMs?: number;
   /** What a deploy uses besides the runner's exec and data folder (fetch, %APPDATA%, clocks). Tests set them. */
@@ -209,6 +230,8 @@ const MERGE_WATCH_EVERY_MS = 30_000;
 const MERGE_SHA_TRIES = 3;
 const MERGE_SHA_RETRY_MS = 2000;
 const RESTART_POLL_MS = 2000;
+/** Why restart-self stopped waiting when Nick chose Not now: written to the deploy's log. */
+export const RESTART_PUT_OFF = 'Not now: the restart is put off, and Deploy now runs it later';
 
 /** Where a job's current session lives, to carry it on by hand: the folder its step runs in, and its id. */
 export interface SessionPlace {
@@ -225,6 +248,8 @@ interface Live {
   refused: string | null;
   /** Set when the job was closed: the step must not start its session, or must end it. */
   cancelled: boolean;
+  /** Set by Restart now: the job is stopped and its run ended already, so the killed run's end changes nothing. */
+  stoppedForRestart: boolean;
   /** The step's last tool calls, oldest first, for the safety check on a card. */
   recent: string[];
   /** Its signs of life, for What's happening: the same calls with their times, and the last event's time. */
@@ -268,6 +293,10 @@ export class Runner {
    * that job's deploy ends the hold.
    */
   private restartHeldBy: string | null = null;
+  /** Holders whose wait Nick ended (Not now): their `restartWhenIdle` gives up at its next look. */
+  private readonly holdsEnded = new Set<string>();
+  /** Wakes each restart's wait for an early look (Restart now, Not now), instead of at its next poll. */
+  private readonly wakers = new Set<() => void>();
   /** The deploy running or queued last for each checkout (by `repoKey`): the next one waits for it. */
   private readonly deploys = new Map<string, Promise<void>>();
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
@@ -756,7 +785,13 @@ export class Runner {
         this.planDeploy(after, effect.sha);
         return;
       case 'Deploy':
+        // ARIADNE's own restart holds the queue from now, inside the dispatch that started it: a merge that also offers
+        // a project's next job must not let keep going start it before the restart (D7 and D14).
+        if (after.deploy?.restart === true) this.holdEarly(after.id, effect.sha);
         this.queueDeploy(after, effect.sha);
+        return;
+      case 'EndHold':
+        this.endHold(after.id);
         return;
       case 'AddPhase':
         // After this dispatch has saved the job as adding: PhaseAdded comes back as its own dispatch.
@@ -819,10 +854,29 @@ export class Runner {
       plan(sha);
       return;
     }
+    // A restart that runs by itself holds the queue while its merge commit is read, as it would once it runs; given up
+    // if it doesn't start running.
+    const holds = mode === 'auto' && steps.some((s) => s.type === 'restart-self') && this.holdEarly(job.id, null);
+    const planned = (known: string | null, error?: string): void => {
+      plan(known, error);
+      if (holds && this.store.getJob(job.id)?.deploy?.state !== 'running') this.releaseHold(job.id);
+    };
     void this.readMergeSha(job).then(
-      (read) => plan(read),
-      (err: unknown) => plan(null, `couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`),
+      (read) => planned(read),
+      (err: unknown) => planned(null, `couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`),
     );
+  }
+
+  /**
+   * Holds the queue for a restart deploy from the moment it is planned or started, not only once restart-self waits.
+   * Not where it can't restart (no `restartApp`), nor for the commit the app already runs. Returns whether it holds.
+   */
+  private holdEarly(jobId: string, sha: string | null): boolean {
+    if (!this.opts.restartApp) return false;
+    const running = this.opts.runningCommit ?? null;
+    if (sha !== null && running !== null && running.toLowerCase().startsWith(sha.toLowerCase())) return false;
+    this.restartHeldBy ??= jobId;
+    return this.restartHeldBy === jobId;
   }
 
   private sendPlan(jobId: string, event: Extract<JobEvent, { type: 'DeployPlanned' }>): void {
@@ -850,8 +904,8 @@ export class Runner {
     if (!job) return;
     let log: string | null = null;
     let sha = known;
-    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null): string | null =>
-      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error });
+    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null, alreadyRunning = false): string | null =>
+      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}) });
     try {
       const config = this.repos.config(job.repoPath);
       const recipe = recipeOf(config);
@@ -884,10 +938,16 @@ export class Runner {
             if (state !== 'running') waitingFor = null;
             report();
           },
+          // This attempt's own log, on the job from the start: Open log never opens an earlier attempt's meanwhile.
+          onLog: (path) => {
+            log = path;
+            report();
+          },
           restartSelf: (waiting) =>
-            this.holdForRestart(jobId, (count) => {
+            this.holdForRestart(jobId, at, job.repoPath, (count) => {
               if (count === waitingFor) return;
               waitingFor = count;
+              waiting(count);
               report();
             }),
         },
@@ -897,7 +957,7 @@ export class Runner {
       // The job says where it failed from the step's line: its error is the why alone, or (before step 1) runDeploy's line.
       const failed = steps.find((s) => s.state === 'failed');
       const error = result.ok ? null : (failed?.output?.split('\n')[0] ?? result.error?.replace(/^failed /, '') ?? 'it failed, with no reason given');
-      if (ended(result.ok, steps, error) === null && result.restart) {
+      if (ended(result.ok, steps, error, result.alreadyRunning) === null && result.restart) {
         try {
           this.opts.restartApp?.(job.repoPath);
         } catch (err) {
@@ -939,31 +999,60 @@ export class Runner {
   }
 
   /**
-   * restart-self's wait: holds the queue for this job's deploy, then resolves once no job has a step running. Refused
-   * in the dev host, which has no way to start the app again.
+   * restart-self's wait: holds the queue for this job's deploy, then resolves once no job has a step running, telling
+   * `waiting` 0 as it goes (the job then says it is restarting). `not-needed`, with no wait, when the app already runs
+   * `sha` or a later commit. Refused in the dev host, which has no way to start the app again.
    */
-  private async holdForRestart(jobId: string, waiting: (count: number) => void): Promise<void> {
+  private async holdForRestart(jobId: string, sha: string, checkout: string, waiting: (count: number) => void): Promise<void | 'not-needed'> {
     if (!this.opts.restartApp) throw new Error('restart-self runs only in the app run from its checkout, not the dev host or an installed copy: restart ARIADNE by hand');
-    return this.restartWhenIdle(jobId, waiting);
+    if (await this.alreadyRuns(sha, checkout)) return 'not-needed';
+    await this.restartWhenIdle(jobId, waiting);
+    waiting(0);
+  }
+
+  /** The app's running commit is `sha`, or has it in its history: a restart onto `sha` would change nothing. */
+  private async alreadyRuns(sha: string, checkout: string): Promise<boolean> {
+    const running = this.opts.runningCommit ?? null;
+    if (running === null || !isSha(sha) || !isSha(running)) return false;
+    if (running.toLowerCase().startsWith(sha.toLowerCase())) return true;
+    const r = await this.exec('git', ['merge-base', '--is-ancestor', sha, running], { cwd: checkout }).catch(() => null);
+    return r?.code === 0;
   }
 
   /**
    * A restart's wait (A2's rules): holds the queue for `holder` (a deploy's job id, or the app's own `update`), so no
    * queued job starts, and resolves once no job has a step running, telling `waiting` how many still run each time it
    * looks. The hold stays on after it resolves: the app is about to quit. `releaseHold(holder)` lets the queue go
-   * again if the restart doesn't happen. Rejects if the runner stops meanwhile.
+   * again if the restart doesn't happen. Rejects if the runner stops meanwhile, or Nick ends the wait (Not now).
    */
   async restartWhenIdle(holder: string, waiting: (count: number) => void): Promise<void> {
+    this.holdsEnded.delete(holder);
     // A restart already waiting keeps its hold (only its own end releases it); this one waits behind it.
     this.restartHeldBy ??= holder;
     for (;;) {
       if (this.halted) throw new Error('the app is stopping');
+      // Before the hold is taken again: Not now has already let the queue go.
+      if (this.holdsEnded.delete(holder)) throw new Error(RESTART_PUT_OFF);
       this.restartHeldBy ??= holder;
       const running = this.store.allJobs().filter((j) => j.running).length;
       if (running === 0) return;
       waiting(running);
-      await new Promise((r) => setTimeout(r, this.opts.restartPollMs ?? RESTART_POLL_MS));
+      // The next look, at the poll or sooner when woken (Restart now, Not now).
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          clearTimeout(timer);
+          this.wakers.delete(done);
+          resolve();
+        };
+        const timer = setTimeout(done, this.opts.restartPollMs ?? RESTART_POLL_MS);
+        this.wakers.add(done);
+      });
     }
+  }
+
+  /** Wakes every restart's wait for a look now. */
+  private wakeHolds(): void {
+    for (const wake of [...this.wakers]) wake();
   }
 
   /** Ends `holder`'s hold on the queue, if it is the one holding it, and starts what is queued. */
@@ -971,6 +1060,52 @@ export class Runner {
     if (this.restartHeldBy !== holder) return;
     this.restartHeldBy = null;
     this.schedule();
+    // Keep going looks again: it added nothing while the restart held the queue.
+    if (!this.halted) this.opts.onHoldEnded?.();
+  }
+
+  /** A restart holds the queue (pending or waiting for running steps): no queued job starts, and keep going adds none. */
+  restartHeld(): boolean {
+    return this.restartHeldBy !== null;
+  }
+
+  /** Not now on a held restart: its wait gives up at once, and the queue goes. */
+  private endHold(jobId: string): void {
+    this.holdsEnded.add(jobId);
+    this.releaseHold(jobId);
+    this.wakeHolds();
+  }
+
+  /**
+   * Restart now, on a held restart (`jobId`'s deploy, waiting for running steps): every running step is stopped as a
+   * stop does (its job stopped with Resume, its session and worktree kept, its run ended, its claude ended), then the
+   * restart goes ahead as it would once the steps had ended. Refused while a PR is being opened. The window asks first,
+   * naming each step; this is called only on Yes. Returns why not, or null.
+   */
+  restartNow(jobId: string): string | null {
+    if (this.halted) return 'the app is stopping';
+    const job = this.store.getJob(jobId);
+    if (!job) return `no job ${jobId}`;
+    if (!restartHeld(job.deploy) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
+    const running = this.store.allJobs().filter((j) => j.running && j.id !== jobId);
+    if (running.some((j) => j.step === 'open-pr')) return OPENING_PR_REFUSAL;
+    for (const j of running) {
+      const approvals = j.approvals.map((a) => a.id);
+      if (this.dispatch(j.id, { type: 'StoppedForRestart' }) !== null) continue;
+      for (const id of approvals) {
+        this.server.answer(id, false);
+        this.store.approvalAnswered(id, this.now(), "denied: stopped for ARIADNE's restart");
+      }
+      for (const run of this.store.unfinishedRuns()) if (run.jobId === j.id) this.store.endRun(run.id, this.now(), 'stopped');
+      const live = this.live.get(j.id);
+      if (live) {
+        live.stoppedForRestart = true;
+        live.claude?.kill();
+      }
+      this.opts.notify?.(j.id, `stopped for ARIADNE's restart: Resume carries on from where it was`);
+    }
+    this.wakeHolds();
+    return null;
   }
 
   /** Adds a planning job's approved phase to its project's file, from plan.md as it is now. */
@@ -1184,6 +1319,8 @@ export class Runner {
       await this.removing.get(job.id);
       await this.stepping.get(job.id);
       await this.moving.get(job.id);
+      // Stopped meanwhile (the app quitting): its store may be closed, and the worktree goes at the next Cancel or Clear.
+      if (this.halted) return;
       const w = this.store.getWorkspace(job.id);
       // An investigation's or planning job's folder is not a worktree: it holds only its handover files, kept as its record.
       if (!w || job.kind === 'investigate' || job.kind === 'plan-phase') return;
@@ -1238,6 +1375,7 @@ export class Runner {
       approvalTimedOut: null,
       refused: null,
       cancelled: false,
+      stoppedForRestart: false,
       recent: [],
       activity: { lastEventAt: null, calls: [] },
       folder: null,
@@ -1321,6 +1459,7 @@ export class Runner {
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
+        if (live.stoppedForRestart) throw new Error("the step was stopped for ARIADNE's restart before its session started");
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
         this.store.setRunClaude(id, claude.file, claude.version ?? null);
         const running = startClaude(claude, stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }), {
@@ -1370,7 +1509,7 @@ export class Runner {
       runId = attempt.id;
       result = await attempt.done;
       if (this.halted) return;
-      if (resume && !live.cancelled && result.init === null && /no conversation found/i.test(result.stderrTail)) {
+      if (resume && !live.cancelled && !live.stoppedForRestart && result.init === null && /no conversation found/i.test(result.stderrTail)) {
         // The app stopped before the session was first written. Start it under the same id.
         this.store.endRun(attempt.id, this.now(), 'no-session');
         resume = false;
@@ -1383,7 +1522,7 @@ export class Runner {
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
       }
-      if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled) {
+      if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled && !live.stoppedForRestart) {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
         await pushJobBranch(this.exec, w, this.prRemote(job));
@@ -1405,11 +1544,15 @@ export class Runner {
     }
     // A claude run that failed may have lost its sign-in on the way (it lapsed mid-step): claude is asked, not its
     // error read. Signed in, the failure stays an ordinary one.
+    // Stopped for ARIADNE's restart: the job is stopped and its run ended already. The killed run's end changes nothing.
+    if (live.stoppedForRestart) return;
     if (outcome.kind === 'failed' && !outcome.signIn && result !== null && !live.cancelled && live.refused === null) {
       const hold = await this.holdFor('claude');
       if (this.halted) return;
       if (hold !== null) outcome = { ...outcome, signIn: hold };
     }
+    // The runner stopped while the step ended (the app quitting, a test's teardown): its store may be closed.
+    if (this.halted) return;
     if (runId !== null) {
       const r = result?.result;
       this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd });

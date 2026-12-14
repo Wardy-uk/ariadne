@@ -121,6 +121,10 @@ const runner: Runner = new Runner({
   // restart-self, the last step of ARIADNE's own deploy recipe: it starts ARIADNE again from its checkout, so only a
   // copy run from a checkout has it. An installed copy updates from releases instead (Restart to install).
   ...(installed ? {} : { restartApp: (checkout: string) => restartFrom(checkout) }),
+  // The commit this copy started on: restart-self for it (or an older one) is done at once, with no restart.
+  runningCommit: installed ? null : checkoutHead(root),
+  // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).
+  onHoldEnded: () => void projects.tick(),
   notify: (jobId, text) => noteActivity(jobId, text),
   onChange: (job) => {
     noticeWaits(job);
@@ -222,6 +226,8 @@ const projects: Projects = new Projects({
     changed();
     reporter.changed();
   },
+  // No queued job starts while a restart is pending or held: keep going adds none either, and looks again after.
+  held: () => runner.restartHeld(),
 });
 /** Nick's answers, as the window's clicks make them: the IPC handlers and the phone both go through these. */
 const actions = windowActions({ runner, projects });
@@ -324,6 +330,16 @@ function restartToInstall(): string | null {
     .then((why) => (why === null ? quit() : giveUp(why)))
     .catch((err: unknown) => giveUp(err instanceof Error ? err.message : String(err)));
   return null;
+}
+
+/** The checkout's HEAD commit as the app starts (what it runs), or null when it can't be read. */
+function checkoutHead(checkout: string): string | null {
+  try {
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8', windowsHide: true }).trim();
+    return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
 }
 
 function findNode(): string {
@@ -800,6 +816,9 @@ function handle(): void {
   ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): Promise<string | null> | string | null => actions.answer(text(jobId), answer));
 
   ipcMain.handle(CHANNELS.mergeQuestion, (_e, jobId: unknown, whenChecksPass: unknown): string => runner.mergeQuestion(text(jobId), whenChecksPass === true));
+
+  // Restart now on a held restart: the window has asked once, naming each step it stops.
+  ipcMain.handle(CHANNELS.restartNow, (_e, jobId: unknown): string | null => actions.restartNow(text(jobId)));
 
   ipcMain.handle(CHANNELS.approve, (_e, id: unknown, allow: unknown) => actions.approve(text(id), allow === true));
 
