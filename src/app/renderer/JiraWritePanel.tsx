@@ -12,7 +12,9 @@ export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
   const [note, setNote] = useState(write.value);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const isNote = write.kind === 'internal-note';
+  // A finding's comment on an ND ticket is edited here like an internal note: the exact text, as it will be written.
+  const isComment = write.kind === 'comment';
+  const isNote = write.kind === 'internal-note' || isComment;
   const failed = write.state === 'failed';
 
   const send = async (approve: boolean): Promise<void> => {
@@ -37,7 +39,11 @@ export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
       {failed && <pre className="quote">{write.result}</pre>}
       {isNote ? (
         <label className="field">
-          <span>The internal note, as it will be written (customers never see it)</span>
+          <span>
+            {isComment
+              ? `The comment, as it will be written on ${write.ticket} (ND has no customer access)`
+              : 'The internal note, as it will be written (customers never see it)'}
+          </span>
           <textarea rows={5} value={note} onChange={(e) => setNote(e.target.value)} />
         </label>
       ) : (
@@ -47,7 +53,7 @@ export function JiraWritePanel({ job, write }: { job: Job; write: JiraWrite }) {
       {hold && <p className="error">{hold}</p>}
       <div className="actions">
         <button type="button" className="primary" disabled={busy || gap || hold !== null} onClick={() => void send(true)}>
-          {failed ? 'Retry' : write.kind === 'read' ? 'Read again' : 'Write it'}
+          {failed ? 'Retry' : write.kind === 'read' ? 'Read again' : isComment ? `Post as comment on ${write.ticket}` : 'Write it'}
         </button>
         {write.kind !== 'read' && (
           <button type="button" disabled={busy} onClick={() => void send(false)}>

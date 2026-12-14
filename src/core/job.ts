@@ -3,6 +3,7 @@
 
 import type { ModelStep } from './models.js';
 import type { SignInHold } from './signin.js';
+import type { Breach, LimitKind, SizeMeasure } from './size.js';
 
 /** The board's columns. */
 export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
@@ -108,7 +109,15 @@ export type Wait =
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
   | { kind: 'repo-found'; repo: string; why: string }
   | CreateRemoteWait
-  | ApprovePhaseWait;
+  | ApprovePhaseWait
+  | SizeLimitWait;
+
+/**
+ * The work is past a size limit (src/core/size.ts): at plan time (`after` plan, from the plan's or brief's file list), or
+ * after build or fix (from the real diff), where the job stops before review. Hand off (the default) or Carry on anyway.
+ * `estimated`: the measure is a plan's estimate, not a diff's count.
+ */
+export type SizeLimitWait = { kind: 'size-limit'; after: 'plan' | 'build' | 'fix'; breaches: Breach[]; estimated?: boolean };
 
 /**
  * A planning job's gate: Nick approves the phase plan (the app then adds it to the project's file: adding), or sends
@@ -308,6 +317,64 @@ export interface Job {
    * it; never an interruption, a cancel or a sign-in hold). Two on a model other than Opus offer Retry on Opus. Read `?? []`.
    */
   stepFailures?: StepFailure[];
+
+  /**
+   * How the job ended when it wasn't a merge or a cancel: an Answer (a non-code ticket's finding.md) or a Hand off (too
+   * big for ARIADNE: handoff.md, its branch kept). Both are in Done with `closed` null, so anything that reads "Done and
+   * not closed" as merged must check this too (`isAnswered`, `isHandedOff`). Null otherwise, and in jobs saved before it:
+   * read `?? null`.
+   */
+  outcome?: JobOutcome | null;
+  /** Understand's triage, from brief.md's `Outcome:` and `Why:` lines. Null before it, and in older jobs: read `?? null`. */
+  triage?: Triage | null;
+  /** The plan's file count against the limits, from its (or the brief's) `## Files` list, for the plan card. Read `?? null`. */
+  planSize?: PlanSize | null;
+  /** Each time Nick (or the engineer) carried on past a size limit: who, when and what. Read `?? []`. */
+  sizeOverrides?: SizeOverride[];
+}
+
+/** What triage decided: a code change small enough for ARIADNE, an answer, or a hand off to proper dev. */
+export type TriageOutcome = 'change' | 'answer' | 'handoff';
+export interface Triage {
+  outcome: TriageOutcome;
+  why: string;
+}
+
+/** The plan card's measure of the plan's file list, with the limits it was held to. */
+export interface PlanSize {
+  measure: SizeMeasure;
+  /** The limits it was held to (the repo's `small`, or the defaults). */
+  limits: { files: number; lines: number };
+}
+
+/** A limit carried on past: who said so, when, after which step, and the breaches. It lifts those limits for the job. */
+export interface SizeOverride {
+  at: string;
+  by: string;
+  after: 'plan' | 'build' | 'fix';
+  breaches: Breach[];
+}
+
+/** Which limits the job has carried on past. */
+export function liftedLimits(job: Job): LimitKind[] {
+  return (job.sizeOverrides ?? []).flatMap((o) => o.breaches.map((b) => b.limit));
+}
+
+/**
+ * An answer: a non-code ticket's finding.md, shown on the job. A hand off: too big for ARIADNE, so handoff.md says where
+ * it lives, what is involved and why; `branch` is the job's branch and commit when it has work (null until the app has
+ * committed it, and with no work), kept for proper dev.
+ */
+export type JobOutcome =
+  | { kind: 'answer'; at: string; summary: string }
+  | { kind: 'handoff'; at: string; summary: string; limit: string; branch: { name: string; sha: string | null } | null };
+
+export function isHandedOff(job: Job): boolean {
+  return job.outcome?.kind === 'handoff';
+}
+
+export function isAnswered(job: Job): boolean {
+  return job.outcome?.kind === 'answer';
 }
 
 export interface StepFailure {
@@ -420,20 +487,22 @@ export function prStillOpen(job: Job): boolean {
 }
 
 /** When the app proposes Jira writes: the job starts, its PR opens, its PR is merged. */
-export type JiraMoment = 'claim' | 'pr' | 'merged';
+export type JiraMoment = 'claim' | 'pr' | 'merged' | 'finding';
 
 /**
  * One write to Jira, shown on the card before it is made. Never made without Nick's approval in this job.
  * - assign: `value` is the account to assign to;
  * - transition: `value` is the status to move to, with `comment` carried by the transition if not null;
  * - internal-note: `value` is the note (NT only), read back once written: it must come back internal;
+ * - comment: `value` is an ordinary comment, ND only (ND has no customer access); the runner refuses it on any other
+ *   ticket, so a customer-facing ticket never gets a public comment. A finding's answer on an ND ticket;
  * - labs: Worked on by Labs = yes (NT only), with every NT the job writes to;
  * - read: not a write. Reading Jira to draft a moment's writes failed; `value` is the moment, to try again.
  */
 export interface JiraWrite {
   id: string;
   ticket: string;
-  kind: 'assign' | 'transition' | 'internal-note' | 'labs' | 'read';
+  kind: 'assign' | 'transition' | 'internal-note' | 'comment' | 'labs' | 'read';
   value: string;
   comment: string | null;
   /** What the card says it will do. */

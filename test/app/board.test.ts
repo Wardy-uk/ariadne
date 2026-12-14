@@ -17,6 +17,9 @@ import {
   formatDuration,
   nowLine,
   openingPr,
+  outcomeLine,
+  overrideLines,
+  planCardLines,
   prViewOf,
   stepsOf,
   stepRunLine,
@@ -798,5 +801,66 @@ describe("a run's own cost", () => {
       run('plan', { id: 2, sessionId: 'A', costUsd: 2.0 }),
     ]);
     expect(steps.find((s) => s.step === 'plan')?.costUsd).toBeCloseTo(0.8);
+  });
+});
+
+describe('an Answer, a Hand off and the size card on the board (checks 1, 5, 8, 11)', () => {
+  const answered = job({ stage: 'done', outcome: { kind: 'answer', at: AT, summary: '42 members are on the old plan' } });
+  const handedOff = job({ stage: 'done', outcome: { kind: 'handoff', at: AT, summary: 'Over the size limit after build: 9 files (limit 5)', limit: '9 files (limit 5)', branch: { name: 'work-loop/j1', sha: 'abcdef0123456' } } });
+  const merged = job({ stage: 'done' });
+  const cancelled = job({ stage: 'done', closed: { reason: 'Nick cancelled it' } });
+
+  it('shows Answered, never "Ended" or a bare "not a code job"', () => {
+    expect(nowLine(answered)).toBe('Answered: 42 members are on the old plan');
+    expect(boardOf([answered], Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards[0]?.now).toBe('Answered: 42 members are on the old plan');
+  });
+
+  it('a handed-off card is its own state, distinct from done (merged) and from ended (cancelled)', () => {
+    expect(cardState(handedOff)).toBe('handed-off');
+    expect(cardState(merged)).toBe('done');
+    expect(cardState(cancelled)).toBe('idle');
+    expect(new Set([cardState(handedOff), cardState(merged), cardState(cancelled)]).size).toBe(3);
+    expect(nowLine(handedOff)).toBe('Handed off: Over the size limit after build: 9 files (limit 5)');
+    expect(boardOf([handedOff], Date.parse(AT)).columns.find((c) => c.stage === 'done')?.cards[0]?.state).toBe('handed-off');
+  });
+
+  it('the job screen says where the work is', () => {
+    expect(outcomeLine(handedOff)).toBe('Handed off to proper dev: Over the size limit after build: 9 files (limit 5). The work is on work-loop/j1 at abcdef0.');
+    expect(outcomeLine(answered)).toBe('Answered: 42 members are on the old plan');
+    expect(outcomeLine(merged)).toBeNull();
+  });
+
+  it('the plan card shows the outcome and the plan`s file count against the limit', () => {
+    const planning = job({
+      stage: 'plan',
+      step: 'plan',
+      waiting: { kind: 'approve-plan' },
+      triage: { outcome: 'change', why: 'a one-line fix' },
+      planSize: { measure: { files: 3, lines: 120, estimated: true, neverSmall: [], otherRepos: [] }, limits: { files: 5, lines: 200 } },
+    });
+    expect(planCardLines(planning)).toEqual(['Outcome: small change. a one-line fix', 'Plan touches 3 files (limit 5) · 120 lines estimated (limit 200)']);
+    expect(planCardLines(job({ triage: { outcome: 'handoff', why: 'two repos' } }))).toEqual(['Outcome: hand off. two repos']);
+  });
+
+  it('a size card waits on Nick through waitsOnYou, with its own label, and the card says so', () => {
+    const tripped = job({
+      stage: 'building',
+      step: 'build',
+      waiting: { kind: 'size-limit', after: 'build', breaches: [{ limit: 'files', measure: 9, max: 5, paths: [] }] },
+    });
+    expect(waitsOnYou(tripped)).toBe(true);
+    expect(waitItems(tripped).map((i) => i.kind)).toEqual(['size-limit']);
+    expect(waitLabel(waitItems(tripped)[0] as StripItem)).toBe('Waiting on you: over the size limit');
+    expect(cardState(tripped)).toBe('waiting');
+    expect(boardOf([tripped], Date.parse(AT)).waitingOnYou).toBe(1);
+  });
+
+  it('records each Carry on anyway for the job screen', () => {
+    const carried = job({ sizeOverrides: [{ at: AT, by: 'Nick Ward', after: 'build', breaches: [{ limit: 'files', measure: 9, max: 5, paths: [] }] }] });
+    expect(overrideLines(carried)[0]).toMatch(/^Carried on past 9 files \(limit 5\): Nick Ward, \d+ Dec \d\d:\d\d$/);
+  });
+
+  it('a handed-off job is neither running nor stopped in the banner', () => {
+    expect(healthOf([handedOff], {}, Date.parse(AT)).light).toBe('grey');
   });
 });

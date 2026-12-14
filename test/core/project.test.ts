@@ -90,6 +90,16 @@ describe('offers', () => {
     expect(plannedState(project(), planned('A', 'C:/r/r1'), jobs, none)).toBe('ended');
   });
 
+  it('an answered or handed-off job counts as ended, never as merged', () => {
+    const answered = { ...merged, outcome: { kind: 'answer' as const, at: T0, summary: 'a finding' } };
+    const handedOff = { ...merged, outcome: { kind: 'handoff' as const, at: T0, summary: 'too big', limit: '9 files (limit 5)', branch: null } };
+    for (const done of [answered, handedOff]) {
+      expect(plannedState(project(), planned('A', 'C:/r/r1'), [jobFor('A', done)], none)).toBe('ended');
+      expect(ids(offersOf(project(), [jobFor('A', done)], none))).toEqual(['C']);
+    }
+    expect(plannedState(project(), planned('A', 'C:/r/r1'), [jobFor('A', merged)], none)).toBe('merged');
+  });
+
   it('a planned job with a problem is never offered', () => {
     const p = project();
     p.phases[0]!.jobs[1] = planned('C', 'C:/r/r2', [], { problem: 'no repo called r9 in repos.json', repoPath: null });

@@ -212,7 +212,8 @@ export interface ReportInput {
 
 function jobOf(job: Job, runs: StepRun[]): ReportJob {
   const running = job.running ? runs.filter((r) => r.endedAt === null).sort((a, b) => b.id - a.id)[0] : undefined;
-  const step = laptopLine(job, runs.length) ?? (job.step ? STEP_NAMES[job.step] : null);
+  const ended = job.outcome ? (job.outcome.kind === 'answer' ? 'Answered' : 'Handed off') : null;
+  const step = laptopLine(job, runs.length) ?? ended ?? (job.step ? STEP_NAMES[job.step] : null);
   return {
     id: job.id,
     title: titleOf(job),

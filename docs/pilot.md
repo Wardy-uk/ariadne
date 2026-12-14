@@ -106,6 +106,52 @@ The Setup screen doesn't need any of this for GitHub-only work: for GitHub, git'
 plan to approve, a question or a command to allow, it shows under **Waiting on you**. Skip hides a suggestion for a
 day; Not mine hides it for good.
 
+### What ARIADNE does with a ticket
+
+ARIADNE only takes the easier, smaller code changes. Big work and tickets that aren't code go somewhere better, so
+every ticket job starts by deciding which of three things it is, and says why (the plan card shows it as `Outcome:`).
+Each one ends in a result the job shows, never a dead end:
+
+- **Answer.** The ticket needs no code (a question, a data check, an automated report). The job ends in Done as
+  **Answered**, and the job screen shows the finding: what was asked, what was found, the evidence, a suggested reply
+  and what is still unknown. Posting it is one press: a card shows the exact text, editable, with **Post as comment on
+  `<KEY>`**, and nothing is posted before you press it. On an ND ticket it is an ordinary comment (ND has no customer
+  access, so every comment there is internal). On a linked NT ticket, which is customer-facing, it is only an internal
+  note, which ARIADNE reads back to check it came back internal: never a public comment. The suggested customer reply
+  stays text for you to copy: ARIADNE never sends a customer anything. A job started from free text (no ticket) shows
+  its finding and has nothing to post.
+- **Small code change.** The usual steps: plan, build, independent review, fix, PR.
+- **Hand off to proper dev.** Too big for ARIADNE. The job ends as **Handed off** (its own colour on the board, not
+  Done-green and not Ended-grey) with a handoff.md: where in the code it lives, what is involved, a suggested approach,
+  and which limit it is past. If the branch has work, ARIADNE commits it and keeps it, and the hand off names the branch
+  and commit. Nothing is pushed or thrown away: the investigation is the product. An investigation (**Not sure:
+  investigate first**) ends in one of the same three, beside "found the repo".
+
+**What counts as small** is decided from the work, not from the agent's word. A job is handed off when its plan or its
+diff touches more than **5 files** or about **200 changed lines** (added plus deleted; lock files and generated files
+aren't counted), any **migration or schema file** (and any `.sql`), or **more than one repo**. It is checked twice: when
+the plan is written (from its file list, shown on the plan card), and again from the real diff after the build and after
+each fix. That second check is a tripwire: when the diff is past a limit, the job stops at the end of that step, before
+the review, and shows a card with the limit, the measure and two buttons. **Hand off** is the default. **Carry on
+anyway** is your decision: it is recorded on the job, with your name and the time, lifts only those limits for that job,
+and goes on to the review. A job marked Hard is held to the same limits.
+
+To change the limits for a repo, edit its entry in `repos.json` (in ARIADNE's data folder, `%LOCALAPPDATA%\work-loop`):
+
+```
+"small": { "files": 8, "lines": 400 },
+"neverSmall": ["db/*", "!db/seed/*"]
+```
+
+`small` sets either number. `neverSmall` adds paths that are never small, to the defaults (migrations, schema files and
+`.sql`): `*` matches any characters and makes the entry match the whole path, otherwise an entry is a prefix, and a
+leading `!` leaves a path out. A value ARIADNE can't read stops the step with the reason: it never quietly uses the
+default instead.
+
+**Data cards** (a diagnosis that needs a query, and proposed data fixes) are the next piece of this work and are not in
+ARIADNE yet. ARIADNE never touches a database: it holds no login and runs no query. When they arrive, the agent will write
+SQL into a card and you will run it yourself and paste the result back.
+
 ## 7. Feedback
 
 The **Feedback** button in the header, on every screen, sends what happened and what you expected (bug, confusing or

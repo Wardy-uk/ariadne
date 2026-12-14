@@ -325,3 +325,27 @@ describe('only the waits the phone may answer are waits', () => {
     expect(again).toEqual(['job-iii001.plan.3']);
   });
 });
+
+describe('an Answer or a Hand off in the report', () => {
+  it('reads Answered or Handed off as the step, in Done, and carries neither the finding nor the hand-off text', () => {
+    const r = report([
+      job('job-ans001', { stage: 'done', outcome: { kind: 'answer', at: NOW, summary: 'FINDING-MARKER 42 members' } }),
+      job('job-hnd001', { stage: 'done', outcome: { kind: 'handoff', at: NOW, summary: 'HANDOFF-MARKER too big', limit: '9 files (limit 5)', branch: { name: 'work-loop/job-hnd001', sha: 'abc' } } }),
+    ]);
+    const byId = Object.fromEntries(r.jobs.map((j) => [j.id, j]));
+    expect(byId['job-ans001']).toMatchObject({ stage: 'Done', step: 'Answered' });
+    expect(byId['job-hnd001']).toMatchObject({ stage: 'Done', step: 'Handed off' });
+    expect(JSON.stringify(r)).not.toContain('MARKER');
+  });
+
+  it('a size card is a wait only the laptop answers: no phone wait, and the step says so', () => {
+    const tripped = job('job-siz001', {
+      stage: 'building',
+      step: 'build',
+      waiting: { kind: 'size-limit', after: 'build', breaches: [{ limit: 'files', measure: 9, max: 5, paths: [] }] },
+    });
+    const r = report([tripped]);
+    expect(r.waits).toEqual([]);
+    expect(r.jobs[0]?.step).toBe('over the size limit: on the laptop');
+  });
+});

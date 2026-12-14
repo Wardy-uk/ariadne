@@ -1,14 +1,15 @@
 // The handover files in a job's worktree, and what the runner reads from them when a step ends.
 // The machine decides whether what it found is enough; this only reports.
 
-import { copyFileSync, existsSync, readFileSync, rmSync } from 'node:fs';
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { StepCheck } from '../core/machine.js';
-import type { StepName } from '../core/job.js';
+import type { Job, StepName, Triage } from '../core/job.js';
+import { type SizeLimits, measureList, parseFileList } from '../core/size.js';
 import { oneLine, shortTitle } from '../core/title.js';
 import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
-import { HANDOVER_DIR, hasChanges, mergeDone } from './worktree.js';
+import { HANDOVER_DIR, hasChanges, mergeDone, measureWork } from './worktree.js';
 
 export type HandoverFile =
   | 'brief.md'
@@ -19,6 +20,8 @@ export type HandoverFile =
   | 'question.md'
   | 'stop.md'
   | 'found.md'
+  | 'finding.md'
+  | 'handoff.md'
   | 'update.md'
   | 'friction.md';
 
@@ -33,7 +36,7 @@ export function takeFriction(folder: string): string | null {
 }
 
 /** The handover files the job screen shows, in its order. */
-export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md'];
+export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'finding.md', 'handoff.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md'];
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);
@@ -91,20 +94,56 @@ export function parseTitle(brief: string): { title: string | null; summary: stri
   return { title: title ? shortTitle(title) : null, summary: summary ? oneLine(summary) : null };
 }
 
+/**
+ * brief.md's `Outcome: answer | change | handoff` and `Why: <one line>`, allowing markdown around them: understand's
+ * triage. The first such line wins. A brief with no Outcome, or one that isn't one of the three, reads as a code change,
+ * so a brief written before triage still runs.
+ */
+export function parseTriage(brief: string): Triage {
+  const first = (pattern: RegExp): string | null => pattern.exec(brief)?.[1]?.replace(/^[\s*_`]+|[\s*_`]+$/g, '') || null;
+  const outcome = first(/^[ \t*_>-]*outcome[ \t*_]*:[ \t*_]*(.+?)[ \t*_\r]*$/im)?.toLowerCase() ?? '';
+  const why = first(/^[ \t*_>-]*why[ \t*_]*:[ \t*_]*(.+?)[ \t*_\r]*$/im);
+  const kind = outcome.startsWith('answer') ? 'answer' : outcome.startsWith('hand') ? 'handoff' : 'change';
+  return { outcome: kind, why: oneLine(why ?? '') };
+}
+
+/** A file's `Summary: <one line>` (finding.md, handoff.md), or the first line of text when it has none. */
+export function parseSummaryLine(md: string): string {
+  const m = /^[ \t*_>-]*summary[ \t*_]*:[ \t*_]*(.+?)[ \t*_\r]*$/im.exec(md);
+  const line = m?.[1] ?? md.split(/\r?\n/).map((l) => l.replace(/^[#>*_\s-]+/, '').trim()).find((l) => l !== '') ?? '';
+  return oneLine(line) || 'no summary given';
+}
+
+/** handoff.md's `Limit: <which limit>`, or a plain "too big for ARIADNE" when it names none. */
+export function parseHandoffLimit(md: string): string {
+  const m = /^[ \t*_>-]*limit[ \t*_]*:[ \t*_]*(.+?)[ \t*_\r]*$/im.exec(md);
+  return oneLine(m?.[1] ?? '') || 'too big for ARIADNE';
+}
+
 function lastMatch(text: string, pattern: RegExp): string | null {
   let last: string | null = null;
   for (const m of text.matchAll(pattern)) last = m[1] ?? null;
   return last;
 }
 
-/** What the step left behind, for the machine to judge. */
-export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Promise<StepCheck> {
+/**
+ * What the step left behind, for the machine to judge. `limits` (a repo's size limits, null for a job with no repo) are
+ * what the brief's, plan's and diff's size is measured against: the machine holds the measure to them.
+ */
+export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limits: SizeLimits | null = null): Promise<StepCheck> {
   switch (step) {
     case 'understand': {
       const brief = readHandover(w.worktree, 'brief.md');
       const stop = readHandover(w.worktree, 'stop.md');
       const found = readHandover(w.worktree, 'found.md');
+      const finding = readHandover(w.worktree, 'finding.md');
+      const handoff = readHandover(w.worktree, 'handoff.md');
+      const list = brief === null ? null : parseFileList(brief);
       return {
+        finding: finding === null ? null : { summary: parseSummaryLine(finding) },
+        handoff: handoff === null ? null : { summary: parseSummaryLine(handoff), limit: parseHandoffLimit(handoff) },
+        triage: brief === null ? null : parseTriage(brief),
+        size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
         foundRepo: found === null ? null : parseFound(found),
         stopReason: stop === null ? null : stop.trim().replace(/\s+/g, ' ').slice(0, 300) || 'no reason given',
         briefExists: brief !== null,
@@ -113,13 +152,20 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
         ...(brief === null ? {} : parseTitle(brief)),
       };
     }
-    case 'plan':
+    case 'plan': {
+      const plan = readHandover(w.worktree, 'plan.md');
+      const list = plan === null ? null : parseFileList(plan);
+      return { planExists: plan !== null, size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null };
+    }
     case 'plan-phase':
       // plan-phase's plan.md is also checked against its project: the runner does that, as it needs the data folder.
       return { planExists: readHandover(w.worktree, 'plan.md') !== null };
     case 'build':
-    case 'fix':
-      return { hasChanges: await hasChanges(exec, w) };
+    case 'fix': {
+      const changed = await hasChanges(exec, w);
+      // The real diff against the base, whatever the agent said it did: the tripwire's measure.
+      return { hasChanges: changed, size: limits !== null && changed ? { measure: await measureWork(exec, w, limits), limits } : null };
+    }
     case 'review':
     case 'recheck': {
       const findings = readHandover(w.worktree, 'findings.md');
@@ -133,4 +179,74 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace): Pro
     case 'leave-update':
       return {};
   }
+}
+
+/** The most of brief.md or plan.md copied into a handoff.md the app writes. */
+const HANDOFF_COPY_MAX = 6000;
+
+/** A markdown text without one `## <heading>` section (up to the next `## ` heading). */
+export function withoutSection(md: string, heading: string): string {
+  const out: string[] = [];
+  let skipping = false;
+  for (const line of md.split(/\r?\n/)) {
+    if (/^##\s/.test(line)) skipping = new RegExp(`^##\\s+${heading}\\b`, 'i').test(line);
+    if (!skipping) out.push(line);
+  }
+  return out.join('\n').trimEnd();
+}
+
+/** handoff.md's `## Branch`: where the work is, so proper dev can pick it up. Written by the app, never the agent. */
+export function branchSection(branch: { name: string; sha: string | null } | null, repo: string | null): string {
+  if (branch === null) return '## Branch\n\nNo work was started on a branch: there is nothing to keep, only this investigation.';
+  return [
+    '## Branch',
+    '',
+    `Repo: ${repo ?? 'the job\'s repo'}`,
+    `Branch: ${branch.name}`,
+    `Commit: ${branch.sha ?? 'not read'}`,
+    '',
+    'The work so far is committed on this branch in the repo\'s checkout, and kept. Nothing was pushed.',
+  ].join('\n');
+}
+
+/**
+ * Writes the job's handoff.md when it ended handed off: the agent's own (the `## Branch` section replaced by the app's
+ * true one), or, when the agent wrote none (the size tripwire handed it off), one built from the brief, the plan, the
+ * limit and the branch. Where in the code it lives, what is involved and a suggested approach come from the brief and plan.
+ */
+export function writeHandoff(folder: string, job: Job, branch: { name: string; sha: string | null } | null, repo: string | null): void {
+  const section = branchSection(branch, repo);
+  const existing = readHandover(folder, 'handoff.md');
+  if (existing !== null) {
+    writeFileSync(handoverPath(folder, 'handoff.md'), `${withoutSection(existing, 'Branch')}\n\n${section}\n`);
+    return;
+  }
+  const outcome = job.outcome?.kind === 'handoff' ? job.outcome : null;
+  const cut = (text: string | null): string => (text === null ? '' : text.length > HANDOFF_COPY_MAX ? `${text.slice(0, HANDOFF_COPY_MAX)}\n\n(cut here: the whole file is in the job's folder)` : text);
+  const brief = readHandover(folder, 'brief.md');
+  const plan = readHandover(folder, 'plan.md');
+  const text = [
+    `Summary: ${outcome?.summary ?? 'handed off'}`,
+    `Limit: ${outcome?.limit ?? 'too big for ARIADNE'}`,
+    '',
+    '## Where',
+    '',
+    brief === null ? 'No brief was written.' : "From the brief (understand's notes on where this lives), below.",
+    '',
+    "## What's involved",
+    '',
+    cut(brief) || 'No brief was written.',
+    '',
+    '## Suggested approach',
+    '',
+    plan === null ? 'No plan was written: ARIADNE stopped before planning. Start from the brief.' : cut(plan),
+    '',
+    "## Why it's too big",
+    '',
+    outcome?.limit ?? 'It is past one of ARIADNE\'s size limits.',
+    '',
+    section,
+    '',
+  ].join('\n');
+  writeFileSync(handoverPath(folder, 'handoff.md'), text);
 }

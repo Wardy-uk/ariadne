@@ -7,7 +7,7 @@ import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
-import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, outcomeLine, overrideLines, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
@@ -67,6 +67,10 @@ export function JobScreen({
   const totalMs = steps.reduce((s, x) => s + x.ms, 0);
   const totalCost = steps.reduce((s, x) => s + x.costUsd, 0);
   const findings = details?.handover.find((h) => h.file === 'findings.md');
+  // The result an Answer or a Hand off is: shown in full, not only among the handover files.
+  const result = details?.handover.find((h) => h.file === (job.outcome?.kind === 'handoff' ? 'handoff.md' : 'finding.md'));
+  const outcome = outcomeLine(job);
+  const overrides = overrideLines(job);
 
   return (
     <main className="page">
@@ -106,6 +110,12 @@ export function JobScreen({
           Ended: {job.closed.reason}. {details?.worktree ? 'Removing its worktrees…' : 'Its worktrees are removed; the record stays.'}
         </p>
       )}
+      {outcome && <p className="notice outcome">{outcome}</p>}
+      {overrides.map((line, i) => (
+        <p key={i} className="notice">
+          {line}
+        </p>
+      ))}
       {job.cleared && (
         <p className="notice">
           Cleared from the board{job.cleared.auto ? ' automatically, after 7 days in Done,' : ''} on {new Date(job.cleared.at).toLocaleString()}.{' '}
@@ -217,6 +227,13 @@ export function JobScreen({
           )}
 
           <MessageBox job={job} />
+
+          {job.outcome && result && (
+            <section className="panel finding">
+              <h2>{job.outcome.kind === 'handoff' ? 'Hand off: for proper dev' : 'Finding'}</h2>
+              <pre>{result.text}</pre>
+            </section>
+          )}
 
           {findings && (
             <section className="panel findings">

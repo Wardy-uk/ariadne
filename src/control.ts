@@ -6,7 +6,7 @@ import { type Job, holdsOf, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
 import { signInLine } from './core/signin.js';
-import { deployStatus, mergeViewOf } from './app/board.js';
+import { deployStatus, mergeViewOf, outcomeLine, overrideLines } from './app/board.js';
 import { setupLine } from './app/setup.js';
 import type { Setup } from './runner/setup.js';
 import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
@@ -47,6 +47,8 @@ export function control(
     const arg = (i: number): string => rest[i] ?? '';
     const tail = (from: number): string => rest.slice(from).join(' ');
     const send = (event: JobEvent): string => runner.dispatch(arg(0), event) ?? 'ok';
+    // Who Carry on anyway is recorded as: the Jira account confirmed on Setup, else "you".
+    const who = (): string => store.confirmedAccounts().find((a) => a.tool === 'twg')?.name.trim() || 'you';
     try {
       switch (verb) {
         case 'new':
@@ -166,6 +168,11 @@ export function control(
           return send({ type: 'FindingsDecision', choice: arg(1) as 'fix-again' | 'open-pr-anyway' });
         case 'pr-found':
           return send({ type: 'PrFoundDecision', choice: arg(1) as 'carry-on' | 'start-again' });
+        case 'size':
+          // `size <job> handoff|carry-on`: the size card's two buttons. Carry on is recorded as the engineer, by name when
+          // the app knows one.
+          if (arg(1) !== 'handoff' && arg(1) !== 'carry-on') return 'usage: size <job> handoff|carry-on';
+          return send(arg(1) === 'handoff' ? { type: 'SizeHandOff' } : { type: 'SizeCarryOn', by: who() });
         case 'resume':
           return send({ type: 'Resume' });
         case 'retry-on-opus':
@@ -254,7 +261,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, size, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;
@@ -273,6 +280,9 @@ function describe(job: Job): string {
   if (job.stopped) lines.push(`    stopped: ${job.stopped.reason}`);
   for (const hold of holdsOf(job)) lines.push(`    ${signInLine(hold)} (Setup screen, or: setup)`);
   if (job.closed) lines.push(`    ended: ${job.closed.reason}`);
+  const outcome = outcomeLine(job);
+  if (outcome) lines.push(`    ${outcome}`);
+  for (const line of overrideLines(job)) lines.push(`    ${line}`);
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   if (job.prMerge?.state === 'conflicts') lines.push(`    conflicts with ${job.baseBranch}: ${job.prMerge.files.join(', ') || 'files not known'}`);

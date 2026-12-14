@@ -104,6 +104,8 @@ export async function writeJira(exec: Exec, w: JiraWrite, now: () => Date = () =
       return transition(exec, w.ticket, w.value, w.comment);
     case 'internal-note':
       return internalNote(exec, w.ticket, w.value, now);
+    case 'comment':
+      return plainComment(exec, w.ticket, w.value, now);
     case 'labs':
       return workedOnByLabs(exec, w.ticket);
     case 'read':
@@ -168,6 +170,34 @@ async function internalNote(exec: Exec, key: string, text: string, now: () => Da
     `THE NOTE ON ${key} CAME BACK PUBLIC (comment ${note.id ?? '?'}, jsdPublic ${String(note.jsdPublic)}). twg can't make a comment internal: ` +
       `make it internal in Jira now, or delete it. The customer may have had it by email: tell the Customer Care owner.`,
   );
+}
+
+/**
+ * An ordinary comment, for a finding on an ND ticket only: ND has no customer access, so every comment there is
+ * internal. Refused on any other ticket, whatever asked, so a customer-facing ticket (NT) can never get a public comment:
+ * it gets an internal note, read back, instead.
+ */
+async function plainComment(exec: Exec, key: string, text: string, now: () => Date): Promise<string> {
+  if (!/^ND-\d+$/.test(key)) {
+    throw new Error(`won't write a plain comment on ${key}: only ND tickets take one. A customer-facing ticket gets an internal note, never a public comment`);
+  }
+  const file = join(tmpdir(), `work-loop-comment-${randomUUID()}.txt`);
+  writeFileSync(file, text, { flag: 'wx' });
+  const since = now().getTime() - 60_000;
+  let created: unknown;
+  try {
+    created = await twgJson(exec, ['jira', 'workitem', 'comment', 'create', '--issue-id', key, '--body-file', file, '--body-format', 'plain']);
+  } finally {
+    unlinkSync(file);
+  }
+  const d = (created as { data?: { id?: string; comment?: { id?: string } } }).data;
+  const id = d?.id ?? d?.comment?.id ?? null;
+  const recent = ((await twgJson(exec, ['jira', 'workitem', 'comment', 'query', '--issue-id', key, '--first', '10', '--order-by=-created'])) as {
+    data?: Comment[];
+  }).data ?? [];
+  const found = id !== null ? recent.find((c) => c.id === id) : recent.find((c) => Date.parse(c.created ?? '') >= since);
+  if (!found) throw new Error(`the comment on ${key} was sent, but can't be found to read back: check ${key} in Jira`);
+  return `comment ${found.id ?? ''} added, read back`;
 }
 
 async function workedOnByLabs(exec: Exec, key: string): Promise<string> {

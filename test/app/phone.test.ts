@@ -108,7 +108,7 @@ describe('a queued action goes through the window\'s own path', () => {
     expect(main).toMatch(/ipcMain\.handle\(CHANNELS\.answer,[^\n]*=> actions\.answer\(/);
     expect(main).toMatch(/ipcMain\.handle\(CHANNELS\.approve,[^\n]*=> actions\.approve\(/);
     expect(main).toMatch(/ipcMain\.handle\(CHANNELS\.projectKeepGoing,[^\n]*=> actions\.keepGoing\(/);
-    expect(main).toMatch(/const actions = windowActions\(\{ runner, projects \}\)/);
+    expect(main).toMatch(/const actions = windowActions\(\{ runner, projects(, who: [^\n]*)? \}\)/);
     expect(main).toMatch(/applyAction\(action, \{[\s\S]*?\n\s+actions,/);
     // The window's handlers hold no answer logic of their own any more.
     expect(main).not.toMatch(/runner\.answerApproval\(|projects\.setKeepGoing\(|runner\.mergeNow\(/);

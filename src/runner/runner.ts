@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { DeployRecipe } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
+import { type SizeLimits, limitsOf } from '../core/size.js';
 import {
   type DeployMode,
   type DeployStepRecord,
@@ -46,7 +47,7 @@ import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover, takeFriction } from './handover.js';
+import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
@@ -76,6 +77,8 @@ import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import {
   HANDOVER_DIR,
   type WorktreeTools,
+  branchHead,
+  commitWork,
   createWorktree,
   endUpdate,
   moveBase,
@@ -238,6 +241,8 @@ class SignInError extends Error {
 /** How often the app asks GitHub whether each open PR has merged. */
 const PR_WATCH_EVERY_MS = 3 * 60 * 1000;
 /** How often an armed job's PR is read again, to merge it soon after its checks pass. */
+/** The most of finding.md a Jira write carries. */
+const FINDING_MAX = 30_000;
 const MERGE_WATCH_EVERY_MS = 30_000;
 /** After the app's merge, the tries at reading its merge commit, and the time between them. */
 const MERGE_SHA_TRIES = 3;
@@ -513,7 +518,8 @@ export class Runner {
       const facts = await readFacts(this.exec, job, await this.jiraUser);
       const at = new Date(this.now());
       const today = `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')}`;
-      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today) });
+      const finding = moment === 'finding' ? this.findingText(job) : null;
+      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding) });
     } catch (err) {
       this.jiraUser = null;
       const reason = err instanceof Error ? err.message : String(err);
@@ -522,6 +528,38 @@ export class Runner {
       if (this.halted) return;
       this.dispatch(jobId, hold === null ? { type: 'JiraReadFailed', moment, reason } : { type: 'JiraReadFailed', moment, reason, signIn: hold });
     }
+  }
+
+  /** finding.md as the card shows it, in the job's folder, cut at `FINDING_MAX` characters with a line saying so. */
+  private findingText(job: Job): string | null {
+    const folder = this.store.getWorkspace(job.id)?.worktree;
+    const text = folder ? readHandover(folder, 'finding.md') : null;
+    if (text === null) return null;
+    return text.length > FINDING_MAX ? `${text.slice(0, FINDING_MAX)}\n\n(ARIADNE cut this finding at ${FINDING_MAX} characters: the whole of it is in the job's finding.md.)` : text;
+  }
+
+  /**
+   * The job ended handed off: commit what is on its branch so none is lost, put where it is into handoff.md (written from
+   * the brief and plan when the agent didn't write one), and tell the machine. Nothing is removed and nothing is pushed.
+   * An investigation has no worktree or branch: only its handoff.md, which the agent wrote.
+   */
+  private async handOff(jobId: string): Promise<void> {
+    const job = this.store.getJob(jobId);
+    const w = this.store.getWorkspace(jobId);
+    if (!job || job.outcome?.kind !== 'handoff') return;
+    let branch: { name: string; sha: string | null } | null = null;
+    try {
+      if (w && w.branch !== '' && existsSync(w.worktree)) {
+        await commitWork(this.exec, w, 'hand off');
+        const sha = await branchHead(this.exec, w);
+        if (sha !== w.baseCommit) branch = { name: w.branch, sha };
+      }
+      if (w && existsSync(w.worktree)) writeHandoff(w.worktree, job, branch, w.branch !== '' ? repoNameOf(job.repoPath, this.repos.config(job.repoPath)) : null);
+    } catch (err) {
+      this.opts.notify?.(jobId, `couldn't commit or describe the work for the hand off: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    if (this.halted) return;
+    this.dispatch(jobId, { type: 'HandedOff', branch });
   }
 
   private async writeJira(jobId: string, write: JiraWrite): Promise<void> {
@@ -790,6 +828,9 @@ export class Runner {
         return;
       case 'ProposeJira':
         void this.proposeJira(after.id, effect.moment);
+        return;
+      case 'HandOff':
+        void this.handOff(after.id);
         return;
       case 'WriteJira':
         void this.writeJira(after.id, effect.write);
@@ -1483,6 +1524,12 @@ export class Runner {
       // No repo of its own: no repo config, commands or trunk to guard.
       const plain = investigating || planning !== null;
       const repo = plain ? {} : this.repos.config(job.repoPath);
+      // The size limits, read fresh like every repo setting: a bad value stops the step, never silently the default.
+      const sized = ['understand', 'plan', 'build', 'fix'].includes(e.step) && !plain;
+      const limits = sized ? limitsOf(repo) : null;
+      if (limits !== null && 'error' in limits) {
+        throw new Error(`repos.json's size limits for ${repoNameOf(job.repoPath, repo)}: ${limits.error}. Fix it, then Resume`);
+      }
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
       const searchRepos = investigating ? this.repos.list() : null;
@@ -1575,7 +1622,7 @@ export class Runner {
         if (this.halted) return;
       }
       friction = readFriction();
-      outcome = await this.outcomeOf(e.step, result, live, stepDir);
+      outcome = await this.outcomeOf(e.step, result, live, stepDir, limits);
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
       }
@@ -1625,7 +1672,7 @@ export class Runner {
     return (this.opts.stepModels ?? modelSettingsFile(this.opts.dataDir))();
   }
 
-  private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace): Promise<StepOutcome> {
+  private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace, limits: SizeLimits | null = null): Promise<StepOutcome> {
     if (live.refused !== null) return { kind: 'failed', reason: live.refused };
     if (live.approvalTimedOut !== null) {
       const minutes = Math.round(this.opts.approvalTimeoutMs / 60000);
@@ -1646,7 +1693,7 @@ export class Runner {
     }
     const question = readHandover(w.worktree, 'question.md')?.trim();
     if (question) return { kind: 'question', text: question };
-    return { kind: 'finished', check: await gatherCheck(this.exec, step, w) };
+    return { kind: 'finished', check: await gatherCheck(this.exec, step, w, limits) };
   }
 
   /** A planning job's context: its project as it stands now (or null for a new one), its brief, and the known repos. */
