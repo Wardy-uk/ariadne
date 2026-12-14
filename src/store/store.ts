@@ -3,6 +3,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedAccount } from '../core/account.js';
+import type { FeedbackItem } from '../core/feedback.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
 import { isSignInTool } from '../core/signin.js';
 import type { Dismissal } from '../core/upnext.js';
@@ -38,6 +39,11 @@ export interface StepRun {
   /** The claude it ran with, resolved when the app started: a resume must use the same one. */
   claudePath: string | null;
   claudeVersion: string | null;
+  /** The model and effort the app started it with (`--model`, `--effort`). Null in runs saved before them. */
+  model: string | null;
+  effort: string | null;
+  /** The model claude said it ran on (the init event's `model`, e.g. claude-sonnet-5-5), or null. */
+  modelUsed: string | null;
 }
 
 /** An approval card, kept after it is answered: what asked, and what Nick said. */
@@ -53,8 +59,56 @@ export interface ApprovalRecord {
   answer: string | null;
 }
 
+/** A feedback item in the outbox: queued until sent, then its key. Kept after it is sent. */
+export interface FeedbackRecord {
+  id: number;
+  item: FeedbackItem;
+  state: 'queued' | 'sent';
+  key: string | null;
+  /** Sent as a comment on a similar open item (`key`), not a new one. */
+  commented: boolean;
+  /** Why it is still kept, while queued. */
+  error: string | null;
+  /** Sends that reached twg. */
+  tries: number;
+  createdAt: string;
+  sentAt: string | null;
+}
+
+interface FeedbackRow {
+  id: number;
+  json: string;
+  state: string;
+  key: string | null;
+  commented: number;
+  error: string | null;
+  tries: number;
+  created_at: string;
+  sent_at: string | null;
+}
+
+function feedbackOf(r: FeedbackRow): FeedbackRecord {
+  return {
+    id: Number(r.id),
+    item: JSON.parse(r.json) as FeedbackItem,
+    state: r.state === 'sent' ? 'sent' : 'queued',
+    key: r.key,
+    commented: Number(r.commented) === 1,
+    error: r.error,
+    tries: Number(r.tries),
+    createdAt: r.created_at,
+    sentAt: r.sent_at,
+  };
+}
+
+/**
+ * After `close()` the store answers every call quietly: a read gives nothing (`[]`, null, false, 0), a write does
+ * nothing, and `close()` again does nothing. Never "database is not open": a timer or handler still in flight while the
+ * app quits must not throw an uncaught exception (13 Dec 2026, restart-self hung behind Electron's error box).
+ */
 export class Store {
   private readonly db: DatabaseSync;
+  private closed = false;
 
   constructor(file: string) {
     this.db = new DatabaseSync(file);
@@ -73,37 +127,56 @@ export class Store {
       CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_switches (name TEXT PRIMARY KEY, keep_going INTEGER NOT NULL, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS accounts (tool TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, login TEXT, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS feedback (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, job_id TEXT, json TEXT NOT NULL,
+        state TEXT NOT NULL, key TEXT, commented INTEGER NOT NULL DEFAULT 0, error TEXT, tries INTEGER NOT NULL DEFAULT 0,
+        created_at TEXT NOT NULL, sent_at TEXT);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
     if (!columns.includes('claude_version')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_version TEXT');
+    for (const column of ['model', 'effort', 'model_used']) {
+      if (!columns.includes(column)) this.db.exec(`ALTER TABLE step_runs ADD COLUMN ${column} TEXT`);
+    }
   }
 
   close(): void {
+    if (this.closed) return;
+    this.closed = true;
     this.db.close();
   }
 
+  /** Whether `close()` has been called: every call since answers quietly. */
+  get isClosed(): boolean {
+    return this.closed;
+  }
+
   saveJob(job: Job): void {
+    if (this.closed) return;
     this.db.prepare('INSERT OR REPLACE INTO jobs (id, json) VALUES (?, ?)').run(job.id, JSON.stringify(job));
   }
 
   getJob(id: string): Job | null {
+    if (this.closed) return null;
     const row = this.db.prepare('SELECT json FROM jobs WHERE id = ?').get(id) as { json: string } | undefined;
     return row ? parseJob(row.json) : null;
   }
 
   allJobs(): Job[] {
+    if (this.closed) return [];
     const rows = this.db.prepare('SELECT json FROM jobs').all() as { json: string }[];
     return rows.map((r) => parseJob(r.json));
   }
 
   saveWorkspace(w: Workspace): void {
+    if (this.closed) return;
     this.db
       .prepare('INSERT OR REPLACE INTO workspaces VALUES (?, ?, ?, ?, ?)')
       .run(w.jobId, w.worktree, w.branch, w.baseBranch, w.baseCommit);
   }
 
   getWorkspace(jobId: string): Workspace | null {
+    if (this.closed) return null;
     const r = this.db.prepare('SELECT * FROM workspaces WHERE job_id = ?').get(jobId) as
       | { job_id: string; worktree: string; branch: string; base_branch: string; base_commit: string }
       | undefined;
@@ -112,6 +185,7 @@ export class Store {
   }
 
   startRun(jobId: string, step: StepName, sessionId: string, startedAt: string): number {
+    if (this.closed) return 0;
     const r = this.db
       .prepare('INSERT INTO step_runs (job_id, step, session_id, started_at) VALUES (?, ?, ?, ?)')
       .run(jobId, step, sessionId, startedAt);
@@ -119,18 +193,34 @@ export class Store {
   }
 
   setRunPid(id: number, pid: number): void {
+    if (this.closed) return;
     this.db.prepare('UPDATE step_runs SET pid = ? WHERE id = ?').run(pid, id);
   }
 
   setRunApiKeySource(id: number, source: string): void {
+    if (this.closed) return;
     this.db.prepare('UPDATE step_runs SET api_key_source = ? WHERE id = ?').run(source, id);
   }
 
   setRunClaude(id: number, path: string, version: string | null): void {
+    if (this.closed) return;
     this.db.prepare('UPDATE step_runs SET claude_path = ?, claude_version = ? WHERE id = ?').run(path, version, id);
   }
 
+  /** The model and effort the run was started with. */
+  setRunModel(id: number, model: string, effort: string): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE step_runs SET model = ?, effort = ? WHERE id = ?').run(model, effort, id);
+  }
+
+  /** The model claude reported in the run's init event. */
+  setRunModelUsed(id: number, model: string): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE step_runs SET model_used = ? WHERE id = ?').run(model, id);
+  }
+
   approvalAsked(a: Omit<ApprovalRecord, 'answeredAt' | 'answer'>): void {
+    if (this.closed) return;
     this.db
       .prepare('INSERT OR IGNORE INTO approvals (id, job_id, step, tool, summary, asked_at) VALUES (?, ?, ?, ?, ?, ?)')
       .run(a.id, a.jobId, a.step, a.tool, a.summary, a.askedAt);
@@ -138,10 +228,12 @@ export class Store {
 
   /** Records the answer, unless the card already has one. */
   approvalAnswered(id: string, answeredAt: string, answer: string): void {
+    if (this.closed) return;
     this.db.prepare('UPDATE approvals SET answered_at = ?, answer = ? WHERE id = ? AND answer IS NULL').run(answeredAt, answer, id);
   }
 
   approvalsFor(jobId: string): ApprovalRecord[] {
+    if (this.closed) return [];
     const rows = this.db.prepare('SELECT * FROM approvals WHERE job_id = ? ORDER BY asked_at').all(jobId) as Record<string, string | null>[];
     return rows.map((r) => ({
       id: r.id as string,
@@ -157,10 +249,12 @@ export class Store {
 
   /** Up next's Skip or Not mine for a ticket. A later one replaces it. */
   dismiss(d: Dismissal, at: string): void {
+    if (this.closed) return;
     this.db.prepare('INSERT OR REPLACE INTO dismissals (key, kind, until, at) VALUES (?, ?, ?, ?)').run(d.key, d.kind, d.until, at);
   }
 
   dismissals(): Dismissal[] {
+    if (this.closed) return [];
     const rows = this.db.prepare('SELECT key, kind, until FROM dismissals').all() as { key: string; kind: string; until: string | null }[];
     return rows.map((r) => ({ key: r.key, kind: r.kind as Dismissal['kind'], until: r.until }));
   }
@@ -170,16 +264,19 @@ export class Store {
    * so writing a project file can't turn it on.
    */
   keepGoing(project: string): boolean {
+    if (this.closed) return false;
     const row = this.db.prepare('SELECT keep_going FROM project_switches WHERE name = ?').get(project) as { keep_going: number } | undefined;
     return row?.keep_going === 1;
   }
 
   setKeepGoing(project: string, on: boolean, at: string): void {
+    if (this.closed) return;
     this.db.prepare('INSERT OR REPLACE INTO project_switches (name, keep_going, at) VALUES (?, ?, ?)').run(project, on ? 1 : 0, at);
   }
 
   /** The account the engineer confirmed for each tool on Setup: its id, name, login and when. Never a token. */
   confirmedAccounts(): ConfirmedAccount[] {
+    if (this.closed) return [];
     const rows = this.db.prepare('SELECT tool, account_id, name, login, at FROM accounts').all() as {
       tool: string;
       account_id: string;
@@ -192,7 +289,57 @@ export class Store {
 
   /** Yes to "Is this you?": replaces the tool's confirmed account. Only these fields are written. */
   confirmAccount(a: ConfirmedAccount): void {
+    if (this.closed) return;
     this.db.prepare('INSERT OR REPLACE INTO accounts (tool, account_id, name, login, at) VALUES (?, ?, ?, ?, ?)').run(a.tool, a.id, a.name, a.login, a.at);
+  }
+
+  /** Keeps a feedback item, queued, before any send is tried: nothing is lost if the send (or the app) fails. */
+  saveFeedback(item: FeedbackItem, createdAt: string): number {
+    if (this.closed) return 0;
+    const r = this.db
+      .prepare("INSERT INTO feedback (source, job_id, json, state, created_at) VALUES (?, ?, ?, 'queued', ?)")
+      .run(item.source, item.jobId, JSON.stringify(item), createdAt);
+    return Number(r.lastInsertRowid);
+  }
+
+  feedback(id: number): FeedbackRecord | null {
+    if (this.closed) return null;
+    const row = this.db.prepare('SELECT * FROM feedback WHERE id = ?').get(id) as FeedbackRow | undefined;
+    return row ? feedbackOf(row) : null;
+  }
+
+  /** The items not sent yet, oldest first. */
+  queuedFeedback(): FeedbackRecord[] {
+    if (this.closed) return [];
+    return (this.db.prepare("SELECT * FROM feedback WHERE state = 'queued' ORDER BY id").all() as unknown as FeedbackRow[]).map(feedbackOf);
+  }
+
+  /** Sent: the work item's key, and whether it was a comment on a similar item. Only a queued item is marked. */
+  feedbackSent(id: number, key: string, commented: boolean, sentAt: string): void {
+    if (this.closed) return;
+    this.db
+      .prepare("UPDATE feedback SET state = 'sent', key = ?, commented = ?, error = NULL, sent_at = ? WHERE id = ? AND state = 'queued'")
+      .run(key, commented ? 1 : 0, sentAt, id);
+  }
+
+  /** Still queued, with why; `tried` counts a send that reached twg. */
+  feedbackKept(id: number, why: string, tried: boolean): void {
+    if (this.closed) return;
+    this.db.prepare(`UPDATE feedback SET error = ?, tries = tries + ? WHERE id = ? AND state = 'queued'`).run(why, tried ? 1 : 0, id);
+  }
+
+  /** Agent items sent since a time (an ISO string): the daily cap counts these. */
+  agentFeedbackSentSince(at: string): number {
+    if (this.closed) return 0;
+    const row = this.db.prepare("SELECT COUNT(*) AS n FROM feedback WHERE source = 'agent' AND state = 'sent' AND sent_at >= ?").get(at) as { n: number };
+    return Number(row.n);
+  }
+
+  /** A job's agent item (the newest), sent or kept: the job screen shows its key or why. */
+  agentFeedbackFor(jobId: string): FeedbackRecord | null {
+    if (this.closed) return null;
+    const row = this.db.prepare("SELECT * FROM feedback WHERE source = 'agent' AND job_id = ? ORDER BY id DESC LIMIT 1").get(jobId) as FeedbackRow | undefined;
+    return row ? feedbackOf(row) : null;
   }
 
   endRun(
@@ -201,6 +348,7 @@ export class Store {
     outcome: string,
     result: { durationMs?: number | null | undefined; numTurns?: number | null | undefined; costUsd?: number | null | undefined } = {},
   ): void {
+    if (this.closed) return;
     this.db
       .prepare('UPDATE step_runs SET ended_at = ?, outcome = ?, duration_ms = ?, num_turns = ?, cost_usd = ? WHERE id = ?')
       .run(endedAt, outcome, result.durationMs ?? null, result.numTurns ?? null, result.costUsd ?? null, id);
@@ -221,6 +369,7 @@ export class Store {
   }
 
   private runs(where: string, ...params: string[]): StepRun[] {
+    if (this.closed) return [];
     const rows = this.db.prepare(`SELECT * FROM step_runs ${where} ORDER BY id`).all(...params) as Record<
       string,
       string | number | null
@@ -240,6 +389,9 @@ export class Store {
       costUsd: r.cost_usd as number | null,
       claudePath: (r.claude_path as string | null) ?? null,
       claudeVersion: (r.claude_version as string | null) ?? null,
+      model: (r.model as string | null) ?? null,
+      effort: (r.effort as string | null) ?? null,
+      modelUsed: (r.model_used as string | null) ?? null,
     }));
   }
 }
@@ -262,6 +414,9 @@ function parseJob(json: string): Job {
     merging: null,
     mergeError: null,
     signIn: [],
+    hard: false,
+    opusSteps: [],
+    stepFailures: [],
     ...(JSON.parse(json) as Partial<Job>),
   } as Job;
   // Always a list: none before holds, or a single hold as saved before lists.

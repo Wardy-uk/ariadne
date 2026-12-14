@@ -4,7 +4,7 @@
 import { useState } from 'react';
 import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { type StripItem, TFS_PUSHED_LINE, deployFailedLine, prLinkLabel, waitLabel } from '../board.js';
+import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, prLinkLabel, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
@@ -208,8 +208,10 @@ export function WaitPanel({
       body = (
         <>
           <pre className="quote">{item.reason}</pre>
+          {item.retryOnOpus ? <p className="muted">{RETRY_ON_OPUS_LINE}</p> : null}
           <div className="actions">
             {button('Resume', () => answer({ type: 'Resume' }), true)}
+            {item.retryOnOpus ? button('Retry on Opus', () => answer({ type: 'RetryOnOpus' })) : null}
             <CancelButton job={job} done={(said, cancelled) => setError(cancelled ? null : said)} />
           </div>
         </>

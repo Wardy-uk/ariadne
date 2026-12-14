@@ -798,3 +798,34 @@ describe('MoSCoW ratings and moves, saved to the project file', () => {
     expect(deps()).toEqual(DEPS);
   });
 });
+
+describe('a hard planned job (check 10)', () => {
+  it('"hard": true starts a hard job; one without it starts a job that is not', async () => {
+    const body = testProject();
+    (body.phases[0]!.jobs[0] as { hard?: boolean }).hard = true;
+    writeProject('test.json', body);
+    expect(readProjects(dir, REPOS).projects[0]!.phases[0]!.jobs.map((j) => [j.id, j.hard])).toEqual([
+      ['A', true],
+      ['C', undefined],
+    ]);
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    expect(await p.start('Test', 'A', false)).toBeNull();
+    expect(await p.start('Test', 'C', false)).toBeNull();
+    expect(calls.map((c) => [c.project?.plannedId, c.hard])).toEqual([
+      ['A', true],
+      ['C', undefined],
+    ]);
+    expect(jobOf('A').hard).toBe(true);
+    expect(jobOf('C').hard).toBe(false);
+  });
+
+  it('refuses a "hard" that is not true or false, saying so', () => {
+    const body = testProject();
+    (body.phases[0]!.jobs[0] as { hard?: unknown }).hard = 'yes';
+    writeProject('test.json', body);
+    const { projects: list, errors } = readProjects(dir, REPOS);
+    expect(list).toEqual([]);
+    expect(errors[0]?.reason).toContain('"hard" is true or false');
+  });
+});

@@ -107,6 +107,7 @@ it is answered or times out.
 |---|---|---|---|
 | `notify` | `(jobId, text) => void` | A line of news on a job: a worktree removed, a message taken in, a read that failed, a merge given up. | The job screen's activity; a merge given up or refused also goes to the desktop |
 | `onChange` | `(job) => void` | Every time a job is saved. | Redraws the window and tray, notifies new waits, reports to NEURO, keep going |
+| `onJobEnded` | `(job) => void` | Once, as a job enters Done by any route (merged, closed, a phase added), after it is saved. A throw is ignored. | Raises the job's friction notes as feedback (`src/runner/feedback.ts`) |
 | `onActivity` | `(jobId) => void` | A running step's sign of life (any stream event, a tool call, a usage reading). Often: debounce it. | Redraws What's happening |
 
 ### Sign-ins, restarts and new repos
@@ -114,6 +115,7 @@ it is answered or times out.
 | Port | Type | When the engine uses it | Desktop app |
 |---|---|---|---|
 | `signInProbe` | `(tool) => Promise<'missing' \| 'signed-out' \| 'ok'>` | After a failed Jira call (twg) or PR step on GitHub (gh): signed out holds the job on a sign-in card. Without it, those failures stay ordinary. claude is asked itself. | Setup's probe |
+| `stepModels` | `() => ModelSettings` | Before every Claude run (new or resumed): the model and effort for each step (`src/core/models.ts`), passed as `--model` and `--effort`. A hard job's build and fix, and a step retried on Opus, run on Opus, high, whatever it says. One that throws stops the step with its why. Without it, `<data>/models.json` (`modelSettingsFile`), the defaults while there is none. | The default: Options' models.json |
 | `jiraAccountHold` | `() => string \| null` | Each time a Jira write is approved: a why refuses the approval with it, so nothing reaches twg (a read the writes are drafted from still runs). Without it, nothing waits. `Runner.jiraAccountChanged()` makes the next draft read who twg is again. | Why twg's account isn't confirmed on Setup (`jiraHoldOf`), or null |
 | `restartApp` | `(checkout) => void` | A deploy recipe's last step, `restart-self`. Without it that step fails, saying so. | Relaunches the app from the checkout |
 | `runningCommit` | `string \| null` | When a restart-self deploy is planned or reaches its last step: a restart for this commit, or one it already contains (`git merge-base --is-ancestor` in the checkout), isn't needed, so the deploy ends done with no hold and no restart. Null or missing: every restart-self holds and restarts. | The checkout's HEAD at startup; null for an installed copy |

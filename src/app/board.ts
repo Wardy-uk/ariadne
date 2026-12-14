@@ -24,6 +24,7 @@ import {
 } from '../core/job.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
+import { modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { isOnPremTfs } from '../core/tfs.js';
 import { displayTitle } from '../core/title.js';
@@ -54,7 +55,8 @@ export type WaitItem =
   | { kind: 'repo-found'; repo: string; why: string }
   | CreateRemoteWait
   | ApprovePhaseWait
-  | { kind: 'stopped'; reason: string }
+  /** `retryOnOpus`: the step failed twice on another model, so Retry on Opus is offered beside Resume. */
+  | { kind: 'stopped'; reason: string; retryOnOpus?: boolean }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite }
   /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
@@ -65,13 +67,16 @@ export type WaitItem =
    */
   | { kind: 'sign-in'; hold: SignInHold; on: { kind: 'stopped'; reason: string } | { kind: 'jira-write'; write: JiraWrite } };
 
+/** What a stopped card says beside Retry on Opus. */
+export const RETRY_ON_OPUS_LINE = 'This step has failed twice on another model. Retry on Opus runs it again on Opus, high.';
+
 /** What the job waits on Nick for: empty exactly when waitsOnYou(job) is false. */
 export function waitItems(job: Job): WaitItem[] {
   if (!waitsOnYou(job)) return [];
   const items: WaitItem[] = job.approvals.map((approval) => ({ kind: 'approval', approval }));
   if (job.waiting) items.push(job.waiting);
   if (job.stopped) {
-    const stopped = { kind: 'stopped' as const, reason: job.stopped.reason };
+    const stopped = { kind: 'stopped' as const, reason: job.stopped.reason, ...(retryOnOpusOffered(job) ? { retryOnOpus: true } : {}) };
     // A stop is held on claude or gh (never both: each stops the step it was running).
     const hold = holdOn(job, 'claude') ?? holdOn(job, 'gh');
     items.push(hold !== null ? { kind: 'sign-in', hold, on: stopped } : stopped);
@@ -168,15 +173,17 @@ export function openingPr(job: Job): boolean {
 }
 
 /**
- * The job's at-work panels: opening its PR, or the PR it opened in the last two minutes, unless dismissed; and its
- * held restart, given the other jobs and their runs (`all`).
+ * The job's at-work panels: opening its PR, or the PR it opened in the last two minutes, unless dismissed, and only
+ * while the job is still at its PR (merging included, so Merging… shows where Nick clicked). Once it leaves (merged
+ * or cancelled, both Done) the panel goes: what still waits on Nick after the merge comes through `waitItems`. Also
+ * its held restart, given the other jobs and their runs (`all`).
  */
 export function atWorkItems(job: Job, now: number, dismissed: ReadonlySet<string> = new Set(), all?: { jobs: Job[]; runs: StepRun[] }): AtWorkItem[] {
   if (job.cleared !== null) return [];
   const held = heldRestartOf(job, all?.jobs ?? [job], all?.runs ?? [], now);
   if (held !== null) return [{ kind: 'restart-held', held }];
   if (openingPr(job)) return [{ kind: 'opening-pr' }];
-  if (job.prUrl === null || job.prOpenedAt === null || dismissed.has(job.id)) return [];
+  if (job.stage !== 'pr' || job.prUrl === null || job.prOpenedAt === null || dismissed.has(job.id)) return [];
   const age = now - Date.parse(job.prOpenedAt);
   return age >= 0 && age < PR_OPENED_SHOW_MS ? [{ kind: 'pr-opened', prUrl: job.prUrl }] : [];
 }
@@ -505,14 +512,19 @@ export interface StepView {
   state: StepState;
   runs: number;
   ms: number;
+  /** The cost claude reported for the step's runs, each run's own share (`ownCostsOf`), summed; runs with none left out. */
   costUsd: number;
+  /** The model and effort of the step's latest run, and the model claude said it ran on; null with none recorded. */
+  model: string | null;
+  effort: string | null;
+  modelUsed: string | null;
 }
 
 const SESSION: Record<StepName, string> = {
   understand: 'Session A',
   plan: 'Session A',
   build: 'Session B, new',
-  fix: 'Session B, resumed',
+  fix: 'fresh session',
   review: 'fresh session',
   recheck: 'fresh session',
   'open-pr': 'the app',
@@ -522,12 +534,33 @@ const SESSION: Record<StepName, string> = {
   'plan-phase': 'Session A',
 };
 
+/**
+ * Each run's own cost, by run id. claude's `total_cost_usd` on a resumed session is the session's running total (a
+ * resumed run reports the earlier runs' cost plus its own: tried with claude 2.1.341 on 13 Dec 2026, docs/claude-cli.md),
+ * so a run's own share is what it reported less the last figure reported before it in the same session. Null where the
+ * run reported none. Sessions belong to one job, so runs of several jobs may be passed together.
+ */
+export function ownCostsOf(runs: Pick<StepRun, 'id' | 'sessionId' | 'costUsd'>[]): Map<number, number | null> {
+  const lastBySession = new Map<string, number>();
+  const own = new Map<number, number | null>();
+  for (const r of [...runs].sort((a, b) => a.id - b.id)) {
+    if (r.costUsd === null) {
+      own.set(r.id, null);
+      continue;
+    }
+    own.set(r.id, Math.max(0, r.costUsd - (lastBySession.get(r.sessionId) ?? 0)));
+    lastBySession.set(r.sessionId, r.costUsd);
+  }
+  return own;
+}
+
 /** The job's steps in order, with each one's state, time and cost so far. Optional steps show once reached. */
 export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
   // A planning job has one step; its gate is that step's wait.
   const order: StepName[] =
     job.kind === 'plan-phase' ? ['plan-phase'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr', 'update'];
   const reached = (s: StepName): boolean => job.step === s || runs.some((r) => r.step === s);
+  const own = ownCostsOf(runs);
   return order
     .filter((s) => {
       if (s === 'plan') return job.visibleChange !== false;
@@ -536,6 +569,7 @@ export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
     })
     .map((s) => {
       const mine = runs.filter((r) => r.step === s);
+      const latest = mine.at(-1) ?? null;
       return {
         step: s,
         name: STEP_NAMES[s],
@@ -543,9 +577,31 @@ export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
         state: stateOf(job, s, mine),
         runs: mine.length,
         ms: mine.reduce((sum, r) => sum + runMs(r), 0),
-        costUsd: mine.reduce((sum, r) => sum + (r.costUsd ?? 0), 0),
+        costUsd: mine.reduce((sum, r) => sum + (own.get(r.id) ?? 0), 0),
+        model: latest?.model ?? null,
+        effort: latest?.effort ?? null,
+        modelUsed: latest?.modelUsed ?? null,
       };
     });
+}
+
+/**
+ * A step row's line on the job screen: "12 min · 2 runs · sonnet, high · $1.23", the time and runs, the latest run's
+ * model and effort, and the cost the runs reported. Empty for a step with no runs.
+ */
+export function stepRunLine(s: StepView): string {
+  if (s.runs === 0) return '';
+  const model = modelLine(s);
+  return [formatDuration(s.ms), `${s.runs} run${s.runs > 1 ? 's' : ''}`, ...(model ? [model] : []), `$${s.costUsd.toFixed(2)}`].join(' · ');
+}
+
+/** The job screen's Hard switch: on or off, and why it can't change now (null when it can). Null for a job with no build. */
+export function hardViewOf(job: Job): { on: boolean; why: string | null } | null {
+  if (job.kind === 'investigate' || job.kind === 'plan-phase') return null;
+  const on = job.hard ?? false;
+  if (job.stage === 'done') return { on, why: 'the job has ended' };
+  if (job.running) return { on, why: 'set it once this step ends' };
+  return { on, why: null };
 }
 
 function stateOf(job: Job, step: StepName, runs: StepRun[]): StepState {

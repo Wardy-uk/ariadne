@@ -5,8 +5,10 @@
 //     "phases": [ { "name": "Engine", "jobs": [
 //       { "id": "A", "request": "Add the project model", "repo": "work-loop", "dependsOn": [], "doneWhen": "..." } ] } ] }
 //
-// A planned job may also carry `questions`, `done`, or `"kind": "add-repo"` with `cloneUrl` (core/project.ts). A
-// planning job's plan.md is checked with the same phase rules (parsePhasePlan) and added on approve (addPhase).
+// A planned job may also carry `questions`, `done`, `ticket` (a Jira work item: it then starts as a ticket job), or
+// `"kind": "add-repo"` with `cloneUrl` (core/project.ts); a project may keep a Jira `search` ({ name, jql }). A
+// planning job's plan.md is checked with the same phase rules (parsePhasePlan) and added on approve (addPhase); Add a
+// job's drafts too (addPlanned).
 //
 // Keep going and Skips are kept in the store, never read from the file: writing a project file can't turn keep going
 // on. Keep going only ever adds a job; the job then stops at every gate (plan, PR, merge, Jira, cards) as any job does.
@@ -17,6 +19,7 @@ import { join } from 'node:path';
 import type { Job, NewJob } from '../core/job.js';
 import {
   type InFlight,
+  type Moscow,
   type MoveTarget,
   type Phase,
   type PlannedJob,
@@ -24,12 +27,18 @@ import {
   type ProjectView,
   type ResolvedPlanned,
   type ResolvedProject,
+  type SavedSearch,
+  WORK_ITEM_KEY,
+  bandEndIndex,
   canStart,
   findPlanned,
   isAddRepo,
   isMoscow,
   moscowOf,
   moveOf,
+  nextPlannedId,
+  ticketHome,
+  ticketHomeLine,
   plannedQuestion,
   plannedRequest,
   skipKey,
@@ -41,7 +50,9 @@ import {
   unmovable,
   viewOf,
 } from '../core/project.js';
+import { ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
+import type { PlannedDraft } from '../core/workitem.js';
 // Pure: the planning job the box made before projects could be created here, so both build it the same way.
 import { planPhaseJobOf } from './planning.js';
 import type { Store } from '../store/store.js';
@@ -127,7 +138,19 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
     if (typeof parsed === 'string') return parsed;
     phases.push(parsed);
   }
-  return { name: raw.name.trim(), goal: raw.goal.trim(), file, phases: resolvePhases(phases, repos) };
+  const search = parseSearch(raw.search);
+  if (typeof search === 'string') return search;
+  const project: ResolvedProject = { name: raw.name.trim(), goal: raw.goal.trim(), file, phases: resolvePhases(phases, repos) };
+  // Only where the file has one, so a file without it reads back exactly as it did.
+  if (search !== null) project.search = search;
+  return project;
+}
+
+/** A project's kept Jira search (`"search": { "name", "jql" }`), null with none, or why it can't be used. */
+function parseSearch(v: unknown): SavedSearch | null | string {
+  if (v === undefined) return null;
+  if (!isObject(v) || !isText(v.name) || !isText(v.jql)) return '"search" should be { "name", "jql" }, both as text';
+  return { name: v.name.trim(), jql: v.jql.trim() };
 }
 
 /**
@@ -162,6 +185,10 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (job.cloneUrl !== undefined && !isText(job.cloneUrl)) return `${at}: "cloneUrl" should be a clone URL, as text`;
   if (job.cloneUrl !== undefined && !addRepo) return `${at}: only an add-repo step has a "cloneUrl"`;
   if (job.moscow !== undefined && !isMoscow(job.moscow)) return `${at}: "moscow" is must, should, could or wont`;
+  const ticket = typeof job.ticket === 'string' ? job.ticket.trim().toUpperCase() : null;
+  if (job.ticket !== undefined && (ticket === null || !WORK_ITEM_KEY.test(ticket))) return `${at}: "ticket" should be a work item key, like ND-123`;
+  if (job.ticket !== undefined && addRepo) return `${at}: an add-repo step has no "ticket"`;
+  if (job.hard !== undefined && typeof job.hard !== 'boolean') return `${at}: "hard" is true or false`;
   const repo = String(job.repo).trim();
   const planned: PlannedJob = {
     id: String(job.id).trim(),
@@ -176,6 +203,8 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (questions.length > 0) planned.questions = questions.map((q) => String(q).trim());
   if (isText(job.done)) planned.done = job.done.trim();
   if (isMoscow(job.moscow)) planned.moscow = job.moscow;
+  if (ticket !== null) planned.ticket = ticket;
+  if (job.hard === true) planned.hard = true;
   return planned;
 }
 
@@ -409,6 +438,121 @@ export function movePlanned(
   return null;
 }
 
+/**
+ * Add a job (by hand, or ticked work items from Jira): the drafts saved into the project's file, into `phase` (an
+ * existing phase by name, or a new one put last). The file and every project are read afresh, and nothing is written
+ * unless every draft passes: a request, a repo and a done when; a ticket that is a key, in no project yet (case
+ * ignored) and not twice in the batch; then the phase checks every planned job goes through (`parsePhase`), and as the
+ * project resolves with them, no unknown repo (without an add-repo step) or dependency. Each takes the next free id
+ * (`nextPlannedId`) and goes at its band's end in the phase (`bandEndIndex`), in the order given. Every other job and
+ * field of the file stays as written; a draft's `ticket` is written only where it has one. Returns the new ids, or why
+ * not. Never starts a job.
+ */
+export function addPlanned(dataDir: string, project: string, phase: string, drafts: PlannedDraft[], repos: KnownRepoName[]): { ids: string[] } | string {
+  if (drafts.length === 0) return 'Nothing to add: tick a work item, or fill in the job.';
+  const dir = projectsDir(dataDir);
+  const found = existsSync(dir) ? findProjectFile(dir, project) : null;
+  if (!found) return `no project called ${project}`;
+  const parsed = parseProject(found.text, found.file, repos);
+  if (typeof parsed === 'string') return `${found.file} doesn't load (${parsed}): fix it first`;
+  const phaseName = phase.trim();
+  if (!phaseName) return 'Pick the phase, or name a new one.';
+  const atPhase = parsed.phases.findIndex((p) => p.name === phaseName);
+  const sameButCase = parsed.phases.find((p) => p.name.toLowerCase() === phaseName.toLowerCase());
+  if (atPhase === -1 && sameButCase) return `${parsed.name} already has a phase called ${sameButCase.name}: pick it`;
+
+  const everywhere = readProjects(dataDir, repos).projects;
+  const tickets: string[] = [];
+  const raws: Record<string, unknown>[] = [];
+  const taken: string[] = [];
+  for (const draft of drafts) {
+    const ticket = typeof draft.ticket === 'string' ? draft.ticket.trim().toUpperCase() : null;
+    const label = ticket ?? 'The job';
+    if (ticket !== null) {
+      if (!WORK_ITEM_KEY.test(ticket)) return `${draft.ticket} isn't a work item key, like ND-123`;
+      const home = ticketHome(everywhere, ticket);
+      if (home) return ticketHomeLine(ticket, home);
+      if (tickets.includes(ticket)) return `${ticket} is ticked twice`;
+      tickets.push(ticket);
+    }
+    if (typeof draft.request !== 'string' || !draft.request.trim()) return `${label}: write its request`;
+    if (typeof draft.repo !== 'string' || !draft.repo.trim()) return `${label}: pick its repo`;
+    if (typeof draft.doneWhen !== 'string' || !draft.doneWhen.trim()) {
+      return ticket ? `${ticket} has no acceptance criteria: write what done looks like` : 'The job: write what done looks like';
+    }
+    if (!isMoscow(draft.moscow)) return `${label}: its rating is Must, Should, Could or Won't`;
+    const deps = Array.isArray(draft.dependsOn) ? draft.dependsOn : [];
+    const id = nextPlannedId(parsed, phaseName, taken);
+    taken.push(id);
+    raws.push({
+      id,
+      request: draft.request.trim(),
+      repo: draft.repo.trim(),
+      dependsOn: deps.map((d) => String(d).trim()),
+      doneWhen: draft.doneWhen.trim(),
+      moscow: draft.moscow,
+      ...(ticket !== null ? { ticket } : {}),
+    });
+  }
+  // The same shape checks as a planned phase's, before anything is placed.
+  const shape = parsePhase({ name: phaseName, jobs: raws }, `the new ${raws.length === 1 ? 'job' : 'jobs'}`);
+  if (typeof shape === 'string') return shape;
+
+  const phases: Record<string, unknown>[] = (found.raw.phases as Record<string, unknown>[]).map((p) => ({ ...p, jobs: [...(p.jobs as unknown[])] }));
+  let list: unknown[];
+  if (atPhase === -1) {
+    list = [];
+    phases.push({ name: phaseName, jobs: list });
+  } else {
+    list = (phases[atPhase]?.jobs as unknown[] | undefined) ?? [];
+  }
+  for (const raw of raws) list.splice(bandEndIndex(list as { moscow?: Moscow }[], raw.moscow as Moscow), 0, raw);
+  const body = { ...found.raw, phases };
+
+  // As the project resolves with them: a new job's unknown repo or dependency is refused, named by its key or id.
+  const after = parseProject(`${JSON.stringify(body)}\n`, found.file, repos);
+  if (typeof after === 'string') return after;
+  for (const raw of raws) {
+    const planned = findPlanned(after, String(raw.id));
+    if (planned?.problem) return `${String(raw.ticket ?? raw.id)}: ${planned.problem}`;
+  }
+  try {
+    writeWhole(dir, found.file, body, repos);
+  } catch (err) {
+    return message(err);
+  }
+  return { ids: taken };
+}
+
+/**
+ * Keeps a Jira search for the project (`"search": { "name", "jql" }` in its file), or with null drops it. Every other
+ * part of the file stays as written. Returns why not, or null.
+ */
+export function setSearch(dataDir: string, project: string, search: SavedSearch | null, repos: KnownRepoName[]): string | null {
+  const dir = projectsDir(dataDir);
+  const found = existsSync(dir) ? findProjectFile(dir, project) : null;
+  if (!found) return `no project called ${project}`;
+  const parsed = parseProject(found.text, found.file, repos);
+  if (typeof parsed === 'string') return `${found.file} doesn't load (${parsed}): fix it first`;
+  if (search === null) {
+    if (!('search' in found.raw)) return null;
+    const rest = { ...found.raw };
+    delete rest.search;
+    return tryWrite(dir, found.file, rest, repos);
+  }
+  if (!isText(search.name) || !isText(search.jql)) return 'A kept search needs a name and its JQL.';
+  return tryWrite(dir, found.file, { ...found.raw, search: { name: search.name.trim(), jql: search.jql.trim() } }, repos);
+}
+
+function tryWrite(dir: string, file: string, body: object, repos: KnownRepoName[]): string | null {
+  try {
+    writeWhole(dir, file, body, repos);
+    return null;
+  } catch (err) {
+    return message(err);
+  }
+}
+
 function sameIds(a: PlannedJob[], b: PlannedJob[]): boolean {
   const ids = (l: PlannedJob[]): string => l.map((j) => j.id).sort().join('\n');
   return ids(a) === ids(b);
@@ -595,6 +739,39 @@ export class Projects {
     return said;
   }
 
+  /**
+   * Add a job, by hand or from Jira: the drafts saved into `phase` of the project's file (`addPlanned`). Returns why
+   * not, or null once saved. It never starts a job itself: keep going's usual pass after a change may offer or start
+   * it, as after any edit of the file.
+   */
+  add(name: string, phase: string, drafts: PlannedDraft[]): string | null {
+    const project = this.find(name);
+    if (!project) return `no project called ${name}`;
+    let said: { ids: string[] } | string;
+    try {
+      said = addPlanned(this.opts.dataDir, project.name, phase, drafts, this.repos());
+    } catch (err) {
+      return message(err);
+    }
+    if (typeof said === 'string') return said;
+    this.opts.onChange?.();
+    return null;
+  }
+
+  /** Keeps a Jira search for the project, or with null drops it (`setSearch`). Returns why not, or null. */
+  setSearch(name: string, search: SavedSearch | null): string | null {
+    const project = this.find(name);
+    if (!project) return `no project called ${name}`;
+    let said: string | null;
+    try {
+      said = setSearch(this.opts.dataDir, project.name, search, this.repos());
+    } catch (err) {
+      return message(err);
+    }
+    if (said === null) this.opts.onChange?.();
+    return said;
+  }
+
   /** Nick's keep going switch, from the window or his tap on the phone (both `windowActions`). Turning it on starts what is offered at once. */
   setKeepGoing(name: string, on: boolean): string | null {
     const project = this.find(name);
@@ -697,14 +874,20 @@ export class Projects {
     this.inFlight.push(flight);
     // Its questions are asked now it is reached, never before: the job waits on them, so nothing runs until answered.
     const question = plannedQuestion(planned);
+    // A planned job with a ticket is a ticket job on it, as one started from the box: the machine proposes its Jira
+    // writes (claim, PR, merged) from `ticketKey`, each on its own card. Titled as a box ticket job is.
+    const ticket = planned.ticket ?? null;
+    const firstLine = planned.request.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
     try {
       await this.opts.add({
         id: this.opts.newId?.() ?? `job-${randomBytes(3).toString('hex')}`,
         request: plannedRequest(planned),
-        kind: 'build',
-        ticketKey: null,
+        kind: ticket !== null ? 'ticket' : 'build',
+        ticketKey: ticket,
+        ...(ticket !== null ? { title: ticketTitle(ticket, firstLine) } : {}),
         repoPath: planned.repoPath,
         project: { project: project.name, plannedId: planned.id },
+        ...(planned.hard === true ? { hard: true } : {}),
         ...(question !== null ? { waiting: { kind: 'question' as const, text: question } } : {}),
       });
       this.errors.delete(key);

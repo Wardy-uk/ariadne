@@ -7,7 +7,7 @@ import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
-import { type StepState, deployStatus, formatDuration, heldRestartOf, openingPr, repoName, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
@@ -97,6 +97,7 @@ export function JobScreen({
             </button>
           </>
         )}
+        <HardSwitch job={job} said={setOpened} />
         {job.stage !== 'done' && <CancelButton job={job} done={setOpened} />}
       </header>
       {opened && <p className="notice">{opened}</p>}
@@ -114,6 +115,7 @@ export function JobScreen({
       {details && (
         <p className="meta">{claudeLine(details.claude)}</p>
       )}
+      {details?.friction && <p className="meta">{details.friction}</p>}
 
       <div className="job-body">
         <section aria-labelledby="steps-h" className="steps">
@@ -126,8 +128,8 @@ export function JobScreen({
                 <span className="pill">{s.session}</span>
                 <span className="grow" />
                 <span className="step-state">{STATE_LABEL[s.state]}</span>
-                <span className="step-time">
-                  {s.runs > 0 ? `${formatDuration(s.ms)} · ${s.runs} run${s.runs > 1 ? 's' : ''}` : ''}
+                <span className="step-time" title={s.modelUsed ? `claude ran it on ${s.modelUsed}` : undefined}>
+                  {stepRunLine(s)}
                 </span>
               </li>
             ))}
@@ -312,5 +314,30 @@ function MessageBox({ job }: { job: Job }) {
       </label>
       {result && <p className="meta">{result}</p>}
     </form>
+  );
+}
+
+/** Hard: build and fix on Opus, high. Set while no step runs; greyed with why otherwise. */
+function HardSwitch({ job, said }: { job: Job; said: (text: string | null) => void }) {
+  const api = useApi();
+  const [busy, setBusy] = useState(false);
+  const view = hardViewOf(job);
+  if (view === null) return null;
+  return (
+    <label className="hard-switch" title={view.why ?? 'Build and fix run on Opus, high, whatever Options says for them'}>
+      <input
+        type="checkbox"
+        checked={view.on}
+        disabled={busy || view.why !== null}
+        onChange={(e) => {
+          setBusy(true);
+          void api.answer(job.id, { type: 'SetHard', hard: e.target.checked }).then((why) => {
+            setBusy(false);
+            said(why);
+          });
+        }}
+      />{' '}
+      Hard{view.why && view.why !== 'the job has ended' ? <span className="muted small"> ({view.why})</span> : null}
+    </label>
   );
 }

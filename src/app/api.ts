@@ -2,10 +2,13 @@
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
 import type { UpdateView } from '../core/appupdate.js';
+import type { FeedbackInput } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
-import type { ProjectMove } from '../core/project.js';
+import type { ProjectMove, SavedSearch } from '../core/project.js';
+import type { PlannedDraft, WorkItemFull, WorkItemQuery } from '../core/workitem.js';
+import type { FindOutcome, SavedSearchesView } from '../runner/workitems.js';
 import type { JobEvent } from '../core/machine.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
@@ -14,6 +17,7 @@ import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
+import type { OptionsView } from './options.js';
 import type { KnownRepo, TicketAsk } from './request.js';
 
 /** What starting a job from the box comes back with: null once started, why not, or a question to ask first. */
@@ -35,12 +39,33 @@ export interface AppState {
   /** Why Up next and the Jira writes wait on twg's account (`jiraHoldOf`), or null. */
   jiraHold: string | null;
   /**
+   * Each project's kept Jira search as last read: its new matches (in no project yet). Memory only; nothing is added
+   * from it until Nick ticks an item. Missing in other hosts.
+   */
+  savedSearches?: SavedSearchesView;
+  /**
+   * The board's feedback line: items kept and why, friction notes waiting for tomorrow (`feedbackLineOf`), or null
+   * when nothing is kept. Missing in hosts with no feedback (NEURO's).
+   */
+  feedback?: string | null;
+  /**
    * ARIADNE's own updates (an installed copy's AppUpdater): the state, the source, the last check. Its state is `off`
    * in a checkout. Missing in other hosts.
    */
   update?: UpdateView;
   /** Whether ARIADNE starts when the engineer signs in to Windows: an installed copy only; null or missing otherwise. */
   loginItem?: boolean | null;
+  /** Options: the model and effort each step runs on (models.json, or the defaults). Missing in other hosts. */
+  models?: OptionsView;
+  /** The header's spend today: the cost claude reported for runs ended since local midnight. Missing in other hosts. */
+  todayCostUsd?: number;
+}
+
+/** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */
+export interface FeedbackShot {
+  id: string;
+  /** A `data:image/png;base64,` URL, for the form's preview only. */
+  preview: string;
 }
 
 export interface BannerData {
@@ -66,6 +91,8 @@ export interface JobDetails {
   activity: { at: string; text: string }[];
   /** The claude the app found, which runs every step and every resume; null while it isn't installed. */
   claude: { file: string; version: string | null } | null;
+  /** The job's friction note, once raised: "Friction note: ND-1234", or why it is kept. Null or missing otherwise. */
+  friction?: string | null;
 }
 
 /** What's happening's data: the step runs it needs, and each running step's signs of life (memory only). */
@@ -92,6 +119,10 @@ export const ANSWERS = [
   'FindingsDecision',
   'PrFoundDecision',
   'Resume',
+  // A step stopped after two failures on another model runs again on Opus, high. Laptop only: not the phone's.
+  'RetryOnOpus',
+  // The job screen's Hard switch, while no step runs.
+  'SetHard',
   // Read fresh before the machine takes it (Runner.markMerged).
   'PrMerged',
   // A PR that conflicts with its trunk: run Bring up to date, or leave one that asked or stopped as it was.
@@ -117,12 +148,12 @@ export interface WorkLoopApi {
    * Starts a job from the box. Returns null once started, why not, or a question to ask first ("Is this work on
    * ND-615?"): send the text again with `ticket` as the ask's key for yes, or null for no.
    */
-  start(text: string, repoPath: string | null, ticket?: string | null): Promise<StartResult>;
+  start(text: string, repoPath: string | null, ticket?: string | null, hard?: boolean): Promise<StartResult>;
   /**
    * "New repo…": makes the repo locally with a starter commit on main, then adds the job, waiting on the card that
    * asks before anything remote is made. Returns why not, or null.
    */
-  startNewRepo(text: string, spec: NewRepoSpec): Promise<string | null>;
+  startNewRepo(text: string, spec: NewRepoSpec, hard?: boolean): Promise<string | null>;
   /**
    * New project's Plan the first phase: refuses a name a project already has (case ignored), checks the brief is a
    * file, writes the project with no phases (keep going off), then adds the planning job with `note` (may be empty).
@@ -194,6 +225,20 @@ export interface WorkLoopApi {
    * not (shown on the row), or a question to ask first, sent again with `confirmed` on Yes.
    */
   projectMove(project: string, plannedId: string, move: ProjectMove, confirmed: boolean): Promise<string | { ask: string } | null>;
+  /**
+   * Add a job: by hand (one draft) or the ticked work items from Jira (one draft each, with its `ticket`), saved into
+   * `phase` (an existing phase, or a new name) with the next free ids, each at its band's end. Never starts a job.
+   * Returns why not (nothing saved), or null once saved.
+   */
+  projectAdd(project: string, phase: string, drafts: PlannedDraft[]): Promise<string | null>;
+  /** From Jira's Find: by keys, the saved search Feedback for me, or a JQL. A read of twg only; the rows, or why none. */
+  workItemsFind(query: WorkItemQuery): Promise<FindOutcome>;
+  /** The ticked work items read in full (summary, priority, description, acceptance criteria), or why not. */
+  workItemsRead(keys: string[]): Promise<{ items: WorkItemFull[] } | { why: string }>;
+  /** Keeps a Jira search for the project (its file's `search`), or with null drops it. Returns why not, or null. */
+  projectSetSearch(project: string, search: SavedSearch | null): Promise<string | null>;
+  /** Reads the projects' kept searches again, unless read in the last minute (opening a project screen). */
+  savedSearchesRefresh(): Promise<void>;
   /** Setup: checks one tool's row again, or every row. Never reads or stores a token: it asks each tool. */
   setupCheck(tool: ToolName | null): Promise<void>;
   /** Setup: opens the tool's Install tab (winget, or twg's documented installer) and watches its row. Returns why not, or null. */
@@ -207,6 +252,18 @@ export interface WorkLoopApi {
   setupConfirm(tool: ToolName, id: string): Promise<string | null>;
   /** Setup's Switch account: the tool's own sign-out, then its sign-in, in a tab, and the row watched. Returns why not. */
   setupSwitch(tool: ToolName): Promise<string | null>;
+  /**
+   * The header's Feedback button: a screenshot of the window as it is now, kept in the data folder until it is sent or
+   * the form closes without it, or null when it couldn't be taken. Optional: a host with no feedback (NEURO's) leaves it out.
+   */
+  feedbackScreenshot?(): Promise<FeedbackShot | null>;
+  /** The Feedback form closed: its screenshot is deleted, unless a kept item will still send it. */
+  dropFeedbackScreenshot?(id: string): Promise<void>;
+  /**
+   * The Feedback form's Send: raised in Jira at once with no card (the app adds its version and copy), or kept and
+   * retried. Returns the form's line: "Sent as ND-1234", "Added to ND-1201 (a similar item)" or "Kept: <why>…".
+   */
+  sendFeedback?(input: FeedbackInput): Promise<{ ok: boolean; text: string }>;
   /** About's Check now: looks for a newer release on the update source, through gh. The desktop app's only. */
   updateCheck?(): Promise<void>;
   /**
@@ -218,6 +275,11 @@ export interface WorkLoopApi {
   openUpdateLog?(): Promise<string | null>;
   /** Setup's "Start ARIADNE when I sign in to Windows" switch. Returns why not, or null. The desktop app's only. */
   setLoginItem?(on: boolean): Promise<string | null>;
+  /**
+   * Options' Save: `{ <step>: { model, effort } }`. Each model that changed is checked with claude first, and nothing is
+   * written if claude refuses one (or couldn't be asked). Returns why not, naming the model, or null once saved.
+   */
+  saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -259,6 +321,11 @@ export const CHANNELS = {
   projectSkip: 'work-loop:project-skip',
   projectKeepGoing: 'work-loop:project-keep-going',
   projectMove: 'work-loop:project-move',
+  projectAdd: 'work-loop:project-add',
+  workItemsFind: 'work-loop:work-items-find',
+  workItemsRead: 'work-loop:work-items-read',
+  projectSetSearch: 'work-loop:project-set-search',
+  savedSearchesRefresh: 'work-loop:saved-searches-refresh',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
   about: 'work-loop:about',
@@ -269,8 +336,12 @@ export const CHANNELS = {
   setupConfirm: 'work-loop:setup-confirm',
   setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
+  feedbackScreenshot: 'work-loop:feedback-screenshot',
+  dropFeedbackScreenshot: 'work-loop:drop-feedback-screenshot',
+  sendFeedback: 'work-loop:send-feedback',
   updateCheck: 'work-loop:update-check',
   updateRestart: 'work-loop:update-restart',
   openUpdateLog: 'work-loop:open-update-log',
   setLoginItem: 'work-loop:set-login-item',
+  saveModels: 'work-loop:save-models',
 } as const;

@@ -19,6 +19,10 @@ import {
   openingPr,
   prViewOf,
   stepsOf,
+  stepRunLine,
+  ownCostsOf,
+  hardViewOf,
+  RETRY_ON_OPUS_LINE,
   waitItems,
   waitLabel,
 } from '../../src/app/board.js';
@@ -32,13 +36,18 @@ const job = (over: Partial<Job> = {}): Job => ({
   ...createJob({ id: 'j1', request: 'Fix the export', kind: 'ticket', ticketKey: 'ND-1', repoPath: 'C:/r/neuro', baseBranch: 'main' }, AT),
   ...over,
 });
+// Each run its own id and session unless a test says otherwise: a resumed session's cost is a running total.
+let runIds = 0;
 const run = (step: StepRun['step'], over: Partial<StepRun> = {}): StepRun => ({
-  id: 1,
+  id: ++runIds,
   jobId: 'j1',
   step,
-  sessionId: 's',
+  sessionId: `s${runIds}`,
   claudePath: null,
   claudeVersion: null,
+  model: null,
+  effort: null,
+  modelUsed: null,
   pid: null,
   startedAt: AT,
   endedAt: AT,
@@ -364,6 +373,7 @@ describe('a title in the strip and on the job screen (check 5)', () => {
 
 describe('a PR that conflicts with its trunk', () => {
   const prCard = (j: Job) => boardOf([j], Date.parse(AT)).columns.find((c) => c.stage === 'pr')?.cards[0];
+  const buildingCard = (j: Job) => boardOf([j], Date.parse(AT)).columns.find((c) => c.stage === 'building')?.cards[0];
   const atPr = (prMerge: Job['prMerge']): Job => job({ stage: 'pr', prUrl: 'https://x/pr/1', prMerge });
   const read = (state: 'mergeable' | 'conflicts' | 'unknown', files: string[] = []): Job['prMerge'] => ({ state, files, at: AT });
 
@@ -385,12 +395,23 @@ describe('a PR that conflicts with its trunk', () => {
 
   it('while Bring up to date runs, shows the step and neither button; once it asks or stops, offers Leave it as it was', () => {
     const conflicting = atPr(read('conflicts', ['a.txt']));
-    const running = { ...conflicting, step: 'update' as const, running: true };
-    expect(prCard(running)).toMatchObject({ now: 'Bring up to date: running', conflicts: null });
+    const running = { ...conflicting, stage: 'building' as const, step: 'update' as const, running: true };
+    expect(buildingCard(running)).toMatchObject({ now: 'Bring up to date: running', conflicts: null });
     expect(prViewOf(running)).toMatchObject({ conflict: null, merged: false, bringUpToDate: false, leaveUpdate: false });
-    const asked = { ...conflicting, step: 'update' as const, waiting: { kind: 'question' as const, text: 'Which?' } };
+    const asked = { ...conflicting, stage: 'building' as const, step: 'update' as const, waiting: { kind: 'question' as const, text: 'Which?' } };
     expect(prViewOf(asked)).toMatchObject({ merged: false, bringUpToDate: false, leaveUpdate: true });
-    expect(prViewOf({ ...conflicting, step: 'update' as const, stopped: { reason: 'x' } }).leaveUpdate).toBe(true);
+    expect(prViewOf({ ...conflicting, stage: 'building' as const, step: 'update' as const, stopped: { reason: 'x' } }).leaveUpdate).toBe(true);
+  });
+
+  it('puts the card in Building while Bring up to date runs, not in the PR column, and back at the PR once pushed', () => {
+    const conflicting = atPr(read('conflicts', ['a.txt']));
+    const running = transition(conflicting, { type: 'BringUpToDate' }, AT).job;
+    expect(running).toMatchObject({ stage: 'building', step: 'update', running: true });
+    expect(buildingCard(running)?.id).toBe(running.id);
+    expect(prCard(running)).toBeUndefined();
+    const pushed = transition(running, { type: 'StepEnded', step: 'update', outcome: { kind: 'finished', check: { mergeDone: true, pushed: true } } }, AT).job;
+    expect(prCard(pushed)?.id).toBe(pushed.id);
+    expect(buildingCard(pushed)).toBeUndefined();
   });
 
   it('no conflict shows away from an open PR', () => {
@@ -525,6 +546,53 @@ describe('Open the PR, clicked in Waiting on you', () => {
     expect(strip([{ ...opened, cleared: { at: iso(openedAt), auto: false } }], openedAt + 1)).toEqual([]);
   });
 
+  describe('goes once the job leaves its PR, within the two minutes', () => {
+    const SHA = 'b'.repeat(40);
+    const soon = openedAt + 60_000;
+    const mergeable: JobEvent = {
+      type: 'PrMergeRead',
+      state: 'mergeable',
+      files: [],
+      pr: 'open',
+      checks: { total: 1, passed: 1, pending: [], failed: [] },
+    };
+
+    it('merged (the PR watch, It is merged, or Merge ending well): no panel, and no block when nothing waits', () => {
+      const merged = step(opened, { type: 'PrMerged', sha: SHA }, soon);
+      expect(merged.stage).toBe('done');
+      expect(strip([merged, newer], soon)).toEqual([['job-b', ['open-pr']]]);
+      expect(strip([merged], soon)).toEqual([]);
+
+      const merging = step(step(opened, mergeable, soon), { type: 'MergePr' }, soon);
+      const ended = step(merging, { type: 'MergeEnded', ok: true, sha: SHA }, soon);
+      expect(ended.stage).toBe('done');
+      expect(strip([ended], soon)).toEqual([]);
+    });
+
+    it('stays while the merge is going, still at the PR', () => {
+      const merging = step(step(opened, mergeable, soon), { type: 'MergePr' }, soon);
+      expect(merging.merging).not.toBeNull();
+      expect(merging.stage).toBe('pr');
+      expect(strip([merging], soon)).toEqual([['job-a', [`pr-opened ${PR}`]]]);
+    });
+
+    it('cancelled with the PR open: no panel', () => {
+      const cancelled = step(opened, { type: 'Cancel' }, soon);
+      expect(cancelled.stage).toBe('done');
+      expect(cancelled.closed).not.toBeNull();
+      expect(strip([cancelled], soon)).toEqual([]);
+    });
+
+    it('a merged job that still waits on Nick shows only that wait, counted as before', () => {
+      const merged = step(opened, { type: 'PrMerged', sha: SHA }, soon);
+      const asking = step(merged, { type: 'DeployPlanned', mode: 'card', repo: 'neuro', sha: SHA, restart: false, lines: ['run deploy'] }, soon);
+      expect(waitsOnYou(asking)).toBe(true);
+      const board = boardOf([asking], soon);
+      expect(board.waiting.map((w) => [w.job.id, w.items.map((i) => i.kind)])).toEqual([['job-a', ['deploy']]]);
+      expect(board.waitingOnYou).toBe(1);
+    });
+  });
+
   it('shows why in words, in the same place, when the push or the PR fails', () => {
     const failed = step(opening, { type: 'StepEnded', step: 'open-pr', outcome: { kind: 'failed', reason: 'git push failed: rejected' } });
     const [first] = boardOf([failed, newer], T + 6 * 60_000).waiting;
@@ -538,5 +606,84 @@ describe('Open the PR, clicked in Waiting on you', () => {
     expect(board.waiting.map((w) => w.items)).toEqual([[{ kind: 'open-pr' }]]);
     expect(board.waitingOnYou).toBe(1);
     expect(transition(opening, { type: 'OpenPrApproved' }, iso(T)).rejected).toBe('no PR is waiting to be opened');
+  });
+});
+
+describe("the steps' models and cost (checks 17 and 18)", () => {
+  it("shows each step's latest run's model and effort beside its time, and the cost its runs reported", () => {
+    const j = job({ stage: 'review', step: 'review', running: true, visibleChange: false });
+    const steps = stepsOf(j, [
+      run('understand', { id: 1, sessionId: 'A', model: 'sonnet', effort: 'medium', modelUsed: 'claude-sonnet-5-5', durationMs: 60_000, costUsd: 0.4 }),
+      run('build', { id: 2, sessionId: 'B', model: 'sonnet', effort: 'high', durationMs: 60_000, costUsd: 1.5 }),
+      // Retried on Opus: the latest run's model shows; the cost is both runs'.
+      run('build', { id: 3, sessionId: 'B', model: 'opus', effort: 'high', modelUsed: 'claude-opus-5-5', durationMs: 60_000, costUsd: null }),
+    ]);
+    expect(steps.find((s) => s.step === 'understand')).toMatchObject({ model: 'sonnet', effort: 'medium', modelUsed: 'claude-sonnet-5-5', costUsd: 0.4 });
+    const build = steps.find((s) => s.step === 'build');
+    expect(build).toMatchObject({ model: 'opus', effort: 'high', modelUsed: 'claude-opus-5-5', costUsd: 1.5, runs: 2 });
+    expect(stepRunLine(build!)).toBe('2 min · 2 runs · opus, high · $1.50');
+    expect(stepRunLine(steps.find((s) => s.step === 'understand')!)).toBe('1 min · 1 run · sonnet, medium · $0.40');
+  });
+
+  it('a step with no runs shows no model and no line; a run saved before models shows its time and cost only', () => {
+    const steps = stepsOf(job({ stage: 'understanding', step: 'understand', running: true }), [run('understand', { durationMs: 60_000, costUsd: 0.2 })]);
+    const build = steps.find((s) => s.step === 'build');
+    expect(build).toMatchObject({ model: null, effort: null, modelUsed: null, runs: 0 });
+    expect(stepRunLine(build!)).toBe('');
+    expect(stepRunLine(steps[0]!)).toBe('1 min · 1 run · $0.20');
+  });
+
+  it('no longer calls fix resumed: it is a fresh session', () => {
+    const steps = stepsOf(job({ stage: 'review', step: 'fix', running: true }), [run('fix')]);
+    expect(steps.find((s) => s.step === 'fix')?.session).toBe('fresh session');
+  });
+});
+
+describe('Retry on Opus on the stopped card (check 12)', () => {
+  const stopped = (failures: { step: 'build'; model: string }[]): Job =>
+    job({ stage: 'building', step: 'build', stopped: { reason: 'build failed: x' }, stepFailures: failures });
+
+  it('carries Retry on Opus after two failures on Sonnet, and not after one', () => {
+    expect(waitItems(stopped([{ step: 'build', model: 'sonnet' }, { step: 'build', model: 'sonnet' }]))).toEqual([
+      { kind: 'stopped', reason: 'build failed: x', retryOnOpus: true },
+    ]);
+    expect(waitItems(stopped([{ step: 'build', model: 'sonnet' }]))).toEqual([{ kind: 'stopped', reason: 'build failed: x' }]);
+    expect(RETRY_ON_OPUS_LINE).toContain('Retry on Opus');
+  });
+});
+
+describe('the Hard switch (check 11)', () => {
+  it('can be set while no step runs, is greyed with why while one runs, and is absent for a job with no build', () => {
+    expect(hardViewOf(job())).toEqual({ on: false, why: null });
+    expect(hardViewOf(job({ hard: true, step: 'build', running: true }))).toEqual({ on: true, why: 'set it once this step ends' });
+    expect(hardViewOf(job({ stage: 'done' }))).toMatchObject({ why: 'the job has ended' });
+    expect(hardViewOf(job({ kind: 'investigate' }))).toBeNull();
+  });
+});
+
+describe("a run's own cost", () => {
+  it("takes a resumed run's share out of the session's running total that claude reports", () => {
+    const own = ownCostsOf([
+      { id: 1, sessionId: 'A', costUsd: 1.2 },
+      { id: 2, sessionId: 'A', costUsd: 2.0 },
+      { id: 3, sessionId: 'B', costUsd: 6.5 },
+      { id: 4, sessionId: 'B', costUsd: null },
+      { id: 5, sessionId: 'B', costUsd: 8.0 },
+    ]);
+    expect([...own.entries()].map(([id, c]) => [id, c === null ? null : Math.round(c * 100) / 100])).toEqual([
+      [1, 1.2],
+      [2, 0.8],
+      [3, 6.5],
+      [4, null],
+      [5, 1.5],
+    ]);
+  });
+
+  it("is what a step's cost on the job screen sums: plan resuming understand's session isn't charged understand's", () => {
+    const steps = stepsOf(job({ stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } }), [
+      run('understand', { id: 1, sessionId: 'A', costUsd: 1.2 }),
+      run('plan', { id: 2, sessionId: 'A', costUsd: 2.0 }),
+    ]);
+    expect(steps.find((s) => s.step === 'plan')?.costUsd).toBeCloseTo(0.8);
   });
 });

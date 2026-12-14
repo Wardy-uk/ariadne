@@ -20,7 +20,9 @@ import {
   type Wait,
   createRemoteQuestion,
   deployQuestion,
+  frictionNotesOf,
   hasGap,
+  hasOpenPr,
   holdOn,
   holdsOf,
   isSha,
@@ -31,6 +33,7 @@ import {
   shortSha,
   stageOf,
 } from './job.js';
+import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 
 /** The steps the app carries out itself, with no Claude session. */
@@ -161,7 +164,15 @@ export type StepOutcome =
 export type JobEvent =
   | { type: 'SlotGranted' }
   | { type: 'SessionStarted'; step: StepName; sessionId: string }
-  | { type: 'StepEnded'; step: StepName; outcome: StepOutcome }
+  /**
+   * `friction`: the step's friction.md, read as it ended (whatever the outcome), kept on the job. `model`: the model the
+   * run was started with; a run that stops the job is recorded with it in `stepFailures`.
+   */
+  | { type: 'StepEnded'; step: StepName; outcome: StepOutcome; friction?: string | null; model?: string }
+  /** Nick's Retry on Opus on a step stopped after two failures on another model: it runs again on Opus, high. */
+  | { type: 'RetryOnOpus' }
+  /** Nick marks the job hard (build and fix on Opus, high), or not. Only while no step runs. */
+  | { type: 'SetHard'; hard: boolean }
   | { type: 'ApprovalRequested'; approval: PendingApproval }
   | { type: 'ApprovalAnswered'; id: string; allow: boolean }
   | { type: 'QuestionAnswered'; answer: string }
@@ -268,13 +279,40 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
       const sessions = { ...job.sessions };
       if (event.step === 'understand' || event.step === 'plan' || event.step === 'plan-phase') sessions.author = event.sessionId;
-      if (event.step === 'build' || event.step === 'fix') sessions.builder = event.sessionId;
+      // Fix's session is its own: the build's id stays on the job, and nothing resumes it for a fix.
+      if (event.step === 'build') sessions.builder = event.sessionId;
       return ok({ ...job, stepSessionId: event.sessionId, sessions });
     }
 
-    case 'StepEnded':
+    case 'StepEnded': {
       if (!job.running || job.step !== event.step) return reject(job, `no ${event.step} step is running`);
-      return stepEnded({ ...job, running: false, approvals: [] }, event.step, event.outcome, at);
+      const ended = stepEnded(
+        { ...job, running: false, approvals: [], ...(event.friction ? { friction: [...frictionNotesOf(job), { step: event.step, note: event.friction }] } : {}) },
+        event.step,
+        event.outcome,
+        at,
+      );
+      // A run that stopped the job is a failure of its step on its model (Retry on Opus counts them); a sign-in hold isn't.
+      const failed = ended.job.stopped !== null && !(event.outcome.kind === 'failed' && event.outcome.signIn);
+      if (!failed || event.model === undefined || !isModelStep(event.step)) return ended;
+      return { ...ended, job: { ...ended.job, stepFailures: [...(ended.job.stepFailures ?? []), { step: event.step, model: event.model }] } };
+    }
+
+    case 'RetryOnOpus': {
+      if (!retryOnOpusOffered(job) || !isModelStep(job.step)) return reject(job, 'Retry on Opus is offered only after a step has failed twice on another model');
+      // From now on this step runs on Opus, high, on this job; it carries on as Resume does, in its own session.
+      const onOpus: Job = { ...job, opusSteps: [...(job.opusSteps ?? []), job.step] };
+      const resumed = transition(onOpus, { type: 'Resume' }, at);
+      return resumed.rejected === null ? { ...resumed, effects: [notify(job, `retrying ${job.step} on Opus`), ...resumed.effects] } : resumed;
+    }
+
+    case 'SetHard': {
+      if (job.stage === 'done') return reject(job, 'the job has already ended');
+      if (job.running) return reject(job, `${job.step ?? 'a step'} is running: set it once this step ends`);
+      if (job.kind === 'investigate' || job.kind === 'plan-phase') return reject(job, `a ${job.kind} job has no build or fix`);
+      if ((job.hard ?? false) === event.hard) return ok(job);
+      return ok({ ...job, hard: event.hard }, [notify(job, event.hard ? 'marked hard: build and fix run on Opus, high' : 'no longer hard: build and fix run as Options says')]);
+    }
 
     case 'ApprovalRequested': {
       if (!job.running) return reject(job, 'no step is running');
@@ -345,7 +383,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (event.choice === 'open-pr-anyway') {
         return startOpenPr({ ...job, acceptedOpenFindings: job.waiting.openFindings }, true, at);
       }
-      return runStep(job, 'fix', resumeOrNew(job.sessions.builder), FIX_MESSAGE, at);
+      // Fix again starts fresh too, briefed the same way.
+      return runStep(job, 'fix', { mode: 'new' }, FIX_MESSAGE, at);
 
     case 'PrFoundDecision': {
       if (job.waiting?.kind !== 'pr-found') return reject(job, 'no earlier PR attempt is waiting on a decision');
@@ -375,7 +414,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'PrMerged': {
-      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      if (!hasOpenPr(job)) return reject(job, 'no PR is open');
       // The sha goes into git and the recipe's commands: nothing but a sha is taken.
       if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
       if (job.step !== null) return reject(job, `${job.step} is on the job: wait for it to end`);
@@ -510,7 +549,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'BringUpToDate':
-      if (job.stage !== 'pr' || job.prUrl === null) return reject(job, 'no PR is open');
+      if (!hasOpenPr(job)) return reject(job, 'no PR is open');
       if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
       if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: wait for it to end');
       if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
@@ -867,7 +906,8 @@ function phaseInterrupted(job: Job): Job {
 export const ANSWERS_LEAD = "Nick's answers before the start:";
 
 export const FIX_MESSAGE =
-  'The reviewer wrote findings.md. Fix each open finding, or say in findings.md why you disagree. Only a reviewer clears a finding.';
+  'This is a fresh session, with no memory of the build. The reviewer wrote findings.md: read it, done-when.md, plan.md if there is one, ' +
+  'and the diff against the base commit first. Fix each open finding, or say in findings.md why you disagree. Only a reviewer clears a finding.';
 
 /** What Bring up to date's step is told: the app has already started the merge it is to finish. */
 export function updateMessage(trunk: string): string {
@@ -941,7 +981,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         return stop(job, 'findings.md does not give a count of open findings');
       }
       if (open === 0) return wait(moveStage(job, 'pr', at), { kind: 'open-pr' });
-      if (step === 'review') return runStep(job, 'fix', resumeOrNew(job.sessions.builder), FIX_MESSAGE, at);
+      // A fresh session: resuming the build's would re-read its whole history on every fix turn.
+      if (step === 'review') return runStep(job, 'fix', { mode: 'new' }, FIX_MESSAGE, at);
       return wait(job, { kind: 'findings-remain', openFindings: open });
     }
 
@@ -967,8 +1008,9 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         return stop(job, `the update ended without finishing the merge with ${job.baseBranch}: nothing was pushed`);
       }
       if (check.pushed !== true) return stop(job, `the merge with ${job.baseBranch} is committed but was not pushed`);
-      // Back to the open PR, read again: the host has to see the pushed branch before it says it can merge.
-      return ok({ ...job, step: null, stepSessionId: null, prMerge: null }, [
+      // Back to the open PR (the update ran in Building), read again: the host has to see the pushed branch before it
+      // says it can merge.
+      return ok({ ...moveStage(job, 'pr', at), step: null, stepSessionId: null, prMerge: null }, [
         notify(job, `brought up to date with ${job.baseBranch} and pushed`),
         { type: 'ReadPrMerge' },
       ]);

@@ -146,7 +146,7 @@ export function control(
             .runsFor(arg(0))
             .map(
               (r) =>
-                `${r.step} ${r.sessionId} ${r.outcome ?? 'running'} apiKeySource=${r.apiKeySource} turns=${r.numTurns} ms=${r.durationMs} ~$${r.costUsd} claude=${r.claudeVersion ?? '?'} ${r.claudePath ?? ''}`,
+                `${r.step} ${r.sessionId} ${r.outcome ?? 'running'} model=${r.model ?? '?'}/${r.effort ?? '?'} ran=${r.modelUsed ?? '?'} apiKeySource=${r.apiKeySource} turns=${r.numTurns} ms=${r.durationMs} ~$${r.costUsd} claude=${r.claudeVersion ?? '?'} ${r.claudePath ?? ''}`,
             )
             .join('\n');
         case 'approve':
@@ -168,6 +168,11 @@ export function control(
           return send({ type: 'PrFoundDecision', choice: arg(1) as 'carry-on' | 'start-again' });
         case 'resume':
           return send({ type: 'Resume' });
+        case 'retry-on-opus':
+          return send({ type: 'RetryOnOpus' });
+        case 'hard':
+          if (arg(1) !== 'on' && arg(1) !== 'off') return 'usage: hard <job> on|off';
+          return send({ type: 'SetHard', hard: arg(1) === 'on' });
         case 'cancel': {
           const refused = runner.dispatch(arg(0), { type: 'Cancel' });
           return refused ?? `cancelled ${arg(0)}: its step is stopped and its worktrees are being removed; the record stays`;

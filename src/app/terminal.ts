@@ -11,7 +11,9 @@ import type { SessionPlace } from '../runner/runner.js';
  * in whole, as an argument, never through a shell.
  */
 export function resumeTabArgs(claude: ClaudeCommand, place: SessionPlace, title: string): string[] {
-  return ['-w', '0', 'new-tab', '--title', title, '-d', place.folder, claude.file, ...claude.args, '--resume', place.sessionId];
+  // On the model and effort the session last ran with, so a Sonnet step doesn't reopen on the laptop's own model.
+  const model = place.model ? ['--model', place.model.model, '--effort', place.model.effort] : [];
+  return ['-w', '0', 'new-tab', '--title', title, '-d', place.folder, claude.file, ...claude.args, '--resume', place.sessionId, ...model];
 }
 
 /**

@@ -44,13 +44,13 @@ export function Projects({
   openProject,
   showOpenProject,
 }: {
-  state: Pick<AppState, 'jobs' | 'projects'>;
-  openProject: (name: string) => void;
+  state: Pick<AppState, 'jobs' | 'projects' | 'savedSearches'>;
+  openProject: (name: string, newKeys?: string[]) => void;
   showOpenProject: () => void;
 }) {
   const { projects, errors } = state.projects;
   if (projects.length === 0 && errors.length === 0) return null;
-  const { lines, more } = projectLinesOf(projects, state.jobs);
+  const { lines, more } = projectLinesOf(projects, state.jobs, undefined, state.savedSearches?.projects ?? {});
   return (
     <section aria-labelledby="projects-h" className="projects">
       <h2 id="projects-h">Projects</h2>
@@ -79,12 +79,13 @@ export function Projects({
  * One project's line. The open button (name, phase, running, waiting) opens the project screen; Start, Skip and the
  * switch sit beside it, never inside it, so using them doesn't open anything.
  */
-function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject: (name: string) => void }) {
+function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject: (name: string, newKeys?: string[]) => void }) {
   const window = useHostWindow();
   const { busy, why, act } = useAct();
   const running = runningLabel(line.running);
   const waiting = waitingLabel(line.waiting);
   const next = line.next;
+  const fresh = line.newItems;
   return (
     <li className="project-line">
       <button type="button" className="project-open" title={`Open ${line.name}`} onClick={() => openProject(line.name)}>
@@ -93,6 +94,12 @@ function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject:
         {running && <span>{running}</span>}
         {waiting && <span className="hot">{waiting}</span>}
       </button>
+      {fresh && (
+        // Opens the project's Add a job on From Jira, these listed and none ticked: nothing is added until Nick ticks.
+        <button type="button" className="link new-items" onClick={() => openProject(line.name, fresh.keys)}>
+          {fresh.label}
+        </button>
+      )}
       {next && (
         <span className="project-next">
           <span className="muted">Next:</span>

@@ -1,6 +1,7 @@
 // The job model. A job is one card: one request, one worktree, several short sessions.
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
+import type { ModelStep } from './models.js';
 import type { SignInHold } from './signin.js';
 
 /** The board's columns. */
@@ -9,14 +10,15 @@ export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' 
 /**
  * The steps a job runs. Each Claude step is its own short session; `open-pr` is done by the app itself.
  * - author session (A): understand, plan
- * - builder session (B): build, fix
- * - a fresh reviewer session each time: review, recheck
+ * - builder session (B): build
+ * - a fresh session each time: review, recheck, and fix (briefed with the findings, plan, done-when and diff, never
+ *   resuming the build's session)
  */
 // open-pr and check-pr are done by the app itself. check-pr is read-only: it runs before retrying a PR step
-// that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session at the PR:
-// the app starts merging the trunk into the job's branch, the step settles the conflicts, tests and commits, and the
-// app pushes the job's branch. leave-update is the app's own: Leave it as it was, putting the branch back where it was
-// before the update, then back to the open PR.
+// that stopped, so nothing is pushed or opened twice. update (Bring up to date) is a fresh Claude session started at
+// the PR, run in Building: the app starts merging the trunk into the job's branch, the step settles the conflicts,
+// tests and commits, and the app pushes the job's branch, back at the PR. leave-update is the app's own, at the PR:
+// Leave it as it was, putting the branch back where it was before the update, then back to the open PR.
 // plan-phase is a planning job's one step (author session): it reads a brief and writes a project phase's jobs.
 export type StepName =
   | 'understand'
@@ -216,7 +218,7 @@ export interface Job {
   running: boolean;
   /** Session id of the current step, once its session has started. Used to resume it. */
   stepSessionId: string | null;
-  /** Long-lived sessions: the author (understand, plan) and the builder (build, fix). */
+  /** Long-lived sessions: the author (understand, plan) and the builder (build). Fix starts its own each time. */
   sessions: { author: string | null; builder: string | null };
 
   /** From brief.md: will someone see this change? Decides the plan gate. */
@@ -286,6 +288,41 @@ export interface Job {
    * goes once its tool says it is signed in (SignedIn), or with an answer by hand. Read through `holdsOf`/`holdOn`.
    */
   signIn?: SignInHold[];
+
+  /**
+   * Each Claude step's friction note, as it ended (`friction.md`: cards it kept hitting, unclear parts of the brief,
+   * workarounds; `none` when there was nothing). Raised as one feedback item when the job enters Done. Missing in jobs
+   * saved before it: read through `frictionNotesOf`.
+   */
+  friction?: FrictionNote[];
+
+  /**
+   * Nick marked the job hard (the box, a planned job's `"hard": true`, or the job screen while no step runs): build and
+   * fix run on Opus, high (src/core/models.ts). Missing in jobs saved before it: read `?? false`.
+   */
+  hard?: boolean;
+  /** The steps Nick chose Retry on Opus for: they run on Opus, high, on this job from then on. Read `?? []`. */
+  opusSteps?: ModelStep[];
+  /**
+   * Each Claude step run that stopped the job, with the model it ran on (claude failing, or the step's check stopping
+   * it; never an interruption, a cancel or a sign-in hold). Two on a model other than Opus offer Retry on Opus. Read `?? []`.
+   */
+  stepFailures?: StepFailure[];
+}
+
+export interface StepFailure {
+  step: ModelStep;
+  model: string;
+}
+
+export interface FrictionNote {
+  step: StepName;
+  note: string;
+}
+
+/** The job's friction notes: none for a job saved before them. */
+export function frictionNotesOf(job: Job): FrictionNote[] {
+  return Array.isArray(job.friction) ? job.friction : [];
 }
 
 /** The job's sign-in holds: none for a job saved before them (or held on one tool, as a single object, before lists). */
@@ -432,6 +469,8 @@ export interface NewJob {
    * job that waits.
    */
   waiting?: Wait | null;
+  /** Build and fix on Opus, high. */
+  hard?: boolean;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -471,6 +510,9 @@ export function createJob(input: NewJob, at: string): Job {
     merging: null,
     mergeError: null,
     signIn: [],
+    hard: input.hard ?? false,
+    opusSteps: [],
+    stepFailures: [],
   };
 }
 
@@ -506,6 +548,8 @@ export function stageOf(step: StepName): Stage {
     case 'plan-phase':
       return 'plan';
     case 'build':
+    // Bring up to date is building again: the card leaves the PR column while it runs, and goes back once pushed.
+    case 'update':
       return 'building';
     case 'review':
     case 'fix':
@@ -513,10 +557,17 @@ export function stageOf(step: StepName): Stage {
       return 'review';
     case 'open-pr':
     case 'check-pr':
-    case 'update':
     case 'leave-update':
       return 'pr';
   }
+}
+
+/**
+ * The job has an open PR: at the PR, or bringing it up to date (which runs in Building), so a refusal meanwhile says
+ * the update is on the job, not that no PR is open.
+ */
+export function hasOpenPr(job: Job): job is Job & { prUrl: string } {
+  return job.prUrl !== null && (job.stage === 'pr' || job.step === 'update');
 }
 
 /** The PR conflicts with its trunk, by the last read: the trunk and the files. Null otherwise, or away from the PR. */

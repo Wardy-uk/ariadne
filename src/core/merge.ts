@@ -2,7 +2,7 @@
 // pass is on offer; and the one question Nick answers before a merge. The machine refuses a merge on the same rule,
 // so the button and the machine can't disagree.
 
-import { type Job, isGitHubPr, prNumberOf } from './job.js';
+import { type Job, hasOpenPr, isGitHubPr, prNumberOf } from './job.js';
 
 /** The job is at its open PR with nothing on it: no step, not cleared. */
 export function atOpenPr(job: Job): boolean {
@@ -20,7 +20,7 @@ interface Block {
 const block = (reason: string, more: Partial<Block> = {}): Block => ({ reason, pending: false, givesUp: false, ...more });
 
 function blockOf(job: Job): Block | null {
-  if (job.stage !== 'pr' || job.prUrl === null) return block('No PR is open');
+  if (!hasOpenPr(job)) return block('No PR is open');
   if (job.step !== null || job.running) return block(`${job.step ?? 'A step'} is on the job: wait for it to end`);
   if (job.cleared !== null) return block('The job is cleared from the board');
   if (!isGitHubPr(job.prUrl)) return block('Only a GitHub PR merges from ARIADNE: open it on its own page');

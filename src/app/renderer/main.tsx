@@ -3,7 +3,9 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { APP_NAME } from '../about.js';
-import type { AppState, WorkLoopApi } from '../api.js';
+import type { AppState, FeedbackShot, WorkLoopApi } from '../api.js';
+import type { FeedbackScreen } from '../../core/feedback.js';
+import { FeedbackForm } from './Feedback.js';
 import { boardOf } from '../board.js';
 import { singleFlight } from '../refresh.js';
 import { About } from './About.js';
@@ -14,7 +16,9 @@ import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
 import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
+import { Options } from './Options.js';
 import { Setup } from './Setup.js';
+import { todayLine } from '../options.js';
 import { ApiProvider } from './apiContext.js';
 import { setupNeedsYou, waitingCount } from '../setup.js';
 import { AccountHoldContext } from './accountHold.js';
@@ -23,7 +27,7 @@ import { AccountHoldContext } from './accountHold.js';
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
  * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'setup' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'setup' | 'options' | 'about';
 
 declare global {
   interface Window {
@@ -37,6 +41,8 @@ function App() {
   const [jobId, setJobIdOnly] = useState<string | null>(null);
   // A project's screen, from Open project: over the board, like a job's. A job opened from it goes back to the board.
   const [projectName, setProjectName] = useState<string | null>(null);
+  // Opened from "3 new feedback items": the work items its Add a job lists on From Jira.
+  const [projectKeys, setProjectKeys] = useState<string[] | null>(null);
   const [view, setView] = useState<View>('agents');
   const setJobId = useCallback((id: string | null): void => {
     setProjectName(null);
@@ -45,6 +51,8 @@ function App() {
   const [now, setNow] = useState(Date.now());
 
   const [refreshing, setRefreshing] = useState(false);
+  // The Feedback form, open over the screen, with the screenshot taken as it opened (null if none could be).
+  const [feedback, setFeedback] = useState<{ shot: FeedbackShot | null } | null>(null);
 
   // Rereads the whole state, repos.json and projects included: on the app's changed signal, on focus, from the box's
   // refresh link and from the header's Refresh. Returns the read, so Refresh can wait for it; a rejection keeps the
@@ -91,14 +99,22 @@ function App() {
   const job = jobId ? state.jobs.find((j) => j.id === jobId) : undefined;
   // A project that has gone (its file removed or broken) falls back to the board.
   const project = projectName ? state.projects.projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase()) : undefined;
-  const openProject = (name: string): void => {
+  const openProject = (name: string, newKeys?: string[]): void => {
     setJobIdOnly(null);
     setView('agents');
     setProjectName(name);
+    setProjectKeys(newKeys ?? null);
   };
   const show = (v: View): void => {
     setJobId(null);
     setView(v);
+  };
+  // The screen the Feedback form says it came from: a job's or a project's over the view, else the view.
+  const screen: FeedbackScreen = job ? 'job' : project ? 'project' : view;
+  // The screenshot is taken first, so it shows the window as it was, not the form.
+  const openFeedback = async (): Promise<void> => {
+    const shot = await (window.workLoop.feedbackScreenshot?.() ?? Promise.resolve(null)).catch(() => null);
+    setFeedback({ shot });
   };
 
   return (
@@ -116,6 +132,12 @@ function App() {
         <span className="grow" />
         <span>
           {board.running} running · <span className={waiting > 0 ? 'hot' : ''}>{waiting} waiting on you</span>
+          {state.todayCostUsd !== undefined && (
+            <span className="muted" title="The cost claude reported for the steps ended since midnight: its API-equivalent figure, not a bill">
+              {' · '}
+              {todayLine(state.todayCostUsd)}
+            </span>
+          )}
         </span>
         <RefreshButton busy={refreshing} onClick={() => void refresh()} />
         <button
@@ -127,10 +149,25 @@ function App() {
         >
           Setup{setupNeedsYou(state.setup) && <span className="setup-dot" aria-label="needs you" />}
         </button>
+        {state.models && (
+          <button
+            type="button"
+            className="nav"
+            aria-current={!job && !project && view === 'options' ? 'page' : undefined}
+            title="The model and effort each step runs on"
+            onClick={() => show('options')}
+          >
+            Options
+          </button>
+        )}
+        <button type="button" onClick={() => void openFeedback()} title="Tell the ARIADNE team about a bug, something confusing, or an idea">
+          Feedback
+        </button>
         <button type="button" onClick={() => show('about')}>
           About
         </button>
       </header>
+      {feedback && <FeedbackForm screen={screen} jobId={job?.id ?? null} shot={feedback.shot} close={() => setFeedback(null)} />}
       <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} update={state.update} />
       {job ? (
         <JobScreen
@@ -141,9 +178,21 @@ function App() {
           others={{ jobs: state.jobs, runs: state.banner.runs, now, open: setJobId }}
         />
       ) : project ? (
-        <ProjectScreen project={project} jobs={state.jobs} open={setJobId} back={() => setProjectName(null)} />
+        <ProjectScreen
+          key={`${project.name}\n${(projectKeys ?? []).join(' ')}`}
+          project={project}
+          jobs={state.jobs}
+          open={setJobId}
+          back={() => setProjectName(null)}
+          projects={state.projects.projects}
+          repos={state.repos}
+          newKeys={projectKeys}
+          hold={state.jiraHold ?? null}
+        />
       ) : view === 'about' ? (
         <About back={() => show('agents')} update={state.update} />
+      ) : view === 'options' && state.models ? (
+        <Options view={state.models} back={() => show('agents')} />
       ) : view === 'setup' ? (
         <Setup rows={state.setup} back={() => show('agents')} loginItem={state.loginItem ?? null} destinations={state.banner.destinations} />
       ) : view === 'happening' ? (

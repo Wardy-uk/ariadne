@@ -33,7 +33,8 @@ export function Board({
   state: AppState;
   now: number;
   open: (jobId: string) => void;
-  openProject: (name: string) => void;
+  /** Opens a project's screen; with `newKeys`, its Add a job open on From Jira with those work items listed. */
+  openProject: (name: string, newKeys?: string[]) => void;
   reload: () => void;
   /** Up next's Open Setup, while it waits on twg's account. */
   openSetup?: () => void;
@@ -51,6 +52,8 @@ export function Board({
       <StartBox state={state} reload={reload} openProject={openProject} box={box} />
 
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
+
+      {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
 
       <WaitingOnYou
         waiting={board.waiting}
@@ -177,7 +180,7 @@ export function CardMerge({ jobs, id }: { jobs: Job[]; id: string }) {
 /** The window's own storage, where the box's last mode is kept. Reaching it may throw; loadMode and saveMode catch that. */
 const windowStorage = (): ModeStorage => window.localStorage;
 
-type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects'>;
+type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects' | 'savedSearches'>;
 
 /**
  * The box's tab: the one used last to begin with, or Add a repo while there are no repos (`openingMode`, from the
@@ -211,7 +214,7 @@ export function StartBox({
 }: {
   state: BoxState;
   reload: () => void;
-  openProject: (name: string) => void;
+  openProject: (name: string, newKeys?: string[]) => void;
   storage?: () => ModeStorage | null;
   box?: { mode: BoxMode; choose: (m: BoxMode) => void };
 }) {
@@ -241,7 +244,7 @@ export function StartBox({
         ) : mode === 'new-project' ? (
           <NewProject projects={state.projects.projects.map((p) => p.name)} />
         ) : mode === 'open-project' ? (
-          <OpenProject projects={state.projects} open={openProject} />
+          <OpenProject projects={state.projects} found={state.savedSearches?.projects ?? {}} open={openProject} />
         ) : (
           <AddRepo inTab />
         )}
@@ -261,6 +264,8 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
   // Nick's answer to the ask, kept until the text changes: if the start then needs a repo, it doesn't ask again.
   const [answered, setAnswered] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  // Hard: build and fix on Opus, high. Off again after each start.
+  const [hard, setHard] = useState(false);
   const newRepo = repo === NEW_REPO;
   const spec = newRepo ? specOf(draft) : null;
 
@@ -270,7 +275,7 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
     setBusy(true);
     setError(null);
     setAsk(null);
-    const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket });
+    const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket, hard });
     setBusy(false);
     if (typeof result === 'string') {
       setError(result);
@@ -285,6 +290,7 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
     setRepo('');
     setAnswered(undefined);
     setDraft(EMPTY_DRAFT);
+    setHard(false);
   };
 
   return (
@@ -327,6 +333,12 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
+      <label className="field check" title="Build and fix run on Opus, high, whatever Options says for them">
+        <span>Hard</span>
+        <span>
+          <input type="checkbox" checked={hard} onChange={(e) => setHard(e.target.checked)} /> build and fix on Opus
+        </span>
+      </label>
       <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
         Start job
       </button>

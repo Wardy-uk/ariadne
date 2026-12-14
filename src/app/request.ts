@@ -32,6 +32,8 @@ export interface BoxOptions {
   title?: string | null | undefined;
   summary?: string | null | undefined;
   id?: (ticketKey: string | null) => string;
+  /** The box's Hard: build and fix on Opus, high. */
+  hard?: boolean | undefined;
 }
 
 /**
@@ -78,6 +80,7 @@ export function jobFromBox(text: string, repos: KnownRepo[], repoPath: string | 
     kind: ticketKey ? 'ticket' : 'build',
     ticketKey,
     repoPath: repo,
+    ...(options.hard === true ? { hard: true } : {}),
   };
 }
 

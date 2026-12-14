@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import type { UpdateView } from '../../core/appupdate.js';
-import { ABOUT, claudeLine } from '../about.js';
+import { ABOUT, ICONS, claudeLine } from '../about.js';
 import type { AboutInfo } from '../api.js';
 import { UpdateNote } from './UpdateNote.js';
 import { useApi } from './apiContext.js';
@@ -32,7 +32,11 @@ export function About({ back, update }: { back: () => void; update?: UpdateView 
           ← My agents
         </button>
       </div>
-      <h1>{ABOUT.title}</h1>
+      <div className="about-head">
+        {/* ARIADNE's icon, from the app's own files (dist/app/icons, beside index.html), as the CSP allows. */}
+        <img className="about-icon" src={`./icons/${ICONS.about}`} alt="" width={64} height={64} />
+        <h1>{ABOUT.title}</h1>
+      </div>
       <dl>
         {ABOUT.parts.map((p) => (
           <div key={p.name}>

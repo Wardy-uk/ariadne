@@ -37,6 +37,7 @@ import {
   transition,
 } from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
+import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
 import { plannedState } from '../core/project.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
@@ -45,8 +46,9 @@ import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover } from './handover.js';
+import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover, takeFriction } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
+import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
 import { type DeployTools, runDeploy } from './deploy.js';
@@ -148,6 +150,12 @@ export interface RunnerOptions {
    * Without it, nothing waits.
    */
   jiraAccountHold?: () => string | null;
+  /**
+   * The model and effort for each Claude step (src/core/models.ts), read fresh for every run. Default: Options'
+   * `<data>/models.json` (models.ts `modelSettingsFile`), the defaults while there is none. A hard job's build and fix,
+   * and a step retried on Opus, run on Opus, high, whatever it says. One that throws stops the step with its why.
+   */
+  stepModels?: () => ModelSettings;
   /** Absolute path to hook/permission-request.mjs. */
   hookScript: string;
   /** The method plugin's folder. Default: method/ in this repo. */
@@ -163,6 +171,11 @@ export interface RunnerOptions {
   notify?: (jobId: string, text: string) => void;
   /** Called with a job each time it is saved, so a board can redraw it. */
   onChange?: (job: Job) => void;
+  /**
+   * Called once with a job as it enters Done by any route (merged, closed, a phase added), after it is saved: the
+   * desktop raises its friction notes as feedback. Never throws into the runner.
+   */
+  onJobEnded?: (job: Job) => void;
   /** A running step showed a sign of life (any event, or a tool call), so What's happening can redraw. Often: debounce it. */
   onActivity?: (jobId: string) => void;
   extraRoute?: ExtraRoute;
@@ -237,6 +250,8 @@ export const RESTART_PUT_OFF = 'Not now: the restart is put off, and Deploy now 
 export interface SessionPlace {
   folder: string;
   sessionId: string;
+  /** The model and effort the session last ran with, so carrying it on by hand doesn't reopen it on the laptop's. */
+  model?: StepModel | null;
 }
 
 /** A step's run in progress. */
@@ -607,6 +622,13 @@ export class Runner {
     if (t.rejected !== null) return t.rejected;
     this.store.saveJob(t.job);
     this.opts.onChange?.(t.job);
+    if (before.stage !== 'done' && t.job.stage === 'done') {
+      try {
+        this.opts.onJobEnded?.(t.job);
+      } catch {
+        // The host's own business: a failure there never stops the job's moves.
+      }
+    }
     this.depth++;
     try {
       for (const effect of t.effects) this.carryOut(before, t.job, effect);
@@ -665,7 +687,7 @@ export class Runner {
     if (job.running) return 'a step is running: open its session once it has ended';
     const w = this.store.getWorkspace(jobId);
     // At the PR, the step left on the job is the reviewer's, but the code is the builder's. Bring up to date's own
-    // session is the one to open while it waits on Nick.
+    // session is the one to open while it waits on Nick (it waits in Building; a job saved before that, at the PR).
     const atPr = (job.stage === 'pr' && job.step !== 'update') || job.stage === 'done';
     const sessionId = atPr ? (job.sessions.builder ?? job.sessions.author) : (job.stepSessionId ?? job.sessions.builder ?? job.sessions.author);
     if (!w || sessionId === null) return 'no session has started yet';
@@ -673,11 +695,17 @@ export class Runner {
     // A finished review's copy is gone (findings left after the recheck): the builder's session is the one to open.
     if (isReview && !existsSync(reviewDirOf(w))) {
       const builder = job.sessions.builder ?? job.sessions.author;
-      return builder === null ? 'no session has started yet' : { folder: w.worktree, sessionId: builder };
+      return builder === null ? 'no session has started yet' : { folder: w.worktree, sessionId: builder, model: this.lastModelOf(jobId, builder) };
     }
     const folder = isReview ? reviewDirOf(w) : w.worktree;
     if (!existsSync(folder)) return `the session's folder is gone: ${folder}`;
-    return { folder, sessionId };
+    return { folder, sessionId, model: this.lastModelOf(jobId, sessionId) };
+  }
+
+  /** The model and effort a session's latest run was started with, or null for runs saved before them. */
+  private lastModelOf(jobId: string, sessionId: string): StepModel | null {
+    const run = this.store.runsFor(jobId).filter((r) => r.sessionId === sessionId && r.model !== null).at(-1);
+    return run?.model && isEffort(run.effort) ? { model: run.model, effort: run.effort } : null;
   }
 
   /** The job's worktree, where its handover files are. Null before it is made, and once it is removed. */
@@ -1385,6 +1413,21 @@ export class Runner {
     let outcome: StepOutcome;
     let runId: number | null = null;
     let result: RunResult | null = null;
+    /** The model the step's run was started with, once chosen: a run that stops the job is a failure on it. */
+    let chosen: StepModel | null = null;
+    /** The step's friction note, read from its folder once its run ends (a reviewer's before its copy goes). */
+    let friction: string | null = null;
+    let frictionRead = false;
+    const readFriction = (): string | null => {
+      if (frictionRead || live.folder === null) return null;
+      frictionRead = true;
+      try {
+        return takeFriction(live.folder);
+      } catch {
+        // A folder already gone (a closed job's) has no note to read.
+        return null;
+      }
+    };
     try {
       const hold = this.holds.get(jobId);
       if (hold?.step === e.step) {
@@ -1447,7 +1490,15 @@ export class Runner {
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
         e.step,
-        { request: job.request, ticketKey: job.ticketKey, baseCommit: w.baseCommit, commands, investigate: searchRepos ? { repos: searchRepos } : null, planning },
+        {
+          request: job.request,
+          ticketKey: job.ticketKey,
+          baseCommit: w.baseCommit,
+          commands,
+          investigate: searchRepos ? { repos: searchRepos } : null,
+          planning,
+          hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
+        },
         e.message,
         answering ? question : null,
       );
@@ -1456,13 +1507,17 @@ export class Runner {
       // What it may read beyond its own folder: the known repos, and for planning the brief's folder (it links notes).
       const readable = planning ? [...planning.repos.map((r) => r.path), dirname(planning.brief)] : searchRepos?.map((r) => r.path);
       const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, readable);
+      const model = modelFor(e.step, job, this.stepModels());
+      chosen = model;
 
       const runOnce = (): { id: number; done: Promise<RunResult> } => {
         if (live.cancelled) throw new Error('the job was closed before its session started');
         if (live.stoppedForRestart) throw new Error("the step was stopped for ARIADNE's restart before its session started");
         const id = this.store.startRun(jobId, e.step, sessionId, this.now());
         this.store.setRunClaude(id, claude.file, claude.version ?? null);
-        const running = startClaude(claude, stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir }), {
+        this.store.setRunModel(id, model.model, model.effort);
+        const args = stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir, model: model.model, effort: model.effort });
+        const running = startClaude(claude, args, {
           cwd: dir,
           env: this.env,
           prompt,
@@ -1488,6 +1543,7 @@ export class Runner {
           onInit: (init) => {
             if (this.halted) return;
             this.store.setRunApiKeySource(id, init.apiKeySource);
+            if (init.model !== null) this.store.setRunModelUsed(id, init.model);
             if (init.apiKeySource !== 'none') {
               live.refused = `the step ran with apiKeySource "${init.apiKeySource}", not the claude.ai login, so the app ended it`;
               running.kill();
@@ -1518,6 +1574,7 @@ export class Runner {
         result = await attempt.done;
         if (this.halted) return;
       }
+      friction = readFriction();
       outcome = await this.outcomeOf(e.step, result, live, stepDir);
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
@@ -1538,6 +1595,7 @@ export class Runner {
       }
     } catch (err) {
       if (this.halted) return;
+      if (result !== null) friction ??= readFriction();
       outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err), ...(err instanceof SignInError ? { signIn: err.hold } : {}) };
     } finally {
       if (this.live.get(jobId) === live) this.live.delete(jobId);
@@ -1557,7 +1615,14 @@ export class Runner {
       const r = result?.result;
       this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd });
     }
-    this.dispatch(jobId, { type: 'StepEnded', step: e.step, outcome });
+    // A cancelled run is no failure of its step: the job has ended anyway.
+    const model = chosen !== null && !live.cancelled ? { model: chosen.model } : {};
+    this.dispatch(jobId, { type: 'StepEnded', step: e.step, outcome, ...(friction === null ? {} : { friction }), ...model });
+  }
+
+  /** The settings for the next run: the host's port, else models.json. */
+  private stepModels(): ModelSettings {
+    return (this.opts.stepModels ?? modelSettingsFile(this.opts.dataDir))();
   }
 
   private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace): Promise<StepOutcome> {

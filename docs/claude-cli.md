@@ -43,6 +43,25 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
 - A `claude` child is not ended when the app dies. On start, the runner kills the process it recorded for any run
   left unfinished, but only if that pid is still running `claude`, before it resumes the session.
 
+## Model and effort
+
+- `claude --help` (2.1.341, 13 Dec 2026): `--model <model>` takes an alias (`fable`, `opus`, `sonnet`) or a full
+  name; `--effort <level>` takes `low`, `medium`, `high`, `xhigh` or `max`. Every step's run passes both
+  (`stepArgs`), chosen by `modelFor` from `<data>/models.json` (Options), the job's `hard` and its Retry on Opus.
+- **Tested:** with `~/.claude/settings.json` saying `opus[1m]` at High, `--model sonnet --effort medium` started on
+  `claude-sonnet-5-5` (init's `model`). The flags beat the settings. Effort is not reported anywhere in the stream,
+  so the run record keeps the effort passed, and init's model as `model_used`.
+- **Tested:** a model claude refuses (`--model sonet`) exits 1 with `[claude-code:unrecognized_model]` on stderr and a
+  `result` with `is_error: true`, `api_error_status: 404` and "There's an issue with the selected model (sonet)".
+  Options' Save checks each changed model with one tiny run (`modelCheckArgs`: `--setting-sources ""`, `--tools ""`,
+  `--effort low`, `--max-budget-usd 0.05`, its own system prompt; about $0.005) and saves nothing if any is refused.
+  `error_max_budget_usd` still means the model was accepted. Without `--setting-sources ""` the same check loaded the
+  user's setup and cost $0.18.
+- **Tested:** `total_cost_usd` on a resumed session is the **session's** total so far, not the run's: a run reporting
+  $0.006, resumed, reported $0.011. `num_turns` is the run's own. So a step that resumes another's session (plan on
+  understand's, and fix on build's before this change) reported both runs' cost. The app shows a run's own share
+  (`ownCostsOf`: its figure less the same session's previous figure), on the job screen and in the header's Today.
+
 ## Context cost per step
 
 - **Tested:** a run that only replied "ok", with Nick's full setup, loaded 658 tools (all plugins, MCP servers and
