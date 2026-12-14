@@ -21,8 +21,9 @@ module.exports = {
   nodeGypRebuild: false,
   win: {
     target: [{ target: 'nsis', arch: ['x64', 'arm64'] }],
-    // D5 (ARIADNE's own icon) hasn't landed, so the installer and the app use Electron's default icon. When it lands,
-    // this is the one line to set: icon: 'build/icon.ico'.
+    // ARIADNE's own icon (the exe, the installer, the Start menu and desktop shortcuts), made by npm run icons from
+    // assets/ariadne.svg and committed.
+    icon: 'build/icon.ico',
   },
   nsis: {
     oneClick: true,

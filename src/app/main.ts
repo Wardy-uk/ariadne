@@ -4,7 +4,7 @@
 
 import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -38,7 +38,8 @@ import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_NAME, trayMenu, trayTooltip } from './about.js';
+import { APP_ID, APP_NAME, ICONS, trayIconFiles, trayMenu, trayTooltip } from './about.js';
+import { registerAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
@@ -55,6 +56,11 @@ import { resumeTabArgs, trustTabArgs } from './terminal.js';
 // %APPDATA%\ARIADNE: an older copy still running would then not block this one, and both would run the jobs. Keep it
 // at work-loop until the internal rename moves it on purpose. It must be set before the lock.
 app.setPath('userData', join(app.getPath('appData'), 'work-loop'));
+
+// ARIADNE's own Windows identity (electron-builder.cjs's appId), before any window, tray or notification: without it
+// Windows takes Electron's default, grouping ARIADNE on the taskbar with any other Electron app run from a checkout
+// and heading its notifications "Electron".
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -81,6 +87,11 @@ function claudeNow(): ClaudeCommand | null {
 }
 
 const root = app.getAppPath();
+// ARIADNE's icon files (npm run icons makes them from assets/ariadne.svg; build-app copies them here, and dist/app
+// ships in the installer).
+const iconsDir = join(root, 'dist', 'app', 'icons');
+/** Every notification's icon. */
+const notifyIcon = join(iconsDir, ICONS.notify);
 // Outside any folder with a CLAUDE.md: a step's session would load one from a parent folder of its worktree.
 const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
 mkdirSync(dataDir, { recursive: true });
@@ -235,7 +246,7 @@ const setup: Setup = new Setup({
   openTab: (args) => openTab(args),
   notify: (text) => {
     if (!Notification.isSupported()) return;
-    const n = new Notification({ title: `${APP_NAME} Setup`, body: text });
+    const n = new Notification({ title: `${APP_NAME} Setup`, body: text, icon: notifyIcon });
     n.on('click', () => showSetup());
     n.show();
   },
@@ -362,7 +373,7 @@ function restartToInstall(): string | null {
     restarting = false;
     runner.releaseHold('update');
     updater.ready(staged.version);
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why }).show();
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why, icon: notifyIcon }).show();
   };
   void runner
     .restartWhenIdle('update', (running) => updater.waiting(staged.version, running))
@@ -390,7 +401,7 @@ function noteActivity(jobId: string, text: string): void {
   // Merge when checks pass giving up, or a merge gh refused, isn't a wait, but Nick is told at once: he chose to merge.
   if ((text.includes(MERGE_GAVE_UP) || text.includes(MERGE_FAILED)) && Notification.isSupported()) {
     const job = store.getJob(jobId);
-    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text });
+    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text, icon: notifyIcon });
     n.on('click', () => showJob(jobId));
     n.show();
   }
@@ -427,7 +438,7 @@ function noticeWaits(job: Job): void {
   if (!waitsOnYou(job)) return;
   const fresh = items.find((i) => !before.includes(waitKey(i)));
   if (!fresh || !Notification.isSupported()) return;
-  const n = new Notification({ title: waitLabel(fresh), body: displayTitle(job) });
+  const n = new Notification({ title: waitLabel(fresh), body: displayTitle(job), icon: notifyIcon });
   n.on('click', () => showJob(job.id));
   n.show();
 }
@@ -452,19 +463,16 @@ function changed(): void {
   redraw();
 }
 
+const trayImages = new Map<boolean, Electron.NativeImage>();
+/** The tray's image: ARIADNE's icon, or the same with an amber dot when something waits on Nick; 16 px and 32 px. */
 function trayIcon(waiting: boolean): Electron.NativeImage {
-  // A filled dot, drawn here so the app ships no image: blue, or amber when something waits on Nick.
-  const size = 32;
-  const [r, g, b] = waiting ? [0xf0, 0xa0, 0x30] : [0x5a, 0xa2, 0xff];
-  const pixels = Buffer.alloc(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const d = Math.hypot(x - size / 2 + 0.5, y - size / 2 + 0.5);
-      const alpha = Math.max(0, Math.min(1, size / 2 - 2 - d + 0.5));
-      pixels.set([b, g, r, Math.round(alpha * 255)], (y * size + x) * 4);
-    }
-  }
-  return nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: 2 });
+  const made = trayImages.get(waiting);
+  if (made) return made;
+  const files = trayIconFiles(waiting);
+  const image = nativeImage.createFromPath(join(iconsDir, files.x1));
+  image.addRepresentation({ scaleFactor: 2, buffer: readFileSync(join(iconsDir, files.x2)) });
+  trayImages.set(waiting, image);
+  return image;
 }
 
 function updateTray(): void {
@@ -487,6 +495,8 @@ function showWindow(): BrowserWindow {
     width: 1440,
     height: 940,
     title: APP_NAME,
+    // The window's and the taskbar's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
+    icon: join(iconsDir, ICONS.ico),
     backgroundColor: '#0e1217',
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -571,7 +581,7 @@ function restartFrom(checkout: string): void {
   const script = join(root, 'scripts', 'relaunch.mjs');
   const child = spawn(nodePath, [script, String(process.pid), checkout, join(logs, 'relaunch.log')], { detached: true, stdio: 'ignore', windowsHide: true });
   child.once('error', (err) => {
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: err.message }).show();
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: err.message, icon: notifyIcon }).show();
   });
   // Only once the relauncher is running does the app quit: without it, nothing would start the app again.
   child.once('spawn', () => {
@@ -986,6 +996,9 @@ void app
 
 async function startUp(): Promise<void> {
   Menu.setApplicationMenu(null);
+  // A checkout's notifications say ARIADNE: Windows finds the name for APP_ID in the registry, as an installed copy's
+  // Start menu shortcut gives it. Not awaited; if reg fails, a notification is headed by the raw id, nothing worse.
+  if (!installed && process.platform === 'win32') void registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
   // version is said (install-failed), never tried again by itself.

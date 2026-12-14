@@ -111,6 +111,8 @@ input, select { height: 40px; box-sizing: border-box; }
 
 .about { max-width: 720px; }
 .about h1 { font-size: 20px; margin: 0; }
+.about-head { display: flex; align-items: center; gap: 14px; }
+.about-icon { flex: none; width: 64px; height: 64px; }
 .about dl { display: flex; flex-direction: column; gap: 10px; margin: 0; }
 .about dt { font-weight: 700; }
 .about dd { margin: 2px 0 0; }

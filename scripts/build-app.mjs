@@ -3,9 +3,15 @@
 
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { build } from 'esbuild';
+import { ICONS_DIR, ICO_FILE, SIZES, pngName } from './icons-lib.mjs';
 
 const out = 'dist/app';
 mkdirSync(out, { recursive: true });
+// ARIADNE's icon files, as npm run icons made them (committed): the window's .ico, the tray's, notifications' and
+// About's PNGs. dist/app ships in the installer, so an installed copy has them where a checkout does.
+mkdirSync(`${out}/icons`, { recursive: true });
+copyFileSync(ICO_FILE, `${out}/icons/ariadne.ico`);
+for (const size of SIZES) for (const waiting of [false, true]) copyFileSync(`${ICONS_DIR}/${pngName(size, waiting)}`, `${out}/icons/${pngName(size, waiting)}`);
 const common = { bundle: true, sourcemap: true, logLevel: 'warning' };
 
 await Promise.all([
