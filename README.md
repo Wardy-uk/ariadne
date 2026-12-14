@@ -50,6 +50,9 @@ carry on. To stop it, right-click the tray icon and choose **Quit**.
 3. **Start a job.** Type a request or a ticket key into the box, or take a suggestion from **Up next**. The job appears
    as a card, and shows under **Waiting on you** when it needs an answer.
 
+Feedback (the header's **Feedback** button, and each job's friction notes) needs twg signed in on the Setup screen, and
+no file: ARIADNE carries its own feedback settings. Until twg is signed in, feedback is kept and sent later.
+
 ## Update
 
 A clone doesn't update itself. To update it:
@@ -79,5 +82,6 @@ names the branch; run `git switch main`).
 - [`docs/pilot.md`](docs/pilot.md): the installer route, for people who aren't running from a clone, and the first job
   step by step.
 - [`docs/engine.md`](docs/engine.md): the engine's ports and how another host embeds it.
-- [`docs/feedback.md`](docs/feedback.md): how feedback reaches Jira.
+- [`docs/feedback.md`](docs/feedback.md): how feedback reaches Jira (built-in settings, `feedback.json` an optional
+  override).
 - [`CLAUDE.md`](CLAUDE.md): the code's layout and the rules that are easy to break.

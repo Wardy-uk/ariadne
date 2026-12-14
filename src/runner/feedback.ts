@@ -4,9 +4,10 @@
 // item the query found, never another key) and `jira workitem attachment upload` (the screenshot). Every job's own Jira
 // writes (src/runner/jira.ts) keep their cards.
 //
-// Every item is saved in the store before a send is tried, so nothing is lost: a send that fails, twg signed out,
-// Setup's account hold, a missing feedback.json or the agents' daily cap keep it queued with why, and it is retried
-// every few minutes, at start and when twg signs in. One send runs at a time, so nothing goes out twice.
+// Every item is saved in the store before a send is tried, so nothing is lost: a send that fails (Jira's reason, on one
+// line), twg missing or signed out, Setup's account hold, a bad feedback.json or the agents' daily cap keep it queued
+// with why, and it is retried every few minutes, at start and when twg signs in. One send runs at a time, so nothing
+// goes out twice. Settings are built in (DEFAULT_FEEDBACK_SETTINGS); a valid feedback.json replaces them whole.
 
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -20,6 +21,7 @@ import {
   FEEDBACK_LABEL,
   WAITS_FOR_TOMORROW,
   agentCapLeft,
+  defaultFeedbackSettings,
   feedbackLineOf,
   frictionLineOf,
   frictionOf,
@@ -38,8 +40,8 @@ const RETRY_EVERY_MS = 5 * 60 * 1000;
 /** The only twg commands feedback runs (a test holds it to them). */
 export const FEEDBACK_COMMANDS = ['user get', 'jira workitem query', 'jira workitem create', 'jira workitem comment create', 'jira workitem attachment upload'] as const;
 
-export const TWG_SIGNED_OUT = 'twg is signed out: sign in on the Setup screen';
-export const TWG_MISSING = "twg isn't installed: install it on the Setup screen";
+export const TWG_SIGNED_OUT = 'Feedback waits for twg: sign in on the Setup screen';
+export const TWG_MISSING = 'Feedback waits for twg: install it on the Setup screen';
 
 export interface FeedbackOptions {
   store: Store;
@@ -77,17 +79,36 @@ export function feedbackSettingsFile(dataDir: string): string {
   return join(dataDir, FEEDBACK_FILE);
 }
 
-/** feedback.json read now: the settings, or why nothing can be sent. */
+/**
+ * The settings to send with, read now: the built-in default when there is no feedback.json; the file's own, replacing
+ * the default whole, when it is valid; and why nothing can be sent when the file is there but bad or unreadable (never
+ * the default in its place). Never throws.
+ */
 export function readFeedbackSettings(dataDir: string): FeedbackSettings | string {
   const file = feedbackSettingsFile(dataDir);
-  if (!existsSync(file)) return `${FEEDBACK_FILE} isn't set up in ARIADNE's data folder (docs/feedback.md)`;
+  if (!existsSync(file)) return defaultFeedbackSettings();
+  let text: string;
+  try {
+    text = readFileSync(file, 'utf8');
+  } catch (err) {
+    return `${FEEDBACK_FILE} can't be read: ${oneLineOf(err instanceof Error ? err.message : String(err))}`;
+  }
   let raw: unknown;
   try {
-    raw = JSON.parse(readFileSync(file, 'utf8'));
+    raw = JSON.parse(text);
   } catch (err) {
     return `${FEEDBACK_FILE} doesn't read as JSON: ${err instanceof Error ? err.message : String(err)}`;
   }
   return parseFeedbackSettings(raw);
+}
+
+/** The most of a Jira refusal the board's line keeps. */
+const REASON_MAX = 200;
+
+/** A message on one line: whitespace (newlines too) collapsed, cut at `REASON_MAX`. */
+function oneLineOf(text: string): string {
+  const t = text.replace(/\s+/g, ' ').trim();
+  return t.length > REASON_MAX ? `${t.slice(0, REASON_MAX - 1)}…` : t;
 }
 
 /** The folder screenshots wait in until sent. */
@@ -285,9 +306,9 @@ export class Feedback {
     return sent;
   }
 
-  /** Why a send failed: twg asked whether it is signed in, rather than its error read. */
+  /** Why a send failed: twg asked whether it is signed in, else Jira's (or twg's) own reason, on one line. */
   private async whyFailed(err: unknown): Promise<string> {
-    const own = err instanceof Error ? err.message : String(err);
+    const own = oneLineOf(err instanceof Error ? err.message : String(err));
     if (!this.opts.signInProbe) return own;
     try {
       const state = await this.opts.signInProbe('twg');
@@ -305,7 +326,7 @@ export class Feedback {
     if (known) return known;
     const out = (await twgJson(this.exec, ['user', 'get', owner])) as { data?: { accountId?: string } };
     const id = out.data?.accountId;
-    if (!id) throw new Error(`twg found no account for the feedback owner in ${FEEDBACK_FILE}`);
+    if (!id) throw new Error(`twg found no account for the feedback owner`);
     this.owners.set(owner, id);
     return id;
   }

@@ -74,6 +74,25 @@ export interface FeedbackSettings {
   fields: Record<string, string>;
 }
 
+/**
+ * The settings every copy of ARIADNE carries (Nick, 14 Dec 2026), so feedback needs no file: ND, as a Task, with the one
+ * field ND's Task requires, assigned to Nick. `owner` is his Jira account id (`twg user get` takes an id or an email).
+ * It holds no token, key or secret: twg keeps its own login. A valid feedback.json replaces it whole. Frozen: use
+ * `defaultFeedbackSettings()`, which gives a copy.
+ */
+export const DEFAULT_FEEDBACK_SETTINGS: Readonly<FeedbackSettings> = Object.freeze({
+  space: 'ND',
+  owner: '712020:f108bd7f-b362-41d7-83ca-f8c0c0bbac65',
+  issueType: DEFAULT_ISSUE_TYPE,
+  fields: Object.freeze({ 'Work Classification': 'General Maintenance' }),
+});
+
+/** A copy of the built-in settings, which the caller may change without touching the next one. */
+export function defaultFeedbackSettings(): FeedbackSettings {
+  const d = DEFAULT_FEEDBACK_SETTINGS;
+  return { space: d.space, owner: d.owner, issueType: d.issueType, fields: { ...d.fields } };
+}
+
 const KEY_LIKE = /token|secret|password|passwd|^pass$|^key$|api[_-]?key|private[_-]?key/i;
 
 function keyLikeField(v: unknown): string | null {
@@ -93,7 +112,10 @@ function keyLikeField(v: unknown): string | null {
   return null;
 }
 
-/** feedback.json checked: the settings, or why they can't be used. Nothing is ever filled in from a default but the type. */
+/**
+ * feedback.json checked: the settings, or why they can't be used. The file replaces the built-in default whole: nothing
+ * is filled in from it but the issue type, and a bad file is never swapped for the default.
+ */
 export function parseFeedbackSettings(raw: unknown): FeedbackSettings | string {
   const keyish = keyLikeField(raw);
   if (keyish) return `${FEEDBACK_FILE} has a "${keyish}" field: it holds no keys (twg keeps its own login)`;
