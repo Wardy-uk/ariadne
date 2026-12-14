@@ -84,19 +84,13 @@ idea) straight to Jira, assigned to the feedback owner, with no card: ARIADNE ad
 job. Tick **Include a screenshot of this window** only when the window shows nothing confidential. Each job's steps
 also note their friction (cards they kept hitting, unclear parts of the brief), and ARIADNE raises it when the job ends.
 
-It needs one file, `feedback.json`, in ARIADNE's data folder (`%LOCALAPPDATA%\work-loop`). Ask the feedback owner for
-the values:
+There is nothing to set up: ARIADNE carries its own feedback settings, the same in a clone and an installed copy. What
+feedback needs is **twg signed in** on the Setup screen. It holds no password or token: twg sends with its own sign-in.
+While twg is missing or signed out, or if Jira refuses an item, your feedback is kept and sent later, and the board says
+why ("Feedback waits for twg: sign in on the Setup screen", or Jira's own reason).
 
-```json
-{
-  "space": "<SPACE KEY>",
-  "owner": "<the feedback owner's email>",
-  "fields": { "Work Classification": "General Maintenance" }
-}
-```
-
-It holds no password or token: twg sends with its own sign-in. Until the file is there, or while twg is signed out,
-your feedback is kept and sent later, and the board says why. `docs/feedback.md` has the rest.
+A `feedback.json` in ARIADNE's data folder (`%LOCALAPPDATA%\work-loop`) is an optional override that replaces the
+built-in settings whole; most people never need one. `docs/feedback.md` has the rest.
 
 ## Updates
 

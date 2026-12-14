@@ -5,10 +5,24 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { FEEDBACK_LABEL, WAITS_FOR_TOMORROW } from '../../src/core/feedback.js';
+import {
+  DEFAULT_FEEDBACK_SETTINGS,
+  FEEDBACK_LABEL,
+  WAITS_FOR_TOMORROW,
+  defaultFeedbackSettings,
+  parseFeedbackSettings,
+} from '../../src/core/feedback.js';
 import { type FrictionNote, type Job, createJob } from '../../src/core/job.js';
 import type { Exec } from '../../src/runner/exec.js';
-import { FEEDBACK_COMMANDS, Feedback, type FeedbackOptions, TWG_SIGNED_OUT, staleShots } from '../../src/runner/feedback.js';
+import {
+  FEEDBACK_COMMANDS,
+  Feedback,
+  type FeedbackOptions,
+  TWG_MISSING,
+  TWG_SIGNED_OUT,
+  readFeedbackSettings,
+  staleShots,
+} from '../../src/runner/feedback.js';
 import { Store } from '../../src/store/store.js';
 
 interface Call {
@@ -29,9 +43,9 @@ function fakeTwg(routes: Record<string, (c: Call, n: number) => Reply> = {}, bef
   const calls: Call[] = [];
   const counts = new Map<string, number>();
   const defaults: Record<string, (c: Call, n: number) => Reply> = {
-    'user get': (c) => ({ data: { accountId: c.args[2] === 'o@example.test' ? 'acc-1' : 'acc-2' } }),
+    'user get': (c) => ({ data: { accountId: c.args[2] === 'o@example.test' ? 'acc-1' : c.args[2] === DEFAULT_FEEDBACK_SETTINGS.owner ? 'acc-default' : 'acc-2' } }),
     'workitem query': () => ({ data: { issues: [] } }),
-    'workitem create': (_c, n) => ({ data: { key: `XY-${100 + n}` } }),
+    'workitem create': (c, n) => ({ data: { key: `${c.flag('--space') ?? 'XY'}-${100 + n}` } }),
     'workitem comment create': () => ({ data: { id: '7' } }),
     'workitem attachment upload': () => ({ data: {} }),
   };
@@ -39,7 +53,7 @@ function fakeTwg(routes: Record<string, (c: Call, n: number) => Reply> = {}, bef
     expect(file).toBe('twg');
     expect(args.slice(-4)).toEqual(['-o', 'json', '--output-summary', 'none']);
     const first = args.findIndex((a) => a.startsWith('-'));
-    const words = args.slice(0, first).filter((w) => w !== 'jira' && !/@|^acc-|^o-/.test(w));
+    const words = args.slice(0, first).filter((w) => w !== 'jira' && !/@|^acc-|^o-|^\d+:/.test(w));
     const route = words.join(' ');
     const flag = (name: string): string | undefined => (args.includes(name) ? args[args.indexOf(name) + 1] : undefined);
     const textFile = flag('--description-file') ?? flag('--body-file');
@@ -128,15 +142,133 @@ describe('settings, never hard-coded (check 2)', () => {
     expect(twg.calls.find((x) => x.route === 'workitem query')?.flag('--jql')).toContain('project = "AB"');
   });
 
-  it('with no feedback.json runs nothing, and keeps the item saying so', async () => {
+});
+
+describe('the built-in default (checks 1 to 6, 9 and 10 of the built-in settings job)', () => {
+  const nickId = DEFAULT_FEEDBACK_SETTINGS.owner;
+
+  it('with no feedback.json sends an ND Task with Work Classification, assigned to the default owner, and queues nothing', async () => {
     settings(null);
+    const twg = fakeTwg({ 'workitem create': (_c, n) => ({ data: { key: `ND-${900 + n}` } }) });
+    const f = feedback(twg.exec);
+    expect(await f.submit(person)).toEqual({ key: 'ND-901', commented: false });
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    expect(c.flag('--space')).toBe('ND');
+    expect(c.flag('--type')).toBe('Task');
+    expect(c.flag('--field')).toBe('Work Classification=General Maintenance');
+    expect(c.flag('--assignee')).toBe('acc-default');
+    // The owner was looked up by the account id, and the open-items search is on ND.
+    expect(twg.calls.find((x) => x.route === 'user get')?.args.slice(0, 3)).toEqual(['user', 'get', nickId]);
+    expect(twg.calls.find((x) => x.route === 'workitem query')?.flag('--jql')).toContain('project = "ND"');
+    expect(store.queuedFeedback()).toEqual([]);
+    expect(f.status().line).toBeNull();
+
+    // An agent's friction item takes the same road.
+    const g = await f.raiseFriction(jobWith('job-dflt', [{ step: 'build', note: 'a card for the build step kept coming back' }]));
+    expect(g).toEqual({ key: 'ND-902', commented: false });
+    const second = twg.calls.filter((x) => x.route === 'workitem create')[1] as Call;
+    expect(second.flag('--space')).toBe('ND');
+    expect(second.flag('--assignee')).toBe('acc-default');
+    expect(second.flag('--field')).toBe('Work Classification=General Maintenance');
+  });
+
+  it("a valid feedback.json replaces the default whole: its space, owner, no extra fields, type Task", async () => {
+    settings({ space: 'XY', owner: 'o@example.test' });
+    const twg = fakeTwg();
+    await feedback(twg.exec).submit(person);
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    expect(c.flag('--space')).toBe('XY');
+    expect(c.args).not.toContain('--field');
+    expect(c.flag('--type')).toBe('Task');
+    expect(c.flag('--assignee')).toBe('acc-1');
+    expect(twg.calls.find((x) => x.route === 'user get')?.args[2]).toBe('o@example.test');
+    expect(twg.calls.some((x) => x.args.includes(nickId))).toBe(false);
+  });
+
+  it('a bad feedback.json sends nothing, says what is wrong, and never falls back to the default, even on a retry', async () => {
+    const bad: [string, string][] = [
+      ['{ not json', "doesn't read as JSON"],
+      [JSON.stringify({ owner: 'o@example.test' }), '"space"'],
+      [JSON.stringify({ space: 'XY' }), '"owner"'],
+      [JSON.stringify({ space: 'XY', owner: 'o@example.test', apiToken: 'x' }), '"apiToken"'],
+    ];
+    for (const [text, why] of bad) {
+      writeFileSync(join(dir, 'feedback.json'), text);
+      const twg = fakeTwg();
+      const f = feedback(twg.exec);
+      const r = await f.submit(person);
+      expect(r).toEqual({ kept: expect.stringContaining('feedback.json') });
+      expect((r as { kept: string }).kept).toContain(why);
+      await f.retry();
+      expect(twg.calls).toEqual([]);
+      expect(f.status().line).toContain('feedback.json');
+      // Fixing it sends the queued item.
+      settings({ space: 'XY', owner: 'o@example.test' });
+      await f.retry();
+      expect(twg.calls.find((x) => x.route === 'workitem create')?.flag('--space')).toBe('XY');
+      expect(store.queuedFeedback()).toEqual([]);
+    }
+  });
+
+  it('removing a bad feedback.json sends the queued item with the default', async () => {
+    writeFileSync(join(dir, 'feedback.json'), '{');
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    await f.submit(person);
+    expect(twg.calls).toEqual([]);
+    settings(null);
+    await f.retry();
+    expect(twg.calls.find((x) => x.route === 'workitem create')?.flag('--space')).toBe('ND');
+    expect(store.queuedFeedback()).toEqual([]);
+  });
+
+  it("a feedback.json that can't be read keeps the item with a reason naming it, and never throws", async () => {
+    rmSync(join(dir, 'feedback.json'), { force: true });
+    mkdirSync(join(dir, 'feedback.json'));
     const twg = fakeTwg();
     const f = feedback(twg.exec);
     const r = await f.submit(person);
-    expect(twg.calls).toEqual([]);
     expect(r).toEqual({ kept: expect.stringContaining('feedback.json') });
+    await expect(f.retry()).resolves.toBeUndefined();
+    expect(twg.calls).toEqual([]);
     expect(store.queuedFeedback()).toHaveLength(1);
-    expect(f.status().line).toContain('feedback.json');
+  });
+
+  it('holds no secret-like field, passes the file check, and a copy changed does not change the next', () => {
+    expect(parseFeedbackSettings(DEFAULT_FEEDBACK_SETTINGS)).toEqual(DEFAULT_FEEDBACK_SETTINGS);
+    expect(typeof parseFeedbackSettings(DEFAULT_FEEDBACK_SETTINGS)).not.toBe('string');
+    const names = JSON.stringify(DEFAULT_FEEDBACK_SETTINGS).match(/"[^"]*"(?=\s*:)/g) ?? [];
+    expect(names.length).toBeGreaterThan(0);
+    for (const n of names) expect(n).not.toMatch(/token|secret|password|passwd|key/i);
+    expect(DEFAULT_FEEDBACK_SETTINGS).toEqual({
+      space: 'ND',
+      owner: '712020:f108bd7f-b362-41d7-83ca-f8c0c0bbac65',
+      issueType: 'Task',
+      fields: { 'Work Classification': 'General Maintenance' },
+    });
+    const a = defaultFeedbackSettings();
+    a.space = 'ZZ';
+    a.fields.Extra = 'x';
+    expect(defaultFeedbackSettings()).toEqual(DEFAULT_FEEDBACK_SETTINGS);
+    expect(readFeedbackSettings(join(dir, 'no-such-folder'))).toEqual(DEFAULT_FEEDBACK_SETTINGS);
+  });
+
+  it('an item queued before the built-in default (kept for the missing file) is sent on the next retry', async () => {
+    settings(null);
+    const id = store.saveFeedback(
+      { source: 'person', type: 'bug', text: 'Queued long ago.', version: '1.0.0', screen: 'job', jobId: null, jobTitle: null, copy: 'laptop-1', screenshot: null },
+      clock.toISOString(),
+    );
+    store.feedbackKept(id, "feedback.json isn't set up in ARIADNE's data folder (docs/feedback.md)", false);
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    expect(f.status().line).toContain("isn't set up");
+    await f.retry();
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    expect(c.flag('--space')).toBe('ND');
+    expect(c.flag('--type')).toBe('Task');
+    expect(store.queuedFeedback()).toEqual([]);
+    expect(f.status().line).toBeNull();
   });
 });
 
@@ -278,6 +410,7 @@ describe('kept and retried (check 10)', () => {
     const twg = fakeTwg({ 'workitem query': () => (signedIn ? { data: { issues: [] } } : new Error('401')) });
     const f = feedback(twg.exec, { signInProbe: async () => (signedIn ? 'ok' : 'signed-out') });
     expect(await f.submit(person)).toEqual({ kept: TWG_SIGNED_OUT });
+    expect(TWG_SIGNED_OUT).toBe('Feedback waits for twg: sign in on the Setup screen');
     expect(f.status().line).toBe(`1 feedback item kept: ${TWG_SIGNED_OUT}. ARIADNE will send it when it can`);
     signedIn = true;
     await f.retry();
@@ -285,6 +418,33 @@ describe('kept and retried (check 10)', () => {
     expect(creates).toHaveLength(1);
     await f.retry();
     expect(twg.calls.filter((c) => c.route === 'workitem create')).toHaveLength(1);
+  });
+
+  it('with twg not installed (the probe says missing) keeps the item, saying to install it on the Setup screen', async () => {
+    const twg = fakeTwg({ 'workitem query': () => new Error('spawn twg ENOENT') });
+    const f = feedback(twg.exec, { signInProbe: async () => 'missing' });
+    const r = await f.submit(person);
+    expect(r).toEqual({ kept: TWG_MISSING });
+    expect(TWG_MISSING).toMatch(/^Feedback waits for twg: .*install.*Setup screen/);
+    expect(f.status().line).toContain(TWG_MISSING);
+    expect(store.queuedFeedback()).toHaveLength(1);
+  });
+
+  it("a Jira refusal keeps the item with Jira's message on one line, and the board shows it", async () => {
+    const refusal = new Error('Field "Work Classification" is required.\n  You do not have permission\tto create issues in ND.\n');
+    const twg = fakeTwg({ 'workitem create': () => refusal });
+    const f = feedback(twg.exec, { signInProbe: async () => 'ok' });
+    const r = await f.submit(person);
+    const kept = (r as { kept: string }).kept;
+    expect(kept).toContain('Field "Work Classification" is required. You do not have permission to create issues in ND.');
+    expect(kept).not.toMatch(/[\r\n\t]/);
+    expect(store.queuedFeedback()[0]?.error).toBe(kept);
+    expect(f.status().line).toContain(kept);
+    expect(f.status().line).not.toMatch(/[\r\n]/);
+    // A very long refusal is cut.
+    const long = fakeTwg({ 'workitem create': () => new Error(`nope ${'x'.repeat(500)}`) });
+    const k2 = (await feedback(long.exec).submit(person) as { kept: string }).kept;
+    expect(k2.length).toBeLessThanOrEqual(200);
   });
 
   it('runs one send at a time, so two retries at once send an item once', async () => {
