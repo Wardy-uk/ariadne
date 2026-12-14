@@ -139,6 +139,8 @@ describe("the steps name the remote's own host (check 2)", () => {
     expect(message.split('\n')[0]).toContain("Git Credential Manager can't ask you");
     expect(message).toContain('1. In https://tfs.example.test, create');
     expect(isLoginMessage(message)).toBe(true);
+    expect(isLoginMessage(`understand failed: ${message}`)).toBe(true);
+    expect(isLoginMessage("understand failed: can't reach https://tfs.example.test (the remote of Leads): Could not resolve host")).toBe(false);
     expect(isLoginMessage("can't reach https://tfs.example.test (the remote of Leads): Could not resolve host")).toBe(false);
     expect(isLoginMessage('git fetch failed: something else')).toBe(false);
   });

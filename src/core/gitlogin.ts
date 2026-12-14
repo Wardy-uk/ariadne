@@ -121,9 +121,12 @@ export function loginLead(url: string, repo: string): string {
   return `${GIT_LOGIN_LEAD} ${p.origin} (the remote of ${repo}).${why}`;
 }
 
-/** Whether a failure's text is one of these login messages. */
+/**
+ * Whether a failure's text is one of these login messages: bare (Start job's refusal) or after the machine's
+ * "<step> failed: " (a stopped job's reason).
+ */
 export function isLoginMessage(text: string): boolean {
-  return text.startsWith(GIT_LOGIN_LEAD);
+  return text.replace(/^[\w-]+ failed: /, '').startsWith(GIT_LOGIN_LEAD);
 }
 
 /** One `git ls-remote --symref <remote> HEAD`, classified. */
