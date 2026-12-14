@@ -5,7 +5,9 @@ import type { UpdateView } from '../core/appupdate.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
-import type { ProjectMove } from '../core/project.js';
+import type { ProjectMove, SavedSearch } from '../core/project.js';
+import type { PlannedDraft, WorkItemFull, WorkItemQuery } from '../core/workitem.js';
+import type { FindOutcome, SavedSearchesView } from '../runner/workitems.js';
 import type { JobEvent } from '../core/machine.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
@@ -34,6 +36,11 @@ export interface AppState {
   setup: SetupRow[];
   /** Why Up next and the Jira writes wait on twg's account (`jiraHoldOf`), or null. */
   jiraHold: string | null;
+  /**
+   * Each project's kept Jira search as last read: its new matches (in no project yet). Memory only; nothing is added
+   * from it until Nick ticks an item. Missing in other hosts.
+   */
+  savedSearches?: SavedSearchesView;
   /**
    * ARIADNE's own updates (an installed copy's AppUpdater): the state, the source, the last check. Its state is `off`
    * in a checkout. Missing in other hosts.
@@ -189,6 +196,20 @@ export interface WorkLoopApi {
    * not (shown on the row), or a question to ask first, sent again with `confirmed` on Yes.
    */
   projectMove(project: string, plannedId: string, move: ProjectMove, confirmed: boolean): Promise<string | { ask: string } | null>;
+  /**
+   * Add a job: by hand (one draft) or the ticked work items from Jira (one draft each, with its `ticket`), saved into
+   * `phase` (an existing phase, or a new name) with the next free ids, each at its band's end. Never starts a job.
+   * Returns why not (nothing saved), or null once saved.
+   */
+  projectAdd(project: string, phase: string, drafts: PlannedDraft[]): Promise<string | null>;
+  /** From Jira's Find: by keys, the saved search Feedback for me, or a JQL. A read of twg only; the rows, or why none. */
+  workItemsFind(query: WorkItemQuery): Promise<FindOutcome>;
+  /** The ticked work items read in full (summary, priority, description, acceptance criteria), or why not. */
+  workItemsRead(keys: string[]): Promise<{ items: WorkItemFull[] } | { why: string }>;
+  /** Keeps a Jira search for the project (its file's `search`), or with null drops it. Returns why not, or null. */
+  projectSetSearch(project: string, search: SavedSearch | null): Promise<string | null>;
+  /** Reads the projects' kept searches again, unless read in the last minute (opening a project screen). */
+  savedSearchesRefresh(): Promise<void>;
   /** Setup: checks one tool's row again, or every row. Never reads or stores a token: it asks each tool. */
   setupCheck(tool: ToolName | null): Promise<void>;
   /** Setup: opens the tool's Install tab (winget, or twg's documented installer) and watches its row. Returns why not, or null. */
@@ -253,6 +274,11 @@ export const CHANNELS = {
   projectSkip: 'work-loop:project-skip',
   projectKeepGoing: 'work-loop:project-keep-going',
   projectMove: 'work-loop:project-move',
+  projectAdd: 'work-loop:project-add',
+  workItemsFind: 'work-loop:work-items-find',
+  workItemsRead: 'work-loop:work-items-read',
+  projectSetSearch: 'work-loop:project-set-search',
+  savedSearchesRefresh: 'work-loop:saved-searches-refresh',
   changed: 'work-loop:changed',
   showJob: 'work-loop:show-job',
   about: 'work-loop:about',

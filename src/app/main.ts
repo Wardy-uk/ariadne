@@ -28,6 +28,8 @@ import { opensInBrowser } from '../core/tfs.js';
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
 import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
+import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../runner/workitems.js';
+import { parseDrafts, parseQuery } from '../core/workitem.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
 import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, updateLogFile } from '../runner/appupdate.js';
 import { LoginItem } from '../runner/loginitem.js';
@@ -168,6 +170,7 @@ function setupChanged(): void {
   if (hold !== lastJiraHold && hold === null) {
     runner.jiraAccountChanged();
     if (upNext.heldOnAccount()) void upNext.refresh();
+    if (savedSearches.heldOnAccount()) void savedSearches.refresh();
   }
   lastJiraHold = hold;
   changed();
@@ -223,6 +226,16 @@ const projects: Projects = new Projects({
     reporter.changed();
   },
 });
+/**
+ * Each project's kept Jira search, read as twg (never while its account isn't confirmed): its new matches are offered
+ * on the project row. It only reads; a work item becomes a planned job only by Nick's Add.
+ */
+const savedSearches = new SavedSearches({
+  exec,
+  projects: () => projects.views().projects,
+  onChange: () => changed(),
+  accountHold: () => jiraHold(),
+});
 /** Nick's answers, as the window's clicks make them: the IPC handlers and the phone both go through these. */
 const actions = windowActions({ runner, projects });
 /**
@@ -248,6 +261,8 @@ const reporter = new Reporter({
 let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
+/** Opening a project screen reads the kept searches again, unless they were read this recently. */
+const SAVED_SEARCH_FRESH_MS = 60_000;
 /**
  * An installed copy's own updates: a check at startup and daily, through the engineer's own gh, from the update source
  * (<data>/update.json, else the default). None in a checkout, which never checks.
@@ -590,6 +605,7 @@ function handle(): void {
       banner,
       setup: rows,
       jiraHold: jiraHoldOf(rows),
+      savedSearches: savedSearches.view(),
       update: updateView(),
       loginItem: loginOn,
     };
@@ -648,6 +664,26 @@ function handle(): void {
     const checked = parseMove(move);
     return checked === null ? "That move wasn't understood." : projects.move(text(name), text(plannedId), checked, confirmed === true);
   });
+  // Add a job (by hand, or ticked work items): saved to the file through the phase checks, never a start.
+  ipcMain.handle(CHANNELS.projectAdd, (_e, name: unknown, phase: unknown, drafts: unknown): string | null => {
+    const checked = parseDrafts(drafts);
+    return checked === null ? "That job wasn't understood." : projects.add(text(name), text(phase), checked);
+  });
+  // From Jira: twg reads only (query and get), none while twg's account isn't confirmed.
+  ipcMain.handle(CHANNELS.workItemsFind, (_e, query: unknown): Promise<FindOutcome> | FindOutcome => {
+    const checked = parseQuery(query);
+    return checked === null ? { why: "That search wasn't understood." } : findByQuery(exec, checked, jiraHold());
+  });
+  ipcMain.handle(CHANNELS.workItemsRead, (_e, keys: unknown) =>
+    readByKeys(exec, Array.isArray(keys) ? keys.map((k) => text(k)) : [], jiraHold()),
+  );
+  ipcMain.handle(CHANNELS.projectSetSearch, (_e, name: unknown, search: unknown): string | null => {
+    const s = search as { name?: unknown; jql?: unknown } | null;
+    const said = projects.setSearch(text(name), s === null ? null : { name: text(s?.name), jql: text(s?.jql) });
+    if (said === null && s !== null) void savedSearches.refresh();
+    return said;
+  });
+  ipcMain.handle(CHANNELS.savedSearchesRefresh, () => savedSearches.refresh(SAVED_SEARCH_FRESH_MS));
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown): Promise<StartResult> => {
     // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.
@@ -922,6 +958,9 @@ async function startUp(): Promise<void> {
   });
   void upNext.refresh();
   setInterval(() => void upNext.refresh(), UP_NEXT_EVERY_MS);
+  // Each project's kept search: now, and as often as Up next reads.
+  void savedSearches.refresh();
+  setInterval(() => void savedSearches.refresh(), UP_NEXT_EVERY_MS);
   // An installed copy: look for a newer release now and daily (through gh, from the update source), and read the
   // start at login switch.
   updater?.start();

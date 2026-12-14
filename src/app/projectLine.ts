@@ -4,7 +4,7 @@
 // without a DOM.
 
 import { type Job, waitsOnYou } from '../core/job.js';
-import { NO_PHASE_YET, type ProjectView, currentPhase, inWorkingOrder, mergedOf } from '../core/project.js';
+import { FEEDBACK_SEARCH, NO_PHASE_YET, type ProjectView, currentPhase, inWorkingOrder, mergedOf } from '../core/project.js';
 import { plannedTitle } from '../core/title.js';
 
 /** How many project lines the main screen shows before "n more". */
@@ -24,6 +24,31 @@ export interface ProjectLine {
    */
   next: { id: string; title: string; addRepo: boolean } | null;
   keepGoing: boolean;
+  /**
+   * Its kept search's new matches (in no project yet): "3 new feedback items", and their keys for the From Jira tab it
+   * opens. Null with none, or no kept search. Nothing is added until Nick ticks one there.
+   */
+  newItems: { label: string; keys: string[] } | null;
+}
+
+/** What a project's kept search found, as SavedSearches' view gives it: its name and its new matches. */
+export interface NewItems {
+  name: string;
+  keys: string[];
+}
+
+/** "3 new feedback items" for the saved search Feedback for me, else "1 new item from <its name>". Empty with none. */
+export function newItemsLabel(found: NewItems | undefined): string {
+  const n = found?.keys.length ?? 0;
+  if (!found || n === 0) return '';
+  const items = n === 1 ? 'item' : 'items';
+  return found.name === FEEDBACK_SEARCH.name ? `${n} new feedback ${items}` : `${n} new ${items} from ${found.name}`;
+}
+
+/** The project row's new items, or null with none. */
+export function newItemsOf(found: NewItems | undefined): ProjectLine['newItems'] {
+  const label = newItemsLabel(found);
+  return label && found ? { label, keys: found.keys } : null;
 }
 
 /** A job belongs to the project if it is one of its planned jobs, or plans a phase of it (the name's case ignored). */
@@ -32,7 +57,7 @@ export function isProjectJob(name: string, job: Job): boolean {
   return job.kind === 'plan-phase' && (job.planning?.project ?? '').trim().toLowerCase() === name.trim().toLowerCase();
 }
 
-export function projectLineOf(view: ProjectView, jobs: Job[]): ProjectLine {
+export function projectLineOf(view: ProjectView, jobs: Job[], found?: NewItems): ProjectLine {
   const phase = currentPhase(view);
   const planned = view.phases.flatMap((p) => p.jobs);
   // The next job is keep going's next: in working order (phase, band, list position), never a Won't.
@@ -44,12 +69,18 @@ export function projectLineOf(view: ProjectView, jobs: Job[]): ProjectLine {
     waiting: jobs.filter((j) => isProjectJob(view.name, j) && waitsOnYou(j)).length,
     next: next && { id: next.id, title: plannedTitle(next), addRepo: next.kind === 'add-repo' },
     keepGoing: view.keepGoing,
+    newItems: newItemsOf(found),
   };
 }
 
 /** The lines the main screen shows (at most `max`), and how many projects are left for Open project. */
-export function projectLinesOf(projects: ProjectView[], jobs: Job[], max = PROJECT_LINES_MAX): { lines: ProjectLine[]; more: number } {
-  return { lines: projects.slice(0, max).map((p) => projectLineOf(p, jobs)), more: Math.max(0, projects.length - max) };
+export function projectLinesOf(
+  projects: ProjectView[],
+  jobs: Job[],
+  max = PROJECT_LINES_MAX,
+  found: Record<string, NewItems> = {},
+): { lines: ProjectLine[]; more: number } {
+  return { lines: projects.slice(0, max).map((p) => projectLineOf(p, jobs, found[p.name])), more: Math.max(0, projects.length - max) };
 }
 
 /** "1 more", "2 more". */

@@ -36,7 +36,30 @@ export interface PlannedJob {
   done?: string;
   /** Its MoSCoW band. Missing reads as should (`moscowOf`), and a load never writes it back. */
   moscow?: Moscow;
+  /**
+   * The Jira work item it is (a key, upper case), when it came from Jira or names one: started, it is a ticket job on
+   * that key, with the Jira write cards a ticket job proposes. Kept only where given.
+   */
+  ticket?: string;
 }
+
+/**
+ * A project's kept Jira search: its matches not yet a planned job's `ticket` in any project are offered on the project
+ * row. It never adds anything by itself.
+ */
+export interface SavedSearch {
+  name: string;
+  jql: string;
+}
+
+/** The saved search "Feedback for me": open feedback work items (D12) assigned to Nick. */
+export const FEEDBACK_SEARCH: SavedSearch = {
+  name: 'Feedback for me',
+  jql: 'labels = "ariadne-feedback" AND assignee = currentUser() AND statusCategory != Done ORDER BY created DESC',
+};
+
+/** A work item key, as a planned job's `ticket` holds it once upper-cased: ND-123. */
+export const WORK_ITEM_KEY = /^[A-Z][A-Z0-9]*-\d+$/;
 
 export const isAddRepo = (p: Pick<PlannedJob, 'kind'>): boolean => p.kind === 'add-repo';
 
@@ -86,6 +109,8 @@ export interface ResolvedProject {
   /** The file it was read from, for messages. */
   file: string;
   phases: { name: string; jobs: ResolvedPlanned[] }[];
+  /** Its kept Jira search, only when the file has one. */
+  search?: SavedSearch;
 }
 
 export type { ProjectLink } from './job.js';
@@ -318,6 +343,8 @@ export interface PlannedView {
   moscow: Moscow;
   /** Whether it may be dragged or re-rated: not running, merged or done elsewhere (`unmovable`). */
   movable: boolean;
+  /** Its Jira work item, only when it has one: a file without tickets gives the view it always did. */
+  ticket?: string;
 }
 
 export interface ProjectView {
@@ -326,6 +353,8 @@ export interface ProjectView {
   file: string;
   keepGoing: boolean;
   phases: { name: string; progress: PhaseProgress; jobs: PlannedView[] }[];
+  /** Its kept Jira search, only when the file has one. */
+  search?: SavedSearch;
 }
 
 export function viewOf(
@@ -341,6 +370,7 @@ export function viewOf(
     goal: project.goal,
     file: project.file,
     keepGoing,
+    ...(project.search ? { search: project.search } : {}),
     phases: project.phases.map((phase, i) => ({
       name: phase.name,
       progress: progress[i] ?? { name: phase.name, planned: 0, running: 0, merged: 0, wont: 0 },
@@ -367,6 +397,7 @@ export function viewOf(
           endedReason: job?.closed?.reason ?? null,
           moscow: moscowOf(planned),
           movable: unmovable(project, planned, jobs) === null,
+          ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),
         };
       }),
     })),
@@ -556,9 +587,7 @@ export function moveOf(project: ResolvedProject, jobs: Job[], plannedId: string,
       return { refused: `${target.before} isn't a ${MOSCOW_LABEL[target.moscow]} in ${target.phase}: the plan has changed, try again` };
     }
   } else {
-    // The band's end: after the last job of this band or an earlier one, so the file reads in working order.
-    const rank = MOSCOW_ORDER.indexOf(target.moscow);
-    index = list.reduce((last, j, i) => (rankOf(j) <= rank ? i + 1 : last), 0);
+    index = bandEndIndex(list, target.moscow);
   }
   list.splice(index, 0, { ...planned, moscow: target.moscow });
 
@@ -660,6 +689,75 @@ export function parseMove(v: unknown): ProjectMove | null {
   return { to: { phase: t.phase, moscow: t.moscow, before: t.before } };
 }
 
+// Adding planned jobs (Add a job, by hand or from Jira). The file side is projects.ts's `addPlanned`; these are its rules.
+
+/**
+ * Where a job of band `moscow` goes at its band's end in a phase's list: after the last job of this band or an earlier
+ * one, so the file still reads in working order. A move to a band's end and a new job both use it.
+ */
+export function bandEndIndex(list: { moscow?: Moscow | undefined }[], moscow: Moscow): number {
+  const rank = MOSCOW_ORDER.indexOf(moscow);
+  return list.reduce((last, j, i) => (rankOf(j) <= rank ? i + 1 : last), 0);
+}
+
+const FAMILY = /^([A-Za-z]+)(\d+)$/;
+
+/**
+ * The id a new planned job in `phaseName` takes. Ids come in letter families (N1, D20, H9): the family most used in
+ * that phase (a tie goes to its last such job's), numbered one past that family's highest anywhere in the project,
+ * stepping over any id already taken (in the project, or in `taken`: ids given out to a batch). With nothing to go by
+ * (a new or empty phase, or no family ids in it), J1, J2…
+ */
+export function nextPlannedId(plan: PlanShape, phaseName: string, taken: Iterable<string> = []): string {
+  const all = plan.phases.flatMap((p) => p.jobs.map((j) => j.id));
+  const used = new Set([...all, ...taken].map((id) => id.toLowerCase()));
+  const phase = plan.phases.find((p) => p.name === phaseName) ?? plan.phases.find((p) => p.name.toLowerCase() === phaseName.trim().toLowerCase());
+  const families = (phase?.jobs ?? []).map((j) => FAMILY.exec(j.id)?.[1]).filter((p): p is string => p !== undefined);
+  const counts = new Map<string, number>();
+  for (const p of families) counts.set(p, (counts.get(p) ?? 0) + 1);
+  const most = Math.max(0, ...counts.values());
+  // The last family job in the phase whose family is among the most used.
+  const prefix = [...families].reverse().find((p) => counts.get(p) === most) ?? 'J';
+  let n = Math.max(0, ...[...all, ...taken].map((id) => FAMILY.exec(id)).filter((m) => m?.[1] === prefix).map((m) => Number(m?.[2]))) + 1;
+  while (used.has(`${prefix}${n}`.toLowerCase())) n++;
+  return `${prefix}${n}`;
+}
+
+/** What `ticketHome` reads of a project: a resolved project or a view both fit. */
+export interface TicketHolder {
+  name: string;
+  phases: { jobs: { id: string; ticket?: string | undefined }[] }[];
+}
+
+/** Where a work item already is: the project and planned id whose `ticket` it is (case ignored), or null. */
+export function ticketHome(projects: TicketHolder[], key: string): { project: string; id: string } | null {
+  const want = key.trim().toUpperCase();
+  for (const p of projects) {
+    for (const j of p.phases.flatMap((ph) => ph.jobs)) {
+      if (j.ticket !== undefined && j.ticket.toUpperCase() === want) return { project: p.name, id: j.id };
+    }
+  }
+  return null;
+}
+
+/** "ND-1234 is already in Ariadne as D22". */
+export function ticketHomeLine(key: string, home: { project: string; id: string }): string {
+  return `${key.trim().toUpperCase()} is already in ${home.project} as ${home.id}`;
+}
+
+/** The keys not yet a planned job's ticket in any project: what a saved search offers. */
+export function newMatches(keys: string[], projects: TicketHolder[]): string[] {
+  return keys.filter((k) => ticketHome(projects, k) === null);
+}
+
+/** A work item's starting band, from its Jira priority: Blocker or Critical Must, Minor Could, anything else Should. */
+export function moscowFromPriority(priority: string | null | undefined): Moscow {
+  const p = (priority ?? '').trim().toLowerCase();
+  if (p === 'blocker' || p === 'critical') return 'must';
+  if (p === 'minor') return 'could';
+  return 'should';
+}
+
 /** `ctl project <name>`: the planned jobs by phase, each with its state and job id, then the progress and the switch. */
 export function describeProject(view: ProjectView): string {
   const lines = [`${view.name}: ${view.goal}`];
@@ -670,6 +768,7 @@ export function describeProject(view: ProjectView): string {
         j.jobId ?? 'no job',
         j.repo,
         ...(j.kind === 'add-repo' ? ['add-repo'] : []),
+        ...(j.ticket !== undefined ? [`ticket ${j.ticket}`] : []),
         ...(j.done !== null ? [`done: ${j.done}`] : []),
         ...(j.questions.length > 0 ? [`asks first: ${j.questions.length}`] : []),
         ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}`] : []),

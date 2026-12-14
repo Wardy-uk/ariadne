@@ -37,6 +37,8 @@ function App() {
   const [jobId, setJobIdOnly] = useState<string | null>(null);
   // A project's screen, from Open project: over the board, like a job's. A job opened from it goes back to the board.
   const [projectName, setProjectName] = useState<string | null>(null);
+  // Opened from "3 new feedback items": the work items its Add a job lists on From Jira.
+  const [projectKeys, setProjectKeys] = useState<string[] | null>(null);
   const [view, setView] = useState<View>('agents');
   const setJobId = useCallback((id: string | null): void => {
     setProjectName(null);
@@ -91,10 +93,11 @@ function App() {
   const job = jobId ? state.jobs.find((j) => j.id === jobId) : undefined;
   // A project that has gone (its file removed or broken) falls back to the board.
   const project = projectName ? state.projects.projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase()) : undefined;
-  const openProject = (name: string): void => {
+  const openProject = (name: string, newKeys?: string[]): void => {
     setJobIdOnly(null);
     setView('agents');
     setProjectName(name);
+    setProjectKeys(newKeys ?? null);
   };
   const show = (v: View): void => {
     setJobId(null);
@@ -135,7 +138,17 @@ function App() {
       {job ? (
         <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
       ) : project ? (
-        <ProjectScreen project={project} jobs={state.jobs} open={setJobId} back={() => setProjectName(null)} />
+        <ProjectScreen
+          key={`${project.name}\n${(projectKeys ?? []).join(' ')}`}
+          project={project}
+          jobs={state.jobs}
+          open={setJobId}
+          back={() => setProjectName(null)}
+          projects={state.projects.projects}
+          repos={state.repos}
+          newKeys={projectKeys}
+          hold={state.jiraHold ?? null}
+        />
       ) : view === 'about' ? (
         <About back={() => show('agents')} update={state.update} />
       ) : view === 'setup' ? (
