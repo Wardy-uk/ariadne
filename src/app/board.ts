@@ -437,6 +437,9 @@ export function modelTagOf(job: Job, run: StepRun | null, settings: ModelSetting
   }
   if (run !== null && run.model !== null) return tag(run.step, { model: run.model, effort: run.effort }, 'muted', run.modelUsed);
   if (job.closed !== null || job.cleared !== null) return null;
+  // "next" only for a job that has not started (queued) or that sits on a Claude step. A job past its steps (Done, at its
+  // PR, between steps) with only pre-D23 runs has no model to show and no step it will run next.
+  if (job.stage !== 'queued' && !isModelStep(job.step)) return null;
   const step: ModelStep = isModelStep(job.step) ? job.step : job.kind === 'plan-phase' ? 'plan-phase' : 'understand';
   return tag(step, modelFor(step, job, settings), 'muted', null, true);
 }
