@@ -82,7 +82,7 @@ export function waitNoticesOf(job: Job): { key: string; notice: WaitNotice }[] {
  * going looks again on every job change, as in the app). Nothing runs until `start()`.
  */
 export function createEngine(ports: EnginePorts): Engine {
-  const { onWait, assets: given, approvalTimeoutMs, onChange, ...rest } = ports;
+  const { onWait, assets: given, approvalTimeoutMs, onChange, onHoldEnded, ...rest } = ports;
   const assets = given ?? engineAssets();
   mkdirSync(ports.dataDir, { recursive: true });
   const store = new Store(join(ports.dataDir, 'jobs.sqlite'));
@@ -97,6 +97,11 @@ export function createEngine(ports: EnginePorts): Engine {
     safeRemove: assets.safeRemove,
     methodDir: assets.methodDir,
     approvalTimeoutMs: approvalTimeoutMs ?? DEFAULT_APPROVAL_TIMEOUT_MS,
+    // A restart's hold ended without a restart: the host hears of it, and keep going (held back meanwhile) looks again.
+    onHoldEnded: () => {
+      onHoldEnded?.();
+      void projects.tick();
+    },
     onChange: (job) => {
       onChange?.(job);
       // Keep going looks again whenever a job changes: one merged may offer the next.
@@ -109,7 +114,14 @@ export function createEngine(ports: EnginePorts): Engine {
       if (onWait && fresh.length > 0) setImmediate(() => fresh.forEach((n) => onWait(job, n.notice)));
     },
   });
-  const projects: Projects = new Projects({ dataDir: ports.dataDir, store, add: (input) => runner.add(input), repos: () => repos.list() });
+  const projects: Projects = new Projects({
+    dataDir: ports.dataDir,
+    store,
+    add: (input) => runner.add(input),
+    repos: () => repos.list(),
+    // No queued job starts while a restart is pending or held: keep going adds none either.
+    held: () => runner.restartHeld(),
+  });
   return {
     runner,
     store,
