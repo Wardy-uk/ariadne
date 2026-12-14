@@ -188,6 +188,7 @@ function App() {
           repos={state.repos}
           newKeys={projectKeys}
           hold={state.jiraHold ?? null}
+          {...(state.modelTags ? { tags: state.modelTags } : {})}
         />
       ) : view === 'about' ? (
         <About back={() => show('agents')} update={state.update} />
@@ -198,7 +199,7 @@ function App() {
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : view === 'plans' ? (
-        <Plans projects={state.projects} open={setJobId} openProject={openProject} />
+        <Plans projects={state.projects} open={setJobId} openProject={openProject} {...(state.modelTags ? { tags: state.modelTags } : {})} />
       ) : (
         <Board state={state} now={now} open={setJobId} openProject={openProject} reload={load} openSetup={() => show('setup')} />
       )}

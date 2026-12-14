@@ -7,6 +7,7 @@ export { ApiProvider, NO_API, useApi, useHostWindow } from './renderer/apiContex
 export { AccountHoldContext } from './renderer/accountHold.js';
 export { type AccountWait, accountWaits } from './setup.js';
 export { CardMerge, JobCard, WaitingOnYou } from './renderer/Board.js';
+export { ModelTagLine } from './renderer/ModelTagLine.js';
 export { JobScreen } from './renderer/JobScreen.js';
 export { WaitPanel } from './renderer/WaitPanel.js';
 export { AddJob } from './renderer/AddJob.js';
@@ -14,6 +15,7 @@ export {
   type BoardView,
   type CardState,
   type CardView,
+  type ModelTag,
   type StripItem,
   type WaitItem,
   COLUMNS,
@@ -21,12 +23,14 @@ export {
   boardOf,
   cardState,
   formatDuration,
+  modelTagOf,
+  modelTagsOf,
   nowLine,
   stepsOf,
   waitItems,
   waitLabel,
 } from './board.js';
-export { displaySummary, displayTitle } from '../core/title.js';
+export { displaySummary, displayTitle, itemTitle } from '../core/title.js';
 export { waitsOnYou } from '../core/job.js';
 export type { Job, PendingApproval, Wait } from '../core/job.js';
 export type { AppState, Answer, JobDetails, WorkLoopApi } from './api.js';

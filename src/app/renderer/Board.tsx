@@ -2,7 +2,7 @@
 
 import { useState } from 'react';
 import type { Job } from '../../core/job.js';
-import { displayTitle } from '../../core/title.js';
+import { itemTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { type BoardView, type CardView, boardOf, formatDuration } from '../board.js';
 import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, openingMode, repoOptions, saveMode, sendNewJob } from '../box.js';
@@ -12,6 +12,7 @@ import { AddRepo } from './AddRepo.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { JobId } from './JobId.js';
 import { MergeControl } from './MergeControl.js';
+import { ModelTagLine } from './ModelTagLine.js';
 import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { NewProject } from './NewProject.js';
@@ -43,7 +44,7 @@ export function Board({
 }) {
   // The "PR opened" panels Nick has dismissed, kept while the window is open; each also goes 2 minutes after its PR opened.
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const board = boardOf(state.jobs, now, dismissed, state.banner?.runs ?? []);
+  const board = boardOf(state.jobs, now, dismissed, state.banner?.runs ?? [], state.modelTags);
   // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
   // With no repos yet (a new engineer), it opens on Add a repo, whatever was saved.
   const box = useBoxMode(storage, state);
@@ -124,7 +125,7 @@ export function WaitingOnYou({
         {waiting.map(({ job, items }) => (
           <div key={job.id} className="waiting-item">
             <button type="button" className="link" onClick={() => open(job.id)}>
-              {displayTitle(job)}
+              {itemTitle(job)}
             </button>
             <JobId id={job.id} />
             {items.map((item) => (
@@ -146,9 +147,9 @@ export function WaitingOnYou({
 }
 
 /**
- * One job's card (`boardOf(...).columns[].cards`). Three lines at most, each cut with … : the title; repo, step and
- * time; the wait. The id is in the tooltip. A Done card (`done`) carries Clear; an open PR's card its Merge, found
- * among `state.jobs`. Exported for other hosts as well as the board.
+ * One job's card (`boardOf(...).columns[].cards`). Four lines at most, each cut with … : the title; repo, step and
+ * time; the model it runs on; the wait. The id is in the tooltip. A Done card (`done`) carries Clear; an open PR's card
+ * its Merge, found among `state.jobs`. Exported for other hosts as well as the board.
  */
 export function JobCard({ card: k, state, done = false, open }: { card: CardView; state: Pick<AppState, 'jobs'>; done?: boolean; open: (jobId: string) => void }) {
   return (
@@ -157,6 +158,7 @@ export function JobCard({ card: k, state, done = false, open }: { card: CardView
 Job ${k.id}`} onClick={() => open(k.id)}>
         <span className="card-line card-title">{k.title}</span>
         <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
+        {k.model && <ModelTagLine tag={k.model} />}
         {k.wait && <span className="card-line card-wait">{k.wait}</span>}
         {!k.wait && k.conflicts && k.conflicts.length > 0 && (
           <span className="card-line card-files">
@@ -333,9 +335,9 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
-      <label className="field check" title="Build and fix run on Opus, high, whatever Options says for them">
+      <label className="field hard" title="Build and fix run on Opus, high, whatever Options says for them">
         <span>Hard</span>
-        <span>
+        <span className="fixed">
           <input type="checkbox" checked={hard} onChange={(e) => setHard(e.target.checked)} /> build and fix on Opus
         </span>
       </label>

@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react';
 import type { Job } from '../../core/job.js';
 import { type ProjectView, beforePlanning } from '../../core/project.js';
 import { displayTitle } from '../../core/title.js';
+import type { ModelTag } from '../board.js';
 import { type BriefDraft, EMPTY_BRIEF, planNextButton, planNextReady, sendPlanNext } from '../box.js';
 import type { KnownRepo } from '../request.js';
 import { AddJob } from './AddJob.js';
@@ -23,6 +24,7 @@ export function ProjectScreen({
   repos = [],
   newKeys = null,
   hold = null,
+  tags,
 }: {
   project: ProjectView;
   jobs: Job[];
@@ -35,6 +37,8 @@ export function ProjectScreen({
   newKeys?: string[] | null;
   /** Why Jira isn't read now, or null. */
   hold?: string | null;
+  /** `AppState.modelTags`: each started job's model, beside its row. */
+  tags?: Record<string, ModelTag>;
 }) {
   const window = useHostWindow();
   const [adding, setAdding] = useState(newKeys !== null);
@@ -51,7 +55,7 @@ export function ProjectScreen({
           ← My agents
         </button>
       </header>
-      <ProjectBlock project={project} open={open} />
+      <ProjectBlock project={project} open={open} {...(tags ? { tags } : {})} />
       {adding ? (
         <AddJob key={(newKeys ?? []).join(' ')} project={project} projects={projects} repos={repos} initialKeys={newKeys} hold={hold} close={() => setAdding(false)} />
       ) : (

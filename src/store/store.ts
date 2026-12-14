@@ -368,6 +368,14 @@ export class Store {
     return this.runs('WHERE job_id = ?', jobId);
   }
 
+  /**
+   * Each job's latest run that has a model (the highest id), for the cards: app steps such as open-pr record none, so
+   * they never replace it. One row per job, finished or not.
+   */
+  latestModelRuns(): StepRun[] {
+    return this.runs('WHERE model IS NOT NULL AND id IN (SELECT MAX(id) FROM step_runs WHERE model IS NOT NULL GROUP BY job_id)');
+  }
+
   private runs(where: string, ...params: string[]): StepRun[] {
     if (this.closed) return [];
     const rows = this.db.prepare(`SELECT * FROM step_runs ${where} ORDER BY id`).all(...params) as Record<

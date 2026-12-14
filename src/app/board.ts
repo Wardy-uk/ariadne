@@ -24,10 +24,10 @@ import {
 } from '../core/job.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
-import { modelLine, retryOnOpusOffered } from '../core/models.js';
+import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { isOnPremTfs } from '../core/tfs.js';
-import { displayTitle } from '../core/title.js';
+import { itemTitle } from '../core/title.js';
 
 export { conflictOf };
 import type { StepRun } from '../store/store.js';
@@ -133,7 +133,7 @@ export function heldRestartOf(job: Job, jobs: Job[], runs: StepRun[], now: numbe
   const running = jobs.filter((j) => j.running && j.id !== job.id && j.step !== null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const steps = running.map((j): HeldStep => {
     const current = runs.filter((r) => r.jobId === j.id && r.endedAt === null).sort((a, b) => b.id - a.id)[0];
-    return { jobId: j.id, title: displayTitle(j), step: STEP_NAMES[j.step as StepName], runMs: current ? Math.max(0, now - Date.parse(current.startedAt)) : 0 };
+    return { jobId: j.id, title: itemTitle(j), step: STEP_NAMES[j.step as StepName], runMs: current ? Math.max(0, now - Date.parse(current.startedAt)) : 0 };
   });
   return {
     sha7: d.sha === null ? 'the merge' : shortSha(d.sha),
@@ -291,12 +291,12 @@ export const STEP_NAMES: Record<StepName, string> = {
 export type CardState = 'failed' | 'waiting' | 'running' | 'done' | 'idle';
 
 /**
- * A card on the board: at most three lines. The title; the repo, what is happening now and for how long; and what it
- * waits on Nick for, if anything. Never the whole request: that is on the job screen.
+ * A card on the board: at most four lines. The title; the repo, what is happening now and for how long; the model it
+ * runs on; and what it waits on Nick for, if anything. Never the whole request: that is on the job screen.
  */
 export interface CardView {
   id: string;
-  /** The short title, under 60 characters (`displayTitle`). */
+  /** The short title, under 60 characters (`displayTitle`), with a project job's item id in front (`itemTitle`). */
   title: string;
   /** The repo by its name; an investigation has none yet. */
   repo: string;
@@ -312,6 +312,8 @@ export interface CardView {
   conflicts: string[] | null;
   /** The card carries the Merge control: the job is at its open PR with nothing on it (`mergeViewOf`). */
   merge: boolean;
+  /** The model and effort the job runs on (`modelTagOf`): a fourth line. Null where the host gave no tags, or nothing applies. */
+  model: ModelTag | null;
 }
 
 export interface BoardView {
@@ -336,9 +338,15 @@ export interface ClearedView {
 
 /**
  * `dismissed`: jobs whose "PR opened" panel Nick has dismissed. `runs`: the live jobs' step runs (the banner's), for
- * how long each step a held restart waits on has run.
+ * how long each step a held restart waits on has run. `tags`: each job's model tag (`modelTagsOf`); none, none drawn.
  */
-export function boardOf(jobs: Job[], now: number, dismissed: ReadonlySet<string> = new Set(), runs: StepRun[] = []): BoardView {
+export function boardOf(
+  jobs: Job[],
+  now: number,
+  dismissed: ReadonlySet<string> = new Set(),
+  runs: StepRun[] = [],
+  tags: Record<string, ModelTag> = {},
+): BoardView {
   // A cleared job is off the board and off Waiting on you; its record and job screen stay.
   const byAge = jobs.filter((j) => j.cleared === null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const waiting = byAge.flatMap((job) => {
@@ -346,22 +354,22 @@ export function boardOf(jobs: Job[], now: number, dismissed: ReadonlySet<string>
     return items.length > 0 ? [{ job, items }] : [];
   });
   return {
-    columns: COLUMNS.map((c) => ({ ...c, cards: byAge.filter((j) => j.stage === c.stage).map((j) => cardOf(j, now)) })),
+    columns: COLUMNS.map((c) => ({ ...c, cards: byAge.filter((j) => j.stage === c.stage).map((j) => cardOf(j, now, tags[j.id] ?? null)) })),
     waiting,
     running: jobs.filter((j) => j.running).length,
     waitingOnYou: byAge.filter(waitsOnYou).length,
     cleared: jobs
-      .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: displayTitle(j), at: j.cleared.at, auto: j.cleared.auto }]))
+      .flatMap((j) => (j.cleared === null ? [] : [{ id: j.id, key: j.ticketKey ?? repoName(j.repoPath), title: itemTitle(j), at: j.cleared.at, auto: j.cleared.auto }]))
       .sort((a, b) => b.at.localeCompare(a.at)),
   };
 }
 
-function cardOf(job: Job, now: number): CardView {
+function cardOf(job: Job, now: number, model: ModelTag | null): CardView {
   const waits = waitItems(job);
   const first = waits[0];
   return {
     id: job.id,
-    title: displayTitle(job),
+    title: itemTitle(job),
     repo: [repoLine(job), ...(job.project ? [`${job.project.project} · ${job.project.plannedId}`] : [])].join(' · '),
     now: nowLine(job),
     inStageMs: Math.max(0, now - Date.parse(job.stageSince)),
@@ -370,7 +378,86 @@ function cardOf(job: Job, now: number): CardView {
     prOpen: prStillOpen(job),
     conflicts: job.step === null ? (conflictOf(job)?.files ?? null) : null,
     merge: mergeViewOf(job) !== null,
+    model,
   };
+}
+
+/**
+ * The model a job runs on, as its card (and its project row) shows it: "build · Sonnet, high". Live while a step runs,
+ * muted otherwise, "next · understand · Sonnet, medium" before any run.
+ */
+export interface ModelTag {
+  /** The line: `<step> · <Model>, <effort>`, with "next · " first for a step not run yet. */
+  text: string;
+  /** `live`: a step runs on it now; `muted`: the last step's, or the next step's. */
+  tone: 'live' | 'muted';
+  /** Nothing has run yet: this is what the next step will run on. */
+  next: boolean;
+  /** A Hard job: build and fix run on Opus, high. */
+  hard: boolean;
+  /** Set when claude ran a model other than the one ARIADNE passed: what was asked and what ran. Else null. */
+  title: string | null;
+}
+
+/** An alias capitalised ("Sonnet", "Opus", "Fable"); any other model name as it is. */
+export function modelName(model: string): string {
+  return MODEL_SUGGESTIONS.includes(model as (typeof MODEL_SUGGESTIONS)[number]) ? model.charAt(0).toUpperCase() + model.slice(1) : model;
+}
+
+/** Whether what claude reported is the model ARIADNE passed: equal, or the passed alias is in its name (case ignored). */
+function sameModel(passed: string, used: string): boolean {
+  const p = passed.toLowerCase();
+  const u = used.toLowerCase();
+  return u === p || u.includes(p);
+}
+
+/**
+ * The job's model tag, or null. `run` is the job's latest step run that has a model (the store's `latestModelRuns`; app
+ * steps such as open-pr record none, so they never replace it), or null with none. `settings` are Options' (the defaults
+ * when models.json doesn't read). Never throws.
+ */
+export function modelTagOf(job: Job, run: StepRun | null, settings: ModelSettings): ModelTag | null {
+  const hard = job.hard === true;
+  const tag = (step: string, m: { model: string; effort: string | null }, tone: ModelTag['tone'], used: string | null, next = false): ModelTag => {
+    const differs = used !== null && used !== '' && !sameModel(m.model, used);
+    const shown = differs ? used : modelName(m.model);
+    const line = `${step} · ${m.effort === null ? shown : `${shown}, ${m.effort}`}`;
+    return {
+      text: next ? `next · ${line}` : line,
+      tone,
+      next,
+      hard,
+      title: differs ? `ARIADNE asked for ${modelLine(m) ?? m.model}; claude ran ${used}` : null,
+    };
+  };
+  if (job.running && isModelStep(job.step)) {
+    // The step's own unfinished run, or, in the gap before it is saved, what the app is passing it.
+    if (run !== null && run.endedAt === null && run.step === job.step && run.model !== null) return tag(run.step, { model: run.model, effort: run.effort }, 'live', run.modelUsed);
+    return tag(job.step, modelFor(job.step, job, settings), 'live', null);
+  }
+  if (run !== null && run.model !== null) return tag(run.step, { model: run.model, effort: run.effort }, 'muted', run.modelUsed);
+  if (job.closed !== null || job.cleared !== null) return null;
+  // "next" only for a job that has not started (queued) or that sits on a Claude step. A job past its steps (Done, at its
+  // PR, between steps) with only pre-D23 runs has no model to show and no step it will run next.
+  if (job.stage !== 'queued' && !isModelStep(job.step)) return null;
+  const step: ModelStep = isModelStep(job.step) ? job.step : job.kind === 'plan-phase' ? 'plan-phase' : 'understand';
+  return tag(step, modelFor(step, job, settings), 'muted', null, true);
+}
+
+/** Every job's tag, by job id: `runs` are the latest model runs (any order, one per job is enough). Jobs with none are left out. */
+export function modelTagsOf(jobs: Job[], runs: StepRun[], settings: ModelSettings): Record<string, ModelTag> {
+  const latest = new Map<string, StepRun>();
+  for (const r of runs) {
+    if (r.model === null) continue;
+    const have = latest.get(r.jobId);
+    if (have === undefined || r.id > have.id) latest.set(r.jobId, r);
+  }
+  const tags: Record<string, ModelTag> = {};
+  for (const j of jobs) {
+    const t = modelTagOf(j, latest.get(j.id) ?? null, settings);
+    if (t !== null) tags[j.id] = t;
+  }
+  return tags;
 }
 
 /** The card's repo, or what stands for it on a job with none. */
