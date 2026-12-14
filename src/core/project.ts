@@ -748,6 +748,43 @@ export function ticketHomeLine(key: string, home: { project: string; id: string 
   return `${key.trim().toUpperCase()} is already in ${home.project} as ${home.id}`;
 }
 
+/** Every planned job's ticket across the projects, upper case: Up next leaves these out, as it does a ticket a job is on. */
+export function projectTicketKeys(projects: TicketHolder[]): Set<string> {
+  const keys = projects.flatMap((p) => p.phases.flatMap((ph) => ph.jobs.flatMap((j) => (j.ticket !== undefined ? [j.ticket.toUpperCase()] : []))));
+  return new Set(keys);
+}
+
+/**
+ * The projects a work item may be added to: those with no planned jobs yet, or any planned job neither merged nor done
+ * elsewhere (a done-elsewhere job counts as merged). A project everything of which has merged is finished, so left out.
+ */
+export function openProjectsOf(views: ProjectView[]): ProjectView[] {
+  return views.filter((p) => {
+    const jobs = p.phases.flatMap((ph) => ph.jobs);
+    return jobs.length === 0 || jobs.some((j) => j.state !== 'merged');
+  });
+}
+
+/**
+ * What Up next's Add to project does on a click, from the open projects: nothing with none (the button is greyed,
+ * "No open project"), straight to the project when there is one, else ask which first.
+ */
+export type AddToProjectStep = { step: 'none' } | { step: 'open'; project: string } | { step: 'choose' };
+
+export function addToProjectStep(open: { name: string }[]): AddToProjectStep {
+  const only = open[0];
+  if (!only) return { step: 'none' };
+  return open.length === 1 ? { step: 'open', project: only.name } : { step: 'choose' };
+}
+
+/**
+ * Which found work items come ticked: with `ticking` (Up next's Add to project) every one no project has yet, else none
+ * (a kept search's new items are listed and left for Nick to tick).
+ */
+export function keysToTick(keys: string[], projects: TicketHolder[], ticking: boolean): string[] {
+  return ticking ? newMatches(keys, projects) : [];
+}
+
 /** The keys not yet a planned job's ticket in any project: what a saved search offers. */
 export function newMatches(keys: string[], projects: TicketHolder[]): string[] {
   return keys.filter((k) => ticketHome(projects, k) === null);

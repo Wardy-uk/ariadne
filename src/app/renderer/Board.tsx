@@ -35,8 +35,8 @@ export function Board({
   state: AppState;
   now: number;
   open: (jobId: string) => void;
-  /** Opens a project's screen; with `newKeys`, its Add a job open on From Jira with those work items listed. */
-  openProject: (name: string, newKeys?: string[]) => void;
+  /** Opens a project's screen; with `newKeys`, its Add a job open on From Jira with those work items listed (ticked with `tick`). */
+  openProject: (name: string, newKeys?: string[], tick?: boolean) => void;
   reload: () => void;
   /** Up next's Open Setup, while it waits on twg's account. */
   openSetup?: () => void;
@@ -66,7 +66,11 @@ export function Board({
       />
 
       <section aria-label="Board" className="board">
-        <UpNextColumn state={state} {...(openSetup ? { openSetup } : {})} />
+        <UpNextColumn
+          state={state}
+          {...(openSetup ? { openSetup } : {})}
+          openProject={(name, keys) => openProject(name, keys, true)}
+        />
         {board.columns.map((c) => (
           <div key={c.stage} className="column">
             <h2>

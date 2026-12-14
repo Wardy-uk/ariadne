@@ -1,16 +1,26 @@
-// Up next: one suggestion from the ND queue, with its reason, and Start / Skip / Not mine. It only suggests.
+// Up next: one suggestion from the ND queue, with its reason, and Start / Skip / Not mine / Add to project. It only suggests.
 // Once none of Nick's own is left, it asks before suggesting tickets not assigned to him.
 // (Add a repo is the box's tab, not this column's.)
 
 import { useState } from 'react';
 import type { AppState } from '../api.js';
+import { addToProjectStep, openProjectsOf } from '../../core/project.js';
 import { signInLine } from '../../core/signin.js';
 import { INVESTIGATE } from '../board.js';
 import { NO_REPOS_YET } from '../box.js';
 import { SignInButton } from './Setup.js';
 import { useApi } from './apiContext.js';
 
-export function UpNextColumn({ state, openSetup }: { state: AppState; openSetup?: () => void }) {
+export function UpNextColumn({
+  state,
+  openSetup,
+  openProject,
+}: {
+  state: AppState;
+  openSetup?: () => void;
+  /** Add to project: opens that project's Add a job on From Jira with these keys found and ticked. None in other hosts, so no button. */
+  openProject?: (name: string, keys: string[]) => void;
+}) {
   const api = useApi();
   const { suggestion, askOthers, readAt, reading, error, product } = state.upNext;
   const signIn = state.upNext.signIn ?? null;
@@ -20,7 +30,10 @@ export function UpNextColumn({ state, openSetup }: { state: AppState; openSetup?
   const [remember, setRemember] = useState(true);
   const [why, setWhy] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Add to project with several open projects: the choice, shown under the buttons.
+  const [choosing, setChoosing] = useState(false);
   const key = suggestion?.candidate.key ?? null;
+  const open = openProjectsOf(state.projects?.projects ?? []);
   // The repo the ticket's product names is offered first; Nick can pick another.
   const repo = picked || state.upNext.repoPath || '';
   const rememberable = product !== null && repo !== '' && repo !== INVESTIGATE && repo !== state.upNext.repoPath;
@@ -96,7 +109,32 @@ export function UpNextColumn({ state, openSetup }: { state: AppState; openSetup?
             <button type="button" disabled={busy} onClick={() => void act(() => api.upNextNotMine(key))}>
               Not mine
             </button>
+            {openProject && (
+              <button
+                type="button"
+                disabled={busy || open.length === 0}
+                title={open.length === 0 ? 'No open project' : 'Put this ticket in a project as a planned job. Nothing starts.'}
+                onClick={() => {
+                  // One open project: straight there. Several: ask which first. Adding is Add a job's; nothing starts here.
+                  const next = addToProjectStep(open);
+                  if (next.step === 'open') openProject(next.project, [key]);
+                  else if (next.step === 'choose') setChoosing(!choosing);
+                }}
+              >
+                Add to project
+              </button>
+            )}
           </div>
+          {openProject && choosing && open.length > 1 && (
+            <ProjectChoice
+              names={open.map((p) => p.name)}
+              open={(name) => {
+                setChoosing(false);
+                openProject(name, [key]);
+              }}
+              cancel={() => setChoosing(false)}
+            />
+          )}
         </div>
       ) : askOthers > 0 ? (
         <div className="card">
@@ -134,3 +172,25 @@ export function UpNextColumn({ state, openSetup }: { state: AppState; openSetup?
   );
 }
 
+
+/** Add to project with several open projects: which one to open, before anything opens. */
+export function ProjectChoice({ names, open, cancel }: { names: string[]; open: (name: string) => void; cancel: () => void }) {
+  const [project, setProject] = useState(names[0] ?? '');
+  return (
+    <div className="buttons add-to-project">
+      <select aria-label="Project" value={project} onChange={(e) => setProject(e.target.value)}>
+        {names.map((n) => (
+          <option key={n} value={n}>
+            {n}
+          </option>
+        ))}
+      </select>
+      <button type="button" className="primary" disabled={!project} onClick={() => open(project)}>
+        Open
+      </button>
+      <button type="button" onClick={cancel}>
+        Cancel
+      </button>
+    </div>
+  );
+}

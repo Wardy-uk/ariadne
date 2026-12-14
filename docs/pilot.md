@@ -103,8 +103,16 @@ The Setup screen doesn't need any of this for GitHub-only work: for GitHub, git'
 
 **Up next** suggests one ticket at a time, for example `<KEY>-123`, with why it chose it. Pick the repo the work is in
 (or **Not sure: investigate first**) and choose **Start**. The job appears as a card on the board. When it needs you, a
-plan to approve, a question or a command to allow, it shows under **Waiting on you**. Skip hides a suggestion for a
-day; Not mine hides it for good.
+plan to approve, a question or a command to allow, it shows under **Waiting on you**. The card has four actions:
+**Start**, **Skip** (hides the suggestion for a day), **Not mine** (hides it for good) and **Add to project**.
+
+**Add to project** puts the suggested ticket into one of your projects as a planned job, without starting it. With one
+open project it goes straight there; with several it asks which first; with none it is greyed. It opens that project's
+screen on **Add a job**, **From Jira**, with the ticket already found and ticked, so you can see its parent or epic and
+its linked items before you decide. Choose the repo and phase, press **Read and check**, then **Add**: the job is added
+the same way as any other Add a job from Jira (a ticket already in a project is refused, saying where). The job is
+offered in the project and you start it when you choose. Add to project starts no job and writes nothing to Jira, and
+once the ticket is in a project, Up next stops suggesting it.
 
 ### What ARIADNE does with a ticket
 

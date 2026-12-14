@@ -43,6 +43,8 @@ function App() {
   const [projectName, setProjectName] = useState<string | null>(null);
   // Opened from "3 new feedback items": the work items its Add a job lists on From Jira.
   const [projectKeys, setProjectKeys] = useState<string[] | null>(null);
+  // Opened from Up next's Add to project: those keys come ticked, not only listed.
+  const [projectTick, setProjectTick] = useState(false);
   const [view, setView] = useState<View>('agents');
   const setJobId = useCallback((id: string | null): void => {
     setProjectName(null);
@@ -99,11 +101,12 @@ function App() {
   const job = jobId ? state.jobs.find((j) => j.id === jobId) : undefined;
   // A project that has gone (its file removed or broken) falls back to the board.
   const project = projectName ? state.projects.projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase()) : undefined;
-  const openProject = (name: string, newKeys?: string[]): void => {
+  const openProject = (name: string, newKeys?: string[], tick = false): void => {
     setJobIdOnly(null);
     setView('agents');
     setProjectName(name);
     setProjectKeys(newKeys ?? null);
+    setProjectTick(tick);
   };
   const show = (v: View): void => {
     setJobId(null);
@@ -179,7 +182,7 @@ function App() {
         />
       ) : project ? (
         <ProjectScreen
-          key={`${project.name}\n${(projectKeys ?? []).join(' ')}`}
+          key={`${project.name}\n${(projectKeys ?? []).join(' ')}\n${projectTick}`}
           project={project}
           jobs={state.jobs}
           open={setJobId}
@@ -187,6 +190,7 @@ function App() {
           projects={state.projects.projects}
           repos={state.repos}
           newKeys={projectKeys}
+          tickKeys={projectTick}
           hold={state.jiraHold ?? null}
           {...(state.modelTags ? { tags: state.modelTags } : {})}
         />

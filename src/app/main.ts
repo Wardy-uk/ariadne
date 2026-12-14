@@ -186,7 +186,8 @@ const upNext = new UpNext({
   exec,
   store,
   dataDir,
-  busyKeys: () => busyKeys(store.allJobs()),
+  // A ticket that is a project's planned job is not suggested either (`projects` is made below; this runs later).
+  busyKeys: () => busyKeys(store.allJobs(), projects.views().projects),
   onChange: () => changed(),
   productOf: (key) => ticketProduct(exec, key),
   // A repos.json that doesn't parse (half-saved, or broken by hand) must not take the window's state down with it.

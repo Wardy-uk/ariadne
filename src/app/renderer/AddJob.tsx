@@ -5,7 +5,7 @@
 // already in a project is greyed with where it is. Nothing is saved before Add, and nothing here writes to Jira.
 
 import { useEffect, useState } from 'react';
-import { MOSCOW_LABEL, MOSCOW_ORDER, type Moscow, type ProjectView, moscowFromPriority } from '../../core/project.js';
+import { MOSCOW_LABEL, MOSCOW_ORDER, type Moscow, type ProjectView, keysToTick, moscowFromPriority } from '../../core/project.js';
 import { type PlannedDraft, type WorkItemRow, linksLine, parentLine, plannedDraftOf } from '../../core/workitem.js';
 import {
   EMPTY_HAND,
@@ -38,6 +38,7 @@ export function AddJob({
   projects,
   repos,
   initialKeys,
+  tickInitial = false,
   hold,
   close,
 }: {
@@ -47,6 +48,8 @@ export function AddJob({
   repos: KnownRepo[];
   /** A kept search's new matches: opens on From Jira with them listed, none ticked. */
   initialKeys: string[] | null;
+  /** Up next's Add to project: the found rows not already in a project come ticked. */
+  tickInitial?: boolean;
   /** Why Jira isn't read now (twg's account not confirmed on Setup), or null. */
   hold: string | null;
   close: () => void;
@@ -71,7 +74,7 @@ export function AddJob({
       {tab === 'hand' ? (
         <ByHand project={project} repos={repos} done={close} />
       ) : (
-        <FromJira project={project} projects={projects} repos={repos} initialKeys={initialKeys} hold={hold} done={close} />
+        <FromJira project={project} projects={projects} repos={repos} initialKeys={initialKeys} tickInitial={tickInitial} hold={hold} done={close} />
       )}
     </section>
   );
@@ -212,6 +215,7 @@ function FromJira({
   projects,
   repos,
   initialKeys,
+  tickInitial,
   hold,
   done,
 }: {
@@ -219,6 +223,7 @@ function FromJira({
   projects: ProjectView[];
   repos: KnownRepo[];
   initialKeys: string[] | null;
+  tickInitial: boolean;
   hold: string | null;
   done: () => void;
 }) {
@@ -236,7 +241,7 @@ function FromJira({
   const [busy, setBusy] = useState(false);
   const [why, setWhy] = useState<string | null>(null);
 
-  const find = async (m: FindMode, t: string): Promise<void> => {
+  const find = async (m: FindMode, t: string, ticking = false): Promise<void> => {
     setBusy(true);
     setWhy(null);
     setChecked(null);
@@ -250,11 +255,13 @@ function FromJira({
     }
     setRows(found.rows);
     setRatings(Object.fromEntries(found.rows.map((r) => [r.key, moscowFromPriority(r.priority)])));
+    // Opened by Up next's Add to project: the ticket comes ticked, unless a project already has it (then it is greyed).
+    setTicked(keysToTick(found.rows.map((r) => r.key), projects, ticking));
   };
 
-  // A kept search's new matches: listed at once, none ticked.
+  // A kept search's new matches: listed at once, none ticked. Up next's Add to project: listed and ticked.
   useEffect(() => {
-    if (initialKeys && initialKeys.length > 0 && hold === null) void find('keys', initialKeys.join(' '));
+    if (initialKeys && initialKeys.length > 0 && hold === null) void find('keys', initialKeys.join(' '), tickInitial);
     // Once, when the panel opens on them.
   }, []);
 
