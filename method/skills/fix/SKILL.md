@@ -39,6 +39,10 @@ in the files below and the diff. The job's context follows this skill.
    - fix the code, and run it again until it passes.
    The reviewer wrote it in a copy that is thrown away, so it reaches the PR only if you add it.
 3. For a finding without a test, fix it, and add a test for it where the repo has tests.
+   **Stay within the size limits** the build was held to (at most 5 files and about 200 changed lines in the whole
+   diff, lock and generated files not counted, no migration or schema file, one repo): the app measures the real diff
+   when you finish, and stops the job for the engineer before the recheck if a fix took it past one. If a finding
+   can't be fixed inside them, say so under it in `findings.md`, starting `Builder:`, rather than growing the change.
 4. Run the repo's commands from the context (test, and lint, typecheck and build where it has them). If the test
    command takes a range of commits (it names the base commit), it tests committed work only: commit first.
 5. If you disagree with a finding, or with its test, write your reason under it in `findings.md`, starting

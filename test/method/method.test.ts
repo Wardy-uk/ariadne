@@ -250,3 +250,36 @@ describe('an investigation in understand', () => {
     expect(text).toContain("Don't write `brief.md` or `done-when.md`");
   });
 });
+
+describe('triage: the three outcomes and the size limits', () => {
+  const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8');
+
+  it('understand names the three outcomes, their files and the brief lines the plan card shows', () => {
+    const text = skill('understand');
+    for (const word of ['finding.md', 'handoff.md', '`Outcome:', '`Why:', '## Files']) expect(text).toContain(word);
+    expect(text).toMatch(/hand off/i);
+  });
+
+  it('understand names every limit', () => {
+    const text = skill('understand');
+    expect(text).toMatch(/5 files/);
+    expect(text).toMatch(/200/);
+    expect(text).toMatch(/migration|schema/i);
+    expect(text).toMatch(/more than one repo/i);
+  });
+
+  it('plan lists its files for the size check, and build and fix stay inside the limits', () => {
+    expect(skill('plan')).toContain('## Files');
+    for (const step of ['build', 'fix'] as const) expect(skill(step)).toMatch(/limit/i);
+  });
+
+  it('the README lists finding.md and handoff.md and what the briefs and plans carry', () => {
+    for (const row of ['`finding.md`', '`handoff.md`', '`Outcome`', '## Files']) expect(readme).toContain(row);
+  });
+
+  it('no skill tells a step to connect to a database or hold a credential for one', () => {
+    for (const step of ['understand', 'plan', 'build', 'fix'] as const) {
+      expect(skill(step)).not.toMatch(/connection string|sqlcmd|Invoke-Sqlcmd/i);
+    }
+  });
+});

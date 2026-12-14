@@ -33,5 +33,10 @@ You wrote the brief in this session. The job's context follows this skill.
 2. Write `.work-loop/plan.md`, sized to the change: a one-file fix is a few lines. It says:
    - the files to change, and how;
    - what a person will see, before and after;
-   - the tests to add, one per check in `done-when.md` where the repo has tests.
+   - the tests to add, one per check in `done-when.md` where the repo has tests;
+   - a `## Files` section: every file you will change or add, one per line as `- path (~N lines)`, naming a file in
+     another repo as `<repo>:<path>`. The app measures this list, shows its file count on the plan card, and stops the
+     job for the engineer when it is past a limit (more than 5 files or about 200 changed lines, any migration or
+     schema file, or more than one repo). Don't shrink the list to fit: if the honest list is past a limit, say so in
+     the plan and the app hands it off.
 3. The engineer reads it before the build starts, so say plainly anything they should decide.

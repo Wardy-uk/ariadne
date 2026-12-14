@@ -5,8 +5,9 @@
 // remove: a repo's setup (npm ci in an npm workspace) leaves links in node_modules, and deleting through one has
 // deleted the main checkout before. test/runner/removal.test.ts holds the app to this.
 
-import { existsSync, mkdirSync, readFileSync, appendFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { type FileChange, type SizeLimits, type SizeMeasure, measureDiff, parseNumstat } from '../core/size.js';
 import { isPlainRemoteName } from '../core/tfs.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
@@ -84,10 +85,7 @@ export async function moveBase(exec: Exec, repo: string, w: Workspace, trunk: st
  * far.
  */
 export async function prepareReviewWorktree(t: WorktreeTools, w: Workspace, path: string, fresh: boolean): Promise<void> {
-  await run(t.exec, 'git', ['add', '-A'], w.worktree);
-  if ((await run(t.exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
-    await run(t.exec, 'git', ['commit', '-m', 'Work in progress, committed by ARIADNE for review'], w.worktree);
-  }
+  await commitWork(t.exec, w, 'review');
   const head = await run(t.exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
   if (existsSync(path) && fresh) await removeWorktree(t, path);
   if (!existsSync(path)) {
@@ -95,6 +93,55 @@ export async function prepareReviewWorktree(t: WorktreeTools, w: Workspace, path
     await runSetup(t, path);
   }
   mkdirSync(join(path, HANDOVER_DIR), { recursive: true });
+}
+
+/**
+ * Commits whatever is uncommitted in the job's worktree (outside the handover folder, which git ignores) as a work in
+ * progress, so the reviewer sees it all, or a hand off keeps it. Returns whether it committed anything.
+ */
+export async function commitWork(exec: Exec, w: Workspace, why: 'review' | 'hand off'): Promise<boolean> {
+  await run(exec, 'git', ['add', '-A'], w.worktree);
+  if ((await run(exec, 'git', ['status', '--porcelain'], w.worktree)) === '') return false;
+  await run(exec, 'git', ['commit', '-m', `Work in progress, committed by ARIADNE for ${why}`], w.worktree);
+  return true;
+}
+
+/** The worktree's HEAD commit. */
+export async function branchHead(exec: Exec, w: Workspace): Promise<string> {
+  return run(exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
+}
+
+/** The most an untracked file is read for, counting its lines. A bigger one counts as its size in lines at 40 bytes each. */
+const UNTRACKED_READ_MAX = 2_000_000;
+
+/**
+ * What the worktree changed against the job's base commit: tracked files by `git diff --numstat <base>` (committed and
+ * uncommitted alike, no rename detection so a rename is a delete and an add), plus untracked files not ignored by git
+ * (the handover folder is, through info/exclude), their lines counted by reading them. Binary files count 0 lines. Lock
+ * and generated files are left out of the measure. This is the one diff measure: nothing else counts a diff.
+ */
+export async function measureWork(exec: Exec, w: Workspace, limits: SizeLimits): Promise<SizeMeasure> {
+  const tracked = parseNumstat(await run(exec, 'git', ['diff', '--numstat', '--no-renames', w.baseCommit], w.worktree));
+  const untracked = (await run(exec, 'git', ['ls-files', '--others', '--exclude-standard', '-z'], w.worktree)).split('\0').filter((f) => f !== '');
+  const changes: FileChange[] = [...tracked];
+  for (const path of untracked) {
+    if (changes.some((c) => c.path === path)) continue;
+    changes.push({ path, added: untrackedLines(join(w.worktree, path)), deleted: 0 });
+  }
+  return measureDiff(changes, limits);
+}
+
+function untrackedLines(file: string): number {
+  try {
+    const size = statSync(file).size;
+    if (size > UNTRACKED_READ_MAX) return Math.ceil(size / 40);
+    const text = readFileSync(file);
+    if (text.includes(0)) return 0;
+    const s = text.toString('utf8');
+    return s === '' ? 0 : s.split('\n').length - (s.endsWith('\n') ? 1 : 0);
+  } catch {
+    return 0;
+  }
 }
 
 /** Adds the handover folder to info/exclude, which all of a repo's worktrees share. */

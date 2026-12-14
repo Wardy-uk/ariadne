@@ -913,7 +913,7 @@ describe('investigating first', () => {
     expect(t.job.jiraWrites).toEqual([]);
   });
 
-  it('ends one of three ways: the repo it is in, not a code job, or a question', () => {
+  it('ends one of three ways: the repo it is in, the engineer saying stop, or a question', () => {
     const running = drive(investigation(), { type: 'SlotGranted' }, started('understand', 'A')).job;
 
     const found = drive(running, finished('understand', { foundRepo: { repo: 'members-hub', why: 'the report is built there' } })).job;
@@ -922,7 +922,7 @@ describe('investigating first', () => {
 
     const notCode = drive(running, finished('understand', { stopReason: 'an automated report email, not code' })).job;
     expect(notCode.stage).toBe('done');
-    expect(notCode.closed?.reason).toBe('not a code job: an automated report email, not code');
+    expect(notCode.closed?.reason).toBe('understand stopped it: an automated report email, not code');
 
     const asked = drive(running, { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'Which product?' } }).job;
     expect(asked.waiting).toEqual({ kind: 'question', text: 'Which product?' });

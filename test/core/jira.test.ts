@@ -49,3 +49,35 @@ describe('the Jira writes the app proposes', () => {
     expect(hasGap('Next update by Friday 16:00.')).toBe(false);
   });
 });
+
+describe('a finding (an Answer): what the app proposes to write', () => {
+  const finding = 'Summary: 42 members\n\n## Asked\nHow many?\n\n## Suggested reply\nThere are 42.';
+
+  it('on an ND ticket: an ordinary comment first, the exact finding text, then an internal note and Labs on each linked NT', () => {
+    const ws = draftWrites('finding', facts(), null, '14/12', finding);
+    expect(ws.map((w) => `${w.id} ${w.kind} ${w.ticket}`)).toEqual(['finding-1 comment ND-7', 'finding-2 internal-note NT-9', 'finding-3 labs NT-9']);
+    expect(ws[0]).toMatchObject({ value: finding, title: 'Post as comment on ND-7' });
+    expect(ws[1]?.value).toBe(finding);
+  });
+
+  it('on an NT ticket, or for any NT: only an internal note and Labs, never a comment', () => {
+    for (const f of [facts({ nd: null, nts: ['NT-9'] }), facts({ nts: ['NT-9', 'NT-10'] })]) {
+      const ws = draftWrites('finding', f, null, '14/12', finding);
+      expect(ws.filter((w) => w.ticket.startsWith('NT-')).every((w) => w.kind === 'internal-note' || w.kind === 'labs')).toBe(true);
+      expect(ws.filter((w) => w.kind === 'comment').map((w) => w.ticket)).toEqual(f.nd ? ['ND-7'] : []);
+    }
+  });
+
+  it('writes nothing with no finding text, nothing for a ticket neither ND nor NT, and never a transition or assignment', () => {
+    expect(draftWrites('finding', facts(), null, '14/12', null)).toEqual([]);
+    expect(draftWrites('finding', facts(), null, '14/12', '   ')).toEqual([]);
+    expect(draftWrites('finding', facts({ nd: null, nts: [] }), null, '14/12', finding)).toEqual([]);
+    expect(draftWrites('finding', facts(), null, '14/12', finding).some((w) => w.kind === 'transition' || w.kind === 'assign')).toBe(false);
+  });
+
+  it('the suggested customer reply stays text in the finding: no write is addressed to a customer', () => {
+    const ws = draftWrites('finding', facts(), null, '14/12', finding);
+    // Every write is on ND or an NT as a comment, an internal note or a field: nothing sends a customer anything.
+    expect(ws.every((w) => ['comment', 'internal-note', 'labs'].includes(w.kind))).toBe(true);
+  });
+});

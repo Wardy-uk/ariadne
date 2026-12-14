@@ -9,6 +9,11 @@ import { ANSWERS, type Answer } from './api.js';
 export interface WindowActionDeps {
   runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow'>>;
   projects: Pick<Projects, 'setKeepGoing'>;
+  /**
+   * Who Carry on anyway is recorded as: the Jira account confirmed on Setup, else "you". The window's `by` is never
+   * taken: the app says who answered.
+   */
+  who?: () => string;
 }
 
 export interface WindowActions {
@@ -25,7 +30,7 @@ export interface WindowActions {
   restartNow(jobId: string): string | null;
 }
 
-export function windowActions({ runner, projects }: WindowActionDeps): WindowActions {
+export function windowActions({ runner, projects, who }: WindowActionDeps): WindowActions {
   return {
     answer(jobId, answer) {
       const a = answer as Answer | null;
@@ -35,6 +40,7 @@ export function windowActions({ runner, projects }: WindowActionDeps): WindowAct
       // Merge reads the PR fresh, merges only if that reading is safe, and waits for gh to say how it went.
       if (a.type === 'MergePr') return runner.mergeNow(jobId);
       if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(jobId, a.on === true);
+      if (a.type === 'SizeCarryOn') return runner.dispatch(jobId, { type: 'SizeCarryOn', by: who?.() ?? 'you' });
       return runner.dispatch(jobId, a);
     },
     approve(approvalId, allow) {

@@ -162,7 +162,8 @@ export function jobFor(project: string, plannedId: string, jobs: Job[]): Job | n
 
 function jobState(job: Job): 'running' | 'merged' | 'ended' {
   if (job.stage !== 'done') return 'running';
-  return job.closed === null ? 'merged' : 'ended';
+  // An Answer or a Hand off is in Done with `closed` null too, but nothing merged: it ended, so the planned job isn't done.
+  return job.closed === null && (job.outcome ?? null) === null ? 'merged' : 'ended';
 }
 
 /** The project's add-repo step for a repo name (case ignored), or null. */
@@ -396,7 +397,7 @@ export function viewOf(
           error: errors.get(key) ?? null,
           jobId: job?.id ?? null,
           jobStage: job?.stage ?? null,
-          endedReason: job?.closed?.reason ?? null,
+          endedReason: job?.closed?.reason ?? (job?.outcome ? `${job.outcome.kind === 'answer' ? 'answered' : 'handed off'}: ${job.outcome.summary}` : null),
           moscow: moscowOf(planned),
           movable: unmovable(project, planned, jobs) === null,
           ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),

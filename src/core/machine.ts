@@ -10,13 +10,16 @@ import {
   type JiraMoment,
   type JiraWrite,
   type Job,
+  type JobOutcome,
   type PendingApproval,
+  type PlanSize,
   type PrChecks,
   type PrDraft,
   type PrMerge,
   type PrState,
   type Stage,
   type StepName,
+  type Triage,
   type Wait,
   createRemoteQuestion,
   deployQuestion,
@@ -27,6 +30,7 @@ import {
   holdsOf,
   isSha,
   hostName,
+  liftedLimits,
   nextJiraWrite,
   prStillOpen,
   restartHeld,
@@ -35,6 +39,7 @@ import {
 } from './job.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
+import { type Breach, type SizeLimits, type SizeMeasure, breachesLine, breachesOf } from './size.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -116,6 +121,11 @@ export type Effect =
    * go. Nothing restarts; Deploy now runs the recipe again.
    */
   | { type: 'EndHold' }
+  /**
+   * The job ended as handed off: commit any work on its branch (so it is kept), put the branch and commit into
+   * handoff.md (writing it from the brief and plan when the agent didn't), then send HandedOff. Removes nothing.
+   */
+  | { type: 'HandOff' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -132,6 +142,17 @@ export interface StepCheck {
   stopReason?: string | null;
   /** From found.md: the repo an investigation found the ticket is in, and why it thinks so. */
   foundRepo?: { repo: string; why: string } | null;
+  /** From finding.md: understand answered the ticket (a non-code ticket). Its `Summary:` line. */
+  finding?: { summary: string } | null;
+  /** From handoff.md: understand says it is too big for ARIADNE. Its `Summary:` and `Limit:` lines. */
+  handoff?: { summary: string; limit: string } | null;
+  /** From brief.md's `Outcome:` and `Why:` lines; a brief with no Outcome reads as a code change. */
+  triage?: Triage | null;
+  /**
+   * What the work measures, with the limits it is held to, as the runner worked it out: understand's brief `## Files`
+   * list, plan's plan.md `## Files` list, or build's and fix's real diff. The machine holds it to the limits itself.
+   */
+  size?: { measure: SizeMeasure; limits: SizeLimits } | null;
   planExists?: boolean;
   /** A planning job's plan.md checked against its project: why its phase can't be added, or null when it can. */
   phasePlanError?: string | null;
@@ -171,6 +192,12 @@ export type JobEvent =
   | { type: 'StepEnded'; step: StepName; outcome: StepOutcome; friction?: string | null; model?: string }
   /** Nick's Retry on Opus on a step stopped after two failures on another model: it runs again on Opus, high. */
   | { type: 'RetryOnOpus' }
+  /** The size card's Hand off (the default): the job ends as handed off, its branch kept. */
+  | { type: 'SizeHandOff' }
+  /** The size card's Carry on anyway: recorded on the job (`by`: who, as the app knows them), those limits lifted. */
+  | { type: 'SizeCarryOn'; by: string }
+  /** The app committed the work and wrote handoff.md: where the branch and its commit are. Null: no work on the branch. */
+  | { type: 'HandedOff'; branch: { name: string; sha: string | null } | null }
   /** Nick marks the job hard (build and fix on Opus, high), or not. Only while no step runs. */
   | { type: 'SetHard'; hard: boolean }
   | { type: 'ApprovalRequested'; approval: PendingApproval }
@@ -312,6 +339,36 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.kind === 'investigate' || job.kind === 'plan-phase') return reject(job, `a ${job.kind} job has no build or fix`);
       if ((job.hard ?? false) === event.hard) return ok(job);
       return ok({ ...job, hard: event.hard }, [notify(job, event.hard ? 'marked hard: build and fix run on Opus, high' : 'no longer hard: build and fix run as Options says')]);
+    }
+
+    case 'SizeHandOff': {
+      const w = job.waiting;
+      if (w?.kind !== 'size-limit') return reject(job, 'no size limit is waiting');
+      const why = breachesLine(w.breaches, w.estimated === true);
+      return handOff(job, `Over the size limit after ${w.after}: ${why}`, why, at);
+    }
+
+    case 'SizeCarryOn': {
+      const w = job.waiting;
+      if (w?.kind !== 'size-limit') return reject(job, 'no size limit is waiting');
+      const by = event.by.trim() || 'you';
+      const carried: Job = { ...job, waiting: null, sizeOverrides: [...(job.sizeOverrides ?? []), { at, by, after: w.after, breaches: w.breaches }] };
+      const said = notify(job, `carried on past ${breachesLine(w.breaches, w.estimated === true)}: ${by}`);
+      // Back to where the check stopped it: the build, the plan's gate, the review or the re-check.
+      const next =
+        job.step === 'understand'
+          ? startBuild(carried, at)
+          : job.step === 'plan'
+            ? wait(carried, { kind: 'approve-plan' })
+            : job.step === 'build'
+              ? runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at)
+              : runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+      return { ...next, effects: [said, ...next.effects] };
+    }
+
+    case 'HandedOff': {
+      if (job.outcome?.kind !== 'handoff') return reject(job, 'the job was not handed off');
+      return ok({ ...job, outcome: { ...job.outcome, branch: event.branch } });
     }
 
     case 'ApprovalRequested': {
@@ -933,14 +990,20 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
   const check = outcome.check;
   switch (step) {
-    case 'understand':
-      if (job.kind === 'investigate') {
-        if (check.stopReason) return close(job, `not a code job: ${check.stopReason}`, at);
-        if (check.foundRepo) return wait(job, { kind: 'repo-found', ...check.foundRepo });
-        return stop(job, 'the investigation ended without found.md, stop.md or a question');
-      }
+    case 'understand': {
+      // stop.md is the engineer saying stop (or "not this repo"): the only bare end. A non-code ticket is an Answer, a too
+      // big one a Hand off: each a result the job shows.
       if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
+      if (check.finding) return answered(job, check.finding.summary, at);
+      if (check.handoff) return handOff(job, check.handoff.summary, check.handoff.limit, at);
+      if (job.kind === 'investigate') {
+        if (check.foundRepo) return wait(job, { kind: 'repo-found', ...check.foundRepo });
+        return stop(job, 'the investigation ended without found.md, finding.md, handoff.md, stop.md or a question');
+      }
       if (check.briefExists !== true) return stop(job, 'understand ended without writing brief.md');
+      // The brief says which of the three it is: an answer or a hand off needs its file, or the job would end with nothing.
+      if (check.triage?.outcome === 'answer') return stop(job, 'brief.md says Outcome: answer, but understand wrote no finding.md');
+      if (check.triage?.outcome === 'handoff') return stop(job, 'brief.md says Outcome: handoff, but understand wrote no handoff.md');
       if (check.doneWhenExists !== true) return stop(job, 'understand ended without writing done-when.md');
       if (check.visibleChange === undefined || check.visibleChange === null) {
         return stop(job, 'brief.md does not say whether someone will see the change');
@@ -949,16 +1012,21 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       job = {
         ...job,
         visibleChange: check.visibleChange,
+        triage: check.triage ?? job.triage ?? null,
+        planSize: planSizeOf(check.size) ?? job.planSize ?? null,
         title: job.title ?? (check.title || null),
         summary: job.summary ?? (check.summary || null),
       };
-      return check.visibleChange
-        ? runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at)
-        : startBuild(job, at);
+      if (check.visibleChange) return runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at);
+      // No plan step: the brief's own file list is held to the limits before the build starts.
+      return sizeCheck(job, check.size, 'plan', true) ?? startBuild(job, at);
+    }
 
     case 'plan':
       if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
-      return wait(job, { kind: 'approve-plan' });
+      // The plan's file list is shown on the plan card, and held to the limits before anyone is asked to approve it.
+      job = { ...job, planSize: planSizeOf(check.size) ?? job.planSize ?? null };
+      return sizeCheck(job, check.size, 'plan', true) ?? wait(job, { kind: 'approve-plan' });
 
     case 'plan-phase':
       if (check.planExists !== true) return stop(job, 'plan-phase ended without writing plan.md');
@@ -968,10 +1036,11 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'build':
       if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
-      return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
+      // The tripwire: a diff past a limit stops the job here, before review, whoever the builder is.
+      return sizeCheck(job, check.size, 'build', false) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
 
     case 'fix':
-      return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+      return sizeCheck(job, check.size, 'fix', false) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
 
     case 'review':
     case 'recheck': {
@@ -1022,6 +1091,54 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         { type: 'ReadPrMerge' },
       ]);
   }
+}
+
+/** The plan card's measure: the file list's count with the limits it was held to; null when the step gave no list. */
+function planSizeOf(size: StepCheck['size']): PlanSize | null {
+  return size ? { measure: size.measure, limits: { files: size.limits.files, lines: size.limits.lines } } : null;
+}
+
+/**
+ * Holds the work to the size limits, less any Nick carried on past: the size card when it is over, else null. The
+ * measure is the runner's (a diff, or a file list), never the agent's word. `estimated`: the measure is a plan's.
+ */
+function sizeCheck(job: Job, size: StepCheck['size'], after: 'plan' | 'build' | 'fix', estimated: boolean): Transition | null {
+  if (!size) return null;
+  const breaches: Breach[] = breachesOf(size.measure, size.limits, liftedLimits(job));
+  if (breaches.length === 0) return null;
+  return wait(job, { kind: 'size-limit', after, breaches, ...(estimated ? { estimated: true } : {}) });
+}
+
+/**
+ * The job ends with an outcome that isn't a merge or a cancel: in Done with `closed` null, its worktree and branch kept
+ * (nothing is removed; Clear does that later, and the branch stays in the repo). The job's open Jira proposals stay for
+ * Nick to answer.
+ */
+function endAs(job: Job, outcome: JobOutcome, at: string): Transition {
+  const ended: Job = {
+    ...moveStage(job, 'done', at),
+    step: null,
+    running: false,
+    waiting: null,
+    approvals: [],
+    stopped: null,
+    prMerge: null,
+    mergeWhenReady: null,
+    signIn: [],
+    outcome,
+  };
+  return ok(ended, [notify(job, `${outcome.kind === 'answer' ? 'answered' : 'handed off'}: ${outcome.summary}`)]);
+}
+
+/** A non-code ticket's finding: the job ends Answered, and a ticket job drafts its Jira writes (the finding as a comment). */
+function answered(job: Job, summary: string, at: string): Transition {
+  return withJira(endAs(job, { kind: 'answer', at, summary }, at), 'finding');
+}
+
+/** Too big for ARIADNE: the job ends handed off, and the app commits any work and records the branch (HandOff, HandedOff). */
+function handOff(job: Job, summary: string, limit: string, at: string): Transition {
+  const t = endAs(job, { kind: 'handoff', at, summary, limit, branch: null }, at);
+  return { ...t, effects: [{ type: 'HandOff' }, ...t.effects] };
 }
 
 function runStep(job: Job, step: ClaudeStep, session: SessionPlan, message: string | null, at: string): Transition {
@@ -1143,6 +1260,8 @@ export function describeWait(waiting: Wait): string {
       return waiting.state === 'failed'
         ? `${createRemoteQuestion(waiting)} The last try failed: ${waiting.error ?? 'no reason given'}`
         : createRemoteQuestion(waiting);
+    case 'size-limit':
+      return `over the size limit after ${waiting.after}: ${breachesLine(waiting.breaches, waiting.estimated === true)}: hand off, or carry on anyway?`;
     case 'approve-phase':
       if (waiting.state === 'adding') return 'adding the phase to the project';
       return waiting.state === 'failed'

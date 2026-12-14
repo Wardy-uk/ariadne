@@ -304,7 +304,8 @@ const savedSearches = new SavedSearches({
   accountHold: () => jiraHold(),
 });
 /** Nick's answers, as the window's clicks make them: the IPC handlers and the phone both go through these. */
-const actions = windowActions({ runner, projects });
+// Carry on anyway is recorded as the Jira account confirmed on Setup (its name), else "you".
+const actions = windowActions({ runner, projects, who: () => store.confirmedAccounts().find((a) => a.tool === 'twg')?.name.trim() || 'you' });
 /**
  * ARIADNE's state to NEURO (and any other destination in destinations.json), and the phone's actions back. The laptop
  * only calls out. With no destinations.json nothing is sent and nothing shows.
@@ -486,6 +487,8 @@ function waitKey(item: WaitItem): string {
   if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;
+  // The same card after a step is news again; Carry on anyway into a different breach is too.
+  if (item.kind === 'size-limit') return `size-limit:${item.after}:${item.breaches.map((b) => b.limit).join(',')}`;
   return item.kind;
 }
 

@@ -23,7 +23,13 @@ export type DraftWrite = Omit<JiraWrite, 'state' | 'result'>;
 /** ND's statuses at each moment. */
 export const ND_STATUS = { claim: 'In Progress', pr: 'To Peer Review', merged: 'Done' } as const;
 
-export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string | null, today: string): DraftWrite[] {
+/**
+ * `finding`: the text of finding.md, for the `finding` moment only (an Answer). On an ND ticket it is an ordinary comment
+ * (ND has no customer access, so every comment there is internal); on each NT, which is customer-facing, only an
+ * internal note (read back as internal by the runner) and Worked on by Labs. Never a public comment on an NT, and
+ * nothing here sends the customer anything: the suggested reply stays text in the finding for a person to copy.
+ */
+export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string | null, today: string, finding: string | null = null): DraftWrite[] {
   const { me, nd } = facts;
   const out: Omit<DraftWrite, 'id'>[] = [];
   const nt = (note: string, done: string): void => {
@@ -40,6 +46,15 @@ export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string 
   const under = nd ? ` under ${nd.key}` : '';
 
   switch (moment) {
+    case 'finding': {
+      if (finding === null || finding.trim() === '') break;
+      if (nd) out.push({ ticket: nd.key, kind: 'comment', value: finding.trim(), comment: null, title: `Post as comment on ${nd.key}` });
+      for (const key of facts.nts) {
+        out.push({ ticket: key, kind: 'internal-note', value: finding.trim(), comment: null, title: `Internal note on ${key}` });
+        out.push({ ticket: key, kind: 'labs', value: 'yes', comment: null, title: `Worked on by Labs = yes on ${key}` });
+      }
+      break;
+    }
     case 'claim':
       if (nd && nd.assigneeId !== me.accountId) {
         out.push({ ticket: nd.key, kind: 'assign', value: me.accountId, comment: null, title: `Assign ${nd.key} to ${me.name}` });

@@ -117,6 +117,42 @@ describe('writing to Jira', () => {
     );
   });
 
+  it('writes a finding on an ND ticket as an ordinary comment (no --internal), from a file, and reads it back', async () => {
+    const text = 'Asked: how many members?\n\nFound: 42.';
+    const { exec, calls } = fakeTwg({
+      'comment create ND-7': () => ({ data: { id: '55' } }),
+      'comment query ND-7': () => ({ data: [{ id: '55', created: '2026-12-14T10:00:00.000+0000' }] }),
+    });
+    expect(await writeJira(exec, write({ kind: 'comment', ticket: 'ND-7', value: text }))).toBe('comment 55 added, read back');
+    const create = calls[0];
+    expect(create?.args).not.toContain('--internal');
+    expect(create?.args.join(' ')).not.toContain('Asked');
+    expect(create?.file).toBe(text);
+    expect(existsSync(create?.args[create.args.indexOf('--body-file') + 1] ?? '')).toBe(false);
+  });
+
+  it('refuses a plain comment on any ticket not in ND, before it reaches twg: a customer-facing ticket gets an internal note', async () => {
+    const { exec, calls } = fakeTwg({});
+    for (const ticket of ['NT-9', 'ABC-1', 'nd-7', 'ND-7x']) {
+      await expect(writeJira(exec, write({ kind: 'comment', ticket, value: 'x' }))).rejects.toThrow(/only ND tickets take one/);
+    }
+    expect(calls).toEqual([]);
+  });
+
+  it('a finding`s internal note on an NT is written with --internal and fails loudly if it reads back public', async () => {
+    const ok = fakeTwg({
+      'comment create NT-9': () => ({ data: { id: '901' } }),
+      'comment query NT-9': () => ({ data: [{ id: '901', jsdPublic: false }] }),
+    });
+    expect(await writeJira(ok.exec, write({ kind: 'internal-note', ticket: 'NT-9', value: 'Finding: 42 members.' }))).toContain('read back as internal');
+    expect(ok.calls[0]?.args).toContain('--internal');
+    const bad = fakeTwg({
+      'comment create NT-9': () => ({ data: { id: '902' } }),
+      'comment query NT-9': () => ({ data: [{ id: '902', jsdPublic: true }] }),
+    });
+    await expect(writeJira(bad.exec, write({ kind: 'internal-note', ticket: 'NT-9', value: 'Finding' }))).rejects.toThrow('CAME BACK PUBLIC');
+  });
+
   it('adds yes to Worked on by Labs, keeping what it had, and reads it back; or leaves it if it is already yes', async () => {
     let set: { id: string }[] | null = [{ id: '777' }];
     const { exec, calls } = fakeTwg({

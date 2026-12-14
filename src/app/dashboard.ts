@@ -102,7 +102,7 @@ export function dashboardOf({ jobs, runs, activity, now, dayStart }: DashboardIn
     today: {
       stepsFinished: ended.filter((r) => r.outcome === 'finished').length,
       prsOpened: jobs.filter((j) => since(j.prOpenedAt)).length,
-      jobsDone: jobs.filter((j) => j.stage === 'done' && j.closed === null && since(j.stageSince)).length,
+      jobsDone: jobs.filter((j) => j.stage === 'done' && j.closed === null && j.outcome?.kind !== 'handoff' && since(j.stageSince)).length,
       runs: ended.map((r) => {
         const job = byId.get(r.jobId);
         return {

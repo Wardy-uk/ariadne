@@ -52,6 +52,16 @@ export interface RepoConfig {
    * stay on origin. Add a repo sets it to `origin` for a TFS origin.
    */
   prRemote?: string;
+  /**
+   * What counts as a small change for ARIADNE (src/core/size.ts): more than `files` files or `lines` changed lines is
+   * handed off to proper dev. Missing: 5 files and 200 lines. Read through `limitsOf`, which refuses a bad value.
+   */
+  small?: { files?: number; lines?: number };
+  /**
+   * Paths that are never small, as a deploy step's `when` list (`*` matches any characters, otherwise a prefix, a leading
+   * `!` leaves a path out), added to the defaults (migrations, schema files, `.sql`).
+   */
+  neverSmall?: string[];
 }
 
 /** The repo's PR remote: `prRemote`, or `origin`. Throws on a name git could read as an option or a path. */

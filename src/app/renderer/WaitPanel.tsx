@@ -4,7 +4,8 @@
 import { useState } from 'react';
 import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, prLinkLabel, waitLabel } from '../board.js';
+import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, waitLabel } from '../board.js';
+import { breachLine } from '../../core/size.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { GitLoginTerminal } from './GitLoginTerminal.js';
@@ -80,6 +81,11 @@ export function WaitPanel({
       body = (
         <>
           <p>The plan is written. Nothing is built until you approve it.</p>
+          {planCardLines(job).map((line, i) => (
+            <p key={i} className="plan-line">
+              {line}
+            </p>
+          ))}
           {onOpen && button('Read the plan', onOpen)}
           <label className="field">
             <span>Or send it back with what to change</span>
@@ -92,6 +98,36 @@ export function WaitPanel({
         </>
       );
       break;
+    case 'size-limit': {
+      // Hand off is the default and comes first. Carry on anyway is the engineer's call, recorded on the job.
+      const estimated = item.estimated === true;
+      body = (
+        <>
+          <p className="ask">
+            <strong>{item.after === 'plan' ? 'The plan is past a size limit.' : `The ${item.after} is past a size limit.`}</strong>
+          </p>
+          <ul className="breaches">
+            {item.breaches.map((b, i) => (
+              <li key={i}>{breachLine(b, estimated)}</li>
+            ))}
+          </ul>
+          <p className="muted small">
+            {estimated ? 'Measured from the file list' : 'Measured from the real diff against the base commit'}, not from what the agent said. Lock and generated files aren't counted.
+          </p>
+          <p>
+            <strong>Hand off:</strong> the job ends as handed off. Any work stays on its branch, and handoff.md says where it is and why. Nothing is thrown away.
+          </p>
+          <p>
+            <strong>Carry on anyway:</strong> the job goes on {item.after === 'plan' ? 'as planned' : item.after === 'build' ? 'to the independent review' : 'to the re-check'}. Your choice is recorded on the job, and these limits are lifted for it.
+          </p>
+          <div className="actions">
+            {button('Hand off', () => answer({ type: 'SizeHandOff' }), true)}
+            {button('Carry on anyway', () => answer({ type: 'SizeCarryOn', by: '' }))}
+          </div>
+        </>
+      );
+      break;
+    }
     case 'open-pr':
       body = (
         <>

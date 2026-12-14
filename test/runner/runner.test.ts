@@ -1312,11 +1312,11 @@ describe('investigating first', () => {
     expect(rules.allow).not.toContain('Bash');
   });
 
-  it('closes as not a code job when it writes stop.md, and keeps its folder as the record', async () => {
+  it('closes as stopped when it writes stop.md, and keeps its folder as the record', async () => {
     const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'An automated report email, not code.' } }] });
     await runner.add({ id: 'job-1', request: 'Read ND-7, find the problem and fix it.', kind: 'investigate', ticketKey: 'ND-7', repoPath: '', baseBranch: '' });
     await until('the job to close', () => jobOf().closed !== null);
-    expect(jobOf().closed?.reason).toBe('not a code job: An automated report email, not code.');
+    expect(jobOf().closed?.reason).toBe('understand stopped it: An automated report email, not code.');
     expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
   });
 });
@@ -2156,5 +2156,230 @@ describe('the model and effort on each run', () => {
     ]);
     // In the build's own session, as Resume does.
     expect(builds[2]).toMatchObject({ resume: true, sessionId: builds[0]?.sessionId });
+  });
+});
+
+describe('triage: an answer, a small change or a hand off', () => {
+  const FINDING = '# Finding\nSummary: 42 members are on the old plan\n\n## Asked\nHow many?\n\n## Found\n42.\n\n## Evidence\nND-7\n\n## Suggested reply\nThere are 42.\n\n## Still unknown\nNothing.\n';
+  const HANDOFF = 'Summary: A new billing module\nLimit: more than one repo\n\n## Where\nbilling/\n\n## What\'s involved\nA lot.\n\n## Suggested approach\nSplit it.\n\n## Why it\'s too big\nTwo repos.\n\n## Branch\n(the agent guessed this)\n';
+
+  /** A fake twg: the finding's writes are recorded with their arguments, every read answers as twg does. */
+  const twg = () => {
+    const calls: { command: string; args: string[] }[] = [];
+    const jiraExec: Exec = async (file, args, opts) => {
+      if (file !== 'twg') return realExec(file, args, opts);
+      const command = args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ');
+      calls.push({ command, args });
+      if (command === 'user get') return { code: 0, stdout: JSON.stringify({ data: { accountId: 'acc-nick', name: 'Nick Ward' } }), stderr: '' };
+      if (command === 'jira workitem comment create') return { code: 0, stdout: JSON.stringify({ data: { id: '55' } }), stderr: '' };
+      if (command === 'jira workitem comment query') return { code: 0, stdout: JSON.stringify({ data: [{ id: '55', created: new Date().toISOString(), jsdPublic: false }] }), stderr: '' };
+      const issue = { key: 'ND-7', status: { name: 'In Progress' }, assignee: { accountId: 'acc-nick' }, issuelinks: [{ inwardIssue: { key: 'NT-9' } }] };
+      return { code: 0, stdout: JSON.stringify({ data: command.startsWith('jira workitem get') ? [issue] : {} }), stderr: '' };
+    };
+    return { jiraExec, calls, created: () => calls.filter((c) => c.command === 'jira workitem comment create') };
+  };
+  const addTicket = (r: Runner, kind: 'ticket' | 'investigate' = 'ticket') =>
+    r.add(
+      kind === 'ticket'
+        ? { id: 'job-1', request: 'Read ND-7 and answer it', kind, ticketKey: 'ND-7', repoPath: repo }
+        : { id: 'job-1', request: 'Read ND-7 and find the repo', kind, ticketKey: 'ND-7', repoPath: '', baseBranch: '' },
+    );
+  const branchLog = (): string => execFileSync('git', ['log', 'work-loop/job-1', '-1', '--format=%s'], { cwd: repo }).toString().trim();
+  const sevenFiles = Object.fromEntries(Array.from({ length: 7 }, (_, i) => [`src/f${i}.txt`, `line ${i}\n`]));
+
+  it('a non-code ticket ends in finding.md, shown on the job, and posts as a comment on ND only after its card is answered (checks 1, 2 and 3)', async () => {
+    const t = twg();
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': FINDING } }] }, { exec: t.jiraExec });
+    await addTicket(runner);
+    await until('the job answered', () => jobOf().outcome?.kind === 'answer');
+    expect(jobOf().stage).toBe('done');
+    expect(jobOf().closed).toBeNull();
+    expect(jobOf().outcome?.summary).toBe('42 members are on the old plan');
+    // finding.md is among the files the job screen shows.
+    expect(SHOWN_HANDOVER).toContain('finding.md');
+
+    // The claim's writes come first, in order: skip them. Nothing is posted meanwhile.
+    await until('the claim drafted', () => jobOf().jiraWrites.some((w) => w.id === 'claim-1'));
+    for (const id of ['claim-1', 'claim-2']) {
+      await until(`${id} next`, () => jobOf().jiraWrites.find((w) => w.id === id)?.state === 'proposed');
+      expect(runner.dispatch('job-1', { type: 'JiraWriteSkipped', id })).toBeNull();
+    }
+    await until('the finding drafted', () => jobOf().jiraWrites.some((w) => w.id === 'finding-1'));
+    expect(jobOf().jiraWrites.filter((w) => w.id.startsWith('finding-')).map((w) => `${w.kind} ${w.ticket} ${w.state}`)).toEqual([
+      'comment ND-7 proposed',
+      'internal-note NT-9 proposed',
+      'labs NT-9 proposed',
+    ]);
+    expect(waitsOnYou(jobOf())).toBe(true);
+    // The card carries the exact finding text, editable; nothing has been posted.
+    expect(jobOf().jiraWrites.find((w) => w.id === 'finding-1')?.value).toBe(FINDING.trim());
+    expect(t.created()).toEqual([]);
+
+    // One press posts the ND comment: ordinary, not internal, from a file.
+    expect(runner.dispatch('job-1', { type: 'JiraWriteApproved', id: 'finding-1' })).toBeNull();
+    await until('the comment written', () => jobOf().jiraWrites.find((w) => w.id === 'finding-1')?.state === 'done');
+    expect(t.created()).toHaveLength(1);
+    expect(t.created()[0]?.args).toContain('ND-7');
+    expect(t.created()[0]?.args).not.toContain('--internal');
+    // The NT note is the next card, and only an internal note, read back as internal.
+    expect(t.created()).toHaveLength(1);
+    expect(runner.dispatch('job-1', { type: 'JiraWriteApproved', id: 'finding-2' })).toBeNull();
+    await until('the note written', () => jobOf().jiraWrites.find((w) => w.id === 'finding-2')?.state === 'done');
+    expect(t.created()).toHaveLength(2);
+    expect(t.created()[1]?.args).toContain('NT-9');
+    expect(t.created()[1]?.args).toContain('--internal');
+    expect(jobOf().jiraWrites.find((w) => w.id === 'finding-2')?.result).toContain('read back as internal');
+  });
+
+  it('a skipped finding card writes nothing', async () => {
+    const t = twg();
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': FINDING } }] }, { exec: t.jiraExec });
+    await addTicket(runner);
+    await until('the claim drafted', () => jobOf().jiraWrites.some((w) => w.id === 'claim-1'));
+    for (const id of ['claim-1', 'claim-2']) {
+      await until(`${id} next`, () => jobOf().jiraWrites.find((w) => w.id === id)?.state === 'proposed');
+      runner.dispatch('job-1', { type: 'JiraWriteSkipped', id });
+    }
+    await until('the finding drafted', () => jobOf().jiraWrites.some((w) => w.id === 'finding-1'));
+    for (const id of ['finding-1', 'finding-2', 'finding-3']) runner.dispatch('job-1', { type: 'JiraWriteSkipped', id });
+    expect(t.created()).toEqual([]);
+    expect(waitsOnYou(jobOf())).toBe(false);
+  });
+
+  it('a free-text job ends in a finding that is shown, with no Jira write (check 4)', async () => {
+    const t = twg();
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': FINDING } }] }, { exec: t.jiraExec });
+    await runner.add({ id: 'job-1', request: 'why is the report slow?', kind: 'build', repoPath: repo });
+    await until('the job answered', () => jobOf().outcome?.kind === 'answer');
+    expect(jobOf().jiraWrites).toEqual([]);
+    expect(t.calls.filter((c) => c.command.startsWith('jira workitem comment'))).toEqual([]);
+    expect(waitsOnYou(jobOf())).toBe(false);
+  });
+
+  it('understand ending with handoff.md ends the job handed off with its branch name, and removes nothing (check 5)', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }] });
+    await addJob(runner);
+    await until('handed off with its branch settled', () => jobOf().outcome?.kind === 'handoff' && existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md')) && readFileSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'), 'utf8').includes('No work was started'));
+    const job = jobOf();
+    expect(job.stage).toBe('done');
+    expect(job.closed).toBeNull();
+    expect(job.outcome).toMatchObject({ kind: 'handoff', summary: 'A new billing module', limit: 'more than one repo', branch: null });
+    // The worktree and the branch are still there: nothing was thrown away.
+    expect(existsSync(workspaceOf()?.worktree ?? '')).toBe(true);
+    expect(execFileSync('git', ['branch', '--list', 'work-loop/job-1'], { cwd: repo }).toString()).toContain('work-loop/job-1');
+    // The app's own Branch section replaces the agent's guess.
+    const md = readFileSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'), 'utf8');
+    expect(md).not.toContain('the agent guessed');
+    expect(md).toContain('## Where');
+  });
+
+  it('a build past the file limit stops before review, with the card; Hand off commits the work and names the branch (checks 5 and 11)', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: sevenFiles }] });
+    await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    const w = jobOf().waiting;
+    expect(w).toMatchObject({ kind: 'size-limit', after: 'build', breaches: [{ limit: 'files', measure: 7, max: 5 }] });
+    expect(jobOf().stage).toBe('building');
+    expect(runsOf('review')).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'SizeHandOff' })).toBeNull();
+    await until('the branch recorded', () => (jobOf().outcome as { branch?: object | null } | null)?.branch != null);
+    const job = jobOf();
+    expect(job.outcome).toMatchObject({ kind: 'handoff', limit: '7 files (limit 5)', branch: { name: 'work-loop/job-1' } });
+    expect(job.closed).toBeNull();
+    expect(branchLog()).toBe('Work in progress, committed by ARIADNE for hand off');
+    const md = readFileSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'), 'utf8');
+    expect(md).toContain('Limit: 7 files (limit 5)');
+    expect(md).toContain('Branch: work-loop/job-1');
+    expect(md).toContain(`Commit: ${(job.outcome as { branch: { sha: string } }).branch.sha}`);
+    expect(runsOf('review')).toEqual([]);
+  });
+
+  it('Carry on anyway goes on to review and is recorded on the job (check 11)', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: sevenFiles }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    expect(runner.dispatch('job-1', { type: 'SizeCarryOn', by: 'Nick Ward' })).toBeNull();
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(runsOf('review')).toHaveLength(1);
+    expect(jobOf().sizeOverrides).toMatchObject([{ by: 'Nick Ward', after: 'build', breaches: [{ limit: 'files', measure: 7, max: 5 }] }]);
+  });
+
+  it('a fix that takes the diff past a limit stops before the re-check (check 11)', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ write: Object.fromEntries(Array.from({ length: 4 }, (_, i) => [`src/a${i}.txt`, 'x\n'])) }],
+      review: [{ write: findings(1) }],
+      fix: [{ write: { 'src/b0.txt': 'y\n', 'src/b1.txt': 'y\n' } }],
+      recheck: [{ write: findings(0) }],
+    });
+    await addJob(runner);
+    await until('the size card after the fix', () => jobOf().waiting?.kind === 'size-limit');
+    expect(jobOf().waiting).toMatchObject({ kind: 'size-limit', after: 'fix', breaches: [{ limit: 'files', measure: 6, max: 5 }] });
+    expect(runsOf('recheck')).toEqual([]);
+    runner.dispatch('job-1', { type: 'SizeCarryOn', by: 'you' });
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(runsOf('recheck')).toHaveLength(1);
+  });
+
+  it("lock files don't count, and untracked new files do; a diff of exactly 5 files goes straight to review (check 9)", async () => {
+    const five = Object.fromEntries(Array.from({ length: 5 }, (_, i) => [`src/f${i}.txt`, `${'line\n'.repeat(40)}`]));
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { ...five, 'package-lock.json': 'x\n'.repeat(5000), 'web/dist/app.js': 'y\n'.repeat(900) } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(jobOf().sizeOverrides ?? []).toEqual([]);
+  });
+
+  it("a repo's small and neverSmall in repos.json change the limits (check 10)", async () => {
+    repoSettings({ small: { files: 8 } });
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: sevenFiles }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+  });
+
+  it('a neverSmall pattern in repos.json trips on a file the defaults would let through', async () => {
+    repoSettings({ neverSmall: ['config/prod/*'] });
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'config/prod/app.json': '{}\n' } }] });
+    await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    expect(jobOf().waiting).toMatchObject({ breaches: [{ limit: 'neverSmall', paths: ['config/prod/app.json'] }] });
+  });
+
+  it('a malformed limit stops the step with a reason, and the default is not used in its place (check 10)', async () => {
+    repoSettings({ small: { files: 0 } });
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }] });
+    await addJob(runner);
+    await until('the stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain('small.files');
+    expect(jobOf().stopped?.reason).toContain('Fix it');
+  });
+
+  it('a brief whose Files list is over the limit raises the card before the build starts (check 12)', async () => {
+    const list = Array.from({ length: 6 }, (_, i) => `- src/f${i}.ts (~10 lines)`).join('\n');
+    const brief = { '.work-loop/brief.md': `Outcome: change\nWhy: it is a small fix\nVisible change: no\n\n## Files\n${list}\n`, ...DONE_WHEN };
+    const runner = await startRunner({ understand: [{ write: brief }] });
+    await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    expect(jobOf().waiting).toMatchObject({ kind: 'size-limit', after: 'plan', estimated: true });
+    expect(jobOf().triage).toEqual({ outcome: 'change', why: 'it is a small fix' });
+    expect(jobOf().planSize?.measure.files).toBe(6);
+    expect(runsOf('build')).toEqual([]);
+  });
+
+  it('an investigation ends in finding.md or handoff.md as well as found.md (check 7)', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': FINDING } }] });
+    await addTicket(runner, 'investigate');
+    await until('the investigation answered', () => jobOf().outcome?.kind === 'answer');
+    expect(jobOf().closed).toBeNull();
+    expect(jobOf().waiting).toBeNull();
+  });
+
+  it('an investigation handed off keeps its folder as the record, with no branch (check 7)', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }] });
+    await addTicket(runner, 'investigate');
+    await until('the investigation handed off', () => jobOf().outcome?.kind === 'handoff');
+    await until('HandedOff', () => existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md')));
+    expect(existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'))).toBe(true);
+    expect(jobOf().closed).toBeNull();
   });
 });

@@ -9,12 +9,15 @@ import {
   type Job,
   type PendingApproval,
   type PrDraft,
+  type SizeLimitWait,
   type Stage,
   type StepName,
   deployQuestion,
   deployWaits,
   conflictOf,
   holdOn,
+  isAnswered,
+  isHandedOff,
   isGitHubPr,
   nextJiraWrite,
   prStillOpen,
@@ -26,6 +29,7 @@ import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
+import { breachesLine, measureLine } from '../core/size.js';
 import { isOnPremTfs } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
 
@@ -55,6 +59,8 @@ export type WaitItem =
   | { kind: 'repo-found'; repo: string; why: string }
   | CreateRemoteWait
   | ApprovePhaseWait
+  /** The work is past a size limit: Hand off (the default) or Carry on anyway. */
+  | SizeLimitWait
   /** `retryOnOpus`: the step failed twice on another model, so Retry on Opus is offered beside Resume. */
   | { kind: 'stopped'; reason: string; retryOnOpus?: boolean }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
@@ -216,6 +222,8 @@ export function waitLabel(item: StripItem): string {
     case 'create-remote':
       if (item.state === 'creating') return 'Creating the remote…';
       return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
+    case 'size-limit':
+      return 'Waiting on you: over the size limit';
     case 'approve-phase':
       if (item.state === 'adding') return 'Adding the phase…';
       return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';
@@ -288,7 +296,7 @@ export const STEP_NAMES: Record<StepName, string> = {
  * What a card's coloured edge says: failed (stopped), waiting on Nick, running, done (finished, not ended early), or
  * idle (queued, ended early, or sitting at an open PR).
  */
-export type CardState = 'failed' | 'waiting' | 'running' | 'done' | 'idle';
+export type CardState = 'failed' | 'waiting' | 'running' | 'done' | 'handed-off' | 'idle';
 
 /**
  * A card on the board: at most four lines. The title; the repo, what is happening now and for how long; the model it
@@ -472,14 +480,55 @@ export function cardState(job: Job): CardState {
   if (job.stopped) return 'failed';
   if (waitsOnYou(job)) return 'waiting';
   if (job.running) return 'running';
+  // Handed off is its own state: not done (merged), and not ended (cancelled).
+  if (isHandedOff(job)) return 'handed-off';
   if (job.stage === 'done' && !job.closed) return 'done';
   return 'idle';
+}
+
+const OUTCOME_NAMES = { change: 'small change', answer: 'answer', handoff: 'hand off' } as const;
+
+/**
+ * The plan card's lines: understand's triage ("Outcome: small change. <why>") and the plan's file count against the
+ * limits ("Plan touches 3 files (limit 5) · 120 lines estimated (limit 200)"). Each only once it is known.
+ */
+export function planCardLines(job: Job): string[] {
+  const lines: string[] = [];
+  const triage = job.triage ?? null;
+  if (triage !== null) lines.push(`Outcome: ${OUTCOME_NAMES[triage.outcome]}.${triage.why ? ` ${triage.why}` : ''}`);
+  const size = job.planSize ?? null;
+  if (size !== null) lines.push(`Plan touches ${measureLine(size.measure, size.limits)}`);
+  return lines;
+}
+
+/** How a job that ended as an Answer or a Hand off says so, in a line for the job screen; null for any other. */
+export function outcomeLine(job: Job): string | null {
+  const o = job.outcome ?? null;
+  if (o === null) return null;
+  if (o.kind === 'answer') return `Answered: ${o.summary}`;
+  const where = o.branch ? ` The work is on ${o.branch.name}${o.branch.sha ? ` at ${o.branch.sha.slice(0, 7)}` : ''}.` : '';
+  return `Handed off to proper dev: ${o.summary}.${where}`;
+}
+
+/** "14 Dec 15:02": a short stamp in the engineer's local time. */
+export function shortStamp(iso: string): string {
+  const d = new Date(iso);
+  const months = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  const two = (n: number): string => String(n).padStart(2, '0');
+  return `${d.getDate()} ${months[d.getMonth()]} ${two(d.getHours())}:${two(d.getMinutes())}`;
+}
+
+/** Each limit carried on past, for the job screen: "Carried on past 9 files (limit 5): you, 14 Dec 15:02". */
+export function overrideLines(job: Job): string[] {
+  return (job.sizeOverrides ?? []).map((o) => `Carried on past ${breachesLine(o.breaches, o.after === 'plan')}: ${o.by}, ${shortStamp(o.at)}`);
 }
 
 /** What is happening now, in a few words: a card's middle line, and a banner chip's tooltip. */
 export function nowLine(job: Job): string {
   if (job.stage === 'done') {
     if (job.closed) return 'Ended';
+    if (isAnswered(job) && job.outcome) return `Answered: ${job.outcome.summary}`;
+    if (isHandedOff(job) && job.outcome) return `Handed off: ${job.outcome.summary}`;
     if (job.deploy?.state === 'running') {
       if (job.deploy.waitingFor === 0) return 'Done: restarting';
       return job.deploy.waitingFor !== null ? 'Done: waiting to restart' : 'Done: deploying';

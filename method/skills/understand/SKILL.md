@@ -50,12 +50,37 @@ several files, or with real risk, gets more. Never a spec longer than the change
      any other command raises a card.
    **If the request doesn't belong in this repo**, or the engineer tells you to stop or cancel, write one or two lines
    to `.work-loop/stop.md` saying why, write nothing else, and end your turn. The app ends the job. If you aren't
-   sure it doesn't belong, ask instead.
-2. Write `.work-loop/brief.md`. Start it with two lines, for the job's card:
-   `Title: <what the job does, under 60 characters>` and `Summary: <one line: what's wrong or wanted>`. Then what's
-   wrong or wanted, where in the code, and why you think so. End it with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
+   sure it doesn't belong, ask instead. A ticket that is not code is not a reason to stop: it is an answer (step 2).
+2. **Triage first.** Decide which of three things this job is, and say why. Every job ends as exactly one:
+   - **Answer.** The ticket needs no code change: a question, a data check, an automated report, a support query,
+     a "why did this happen". Do the investigation (read-only) and end with `.work-loop/finding.md`, below. Write
+     no brief.md or done-when.md.
+   - **Small code change.** The pipeline carries on: write brief.md and done-when.md (steps 3 and 4).
+   - **Hand off to proper dev.** Too big for ARIADNE. End with `.work-loop/handoff.md`, below. Write no
+     done-when.md. Hand off **early**: do not read the whole codebase to prove it.
+   What counts as small is decided by the app from the work, not from your word: a change is **not small** if it
+   touches more than 5 files or about 200 changed lines (lock files and generated files not counted), any migration
+   or schema file (and any `.sql`), or more than one repo. A repo can change these limits in its settings, so
+   treat the numbers as the default. Work out the files you would touch before you say "change": if the list is past
+   a limit, it is a hand off. The app measures your list and the real diff either way.
+   **finding.md** (an Answer). Its first line is `Summary: <one line: the answer>`. Then these sections, in order:
+   `## Asked` (what was asked), `## Found` (what you found), `## Evidence` (ticket keys, files and lines, and
+   any pasted results, by name, never customer details beyond what the ticket already holds), `## Suggested reply`
+   (text for a person to send the customer: you never send anything to anyone), and `## Still unknown` (what you
+   could not settle). Use no square brackets anywhere in it except for a gap only the engineer can fill: the app
+   treats `[...]` as a gap and will not post the text until it is filled.
+   **handoff.md** (a Hand off). Its first lines are `Summary: <one line: what it is>` and `Limit: <which limit it
+   is past, or why it is too big>`. Then `## Where` (where in the code it lives, with paths), `## What's involved`,
+   `## Suggested approach`, `## Why it's too big` and `## Branch` (write `none` here: the app fills it in with the
+   branch and commit when there is work). Leave no work in the tree to hand off.
+3. For a code change, write `.work-loop/brief.md`. Start it with two lines, for the job's card:
+   `Title: <what the job does, under 60 characters>` and `Summary: <one line: what's wrong or wanted>`. Then
+   `Outcome: change` and `Why: <one line: why this is small enough for ARIADNE>`. Then what's
+   wrong or wanted, where in the code, and why you think so, and the files you will change as a list under a
+   `## Files` heading: `- path (~N lines)`, one per line, naming a file in another repo as `<repo>:<path>`. End it
+   with one line, exactly `Visible change: yes` if a person will see the change (a screen, an output, a
    message, an email), or `Visible change: no`.
-3. Write `.work-loop/done-when.md`: how we'll know it's done, as a numbered list of checks.
+4. Write `.work-loop/done-when.md`: how we'll know it's done, as a numbered list of checks.
    - Each check is one behaviour a reviewer can prove with a test: an input and what must come out.
    - Include only the edge cases this change could plausibly get wrong, not every input you can think of.
    - The reviewer sees only `done-when.md`, the request and the diff. It never sees `brief.md`, so `done-when.md` must
@@ -80,9 +105,12 @@ that does the work writes those.
    If gh says it isn't logged in, or can't see an org, carry on without it.
    A match in a repo that isn't in the list goes into found.md as `Repo: <its clone URL>`, which is the repo's URL with
    `.git` on the end: `https://github.com/<org>/<repo>.git`. The engineer is offered to clone it from there.
-3. End with exactly one of these, then end your turn:
+3. Triage, as in step 2 above, and end with exactly one of these, then end your turn:
    - `.work-loop/found.md`, two lines: `Repo: <its name from the list, or its clone URL if it isn't listed>` and
-     `Why: <one line: what in that repo the ticket is about>`.
-   - `.work-loop/stop.md`, one line saying why it isn't a code job: for example an automated report email, a data
-     fix, or a question for support to answer.
+     `Why: <one line: what in that repo the ticket is about>`. A small code change, in a repo you found.
+   - `.work-loop/finding.md`, in the format above: the ticket is not a code change (an automated report email, a
+     data question, a question for support to answer), so answer it.
+   - `.work-loop/handoff.md`, in the format above: the work is too big for ARIADNE (more than one repo, a migration
+     or schema change, or well past 5 files or 200 lines), so say where it lives and how to approach it.
+   - `.work-loop/stop.md`, one line, only when the engineer told you to stop.
    - `.work-loop/question.md`, as in the rules above, if only the engineer can tell.
