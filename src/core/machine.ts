@@ -28,6 +28,7 @@ import {
   hasOpenPr,
   holdOn,
   holdsOf,
+  isHandedOff,
   isSha,
   hostName,
   liftedLimits,
@@ -688,6 +689,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const refusal = clearRefusal(job);
       if (refusal !== null) return reject(job, refusal);
       if (prStillOpen(job)) return reject(job, 'its PR is still open: only Nick clears it');
+      // The hand off is the product: handoff.md lives only in the worktree, so no one but Nick clears it.
+      if (isHandedOff(job)) return reject(job, 'it was handed off: only Nick clears it');
       if (Date.parse(at) - Date.parse(job.stageSince) <= AUTO_CLEAR_MS) return reject(job, 'it has been in Done 7 days or less');
       return clear(job, true, at);
     }

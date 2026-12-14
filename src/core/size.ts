@@ -107,7 +107,10 @@ export interface FileEntry {
  */
 export function parseFileList(md: string): FileEntry[] | null {
   const lines = md.split(/\r?\n/);
-  const start = lines.findIndex((l) => /^#{1,6}\s*files\b[^\n]*$/i.test(l.trim()));
+  // The plan skill asks for "Files to change, and how" and, separately, a `## Files` list: the heading that is exactly
+  // Files wins, and only with none does the first one that starts with it stand in.
+  let start = lines.findIndex((l) => /^#{1,6}\s*files\s*:?\s*$/i.test(l.trim()));
+  if (start < 0) start = lines.findIndex((l) => /^#{1,6}\s*files\b[^\n]*$/i.test(l.trim()));
   if (start < 0) return null;
   const entries: FileEntry[] = [];
   for (const line of lines.slice(start + 1)) {

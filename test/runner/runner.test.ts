@@ -2383,3 +2383,21 @@ describe('triage: an answer, a small change or a hand off', () => {
     expect(jobOf().closed).toBeNull();
   });
 });
+
+describe('a hand off is never thrown away', () => {
+  it('the 7-day auto-clear leaves handoff.md where the job screen reads it', async () => {
+    const HANDOFF = 'Summary: A new billing module\nLimit: more than one repo\n\n## Where\nbilling/\n';
+    let now = Date.parse('2026-12-14T09:00:00.000Z');
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }] }, { now: () => new Date(now).toISOString() });
+    await addJob(runner);
+    const md = (): string => join(runner.worktreeOf('job-1') ?? '', '.work-loop', 'handoff.md');
+    await until('handed off, handoff.md written', () => jobOf().outcome?.kind === 'handoff' && existsSync(md()) && readFileSync(md(), 'utf8').includes('## Branch'));
+    // Eight days in Done: auto-clear runs with no one choosing.
+    now += 8 * 24 * 60 * 60 * 1000;
+    runner.dispatch('job-1', { type: 'AutoClear' });
+    await runner.settled('job-1');
+    // The hand off is the product: the job screen (main.ts reads runner.worktreeOf + SHOWN_HANDOVER) still has it.
+    expect(runner.worktreeOf('job-1')).not.toBeNull();
+    expect(existsSync(md())).toBe(true);
+  });
+});

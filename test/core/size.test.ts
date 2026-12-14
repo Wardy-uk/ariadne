@@ -133,6 +133,28 @@ describe('parseFileList', () => {
   });
 });
 
+describe("a plan's ## Files list, beside its other sections", () => {
+  it('measures the `## Files` section, not an earlier heading that starts with "Files"', () => {
+    // The plan skill asks for "the files to change, and how" and, separately, the `## Files` list.
+    const plan = [
+      '# Plan',
+      '',
+      '## Files to change, and how',
+      '',
+      '- `src/a.ts`: add the helper',
+      '- `src/b.ts`: call it',
+      '',
+      '## Files',
+      '',
+      ...Array.from({ length: 7 }, (_, i) => `- src/f${i}.ts (~10 lines)`),
+      '',
+    ].join('\n');
+    const m = measureList(parseFileList(plan) ?? [], limits);
+    expect(m.files).toBe(7);
+    expect(breachesOf(m, limits).map((b) => b.limit)).toContain('files');
+  });
+});
+
 describe("repos.json's small and neverSmall (check 10)", () => {
   it('missing is the defaults', () => {
     expect(limitsOf({})).toEqual(DEFAULT_LIMITS);
