@@ -88,7 +88,7 @@ const merging =
         unmerged: spawnSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/).filter(Boolean),
       }
     : {};
-log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), ...merging });
+log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), model: arg('--model'), effort: arg('--effort'), ...merging });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });
@@ -103,6 +103,8 @@ out({
   subtype: 'init',
   session_id: sessionId,
   apiKeySource: process.env.FAKE_KEY_SOURCE ?? 'none',
+  // As the real one names it: the alias given with --model, resolved (a real run gave claude-sonnet-5-5 for sonnet).
+  ...(arg('--model') ? { model: `claude-${arg('--model')}-5-5` } : {}),
   plugins: loads ? [{ name: JSON.parse(readFileSync(manifest, 'utf8')).name, path: resolve(pluginDir), source: 'x@inline' }] : [],
   ...(loads || pluginDir === null ? {} : { plugin_errors: [{ plugin: 'inline[0]', type: 'path-not-found', message: `Path not found: ${pluginDir}` }] }),
 });

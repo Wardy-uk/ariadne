@@ -77,6 +77,27 @@ can't see: use **It is merged** then). When a repo moves to GitHub, it goes back
 plan to approve, a question or a command to allow, it shows under **Waiting on you**. Skip hides a suggestion for a
 day; Not mine hides it for good.
 
+## 7. Feedback
+
+The **Feedback** button in the header, on every screen, sends what happened and what you expected (bug, confusing or
+idea) straight to Jira, assigned to the feedback owner, with no card: ARIADNE adds its version, the screen and the open
+job. Tick **Include a screenshot of this window** only when the window shows nothing confidential. Each job's steps
+also note their friction (cards they kept hitting, unclear parts of the brief), and ARIADNE raises it when the job ends.
+
+It needs one file, `feedback.json`, in ARIADNE's data folder (`%LOCALAPPDATA%\work-loop`). Ask the feedback owner for
+the values:
+
+```json
+{
+  "space": "<SPACE KEY>",
+  "owner": "<the feedback owner's email>",
+  "fields": { "Work Classification": "General Maintenance" }
+}
+```
+
+It holds no password or token: twg sends with its own sign-in. Until the file is there, or while twg is signed out,
+your feedback is kept and sent later, and the board says why. `docs/feedback.md` has the rest.
+
 ## Updates
 
 ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the

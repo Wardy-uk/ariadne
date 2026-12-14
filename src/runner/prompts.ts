@@ -37,6 +37,20 @@ export interface PromptContext {
   investigate?: { repos: { name: string; path: string }[] } | null;
   /** Set for a planning job: what it plans, from what, and what is there already. */
   planning?: PlanningContext | null;
+  /** The worktree has an approved plan.md: fix is told to read it. */
+  hasPlan?: boolean;
+}
+
+/**
+ * Fix starts in a fresh session, never the build's: it is briefed with what it needs and nothing else. The request is
+ * already in the context; the brief and the build's history are left out.
+ */
+export function fixLines(c: PromptContext): string[] {
+  const read = ['`.work-loop/findings.md` (the reviewer\'s findings)', '`.work-loop/done-when.md`', ...(c.hasPlan ? ['`.work-loop/plan.md` (the approved plan)'] : [])];
+  return [
+    'This fix starts in a fresh session, with no memory of the build.',
+    `Read first: ${read.join(', ')}, and the change so far: \`git diff ${c.baseCommit}\`.`,
+  ];
 }
 
 export interface PlanningContext {
@@ -95,7 +109,7 @@ export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string |
           : `The repos the app knows, to search read-only: ${c.investigate.repos.map((r) => `${r.name} (${r.path})`).join('; ')}.`,
         `GitHub, to search read-only with \`gh search\` (no card): the ${GITHUB_ORGS.join(' and ')} orgs.`,
       ]
-    : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands)];
+    : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands), ...(step === 'fix' ? fixLines(c) : [])];
   const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines];
   const parts = [`/${METHOD_PLUGIN}:${step}`, `The job's context, from the work-loop app:\n${context.join('\n')}`];
   if (question !== null && message !== null) {

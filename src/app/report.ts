@@ -8,6 +8,7 @@
 
 import type { Job } from '../core/job.js';
 import { type ProjectView, currentPhase } from '../core/project.js';
+import { maskSecrets } from '../core/secrets.js';
 import { cutToLine } from '../core/title.js';
 import type { StepRun } from '../store/store.js';
 import { COLUMNS, STEP_NAMES, type WaitItem, repoName, waitItems, waitLabel } from './board.js';
@@ -100,44 +101,12 @@ const PLAN: ReportAnswer[] = [
 ];
 const TEXT: ReportAnswer[] = [{ id: 'answer', label: 'Answer', note: true }];
 
-/** Secret-looking runs, each replaced whole (or, for `name=value`, its value) with `[hidden]`. */
-const SECRETS: [RegExp, string][] = [
-  [/\bgh[pousr]_[A-Za-z0-9]{20,}/g, '[hidden]'],
-  [/\bgithub_pat_[A-Za-z0-9_]{20,}/g, '[hidden]'],
-  [/\bsk-[A-Za-z0-9_-]{16,}/g, '[hidden]'],
-  [/\bxox[abposr]-[A-Za-z0-9-]{10,}/g, '[hidden]'],
-  [/\bAKIA[0-9A-Z]{16}\b/g, '[hidden]'],
-  [/\bBearer\s+\S+/gi, 'Bearer [hidden]'],
-  [/\b(password|passwd|pwd|token|secret|api[_-]?key|access[_-]?key|client[_-]?secret)(\s*[=:]\s*)("[^"]*"|'[^']*'|[^\s,;&]+)/gi, '$1$2[hidden]'],
-  [/\b[0-9a-f]{32,}\b/gi, '[hidden]'],
-];
-
 /**
- * One part of a path, a repo name or a PR link: a word in lower case, UPPER case, Capitalised or camelCase, with digits
- * only at its end (`v2`, `api2`), or digits alone (`4567`). A random key's parts mix case and digits anyhow
- * (`wJalrXUtnFEMI`, `K7MDENG`).
+ * The text with anything that looks like a key, token or password replaced by `[hidden]`: the patterns are
+ * `src/core/secrets.ts`'s, shared with feedback's `[removed]`.
  */
-const WORD = /^(?:[a-z]+|[A-Z]+|[A-Z]?[a-z]+(?:[A-Z][a-z]+)*)\d*$|^\d+$/;
-
-/**
- * A long base64-like run is hidden when it has upper and lower case and a digit, and any part of it (split at `/`, `-`
- * and `_`; a `+` or `=`, never in a path, stays in its part and so breaks the word) isn't a word. A path or PR link (`.../_git/IdentityServer/pullrequest/4567`) is all words, so it stays;
- * a key keeps no word shape, wherever its `/`, `-` or `_` fall.
- */
-const LONG_RUN = /[A-Za-z0-9+/_-]{40,}={0,2}/g;
-const looksRandom = (run: string): boolean =>
-  /[a-z]/.test(run) &&
-  /[A-Z]/.test(run) &&
-  /\d/.test(run) &&
-  run
-    .split(/[/_-]+/)
-    .filter((part) => part !== '')
-    .some((part) => !WORD.test(part));
-
-/** The text with anything that looks like a key, token or password replaced by `[hidden]`. */
 export function scrub(text: string): string {
-  const named = SECRETS.reduce((t, [re, to]) => t.replace(re, to), text);
-  return named.replace(LONG_RUN, (run) => (looksRandom(run) ? '[hidden]' : run));
+  return maskSecrets(text, '[hidden]').text;
 }
 
 /** One line, scrubbed, cut at a word to at most `max` characters with `…`; `fallback` when nothing is left. */

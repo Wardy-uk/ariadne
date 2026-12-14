@@ -144,10 +144,11 @@ export function projectRowOf(view: ProjectView): ProjectRow {
 /** New job's Start job: New repo… through startNewRepo (once its fields check), anything else through start, as always. */
 export function sendNewJob(
   api: Pick<WorkLoopApi, 'start' | 'startNewRepo'>,
-  job: { text: string; repo: string; spec: NewRepoSpec | null; ticket: string | null | undefined },
+  job: { text: string; repo: string; spec: NewRepoSpec | null; ticket: string | null | undefined; hard?: boolean },
 ): Promise<StartResult> {
-  if (job.repo === NEW_REPO) return job.spec ? api.startNewRepo(job.text, job.spec) : Promise.resolve('Fill in the new repo first.');
-  return api.start(job.text, job.repo || null, job.ticket);
+  const hard = job.hard === true;
+  if (job.repo === NEW_REPO) return job.spec ? api.startNewRepo(job.text, job.spec, hard) : Promise.resolve('Fill in the new repo first.');
+  return api.start(job.text, job.repo || null, job.ticket, hard);
 }
 
 /** New project's Plan the first phase. */

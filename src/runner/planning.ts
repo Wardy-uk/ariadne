@@ -14,6 +14,8 @@ export interface JobInput {
   kind: JobKind;
   ticketKey: string | null;
   repoPath: string;
+  /** Marked hard: build and fix run on Opus, high. Left out is not hard. */
+  hard?: boolean;
 }
 
 /**

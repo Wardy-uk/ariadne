@@ -52,6 +52,8 @@ export function Board({
 
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
+      {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
+
       <WaitingOnYou
         waiting={board.waiting}
         accounts={accountWaits(state.setup)}
@@ -260,6 +262,8 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
   // Nick's answer to the ask, kept until the text changes: if the start then needs a repo, it doesn't ask again.
   const [answered, setAnswered] = useState<string | null | undefined>(undefined);
   const [busy, setBusy] = useState(false);
+  // Hard: build and fix on Opus, high. Off again after each start.
+  const [hard, setHard] = useState(false);
   const newRepo = repo === NEW_REPO;
   const spec = newRepo ? specOf(draft) : null;
 
@@ -269,7 +273,7 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
     setBusy(true);
     setError(null);
     setAsk(null);
-    const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket });
+    const result = await sendNewJob(window.workLoop, { text, repo, spec, ticket, hard });
     setBusy(false);
     if (typeof result === 'string') {
       setError(result);
@@ -284,6 +288,7 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
     setRepo('');
     setAnswered(undefined);
     setDraft(EMPTY_DRAFT);
+    setHard(false);
   };
 
   return (
@@ -326,6 +331,12 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
         <span>Run</span>
         <span className="fixed">On this laptop, now</span>
       </div>
+      <label className="field check" title="Build and fix run on Opus, high, whatever Options says for them">
+        <span>Hard</span>
+        <span>
+          <input type="checkbox" checked={hard} onChange={(e) => setHard(e.target.checked)} /> build and fix on Opus
+        </span>
+      </label>
       <button type="submit" className="primary" disabled={busy || !text.trim() || (newRepo && spec === null)}>
         Start job
       </button>

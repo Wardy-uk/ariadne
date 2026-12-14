@@ -159,6 +159,8 @@ export {
 export { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 export { displaySummary, displayTitle, plannedTitle, shortTitle, ticketTitle } from '../core/title.js';
 export { mergeBlock, mergeQuestion } from '../core/merge.js';
+export * from '../core/models.js';
+export { modelSettingsFile, readModelSettings } from '../runner/models.js';
 export type { SignInHold, SignInTool } from '../core/signin.js';
 
 // The parts: the runner and its ports, the store, projects.
