@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { bannerOf } from '../../src/app/banner.js';
+import { reportingLines } from '../../src/app/setup.js';
 import { applyAction } from '../../src/app/phone.js';
 import { type Copy, type Report, checkReport, reportOf } from '../../src/app/report.js';
 import { waitsOnYou } from '../../src/core/job.js';
@@ -356,6 +357,57 @@ describe('NEURO unreachable leaves ARIADNE working', () => {
     expect(t.neuro.calls).toEqual([]);
     expect(t.reporter.status()[0]).toMatchObject({ reached: false, why: 'no key in Credential Manager under Missing/One' });
     t.reporter.stop();
+  });
+
+  it('a key added after start is read at the next round: it reports with no change to destinations.json, and Setup stops saying so', async () => {
+    let stored: string | null = null;
+    readCredential.mockImplementation(async () => stored);
+    try {
+      const t = setup({ settings: { copy: COPY, destinations: [{ ...NEURO, credential: 'ariadne-neuro' }] } });
+      t.reporter.start();
+      // destinations.json is read at start only: nothing reloads it from here on.
+      const reload = vi.spyOn(t.reporter, 'reload');
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(t.neuro.calls).toEqual([]);
+      expect(t.reporter.status()[0]).toMatchObject({ reached: false, noKey: true, credential: 'ariadne-neuro' });
+      expect(reportingLines(t.reporter.status())).toEqual(['NEURO: no key in Credential Manager (ariadne-neuro)']);
+      // Still missing a round later: tried again, still saying so.
+      const before = readCredential.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(readCredential.mock.calls.length).toBeGreaterThan(before);
+      expect(t.neuro.calls).toEqual([]);
+
+      // Nick adds it (cmdkey): the next round sends, with no reload and no edit of the file.
+      stored = KEY;
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(t.neuro.of('report').length).toBeGreaterThan(0);
+      expect(t.neuro.of('report')[0]?.headers[NEURO_TOKEN_HEADER]).toBe(KEY);
+      expect(t.reporter.status()[0]).toMatchObject({ reached: true, noKey: false });
+      expect(reportingLines(t.reporter.status())).toEqual([]);
+      expect(reload).not.toHaveBeenCalled();
+      t.reporter.stop();
+    } finally {
+      readCredential.mockImplementation(async (target: string) => (target.startsWith('ARIADNE/') ? KEY : null));
+    }
+  });
+
+  it('a Credential Manager read that never answers holds up no later round', async () => {
+    let hang = true;
+    readCredential.mockImplementation(async (target: string) => (hang ? new Promise<string | null>(() => {}) : target.startsWith('ARIADNE/') ? KEY : null));
+    try {
+      const t = setup();
+      t.reporter.start();
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(t.reporter.status()[0]).toMatchObject({ reached: false, why: expect.stringContaining("couldn't read Credential Manager") });
+      expect(t.neuro.calls).toEqual([]);
+      hang = false;
+      await vi.advanceTimersByTimeAsync(61_000);
+      expect(t.neuro.of('report').length).toBeGreaterThan(0);
+      expect(t.reporter.status()[0]).toMatchObject({ reached: true });
+      t.reporter.stop();
+    } finally {
+      readCredential.mockImplementation(async (target: string) => (target.startsWith('ARIADNE/') ? KEY : null));
+    }
   });
 
   it('with no settings file nothing is sent and nothing is shown', async () => {

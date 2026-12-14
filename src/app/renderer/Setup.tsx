@@ -4,8 +4,9 @@
 
 import { useState } from 'react';
 import type { SignInHold, ToolName } from '../../core/signin.js';
+import type { DestinationStatus } from '../../runner/destinations.js';
 import type { SetupRow } from '../../runner/setup.js';
-import { type SetupButton, BUTTON_LABELS, IS_THIS_YOU, holdButton, rowViewOf } from '../setup.js';
+import { type SetupButton, BUTTON_LABELS, IS_THIS_YOU, holdButton, reportingLines, rowViewOf } from '../setup.js';
 import type { WorkLoopApi } from '../api.js';
 import { useApi } from './apiContext.js';
 
@@ -16,7 +17,18 @@ function press(api: WorkLoopApi, tool: ToolName, button: SetupButton): Promise<s
   return api.setupCheck(tool).then(() => null);
 }
 
-export function Setup({ rows, back, loginItem = null }: { rows: SetupRow[]; back: () => void; loginItem?: boolean | null }) {
+export function Setup({
+  rows,
+  back,
+  loginItem = null,
+  destinations = [],
+}: {
+  rows: SetupRow[];
+  back: () => void;
+  loginItem?: boolean | null;
+  /** Where ARIADNE reports (`AppState.banner.destinations`): a destination with no key in Credential Manager says so here. */
+  destinations?: DestinationStatus[];
+}) {
   const api = useApi();
   const [said, setSaid] = useState<Partial<Record<ToolName, string>>>({});
   const [busy, setBusy] = useState<ToolName | 'all' | null>(null);
@@ -84,6 +96,17 @@ export function Setup({ rows, back, loginItem = null }: { rows: SetupRow[]; back
           );
         })}
       </ul>
+      {reportingLines(destinations).length > 0 && (
+        <section className="setup-reporting" aria-label="Reporting">
+          <h2>Reporting</h2>
+          {reportingLines(destinations).map((line) => (
+            <p key={line} className="error">
+              {line}
+            </p>
+          ))}
+          <p className="muted small">ARIADNE reads it again on each report round: once the key is in Credential Manager, reporting starts by itself.</p>
+        </section>
+      )}
       {loginItem !== null && <LoginSwitch on={loginItem} />}
     </main>
   );

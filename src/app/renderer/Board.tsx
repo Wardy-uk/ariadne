@@ -33,7 +33,8 @@ export function Board({
   state: AppState;
   now: number;
   open: (jobId: string) => void;
-  openProject: (name: string) => void;
+  /** Opens a project's screen; with `newKeys`, its Add a job open on From Jira with those work items listed. */
+  openProject: (name: string, newKeys?: string[]) => void;
   reload: () => void;
   /** Up next's Open Setup, while it waits on twg's account. */
   openSetup?: () => void;
@@ -42,7 +43,7 @@ export function Board({
 }) {
   // The "PR opened" panels Nick has dismissed, kept while the window is open; each also goes 2 minutes after its PR opened.
   const [dismissed, setDismissed] = useState<ReadonlySet<string>>(() => new Set());
-  const board = boardOf(state.jobs, now, dismissed);
+  const board = boardOf(state.jobs, now, dismissed, state.banner?.runs ?? []);
   // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
   // With no repos yet (a new engineer), it opens on Add a repo, whatever was saved.
   const box = useBoxMode(storage, state);
@@ -133,6 +134,7 @@ export function WaitingOnYou({
                 item={item}
                 repos={repos}
                 onOpen={() => open(job.id)}
+                openJob={open}
                 {...(dismiss ? { onDismiss: () => dismiss(job.id) } : {})}
               />
             ))}
@@ -178,7 +180,7 @@ export function CardMerge({ jobs, id }: { jobs: Job[]; id: string }) {
 /** The window's own storage, where the box's last mode is kept. Reaching it may throw; loadMode and saveMode catch that. */
 const windowStorage = (): ModeStorage => window.localStorage;
 
-type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects'>;
+type BoxState = Pick<AppState, 'repos' | 'reposError' | 'projects' | 'savedSearches'>;
 
 /**
  * The box's tab: the one used last to begin with, or Add a repo while there are no repos (`openingMode`, from the
@@ -212,7 +214,7 @@ export function StartBox({
 }: {
   state: BoxState;
   reload: () => void;
-  openProject: (name: string) => void;
+  openProject: (name: string, newKeys?: string[]) => void;
   storage?: () => ModeStorage | null;
   box?: { mode: BoxMode; choose: (m: BoxMode) => void };
 }) {
@@ -242,7 +244,7 @@ export function StartBox({
         ) : mode === 'new-project' ? (
           <NewProject projects={state.projects.projects.map((p) => p.name)} />
         ) : mode === 'open-project' ? (
-          <OpenProject projects={state.projects} open={openProject} />
+          <OpenProject projects={state.projects} found={state.savedSearches?.projects ?? {}} open={openProject} />
         ) : (
           <AddRepo inTab />
         )}

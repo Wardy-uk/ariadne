@@ -113,10 +113,13 @@ export interface DeployRun {
   onStep?: (index: number, state: 'running' | 'ok' | 'skipped' | 'failed', detail: string | null) => void;
   /**
    * restart-self: resolves once the app may restart (no step running), telling `waiting` how many steps it waits on
-   * meanwhile; throws with why it can't. Missing (`ctl deploy`, the dev host): restart-self fails with why. The caller
-   * restarts the app once the deploy is recorded.
+   * meanwhile; throws with why it can't. `not-needed`: ARIADNE already runs the commit (or a later one), so the step is
+   * done with no restart. Missing (`ctl deploy`, the dev host): restart-self fails with why. The caller restarts the
+   * app once the deploy is recorded.
    */
-  restartSelf?: (waiting: (count: number) => void) => Promise<void>;
+  restartSelf?: (waiting: (count: number) => void) => Promise<void | 'not-needed'>;
+  /** This attempt's log file, as soon as it is made: a job's deploy points Open log at it from the start. */
+  onLog?: (path: string) => void;
 }
 
 export interface DeployOutcome {
@@ -129,6 +132,8 @@ export interface DeployOutcome {
   error: string | null;
   /** restart-self ran: the caller restarts the app now. */
   restart: boolean;
+  /** restart-self found ARIADNE already runs the commit: nothing to restart. */
+  alreadyRunning: boolean;
 }
 
 function stampOf(d: Date): string {
@@ -136,7 +141,8 @@ function stampOf(d: Date): string {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
-const firstLine = (s: string): string => s.trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 200) ?? '';
+/** A command's output in a line: its last line, where most tools put their summary. */
+const lastLine = (s: string): string => s.trim().split(/\r?\n/).filter(Boolean).pop()?.slice(0, 200) ?? '';
 const messageOf = (err: unknown): string => (err instanceof Error ? err.message : String(err));
 
 /** Runs a recipe. Never throws: a failure is in the outcome. */
@@ -154,11 +160,15 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
   let logFile = join(logDir, `${stem}.log`);
   for (let n = 2; existsSync(logFile); n++) logFile = join(logDir, `${stem}-${n}.log`);
   appendFileSync(logFile, '');
+  r.onLog?.(logFile);
 
   // Every printed or logged text goes through redact, with the token once it has been read.
   const secrets: string[] = [];
   let error: string | null = null;
   let restart = false;
+  let alreadyRunning = false;
+  /** An ok step's note for the job (restart-self: ARIADNE already runs it), or null. */
+  let okNote: string | null = null;
   const log = (text: string): void => appendFileSync(logFile, `${redact(text, secrets)}\n`);
   const line = (text: string): void => {
     log(text);
@@ -168,7 +178,14 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
   };
   const finish = (text: string): DeployOutcome => {
     log(text);
-    return { ok: error === null, text: redact(`${text}\nlog: ${logFile}`, secrets), log: logFile, error, restart: error === null && restart };
+    return {
+      ok: error === null,
+      text: redact(`${text}\nlog: ${logFile}`, secrets),
+      log: logFile,
+      error,
+      restart: error === null && restart,
+      alreadyRunning: error === null && alreadyRunning,
+    };
   };
   /** A failed command's output, as the job keeps it: hidden, then its last lines. */
   let failedOutput: string | null = null;
@@ -241,7 +258,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
     logResult(`deployedSha: ${describeCommand(recipe.deployedSha)}`, fromRes);
     const from = fromRes.stdout.trim().toLowerCase();
     if (fromRes.code !== 0) {
-      line(`failed deployedSha: exit ${fromRes.code}${firstLine(fromRes.stderr || fromRes.stdout) ? `: ${firstLine(fromRes.stderr || fromRes.stdout)}` : ''}`);
+      line(`failed deployedSha: exit ${fromRes.code}${lastLine(fromRes.stderr || fromRes.stdout) ? `: ${lastLine(fromRes.stderr || fromRes.stdout)}` : ''}`);
       return finish('stopped before step 1');
     }
     if (!/^[0-9a-f]{40}$/.test(from)) {
@@ -256,7 +273,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
     if (from !== sha) {
       const diff = await git(['diff', '--name-only', from, sha]);
       if (diff.code !== 0) {
-        line(`failed changed files: git diff ${from.slice(0, 7)} ${sha.slice(0, 7)} failed: ${firstLine(diff.stderr)}`);
+        line(`failed changed files: git diff ${from.slice(0, 7)} ${sha.slice(0, 7)} failed: ${lastLine(diff.stderr)}`);
         return finish('stopped before step 1');
       }
       files = diff.stdout.split(/\r?\n/).map((f) => f.trim()).filter(Boolean);
@@ -289,6 +306,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
       }
       let failure: string | null;
       failedOutput = null;
+      okNote = null;
       r.onStep?.(index, 'running', null);
       try {
         failure = await runStep(step);
@@ -301,7 +319,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
         return finish(`stopped at ${step.name}: nothing after it ran`);
       }
       line(`ran ${step.name}`);
-      r.onStep?.(index, 'ok', null);
+      r.onStep?.(index, 'ok', okNote);
     }
     return finish(r.dryRun ? 'dry run: nothing was changed' : `deployed ${r.repoName} at ${sha.slice(0, 7)}`);
 
@@ -316,10 +334,10 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
           logResult(describeCommand(c), res);
           const output = [res.stdout.trim(), res.stderr.trim()].filter(Boolean).join('\n');
           failedOutput = output ? output.split(/\r?\n/).slice(-OUTPUT_LINES).join('\n') : null;
-          if (res.code !== 0) return `exit ${res.code}${firstLine(res.stderr || res.stdout) ? `: ${firstLine(res.stderr || res.stdout)}` : ''}`;
+          if (res.code !== 0) return `exit ${res.code}${lastLine(res.stderr || res.stdout) ? `: ${lastLine(res.stderr || res.stdout)}` : ''}`;
           if (step.expect !== undefined) {
             const want = fill(step.expect, p);
-            if (!res.stdout.trim().includes(want)) return `its output doesn't show ${want} (it was "${firstLine(res.stdout)}")`;
+            if (!res.stdout.trim().includes(want)) return `its output doesn't show ${want} (it was "${lastLine(res.stdout)}")`;
           }
           return null;
         }
@@ -329,11 +347,17 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
         case 'restart-self': {
           if (!r.restartSelf) return RESTART_ONLY_IN_APP;
           let last: number | null = null;
-          await r.restartSelf((count) => {
-            if (count === last) return;
+          const said = await r.restartSelf((count) => {
+            if (count === last || count === 0) return;
             last = count;
             log(`waiting for ${count} running step${count === 1 ? '' : 's'} to finish before restarting`);
           });
+          if (said === 'not-needed') {
+            okNote = `ARIADNE already runs ${sha.slice(0, 7)}: no restart needed`;
+            log(okNote);
+            alreadyRunning = true;
+            return null;
+          }
           log(`restarting ARIADNE with ${sha.slice(0, 7)}`);
           restart = true;
           return null;
@@ -362,7 +386,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
       });
       let text = await bodyOf(posted);
       log(`POST ${api}/sites/${site}/deploys: ${posted.status}\n${text}`);
-      if (!posted.ok) return `Netlify answered ${posted.status}: ${firstLine(text).slice(0, 120)}`;
+      if (!posted.ok) return `Netlify answered ${posted.status}: ${lastLine(text).slice(0, 120)}`;
       let d = parseDeploy(text);
       const id = d?.id;
       if (!d || !id) return "Netlify's answer had no deploy id";
@@ -432,9 +456,36 @@ async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: stri
   }
   if (dryRun) return null;
   const merged = await git(['merge', '--ff-only', sha]);
-  if (merged.code !== 0) return `git merge --ff-only failed: ${firstLine(merged.stderr || merged.stdout)}`;
+  if (merged.code !== 0) return mergeFailure(merged.stderr || merged.stdout);
   const now = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   return now === sha ? null : `HEAD is ${now.slice(0, 7)} after the fast-forward, not ${sha7}`;
+}
+
+/**
+ * Why `git merge --ff-only` refused, in a line. git lists the files a merge would overwrite under a heading and ends
+ * with "Aborting", which says nothing: the files are the reason ("local changes in .claude/memory/mistakes.md").
+ * Otherwise its first error line, not the last.
+ */
+export function mergeFailure(output: string): string {
+  const lines = output.split(/\r?\n/);
+  const filesUnder = (heading: RegExp): string[] => {
+    const at = lines.findIndex((l) => heading.test(l));
+    if (at === -1) return [];
+    const files: string[] = [];
+    for (const l of lines.slice(at + 1)) {
+      if (!/^\s+\S/.test(l)) break;
+      files.push(l.trim());
+    }
+    return files;
+  };
+  const list = (files: string[]): string => (files.length > 5 ? `${files.slice(0, 5).join(', ')} and ${files.length - 5} more` : files.join(', '));
+  const changed = filesUnder(/local changes to the following files would be overwritten/i);
+  if (changed.length > 0) return `local changes in ${list(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
+  const untracked = filesUnder(/untracked working tree files would be (overwritten|removed)/i);
+  if (untracked.length > 0) return `untracked files in the way: ${list(untracked)}: move them out of the checkout, then Deploy now`;
+  const said = lines.map((l) => l.trim()).filter((l) => l && !/^aborting$/i.test(l));
+  const error = said.find((l) => /^(error|fatal):/i.test(l)) ?? said[0] ?? '';
+  return `git merge --ff-only failed${error ? `: ${error.replace(/^(error|fatal):\s*/i, '').slice(0, 200)}` : ''}`;
 }
 
 function stepCommand(step: Extract<DeployStep, { type: 'run' | 'ssh' }>, p: Placeholders): DeployCommand {

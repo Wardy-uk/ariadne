@@ -356,6 +356,25 @@ describe('ff-trunk', () => {
     expect(git('rev-parse', 'HEAD')).toBe(sha);
   });
 
+  it('names the files when local changes in the checkout stop the fast-forward, never git\'s "Aborting"', async () => {
+    // mistakes.md is tracked live, changed again on origin, and edited (uncommitted) in the checkout: D20's deploy.
+    landed(['.claude/memory/mistakes.md']);
+    git('merge', '-q', '--ff-only', 'origin/live');
+    const sha = landed(['.claude/memory/mistakes.md']);
+    write('.claude/memory/mistakes.md', 'a note Nick has not committed\n');
+    only();
+    const t = tools(fakeExec(pi5(sha), []));
+    const { lines } = await deploy(t, sha);
+    const last = lines.at(-1) ?? '';
+    expect(last).toContain('failed fast-forward live: local changes in .claude/memory/mistakes.md');
+    expect(last).not.toContain('Aborting');
+    // The job's step line carries the same reason.
+    const { outcome, steps } = await afterMerge(t, sha);
+    expect(outcome.ok).toBe(false);
+    expect(steps.find(([, state]) => state === 'failed')?.[2]).toContain('local changes in .claude/memory/mistakes.md');
+    expect(readFileSync(join(repo, '.claude/memory/mistakes.md'), 'utf8')).toBe('a note Nick has not committed\n');
+  });
+
   it('fetches first, so a commit merged on the remote since the last fetch is found', async () => {
     const sha = landed(['frontend/x.js']);
     git('update-ref', '-d', 'refs/remotes/origin/live');
@@ -712,6 +731,32 @@ describe("a merged job's deploy (runDeploy with its step progress)", () => {
     expect(byCtl.lines).toContain(`failed restart: ${RESTART_ONLY_IN_APP}`);
     const dry = await deploy(tools(fakeExec(remote, [])), sha, true);
     expect(dry.lines.some((l) => l.startsWith('would fail  restart') && l.includes(RESTART_ONLY_IN_APP))).toBe(true);
+  });
+
+  it('restart-self ends ok with no restart when the hold says ARIADNE already runs the commit', async () => {
+    const sha = landed(['backend/routes/x.js']);
+    setRecipe({ deployedSha: { command: 'git rev-parse HEAD' }, steps: [{ name: 'restart', type: 'restart-self' }] });
+    const remote = (command: string): ExecResult => (command === 'git rev-parse HEAD' ? ok(`${base}\n`) : ok(''));
+    const { outcome, steps } = await afterMerge(tools(fakeExec(remote, [])), sha, async () => 'not-needed');
+    expect(outcome).toMatchObject({ ok: true, restart: false, alreadyRunning: true, error: null });
+    expect(steps.at(-1)).toEqual([0, 'ok', `ARIADNE already runs ${sha.slice(0, 7)}: no restart needed`]);
+    expect(readFileSync(outcome.log, 'utf8')).toContain('no restart needed');
+  });
+
+  it('writes each attempt to a log of its own, named to the caller before step 1', async () => {
+    const sha = landed(['frontend/x.js']);
+    setRecipe(recipe({ name: 'one', type: 'run', command: 'echo one' }));
+    const t = tools(fakeExec(pi5(sha), []));
+    const named: string[] = [];
+    const attempt = () =>
+      runDeploy(t, { repoName: 'neuro', repoPath: repo, config: loadRepoConfig(dataDir, repo), sha, dryRun: false, say: () => {}, onLog: (p) => named.push(p) });
+    const first = await attempt();
+    const firstText = readFileSync(first.log, 'utf8');
+    const second = await attempt();
+    expect(named).toEqual([first.log, second.log]);
+    expect(second.log).not.toBe(first.log);
+    expect(readFileSync(first.log, 'utf8')).toBe(firstText);
+    expect(readFileSync(second.log, 'utf8')).toContain('ran one');
   });
 
   it('takes nothing but a sha', async () => {

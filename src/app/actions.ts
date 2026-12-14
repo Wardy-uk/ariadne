@@ -7,7 +7,7 @@ import type { Runner } from '../runner/runner.js';
 import { ANSWERS, type Answer } from './api.js';
 
 export interface WindowActionDeps {
-  runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'>;
+  runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow'>>;
   projects: Pick<Projects, 'setKeepGoing'>;
 }
 
@@ -18,6 +18,11 @@ export interface WindowActions {
   approve(approvalId: string, allow: boolean): string | null;
   /** A project's keep going switch (`CHANNELS.projectKeepGoing`). */
   keepGoing(name: string, on: boolean): string | null;
+  /**
+   * Restart now on a held restart, after the window's one question naming each step it stops (`CHANNELS.restartNow`).
+   * Returns why not, or null.
+   */
+  restartNow(jobId: string): string | null;
 }
 
 export function windowActions({ runner, projects }: WindowActionDeps): WindowActions {
@@ -38,6 +43,9 @@ export function windowActions({ runner, projects }: WindowActionDeps): WindowAct
     // Keep going is turned on only by Nick: his switch in the window, or his tap on the phone.
     keepGoing(name, on) {
       return projects.setKeepGoing(name, on);
+    },
+    restartNow(jobId) {
+      return runner.restartNow ? runner.restartNow(jobId) : 'Restart now runs only in the app';
     },
   };
 }

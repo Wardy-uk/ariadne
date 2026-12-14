@@ -4,7 +4,7 @@
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -31,6 +31,8 @@ import { opensInBrowser } from '../core/tfs.js';
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
 import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
+import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../runner/workitems.js';
+import { parseDrafts, parseQuery } from '../core/workitem.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
 import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, updateLogFile } from '../runner/appupdate.js';
 import { LoginItem } from '../runner/loginitem.js';
@@ -38,7 +40,8 @@ import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_NAME, trayMenu, trayTooltip } from './about.js';
+import { APP_ID, APP_NAME, ICONS, trayIconFiles, trayMenu, trayTooltip } from './about.js';
+import { registerAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
@@ -57,6 +60,11 @@ import { resumeTabArgs, trustTabArgs } from './terminal.js';
 // %APPDATA%\ARIADNE: an older copy still running would then not block this one, and both would run the jobs. Keep it
 // at work-loop until the internal rename moves it on purpose. It must be set before the lock.
 app.setPath('userData', join(app.getPath('appData'), 'work-loop'));
+
+// ARIADNE's own Windows identity (electron-builder.cjs's appId), before any window, tray or notification: without it
+// Windows takes Electron's default, grouping ARIADNE on the taskbar with any other Electron app run from a checkout
+// and heading its notifications "Electron".
+if (process.platform === 'win32') app.setAppUserModelId(APP_ID);
 
 if (!app.requestSingleInstanceLock()) {
   app.quit();
@@ -83,6 +91,11 @@ function claudeNow(): ClaudeCommand | null {
 }
 
 const root = app.getAppPath();
+// ARIADNE's icon files (npm run icons makes them from assets/ariadne.svg; build-app copies them here, and dist/app
+// ships in the installer).
+const iconsDir = join(root, 'dist', 'app', 'icons');
+/** Every notification's icon. */
+const notifyIcon = join(iconsDir, ICONS.notify);
 // Outside any folder with a CLAUDE.md: a step's session would load one from a parent folder of its worktree.
 const dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
 mkdirSync(dataDir, { recursive: true });
@@ -144,6 +157,10 @@ const runner: Runner = new Runner({
   // restart-self, the last step of ARIADNE's own deploy recipe: it starts ARIADNE again from its checkout, so only a
   // copy run from a checkout has it. An installed copy updates from releases instead (Restart to install).
   ...(installed ? {} : { restartApp: (checkout: string) => restartFrom(checkout) }),
+  // The commit this copy started on: restart-self for it (or an older one) is done at once, with no restart.
+  runningCommit: installed ? null : checkoutHead(root),
+  // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).
+  onHoldEnded: () => void projects.tick(),
   notify: (jobId, text) => noteActivity(jobId, text),
   // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
   onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
@@ -212,6 +229,7 @@ function setupChanged(): void {
   if (hold !== lastJiraHold && hold === null) {
     runner.jiraAccountChanged();
     if (upNext.heldOnAccount()) void upNext.refresh();
+    if (savedSearches.heldOnAccount()) void savedSearches.refresh();
     void feedback.retry();
   }
   lastJiraHold = hold;
@@ -237,7 +255,7 @@ const setup: Setup = new Setup({
   openTab: (args) => openTab(args),
   notify: (text) => {
     if (!Notification.isSupported()) return;
-    const n = new Notification({ title: `${APP_NAME} Setup`, body: text });
+    const n = new Notification({ title: `${APP_NAME} Setup`, body: text, icon: notifyIcon });
     n.on('click', () => showSetup());
     n.show();
   },
@@ -270,6 +288,18 @@ const projects: Projects = new Projects({
     changed();
     reporter.changed();
   },
+  // No queued job starts while a restart is pending or held: keep going adds none either, and looks again after.
+  held: () => runner.restartHeld(),
+});
+/**
+ * Each project's kept Jira search, read as twg (never while its account isn't confirmed): its new matches are offered
+ * on the project row. It only reads; a work item becomes a planned job only by Nick's Add.
+ */
+const savedSearches = new SavedSearches({
+  exec,
+  projects: () => projects.views().projects,
+  onChange: () => changed(),
+  accountHold: () => jiraHold(),
 });
 /** Nick's answers, as the window's clicks make them: the IPC handlers and the phone both go through these. */
 const actions = windowActions({ runner, projects });
@@ -296,6 +326,8 @@ const reporter = new Reporter({
 let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
 const UP_NEXT_EVERY_MS = 30 * 60_000;
+/** Opening a project screen reads the kept searches again, unless they were read this recently. */
+const SAVED_SEARCH_FRESH_MS = 60_000;
 /**
  * An installed copy's own updates: a check at startup and daily, through the engineer's own gh, from the update source
  * (<data>/update.json, else the default). None in a checkout, which never checks.
@@ -364,7 +396,7 @@ function restartToInstall(): string | null {
     restarting = false;
     runner.releaseHold('update');
     updater.ready(staged.version);
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why }).show();
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why, icon: notifyIcon }).show();
   };
   void runner
     .restartWhenIdle('update', (running) => updater.waiting(staged.version, running))
@@ -372,6 +404,16 @@ function restartToInstall(): string | null {
     .then((why) => (why === null ? quit() : giveUp(why)))
     .catch((err: unknown) => giveUp(err instanceof Error ? err.message : String(err)));
   return null;
+}
+
+/** The checkout's HEAD commit as the app starts (what it runs), or null when it can't be read. */
+function checkoutHead(checkout: string): string | null {
+  try {
+    const sha = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: checkout, encoding: 'utf8', windowsHide: true }).trim();
+    return /^[0-9a-f]{40}$/i.test(sha) ? sha : null;
+  } catch {
+    return null;
+  }
 }
 
 function findNode(): string {
@@ -392,7 +434,7 @@ function noteActivity(jobId: string, text: string): void {
   // Merge when checks pass giving up, or a merge gh refused, isn't a wait, but Nick is told at once: he chose to merge.
   if ((text.includes(MERGE_GAVE_UP) || text.includes(MERGE_FAILED)) && Notification.isSupported()) {
     const job = store.getJob(jobId);
-    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text });
+    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text, icon: notifyIcon });
     n.on('click', () => showJob(jobId));
     n.show();
   }
@@ -429,7 +471,7 @@ function noticeWaits(job: Job): void {
   if (!waitsOnYou(job)) return;
   const fresh = items.find((i) => !before.includes(waitKey(i)));
   if (!fresh || !Notification.isSupported()) return;
-  const n = new Notification({ title: waitLabel(fresh), body: displayTitle(job) });
+  const n = new Notification({ title: waitLabel(fresh), body: displayTitle(job), icon: notifyIcon });
   n.on('click', () => showJob(job.id));
   n.show();
 }
@@ -454,19 +496,16 @@ function changed(): void {
   redraw();
 }
 
+const trayImages = new Map<boolean, Electron.NativeImage>();
+/** The tray's image: ARIADNE's icon, or the same with an amber dot when something waits on Nick; 16 px and 32 px. */
 function trayIcon(waiting: boolean): Electron.NativeImage {
-  // A filled dot, drawn here so the app ships no image: blue, or amber when something waits on Nick.
-  const size = 32;
-  const [r, g, b] = waiting ? [0xf0, 0xa0, 0x30] : [0x5a, 0xa2, 0xff];
-  const pixels = Buffer.alloc(size * size * 4);
-  for (let y = 0; y < size; y++) {
-    for (let x = 0; x < size; x++) {
-      const d = Math.hypot(x - size / 2 + 0.5, y - size / 2 + 0.5);
-      const alpha = Math.max(0, Math.min(1, size / 2 - 2 - d + 0.5));
-      pixels.set([b, g, r, Math.round(alpha * 255)], (y * size + x) * 4);
-    }
-  }
-  return nativeImage.createFromBitmap(pixels, { width: size, height: size, scaleFactor: 2 });
+  const made = trayImages.get(waiting);
+  if (made) return made;
+  const files = trayIconFiles(waiting);
+  const image = nativeImage.createFromPath(join(iconsDir, files.x1));
+  image.addRepresentation({ scaleFactor: 2, buffer: readFileSync(join(iconsDir, files.x2)) });
+  trayImages.set(waiting, image);
+  return image;
 }
 
 function updateTray(): void {
@@ -489,6 +528,8 @@ function showWindow(): BrowserWindow {
     width: 1440,
     height: 940,
     title: APP_NAME,
+    // The window's and the taskbar's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
+    icon: join(iconsDir, ICONS.ico),
     backgroundColor: '#0e1217',
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
@@ -583,7 +624,7 @@ function restartFrom(checkout: string): void {
   const script = join(root, 'scripts', 'relaunch.mjs');
   const logFile = join(logs, 'relaunch.log');
   const failed = (why: string): void => {
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: why }).show();
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: why, icon: notifyIcon }).show();
   };
   const direct = (): void => {
     const child = spawn(nodePath, [script, String(process.pid), checkout, logFile], DIRECT_SPAWN_OPTIONS);
@@ -695,6 +736,7 @@ function handle(): void {
       banner,
       setup: rows,
       jiraHold: jiraHoldOf(rows),
+      savedSearches: savedSearches.view(),
       feedback: feedback.status().line,
       update: updateView(),
       loginItem: loginOn,
@@ -794,6 +836,26 @@ function handle(): void {
     const checked = parseMove(move);
     return checked === null ? "That move wasn't understood." : projects.move(text(name), text(plannedId), checked, confirmed === true);
   });
+  // Add a job (by hand, or ticked work items): saved to the file through the phase checks, never a start.
+  ipcMain.handle(CHANNELS.projectAdd, (_e, name: unknown, phase: unknown, drafts: unknown): string | null => {
+    const checked = parseDrafts(drafts);
+    return checked === null ? "That job wasn't understood." : projects.add(text(name), text(phase), checked);
+  });
+  // From Jira: twg reads only (query and get), none while twg's account isn't confirmed.
+  ipcMain.handle(CHANNELS.workItemsFind, (_e, query: unknown): Promise<FindOutcome> | FindOutcome => {
+    const checked = parseQuery(query);
+    return checked === null ? { why: "That search wasn't understood." } : findByQuery(exec, checked, jiraHold());
+  });
+  ipcMain.handle(CHANNELS.workItemsRead, (_e, keys: unknown) =>
+    readByKeys(exec, Array.isArray(keys) ? keys.map((k) => text(k)) : [], jiraHold()),
+  );
+  ipcMain.handle(CHANNELS.projectSetSearch, (_e, name: unknown, search: unknown): string | null => {
+    const s = search as { name?: unknown; jql?: unknown } | null;
+    const said = projects.setSearch(text(name), s === null ? null : { name: text(s?.name), jql: text(s?.jql) });
+    if (said === null && s !== null) void savedSearches.refresh();
+    return said;
+  });
+  ipcMain.handle(CHANNELS.savedSearchesRefresh, () => savedSearches.refresh(SAVED_SEARCH_FRESH_MS));
 
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown, hard: unknown): Promise<StartResult> => {
     // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.
@@ -947,6 +1009,9 @@ function handle(): void {
 
   ipcMain.handle(CHANNELS.mergeQuestion, (_e, jobId: unknown, whenChecksPass: unknown): string => runner.mergeQuestion(text(jobId), whenChecksPass === true));
 
+  // Restart now on a held restart: the window has asked once, naming each step it stops.
+  ipcMain.handle(CHANNELS.restartNow, (_e, jobId: unknown): string | null => actions.restartNow(text(jobId)));
+
   ipcMain.handle(CHANNELS.approve, (_e, id: unknown, allow: unknown) => actions.approve(text(id), allow === true));
 
   ipcMain.handle(CHANNELS.tell, (_e, jobId: unknown, message: unknown) => runner.sendMessage(text(jobId), text(message)));
@@ -1032,6 +1097,9 @@ async function startUp(): Promise<void> {
       // The log is a record only.
     }
   });
+  // A checkout's notifications say ARIADNE: Windows finds the name for APP_ID in the registry, as an installed copy's
+  // Start menu shortcut gives it. Not awaited; if reg fails, a notification is headed by the raw id, nothing worse.
+  if (!installed && process.platform === 'win32') void registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
   // version is said (install-failed), never tried again by itself.
@@ -1083,6 +1151,9 @@ async function startUp(): Promise<void> {
   });
   void upNext.refresh();
   life.every(UP_NEXT_EVERY_MS, () => void upNext.refresh());
+  // Each project's kept search: now, and as often as Up next reads.
+  void savedSearches.refresh();
+  life.every(UP_NEXT_EVERY_MS, () => void savedSearches.refresh());
   // An installed copy: look for a newer release now and daily (through gh, from the update source), and read the
   // start at login switch.
   updater?.start();

@@ -6,17 +6,41 @@ import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, displayTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
-import { type StepState, deployStatus, formatDuration, hardViewOf, openingPr, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
+import type { StepRun } from '../../store/store.js';
+import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
+import { RestartHeld } from './RestartHeld.js';
 import { DeploySteps, WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
 import { useApi } from './apiContext.js';
 
 const STATE_LABEL: Record<StepState, string> = { done: 'Done', running: 'Running', waiting: 'Waiting on you', stopped: 'Stopped', later: 'Not yet' };
 
-export function JobScreen({ job, repos, version, back }: { job: Job; repos: KnownRepo[]; version: number; back: () => void }) {
+/** What the job screen knows of the other jobs: a held restart lists their running steps, each opening its job. */
+export interface Others {
+  jobs: Job[];
+  /** The live jobs' step runs (`AppState.banner.runs`). */
+  runs: StepRun[];
+  now: number;
+  open?: (jobId: string) => void;
+}
+
+export function JobScreen({
+  job,
+  repos,
+  version,
+  back,
+  others,
+}: {
+  job: Job;
+  repos: KnownRepo[];
+  version: number;
+  back: () => void;
+  /** Missing in hosts that don't pass it: a held restart then lists no steps. */
+  others?: Others;
+}) {
   const api = useApi();
   const [details, setDetails] = useState<JobDetails | null>(null);
   const [opened, setOpened] = useState<string | null>(null);
@@ -112,7 +136,7 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
           </ol>
           {job.prUrl && <PrLine job={job} />}
 
-          <DeploySection job={job} />
+          <DeploySection job={job} others={others ?? { jobs: [job], runs: [], now: Date.now() }} />
 
           {(details?.approvals.length ?? 0) > 0 && (
             <>
@@ -220,22 +244,25 @@ export function JobScreen({ job, repos, version, back }: { job: Job; repos: Know
 }
 
 /**
- * The deploy after the merge: one line per recipe step with its result, what it is doing or waiting for, Deploy now
- * after Not now, and the log. The card itself (Yes / Not now, Retry) is the wait panel beside it.
+ * The deploy after the merge: one line per recipe step with its result, what it is doing or waiting for (a held
+ * restart's running steps, with Restart now and Not now), Deploy now after Not now or a failure, and the log. The card
+ * itself (Yes / Not now, Deploy now after a failure) is the wait panel beside it.
  */
-function DeploySection({ job }: { job: Job }) {
+function DeploySection({ job, others }: { job: Job; others: Others }) {
   const api = useApi();
   const [said, setSaid] = useState<string | null>(null);
   const status = deployStatus(job);
   const d = job.deploy ?? null;
   if (status === null || d === null) return null;
+  const held = heldRestartOf(job, others.jobs, others.runs, others.now);
   return (
     <>
       <h2>Deploy</h2>
       <p>{status}</p>
+      {held && <RestartHeld job={job} held={held} offerNow {...(others.open ? { open: others.open } : {})} />}
       <DeploySteps deploy={d} />
       <div className="actions">
-        {d.state === 'not-now' && job.cleared === null && (
+        {(d.state === 'not-now' || d.state === 'failed') && job.cleared === null && (
           <button type="button" className="primary" onClick={() => void api.answer(job.id, { type: 'DeployAnswered', choice: 'yes' }).then(setSaid)}>
             Deploy now
           </button>

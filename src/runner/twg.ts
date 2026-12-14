@@ -1,5 +1,7 @@
 // The app's Jira: Atlassian's twg CLI, signed in as Nick. The app holds no Jira credentials: twg keeps its own login,
 // as gh does. Reads name their fields and let JQL filter (the t2 cost rules): never `description`, never a full view.
+// The one exception, by Nick's request: Add a job's From Jira reads the description of each work item he ticks, once,
+// to make its request (src/runner/workitems.ts's readWorkItem).
 
 import type { Exec } from './exec.js';
 

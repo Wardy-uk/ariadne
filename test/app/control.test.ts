@@ -84,7 +84,7 @@ describe('ctl deploy', () => {
     });
     const out = await run('jobs');
     expect(out).toContain('WAITS ON YOU');
-    expect(out).toContain('deploy failed: Deploy of 1a2b3c4 failed at run bash scripts/deploy.sh 1a2b3c4d5e');
+    expect(out).toContain('deploy failed: Deploy failed: run bash scripts/deploy.sh 1a2b3c4d5e: run bash scripts/deploy.sh 1a2b3c4d5e failed');
     expect(out).toContain('(log C:/data/logs/deploy-job-1-1.log)');
     expect(out).toContain('failed run bash scripts/deploy.sh 1a2b3c4d5e');
   });
