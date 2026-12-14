@@ -296,7 +296,7 @@ describe("ND's check (check 14)", () => {
     for (const id of ['customfield_15392', 'customfield_15391', 'customfield_14147', '14791', '14786', '13596', 'Ready for DevOps work', '[email]', '[phone]', '230']) {
       expect(doc, id).toContain(id);
     }
-    const example = /```json\n([\s\S]*?)\n```/.exec(doc)?.[1] ?? '';
+    const example = /```json\r?\n([\s\S]*?)\r?\n```/.exec(doc)?.[1] ?? '';
     expect(parseFeedbackSettings(JSON.parse(example))).toEqual(DEFAULT_FEEDBACK_SETTINGS);
     expect(doc).toContain('Story Type');
   });
