@@ -6,7 +6,7 @@
 import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
-import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
+import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, gitVersionOf, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
 import { isOnPremTfs, isPlainRemoteName, prHostOf } from '../core/tfs.js';
 import { type Exec, run } from './exec.js';
@@ -254,7 +254,8 @@ export async function cloneRepo(
     // Nothing is cloned, so there is no folder to run the steps in: they name the URL, and a terminal opens where the
     // clone would have gone (or in the data folder, when that isn't there yet).
     const into = dirname(target.path);
-    return { added: false, check: { kind: 'login', url, remote: 'origin', onUrl: true }, name: target.name, path: existsSync(into) ? into : dataDir };
+    const gitVersion = await gitVersionRead(exec);
+    return { added: false, check: { kind: 'login', url, remote: 'origin', onUrl: true, ...(gitVersion ? { gitVersion } : {}) }, name: target.name, path: existsSync(into) ? into : dataDir };
   }
   // A clone's origin is the URL it was cloned from. What it says about the trunk is recorded, as for a repo already there.
   const tfs = isOnPremTfs(url);
@@ -344,9 +345,23 @@ export async function checkRemoteLogin(exec: Exec, repoPath: string, remote = 'o
 
 async function lsRemote(exec: Exec, repoPath: string, remote: string, url: string): Promise<RemoteCheck> {
   try {
-    return remoteCheckOf(remote, url, await exec('git', ['ls-remote', '--symref', remote, 'HEAD'], { cwd: repoPath, env: noPromptEnv() }));
+    const check = remoteCheckOf(remote, url, await exec('git', ['ls-remote', '--symref', remote, 'HEAD'], { cwd: repoPath, env: noPromptEnv() }));
+    // The steps need git 2.46 or later: a login problem carries the version, so they can say to update first.
+    if (check.kind !== 'login') return check;
+    const version = await gitVersionRead(exec);
+    return version ? { ...check, gitVersion: version } : check;
   } catch (err) {
     return { kind: 'unreachable', url, why: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The numbers of `git --version` (2.47.1), or null when git can't say. Never throws. */
+export async function gitVersionRead(exec: Exec): Promise<string | null> {
+  try {
+    const r = await exec('git', ['--version']);
+    return r.code === 0 ? gitVersionOf(r.stdout) : null;
+  } catch {
+    return null;
   }
 }
 
@@ -488,7 +503,10 @@ export async function resolveTrunk(exec: Exec, repoPath: string, config: RepoCon
   if (r.code !== 0) {
     const why = (r.stderr || r.stdout).trim();
     // Setting "trunk" would only move the failure to the first fetch: the login is what's missing.
-    if (isAuthFailure(why)) throw new Error(loginMessage(await remoteUrlOf(exec, repoPath, remote).catch(() => remote), remote, repoNameOf(repoPath, config)));
+    if (isAuthFailure(why)) {
+      const url = await remoteUrlOf(exec, repoPath, remote).catch(() => remote);
+      throw new Error(loginMessage(url, remote, repoNameOf(repoPath, config), 'remote', await gitVersionRead(exec)));
+    }
     throw new Error(`can't reach the remote ${remote} of ${repoPath}: ${firstLine(why) || `git exited with code ${r.code}`}`);
   }
   // The remote answers but names no HEAD: only then is "trunk" the fix.
@@ -512,7 +530,7 @@ export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string, re
     const why = (fetched.stderr || fetched.stdout).trim();
     if (isAuthFailure(why)) {
       const url = await remoteUrlOf(exec, repoPath, remote).catch(() => remote);
-      throw new Error(loginMessage(url, remote, repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repoPath));
+      throw new Error(loginMessage(url, remote, repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repoPath, 'remote', await gitVersionRead(exec)));
     }
     throw new Error(`git fetch failed: ${why.slice(0, 500)}`);
   }

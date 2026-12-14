@@ -75,13 +75,37 @@ export function remoteOrigin(url: string): string {
   return parse(url).origin;
 }
 
+/** The git that has `http.<url>.proactiveAuth`, which the token login below needs. */
+export const GIT_PROACTIVE_AUTH_NEEDED = '2.46';
+
+/** The numbers of `git --version`'s answer ("git version 2.47.1.windows.2"), or null when it isn't one. */
+export function gitVersionOf(stdout: string): string | null {
+  return /git version\s+(\d+(?:\.\d+){0,2})/.exec(stdout)?.[1] ?? null;
+}
+
+/** Whether a version (as `gitVersionOf` reads it) is older than 2.46. An unknown one isn't called old. */
+export function gitTooOld(version: string | null | undefined): boolean {
+  if (!version) return false;
+  const have = version.split('.').map(Number);
+  const need = GIT_PROACTIVE_AUTH_NEEDED.split('.').map(Number);
+  for (let i = 0; i < need.length; i++) {
+    const a = have[i] ?? 0;
+    const b = need[i] ?? 0;
+    if (a !== b) return a < b;
+  }
+  return false;
+}
+
 /**
- * The steps that give git a login to the remote, worded for its own URL. For an http(s) remote that isn't GitHub: a
- * personal access token with Code (read & write), Git Credential Manager told to ask for it (`provider generic`), and one
- * `git ls-remote` in a terminal, where it can ask, so it is saved in Windows Credential Manager. `target` is what that
- * command names: the remote's name in a repo's folder, or the URL itself where there is no folder yet.
+ * The steps that give git a login to the remote, worded for its own URL. For an http(s) remote that isn't GitHub: git
+ * 2.46 or later with Git Credential Manager; a personal access token with Code (read & write); Git Credential Manager
+ * told to ask for it (`provider generic`) and not to try the Windows login (`allowWindowsAuth false`); git told to send
+ * the token as Basic from the first request (`proactiveAuth basic`), or it negotiates NTLM, which TFS refuses; then one
+ * `git ls-remote` in a terminal, where it can ask, so the login is saved in Windows Credential Manager. `target` is
+ * what that command names: the remote's name in a repo's folder, or the URL itself where there is no folder yet.
+ * `gitVersion`, when known, is what `git --version` said: below 2.46 the first step says to update.
  */
-export function loginSteps(url: string, remote = 'origin', target: 'remote' | 'url' = 'remote'): string[] {
+export function loginSteps(url: string, remote = 'origin', target: 'remote' | 'url' = 'remote', gitVersion: string | null = null): string[] {
   const p = parse(url);
   if (p.kind === 'github') return ['Sign in to GitHub with gh on the Setup screen.'];
   if (p.kind === 'ssh') {
@@ -95,23 +119,29 @@ export function loginSteps(url: string, remote = 'origin', target: 'remote' | 'u
   if (p.kind === 'other') {
     return [`In a terminal${target === 'url' ? '' : ' in the repo'}, run \`${lsRemote}\` and sign in when git asks.`];
   }
+  const version = gitTooOld(gitVersion)
+    ? `Update Git for Windows first: this is git ${gitVersion}, and git ${GIT_PROACTIVE_AUTH_NEEDED} or later is needed. Git for Windows includes Git Credential Manager.`
+    : `Use git ${GIT_PROACTIVE_AUTH_NEEDED} or later with Git Credential Manager (check with \`git --version\`; Git for Windows includes both).`;
   return [
-    `In ${p.origin}, create a personal access token with the Code (read & write) scope.`,
+    version,
+    `In ${p.origin}, create a personal access token with the Code (read & write) scope, in the collection the repo is in.`,
     `Run \`git config --global credential.${p.origin}.provider generic\`.`,
-    `In a terminal${target === 'url' ? '' : ' in the repo'}, run \`${lsRemote}\` and enter your username and the token when Git Credential Manager asks. It saves them in Windows Credential Manager.`,
+    `Run \`git config --global credential.${p.origin}.allowWindowsAuth false\`, so it doesn't try your Windows login.`,
+    `Run \`git config --global http.${p.origin}.proactiveAuth basic\`: without it git negotiates NTLM, and the server refuses the login that way.`,
+    `In a terminal${target === 'url' ? '' : ' in the repo'}, run \`${lsRemote}\`. When Git Credential Manager asks, enter any username (it can't be empty) and the token as the password. It saves them in Windows Credential Manager.`,
   ];
 }
 
 /** The whole message: the lead, then the steps numbered. `repo` is what the user calls the repo. */
-export function loginMessage(url: string, remote: string, repo: string, target: 'remote' | 'url' = 'remote'): string {
-  const { lead, steps } = loginParts(url, remote, repo, target);
+export function loginMessage(url: string, remote: string, repo: string, target: 'remote' | 'url' = 'remote', gitVersion: string | null = null): string {
+  const { lead, steps } = loginParts(url, remote, repo, target, gitVersion);
   const numbered = steps.length === 1 ? steps : steps.map((s, i) => `${i + 1}. ${s}`);
   return [lead, ...numbered, 'Then try again.'].join('\n');
 }
 
 /** A login message in its parts, for a screen that draws the steps as a list. */
-export function loginParts(url: string, remote: string, repo: string, target: 'remote' | 'url' = 'remote'): { lead: string; steps: string[] } {
-  return { lead: loginLead(url, repo), steps: loginSteps(url, remote, target) };
+export function loginParts(url: string, remote: string, repo: string, target: 'remote' | 'url' = 'remote', gitVersion: string | null = null): { lead: string; steps: string[] } {
+  return { lead: loginLead(url, repo), steps: loginSteps(url, remote, target, gitVersion) };
 }
 
 /** The first line of a login message: which remote, and why a save is needed. */
@@ -132,7 +162,7 @@ export function isLoginMessage(text: string): boolean {
 /** One `git ls-remote --symref <remote> HEAD`, classified. */
 export type RemoteCheck =
   | { kind: 'ok'; trunk: string | null }
-  | { kind: 'login'; url: string; remote: string; /** A clone that never happened: no folder, so the steps name the URL itself. */ onUrl?: boolean }
+  | { kind: 'login'; url: string; remote: string; /** A clone that never happened: no folder, so the steps name the URL itself. */ onUrl?: boolean; /** What `git --version` said, when read: below 2.46 the steps start with updating Git. */ gitVersion?: string }
   | { kind: 'unreachable'; url: string; why: string }
   | { kind: 'no-remote'; why: string };
 
@@ -154,7 +184,7 @@ export function remoteCheckOf(remote: string, url: string, result: { code: numbe
 export function problemText(problem: RemoteProblem, repo: string): string {
   switch (problem.kind) {
     case 'login':
-      return loginMessage(problem.url, problem.remote, repo, problem.onUrl ? 'url' : 'remote');
+      return loginMessage(problem.url, problem.remote, repo, problem.onUrl ? 'url' : 'remote', problem.gitVersion ?? null);
     case 'unreachable':
       return `can't reach ${remoteOrigin(problem.url)} (the remote of ${repo}): ${problem.why}`;
     case 'no-remote':

@@ -27,6 +27,7 @@ function allText(url: string): string[] {
     ...loginSteps(url),
     ...loginSteps(url, 'azdo'),
     ...loginSteps(url, 'origin', 'url'),
+    ...loginSteps(url, 'origin', 'remote', '2.45.1'),
     loginMessage(url, 'origin', 'Leads'),
     loginMessage(url, 'origin', 'Leads', 'url'),
     loginParts(url, 'origin', 'Leads').lead,
@@ -103,13 +104,13 @@ describe('classifying one ls-remote', () => {
 describe("the steps name the remote's own host (check 2)", () => {
   it('for an https TFS remote: a token with Code (read & write), the credential line, and ls-remote in a terminal', () => {
     const steps = loginSteps(TFS);
-    expect(steps).toHaveLength(3);
-    expect(steps[0]).toContain('https://tfs.example.test');
-    expect(steps[0]).toContain('Code (read & write)');
-    expect(steps[1]).toContain('git config --global credential.https://tfs.example.test.provider generic');
-    expect(steps[2]).toContain('git ls-remote --symref origin HEAD');
-    expect(steps[2]).toContain('terminal in the repo');
-    expect(steps[2]).toContain('Windows Credential Manager');
+    expect(steps).toHaveLength(6);
+    expect(steps[1]).toContain('https://tfs.example.test');
+    expect(steps[1]).toContain('Code (read & write)');
+    expect(steps[2]).toContain('git config --global credential.https://tfs.example.test.provider generic');
+    expect(steps[5]).toContain('git ls-remote --symref origin HEAD');
+    expect(steps[5]).toContain('terminal in the repo');
+    expect(steps[5]).toContain('Windows Credential Manager');
   });
 
   it("for another host and scheme it names that one, with its port, and not the first", () => {
@@ -121,11 +122,11 @@ describe("the steps name the remote's own host (check 2)", () => {
 
   it("never names a user part of the URL, and names the remote's own name when it isn't origin", () => {
     expect(loginSteps('https://alice@tfs.example.test/Coll/_git/Leads').join('\n')).not.toContain('alice');
-    expect(loginSteps(TFS, 'azdo')[2]).toContain('git ls-remote --symref azdo HEAD');
+    expect(loginSteps(TFS, 'azdo')[5]).toContain('git ls-remote --symref azdo HEAD');
   });
 
   it("with no folder yet (a clone that didn't happen) runs ls-remote on the URL, without any user part", () => {
-    const step = loginSteps('https://alice:secret@tfs.example.test/Coll/_git/Leads', 'origin', 'url')[2] ?? '';
+    const step = loginSteps('https://alice:secret@tfs.example.test/Coll/_git/Leads', 'origin', 'url')[5] ?? '';
     expect(step).toContain('git ls-remote --symref https://tfs.example.test/Coll/_git/Leads HEAD');
     expect(step).not.toContain('alice');
     expect(step).not.toContain('secret');
@@ -137,7 +138,7 @@ describe("the steps name the remote's own host (check 2)", () => {
     expect(message.startsWith(GIT_LOGIN_LEAD)).toBe(true);
     expect(message.split('\n')[0]).toContain('https://tfs.example.test (the remote of Leads)');
     expect(message.split('\n')[0]).toContain("Git Credential Manager can't ask you");
-    expect(message).toContain('1. In https://tfs.example.test, create');
+    expect(message).toContain('2. In https://tfs.example.test, create');
     expect(isLoginMessage(message)).toBe(true);
     expect(isLoginMessage(`understand failed: ${message}`)).toBe(true);
     expect(isLoginMessage("understand failed: can't reach https://tfs.example.test (the remote of Leads): Could not resolve host")).toBe(false);
@@ -161,10 +162,12 @@ describe('never a token in git config or a file (check 3)', () => {
     }
   });
 
-  it("has one git config line, the credential provider's, which holds no secret", () => {
+  it('has only git config lines that hold no secret: the credential provider, Windows login off, proactive Basic', () => {
     for (const url of URLS) {
       const configs = allText(url).flatMap((t) => [...t.matchAll(/git config[^`\n]*/g)].map((m) => m[0]));
-      for (const line of configs) expect(line, url).toMatch(/^git config --global credential\.\S+\.provider generic$/);
+      for (const line of configs) {
+        expect(line, url).toMatch(/^git config --global (credential\.\S+\.(provider generic|allowWindowsAuth false)|http\.\S+\.proactiveAuth basic)$/);
+      }
     }
   });
 
@@ -174,7 +177,10 @@ describe('never a token in git config or a file (check 3)', () => {
       const at = text.indexOf('Repos on TFS');
       expect(at, file).toBeGreaterThan(-1);
       const section = text.slice(at).split(/\n#{1,3} /)[0] ?? '';
-      expect(section, file).not.toMatch(SUGGESTS);
+      // The one place the header route is named is to say it must not be used.
+      const sentences = section.replace(/\s+/g, ' ').split(/(?<=[.:]) /);
+      for (const sentence of sentences.filter((s) => /extraheader/i.test(s))) expect(sentence, file).toMatch(/\bnot\b|\bnever\b|n't\b/i);
+      expect(sentences.filter((s) => !/extraheader/i.test(s)).join('\n'), file).not.toMatch(SUGGESTS);
       expect(section).toContain('credential.<scheme>://<your TFS host>.provider generic');
       expect(section).toContain('Code (read & write)');
       expect(section).toContain('git ls-remote --symref origin HEAD');

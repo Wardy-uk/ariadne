@@ -260,12 +260,13 @@ interface Call {
   env?: NodeJS.ProcessEnv;
 }
 
-function fakeGit(answers: { url?: string; lsRemote?: ExecResult; fetch?: ExecResult; clone?: ExecResult | null } = {}): { exec: Exec; calls: Call[] } {
+function fakeGit(answers: { url?: string; lsRemote?: ExecResult; fetch?: ExecResult; clone?: ExecResult | null; version?: string } = {}): { exec: Exec; calls: Call[] } {
   const calls: Call[] = [];
   const ok = (stdout = ''): ExecResult => ({ code: 0, stdout, stderr: '' });
   const exec: Exec = async (_file, args, opts) => {
     calls.push({ args, ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}), ...(opts?.env ? { env: opts.env } : {}) });
     const [sub, second] = args;
+    if (sub === '--version') return ok(answers.version ?? 'git version 2.47.1.windows.2\n');
     if (sub === 'rev-parse' && second === '--show-toplevel') return ok(String(opts?.cwd ?? '').replace(/\\/g, '/'));
     if (sub === 'remote' && second === 'get-url') return ok(answers.url ?? 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads');
     if (sub === 'remote') return ok('origin\n');
@@ -298,7 +299,7 @@ describe("a remote's login is checked when a repo is added", () => {
     const git = fakeGit({ lsRemote: AUTH_FAILED });
     const result = await registerRepo(git.exec, dir, path, 'business');
     if (!isCheckFailed(result)) throw new Error('it was added');
-    expect(result.check).toEqual({ kind: 'login', url: 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads', remote: 'origin' });
+    expect(result.check).toEqual({ kind: 'login', url: 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads', remote: 'origin', gitVersion: '2.47.1' });
     expect(result).toMatchObject({ added: false, name: 'leads', path: path.replace(/\\/g, '/') });
     expect(entries()).toEqual([]);
     expect(existsSync(join(dir, 'repos.json'))).toBe(false);
@@ -361,6 +362,31 @@ describe("a remote's login is checked when a repo is added", () => {
     expect(asks[0]?.args).toEqual(['ls-remote', '--symref', 'origin', 'HEAD']);
     expect(asks[0]?.cwd).toBe(path.replace(/\\/g, '/'));
     expect(asks[0]?.env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+  });
+
+  it('a login refusal reads git --version: below 2.46 the steps say to update Git first, and the repo is still not added', async () => {
+    const old = await registerRepo(fakeGit({ lsRemote: AUTH_FAILED, version: 'git version 2.45.1.windows.1\n' }).exec, dir, folder('old'), 'business');
+    if (!isCheckFailed(old)) throw new Error('it was added');
+    expect(old.check).toMatchObject({ kind: 'login', gitVersion: '2.45.1' });
+    expect(problemText(old.check, old.name)).toContain('Update Git for Windows first');
+    expect(entries()).toEqual([]);
+
+    const current = await registerRepo(fakeGit({ lsRemote: AUTH_FAILED, version: 'git version 2.47.1.windows.2\n' }).exec, dir, folder('new'), 'business');
+    if (!isCheckFailed(current)) throw new Error('it was added');
+    expect(problemText(current.check, current.name)).not.toContain('Update Git');
+    expect(problemText(current.check, current.name)).toContain('proactiveAuth basic');
+  });
+
+  it("an old git doesn't stop a repo whose login works: the version only matters once the login is refused", async () => {
+    const git = fakeGit({ version: 'git version 2.40.0.windows.1\n' });
+    added(await registerRepo(git.exec, dir, folder('fine'), 'business'));
+    expect(git.calls.filter((c) => c.args[0] === '--version')).toHaveLength(0);
+  });
+
+  it("a job's trunk or fetch refused on authentication says to update an old git too", async () => {
+    const git = fakeGit({ lsRemote: AUTH_FAILED, fetch: AUTH_FAILED, version: 'git version 2.44.0.windows.1\n' });
+    await expect(resolveTrunk(git.exec, dir, {})).rejects.toThrow('Update Git for Windows first');
+    await expect(fetchTrunk(git.exec, dir, 'main')).rejects.toThrow('Update Git for Windows first');
   });
 
   it("a clone refused on its login adds nothing and gives the steps for the URL, where a terminal can open (check 11)", async () => {

@@ -77,10 +77,21 @@ a TFS or Azure DevOps Server needs git to have a login saved for that server fir
 Studio often have none for the git command line. Add a repo checks the remote before it adds the repo, and says so if
 git has no saved login for it. Save one once per server:
 
-1. In `<scheme>://<your TFS host>`, create a personal access token with the **Code (read & write)** scope.
-2. Run `git config --global credential.<scheme>://<your TFS host>.provider generic`.
-3. In a terminal in the repo, run `git ls-remote --symref origin HEAD`, and enter your username and the token when Git
-   Credential Manager asks. It saves them in Windows Credential Manager.
+1. Use git 2.46 or later with Git Credential Manager (`git --version`; Git for Windows includes both). Older git can't
+   do step 5: update Git for Windows first.
+2. In `<scheme>://<your TFS host>`, create a personal access token with the **Code (read & write)** scope, in the
+   collection the repo is in.
+3. Run `git config --global credential.<scheme>://<your TFS host>.provider generic`.
+4. Run `git config --global credential.<scheme>://<your TFS host>.allowWindowsAuth false`, so it doesn't try your
+   Windows login.
+5. Run `git config --global http.<scheme>://<your TFS host>.proactiveAuth basic`. Without it git negotiates NTLM (the
+   server offers Bearer, Basic, Negotiate and NTLM) and sends the token as an NTLM login, which TFS refuses with a 401
+   (TF400813).
+6. In a terminal in the repo, run `git ls-remote --symref origin HEAD`. When Git Credential Manager asks, enter any
+   username (it can't be empty) and the token as the password. It saves them in Windows Credential Manager.
+
+The token is only ever typed into Git Credential Manager's prompt. The header route (`http.extraheader`) isn't needed,
+and must not be used.
 
 Add a repo shows these steps worded for your server, with **Open a terminal here** (a terminal tab in the repo's folder)
 and **Check again**. A job that stops on the same problem says it too, with **Open a terminal in the repo**; **Resume**
