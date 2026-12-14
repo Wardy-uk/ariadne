@@ -54,6 +54,10 @@ export interface DestinationStatus {
   why: string | null;
   /** When it last got through, or null. */
   lastOkAt: string | null;
+  /** The Credential Manager entry its key is read from (a destination's; missing for the settings file). */
+  credential?: string;
+  /** The last try found no key under `credential`: the Setup screen says so until one is found (`reportingLines`). */
+  noKey?: boolean;
 }
 
 // A field named like a key, anywhere in the file: refused, so a key can't sit there.
@@ -172,6 +176,12 @@ export function watchDestinations(dataDir: string, onChange: () => void): () => 
 /** A destination that couldn't be reached or refused the call: the message is the why, for the status bar. */
 export class Unreached extends Error {}
 
+/** No key under the destination's Credential Manager entry (yet): read again at the next round, never cached. */
+export class NoKey extends Unreached {}
+
+/** How long a Credential Manager read may take before the round gives up on it (and the next round reads again). */
+export const CREDENTIAL_TIMEOUT_MS = 20_000;
+
 export interface Timers {
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(handle: unknown): void;
@@ -194,6 +204,8 @@ export interface AdapterDeps {
   timers: Timers;
   timeoutMs: number;
   copyId: string;
+  /** How long a Credential Manager read may take. Default: CREDENTIAL_TIMEOUT_MS. */
+  credentialTimeoutMs?: number;
 }
 
 /** What the reporter asks of a destination. Each call throws `Unreached` when it can't get through. */
@@ -211,15 +223,28 @@ export const neuroAdapter: AdapterFactory = (dest, deps) => {
   let token: string | undefined;
   const base = dest.url.replace(/\/+$/, '');
 
+  // Only a key found is kept: none found is asked again on every call, so a key added later is picked up at the next
+  // round with no change to destinations.json. A read that never answers is given up on, so it can't stall the rounds.
   const key = async (): Promise<string> => {
     if (token !== undefined) return token;
     let read: string | null;
+    let timer: unknown = null;
     try {
-      read = await deps.readCredential(dest.credential);
+      read = await Promise.race([
+        deps.readCredential(dest.credential),
+        new Promise<never>((_, reject) => {
+          timer = deps.timers.setTimeout(
+            () => reject(new Error(`no answer in ${Math.round((deps.credentialTimeoutMs ?? CREDENTIAL_TIMEOUT_MS) / 1000)} s`)),
+            deps.credentialTimeoutMs ?? CREDENTIAL_TIMEOUT_MS,
+          );
+        }),
+      ]);
     } catch (err) {
       throw new Unreached(`couldn't read Credential Manager: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      deps.timers.clearTimeout(timer);
     }
-    if (read === null || read === '') throw new Unreached(`no key in Credential Manager under ${dest.credential}`);
+    if (read === null || read === '') throw new NoKey(`no key in Credential Manager under ${dest.credential}`);
     token = read;
     return read;
   };
@@ -391,7 +416,7 @@ export class Reporter {
         return {
           setting,
           adapter: factory(setting, deps()),
-          status: old?.status ?? { name: setting.name, kind: setting.kind, reached: null, why: null, lastOkAt: null },
+          status: { ...(old?.status ?? { name: setting.name, kind: setting.kind, reached: null, why: null, lastOkAt: null }), credential: setting.credential },
           unposted: old?.unposted ?? new Map(),
           applied: old?.applied ?? new Map(),
         };
@@ -454,11 +479,16 @@ export class Reporter {
     }
   }
 
-  private mark(live: Live, why: string | null): void {
+  /** Records how the last try went. `err`: why it didn't get through (a NoKey says the Setup screen's line), or null. */
+  private mark(live: Live, err: unknown): void {
     const s = live.status;
+    const why = err === null ? null : typeof err === 'string' ? err : err instanceof Error ? err.message : String(err);
+    const noKey = err instanceof NoKey;
     const next: DestinationStatus =
-      why === null ? { ...s, reached: true, why: null, lastOkAt: this.now().toISOString() } : { ...s, reached: false, why: why.slice(0, LIMITS.reason) };
-    const news = next.reached !== s.reached || next.why !== s.why;
+      why === null
+        ? { ...s, reached: true, why: null, lastOkAt: this.now().toISOString(), noKey: false }
+        : { ...s, reached: false, why: why.slice(0, LIMITS.reason), noKey };
+    const news = next.reached !== s.reached || next.why !== s.why || next.noKey !== s.noKey;
     live.status = next;
     if (news) this.tellStatus();
   }
@@ -498,7 +528,7 @@ export class Reporter {
             await live.adapter.report(report);
             this.mark(live, null);
           } catch (err) {
-            this.mark(live, err instanceof Error ? err.message : String(err));
+            this.mark(live, err);
           }
         }),
       );
@@ -550,7 +580,7 @@ export class Reporter {
           }
           await this.postUnposted(live);
         } catch (err) {
-          this.mark(live, err instanceof Error ? err.message : String(err));
+          this.mark(live, err);
         }
       }
     } finally {

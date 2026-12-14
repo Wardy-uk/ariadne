@@ -29,6 +29,7 @@ import {
   hostName,
   nextJiraWrite,
   prStillOpen,
+  restartHeld,
   shortSha,
   stageOf,
 } from './job.js';
@@ -110,6 +111,11 @@ export type Effect =
    * for Nick's Merge (MergePr) or a read that finds the checks passed on a job he armed (MergeWhenReady).
    */
   | { type: 'MergePr' }
+  /**
+   * Nick's Not now on a held restart: the runner gives up restart-self's wait for this job's deploy and lets the queue
+   * go. Nothing restarts; Deploy now runs the recipe again.
+   */
+  | { type: 'EndHold' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -186,11 +192,23 @@ export type JobEvent =
    * be read, so the deploy fails with why and waits on Nick.
    */
   | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string }
-  /** Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. */
+  /**
+   * Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. Not now on a
+   * held restart (restart-self waiting for running steps) ends the hold: nothing restarts.
+   */
   | { type: 'DeployAnswered'; choice: 'yes' | 'not-now' }
-  /** The recipe's steps so far, from the runner, and how many steps restart-self is waiting on. */
+  /**
+   * The recipe's steps so far, from the runner, how many steps restart-self is waiting on (0 once none is: restarting),
+   * and the current attempt's log once it is made.
+   */
   | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null }
-  | { type: 'DeployEnded'; ok: boolean; steps: DeployStepRecord[]; sha: string | null; log: string | null; error: string | null }
+  /** `alreadyRunning`: restart-self found ARIADNE already runs the commit (or a later one), so it didn't restart. */
+  | { type: 'DeployEnded'; ok: boolean; steps: DeployStepRecord[]; sha: string | null; log: string | null; error: string | null; alreadyRunning?: boolean }
+  /**
+   * Restart now: ARIADNE is about to restart while this job's step runs. The step stops as any stop does (its session
+   * and worktree kept), and the job waits for Resume. Never while the PR is being opened.
+   */
+  | { type: 'StoppedForRestart' }
   /**
    * What the host said about whether the PR can merge, and the files that conflict. Only at the PR with no step on it.
    * `pr` and `checks` (GitHub): the PR's state and its required checks, read with it; `checks` null when unreadable.
@@ -468,7 +486,17 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (d === null) return reject(job, 'no deploy is waiting');
       if (job.cleared !== null) return reject(job, 'the job is cleared from the board');
       if (d.state === 'none') return reject(job, noRecipe(d.repo));
-      if (d.state === 'running') return reject(job, 'the deploy is already running');
+      if (d.state === 'running') {
+        // Only a held restart can be put off: its recipe has run, and it waits only for other jobs' steps to end.
+        if (event.choice === 'not-now' && restartHeld(d)) {
+          const steps = d.steps.map((s) => (s.state === 'running' ? { ...s, state: 'pending' as const } : s));
+          return ok({ ...job, deploy: { ...d, state: 'not-now', steps, waitingFor: null, heldSince: null } }, [
+            { type: 'EndHold' },
+            notify(job, 'restart put off: queued jobs start again, and Deploy now on the job screen runs it later'),
+          ]);
+        }
+        return reject(job, 'the deploy is already running');
+      }
       if (d.state === 'done') return reject(job, 'it is already deployed');
       if (event.choice === 'yes') return startDeploy(job, d);
       if (d.state === 'not-now') return ok(job);
@@ -478,15 +506,27 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'DeployProgress': {
       const d = job.deploy ?? null;
       if (d?.state !== 'running') return reject(job, 'no deploy is running');
-      return ok({ ...job, deploy: { ...d, steps: event.steps, waitingFor: event.waitingFor, sha: event.sha ?? d.sha, log: event.log ?? d.log } });
+      // The hold's start is kept while it waits, so the job can say how long; it goes once nothing is waited for.
+      const held = event.waitingFor !== null && event.waitingFor > 0;
+      const heldSince = held ? (d.heldSince ?? at) : null;
+      return ok({ ...job, deploy: { ...d, steps: event.steps, waitingFor: event.waitingFor, heldSince, sha: event.sha ?? d.sha, log: event.log ?? d.log } });
     }
+
+    case 'StoppedForRestart':
+      if (!job.running || job.step === null) return reject(job, 'no step is running');
+      // As Cancel: killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
+      if (job.step === 'open-pr') return reject(job, OPENING_PR_REFUSAL);
+      return stop(job, STOPPED_FOR_RESTART);
 
     case 'DeployEnded': {
       const d = job.deploy ?? null;
       if (d?.state !== 'running') return reject(job, 'no deploy is running');
       const sha = event.sha ?? d.sha;
-      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null };
+      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null, heldSince: null };
       const at = sha === null ? 'the merge' : shortSha(sha);
+      if (event.ok && event.alreadyRunning === true) {
+        return ok({ ...job, deploy: { ...ended, state: 'done', error: null, alreadyRunning: true } }, [notify(job, `ARIADNE already runs ${at}: no restart needed`)]);
+      }
       if (event.ok) return ok({ ...job, deploy: { ...ended, state: 'done', error: null } }, [notify(job, d.restart ? `restarting ARIADNE with ${at}` : `deployed ${at}`)]);
       const error = event.error ?? 'it failed, with no reason given';
       return ok({ ...job, deploy: { ...ended, state: 'failed', error } }, [notify(job, `deploy of ${at} failed: ${error}`)]);
@@ -794,7 +834,7 @@ function deployInterrupted(job: Job): Job {
   const d = job.deploy ?? null;
   if (d?.state !== 'running') return job;
   const steps = d.steps.map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
-  return { ...job, deploy: { ...d, state: 'failed', steps, error: DEPLOY_INTERRUPTED, waitingFor: null } };
+  return { ...job, deploy: { ...d, state: 'failed', steps, error: DEPLOY_INTERRUPTED, waitingFor: null, heldSince: null } };
 }
 
 /**
@@ -831,11 +871,21 @@ function mergeInterrupted(job: Job): Job {
   return { ...job, merging: null, mergeError: 'the app stopped while merging: if the PR merged, the app sees it within a few minutes' };
 }
 
-/** Runs the recipe from its first step: Retry and Deploy now are the same as Yes. */
+/**
+ * Runs the recipe from its first step: Retry and Deploy now are the same as Yes. Each attempt has its own log, so the
+ * last one's is dropped until this one makes its file (Open log never opens an older attempt's).
+ */
 function startDeploy(job: Job, d: Deploy): Transition {
   const steps = d.steps.map((s) => ({ ...s, state: 'pending' as const, output: null }));
-  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null } }, [{ type: 'Deploy', sha: d.sha }]);
+  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null } }, [
+    { type: 'Deploy', sha: d.sha },
+  ]);
 }
+
+/** Why a job stopped when Nick chose Restart now on a held restart. Resume carries on its session. */
+export const STOPPED_FOR_RESTART = "Stopped for ARIADNE's restart";
+/** Restart now (and StoppedForRestart) while a job's PR is being opened. */
+export const OPENING_PR_REFUSAL = 'the PR is being opened: Restart now once that ends';
 
 /** What the job says when its repo has no recipe. */
 export function noRecipe(repo: string): string {

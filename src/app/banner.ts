@@ -8,7 +8,7 @@ import { displayTitle } from '../core/title.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { StepActivity, UsageReading } from '../runner/runner.js';
 import type { StepRun } from '../store/store.js';
-import { COLUMNS, type CardState, type StepState, STEP_NAMES, cardState, formatDuration, stepsOf } from './board.js';
+import { COLUMNS, type CardState, type StepState, STEP_NAMES, cardState, formatDuration, heldLine, heldRestartOf, stepsOf } from './board.js';
 import { quietMsOf } from './dashboard.js';
 
 export const NOTHING_RUNNING = 'Nothing running';
@@ -76,6 +76,32 @@ export interface BannerView {
   usage: UsageView | null;
   /** A destination ARIADNE reports to that the last try didn't reach ("NEURO: not reached"); none while all are reached. */
   links: LinkNote[];
+  /** A held restart: "Restart held · 2 steps · 12 min", opening the deploy's job; null while none is held. */
+  restart: RestartNote | null;
+}
+
+/** The banner's note for a held restart. */
+export interface RestartNote {
+  /** The job whose deploy holds it: a click opens it. */
+  jobId: string;
+  text: string;
+  /** Each step it waits on, with its job and time. */
+  tooltip: string;
+}
+
+/** The held restart's note, from the first job whose deploy holds one (there is only ever one hold). */
+export function restartNoteOf(jobs: Job[], runs: StepRun[], now: number): RestartNote | null {
+  for (const job of jobs) {
+    const held = heldRestartOf(job, jobs, runs, now);
+    if (held === null) continue;
+    const n = held.steps.length;
+    return {
+      jobId: job.id,
+      text: `Restart held · ${n} step${n === 1 ? '' : 's'} · ${formatDuration(held.waitedMs)}`,
+      tooltip: [heldLine(held), ...held.steps.map((s) => `${s.title}: ${s.step}, ${formatDuration(s.runMs)}`), 'No queued job starts until it restarts. Open the job for Restart now or Not now.'].join('\n'),
+    };
+  }
+  return null;
 }
 
 /** "NEURO: not reached", with why and when it last got through in the tooltip. */
@@ -121,19 +147,26 @@ export function bannerOf({ jobs, runs, activity, usage, destinations = [], now }
         now,
       ),
     );
-  return { health: healthOf(jobs, activity, now), chips, usage: usageOf(usage, now), links: linksOf(destinations, now) };
+  return {
+    health: healthOf(jobs, activity, now),
+    chips,
+    usage: usageOf(usage, now),
+    links: linksOf(destinations, now),
+    restart: restartNoteOf(jobs, runs, now),
+  };
 }
 
 /**
- * The health light, worst first: red for any stopped job; amber for any waiting on Nick (every uncleared job, as the
- * header counts them, so a done job's Jira write counts) or any step quiet past the limit; green when something runs
- * and nothing is wrong; grey when nothing runs. Each job counts once, in its worst kind. Queued jobs and jobs sitting
- * at an open PR count as nothing.
+ * The health light, worst first: red for any stopped job or failed deploy (a merged commit not live); amber for any
+ * waiting on Nick (every uncleared job, as the header counts them, so a done job's Jira write counts) or any step
+ * quiet past the limit; green when something runs and nothing is wrong; grey when nothing runs. Each job counts once,
+ * in its worst kind. Queued jobs and jobs sitting at an open PR count as nothing.
  */
 export function healthOf(jobs: Job[], activity: Record<string, StepActivity>, now: number): Health {
   const live = jobs.filter((j) => j.cleared === null);
   const stopped = live.filter((j) => j.stopped !== null);
-  const waiting = live.filter((j) => j.stopped === null && waitsOnYou(j));
+  const deployFailed = live.filter((j) => j.stopped === null && j.deploy?.state === 'failed');
+  const waiting = live.filter((j) => j.stopped === null && j.deploy?.state !== 'failed' && waitsOnYou(j));
   const quiet = live
     .filter((j) => !waitsOnYou(j))
     .map((j) => quietMsOf(j, activity[j.id], now))
@@ -142,10 +175,11 @@ export function healthOf(jobs: Job[], activity: Record<string, StepActivity>, no
 
   const parts: string[] = [];
   if (stopped.length > 0) parts.push(`${stopped.length} stopped`);
+  if (deployFailed.length > 0) parts.push(`${deployFailed.length} deploy${deployFailed.length === 1 ? '' : 's'} failed`);
   if (waiting.length > 0) parts.push(`${waiting.length} waiting on you`);
   if (quiet.length === 1) parts.push(`1 quiet for ${formatDuration(quiet[0] ?? 0)}`);
   if (quiet.length > 1) parts.push(`${quiet.length} quiet, longest ${formatDuration(Math.max(...quiet))}`);
-  if (parts.length > 0) return { light: stopped.length > 0 ? 'red' : 'amber', text: parts.join(' · ') };
+  if (parts.length > 0) return { light: stopped.length > 0 || deployFailed.length > 0 ? 'red' : 'amber', text: parts.join(' · ') };
   if (running.length === 1) return { light: 'green', text: '1 running' };
   if (running.length > 1) return { light: 'green', text: `All ${running.length} running` };
   return { light: 'grey', text: NOTHING_RUNNING };

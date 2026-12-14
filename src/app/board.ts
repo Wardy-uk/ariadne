@@ -18,9 +18,11 @@ import {
   isGitHubPr,
   nextJiraWrite,
   prStillOpen,
+  restartHeld,
   shortSha,
   waitsOnYou,
 } from '../core/job.js';
+import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
@@ -91,9 +93,73 @@ export function waitItems(job: Job): WaitItem[] {
 
 /**
  * What Waiting on you shows for a job the app is at work on just after Nick answered it, so the block he clicked stays
- * in its place instead of the next job's sliding into it. Never a wait on Nick: not in `waitItems`, and never counted.
+ * in its place instead of the next job's sliding into it; and a held restart, so he sees what it waits for. Never a
+ * wait on Nick: not in `waitItems`, and never counted.
  */
-export type AtWorkItem = { kind: 'opening-pr' } | { kind: 'pr-opened'; prUrl: string };
+export type AtWorkItem = { kind: 'opening-pr' } | { kind: 'pr-opened'; prUrl: string } | { kind: 'restart-held'; held: HeldRestart };
+
+/** After this long held, Waiting on you offers Restart now too (the job's Deploy section offers it at once). */
+export const RESTART_NOW_AFTER_MS = 15 * 60_000;
+
+/** One running step a held restart waits on: its job (title and id, to open it), the step, and how long its run has run. */
+export interface HeldStep {
+  jobId: string;
+  title: string;
+  step: string;
+  runMs: number;
+}
+
+/** A held restart: the commit, how long it has waited, what it waits on, and what Restart now would do. */
+export interface HeldRestart {
+  sha7: string;
+  waitedMs: number;
+  /** Every running step but the deploy's own job's, oldest job first. Live: a step that ends drops out. */
+  steps: HeldStep[];
+  /** Waiting on you offers Restart now: held 15 minutes or more. */
+  offerNow: boolean;
+  /** Why Restart now can't go now (a PR being opened), or null. */
+  blocked: string | null;
+}
+
+/**
+ * The job's held restart (its deploy's restart-self waiting for other jobs' steps), or null. `runs` are the running
+ * jobs' step runs (the banner's), for each step's time so far; a job with none shows 0.
+ */
+export function heldRestartOf(job: Job, jobs: Job[], runs: StepRun[], now: number): HeldRestart | null {
+  const d = job.deploy ?? null;
+  if (d === null || !restartHeld(d) || job.cleared !== null) return null;
+  const since = d.heldSince ?? null;
+  const waitedMs = since === null ? 0 : Math.max(0, now - Date.parse(since));
+  const running = jobs.filter((j) => j.running && j.id !== job.id && j.step !== null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  const steps = running.map((j): HeldStep => {
+    const current = runs.filter((r) => r.jobId === j.id && r.endedAt === null).sort((a, b) => b.id - a.id)[0];
+    return { jobId: j.id, title: displayTitle(j), step: STEP_NAMES[j.step as StepName], runMs: current ? Math.max(0, now - Date.parse(current.startedAt)) : 0 };
+  });
+  return {
+    sha7: d.sha === null ? 'the merge' : shortSha(d.sha),
+    waitedMs,
+    steps,
+    offerNow: waitedMs >= RESTART_NOW_AFTER_MS,
+    blocked: running.some((j) => j.step === 'open-pr') ? OPENING_PR_REFUSAL : null,
+  };
+}
+
+/** "Restart now (stops 2 running steps)". */
+export function restartNowLabel(count: number): string {
+  return `Restart now (stops ${count} running step${count === 1 ? '' : 's'})`;
+}
+
+/** Restart now's one question, naming every step it stops. */
+export function restartNowQuestion(steps: HeldStep[]): string {
+  const named = steps.map((s) => `${s.title} (${s.step}, ${formatDuration(s.runMs)})`).join('; ');
+  return `Restart ARIADNE now? This stops: ${named}. Each comes back stopped with Resume, its work kept.`;
+}
+
+/** The held restart in a line: "Restart with 1a2b3c4 held: waiting for 2 steps · 6 min". */
+export function heldLine(held: HeldRestart): string {
+  const n = held.steps.length;
+  return `Restart with ${held.sha7} held: waiting for ${n} step${n === 1 ? '' : 's'} · ${formatDuration(held.waitedMs)}`;
+}
 
 /** One panel in Waiting on you. */
 export type StripItem = WaitItem | AtWorkItem;
@@ -109,10 +175,13 @@ export function openingPr(job: Job): boolean {
 /**
  * The job's at-work panels: opening its PR, or the PR it opened in the last two minutes, unless dismissed, and only
  * while the job is still at its PR (merging included, so Merging… shows where Nick clicked). Once it leaves (merged
- * or cancelled, both Done) the panel goes: what still waits on Nick after the merge comes through `waitItems`.
+ * or cancelled, both Done) the panel goes: what still waits on Nick after the merge comes through `waitItems`. Also
+ * its held restart, given the other jobs and their runs (`all`).
  */
-export function atWorkItems(job: Job, now: number, dismissed: ReadonlySet<string> = new Set()): AtWorkItem[] {
+export function atWorkItems(job: Job, now: number, dismissed: ReadonlySet<string> = new Set(), all?: { jobs: Job[]; runs: StepRun[] }): AtWorkItem[] {
   if (job.cleared !== null) return [];
+  const held = heldRestartOf(job, all?.jobs ?? [job], all?.runs ?? [], now);
+  if (held !== null) return [{ kind: 'restart-held', held }];
   if (openingPr(job)) return [{ kind: 'opening-pr' }];
   if (job.stage !== 'pr' || job.prUrl === null || job.prOpenedAt === null || dismissed.has(job.id)) return [];
   const age = now - Date.parse(job.prOpenedAt);
@@ -126,6 +195,8 @@ export function waitLabel(item: StripItem): string {
       return 'Opening the PR…';
     case 'pr-opened':
       return 'PR opened';
+    case 'restart-held':
+      return heldLine(item.held);
     case 'approval':
       return 'Waiting on you: approval';
     case 'question':
@@ -153,17 +224,20 @@ export function waitLabel(item: StripItem): string {
     case 'jira-write':
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
     case 'deploy':
-      return item.deploy.state === 'failed' ? `Waiting on you: ${deployFailedLine(item.deploy)}` : `Waiting on you: ${deployQuestion(item.deploy)}`;
+      return item.deploy.state === 'failed' ? deployFailedLine(item.deploy) : `Waiting on you: ${deployQuestion(item.deploy)}`;
     case 'sign-in':
       return signInLine(item.hold);
   }
 }
 
-/** "Deploy of 1a2b3c4 failed at push to pi5" (the step's name in the recipe), or "Restart with … failed" for ARIADNE's own. */
+/**
+ * "Deploy failed: fast-forward: local changes in .claude/memory/mistakes.md": the failed step's name in the recipe and
+ * its reason in one line, or the reason alone when it failed before step 1.
+ */
 export function deployFailedLine(d: Deploy): string {
-  const at = d.sha === null ? 'the merge' : shortSha(d.sha);
   const step = d.steps.find((s) => s.state === 'failed');
-  return `${d.restart ? `restart with ${at}` : `deploy of ${at}`} failed${step ? ` at ${step.line}` : ''}`;
+  const reason = (d.error ?? step?.output ?? '').split(/\r?\n/)[0]?.trim() || 'no reason given';
+  return `Deploy failed: ${step ? `${step.line}: ` : ''}${reason}`;
 }
 
 /** The job screen's Deploy section, in one line, or null when the job has no deploy. */
@@ -177,14 +251,16 @@ export function deployStatus(job: Job): string | null {
     case 'asking':
       return `${deployQuestion(d)} Waiting on you.`;
     case 'running':
+      if (d.waitingFor === 0) return `Restarting ARIADNE with ${at}…`;
       if (d.waitingFor !== null) {
         return `Waiting for ${d.waitingFor} running step${d.waitingFor === 1 ? '' : 's'} to finish before restarting. No queued job starts meanwhile.`;
       }
       return d.restart ? `Getting ready to restart ARIADNE with ${at}…` : `Deploying ${at} of ${d.repo}…`;
     case 'done':
+      if (d.alreadyRunning === true) return `ARIADNE already runs ${at}: no restart needed.`;
       return d.restart ? `Restarted ARIADNE with ${at}.` : `Deployed ${at} of ${d.repo}.`;
     case 'failed':
-      return `${deployFailedLine(d).replace(/^./, (c) => c.toUpperCase())}${d.error ? `: ${d.error}` : ''}`;
+      return deployFailedLine(d);
     case 'not-now':
       return `Not deployed yet: you chose Not now. Deploy now runs ${at} when you're ready.`;
   }
@@ -258,12 +334,15 @@ export interface ClearedView {
   auto: boolean;
 }
 
-/** `dismissed`: jobs whose "PR opened" panel Nick has dismissed. */
-export function boardOf(jobs: Job[], now: number, dismissed: ReadonlySet<string> = new Set()): BoardView {
+/**
+ * `dismissed`: jobs whose "PR opened" panel Nick has dismissed. `runs`: the live jobs' step runs (the banner's), for
+ * how long each step a held restart waits on has run.
+ */
+export function boardOf(jobs: Job[], now: number, dismissed: ReadonlySet<string> = new Set(), runs: StepRun[] = []): BoardView {
   // A cleared job is off the board and off Waiting on you; its record and job screen stay.
   const byAge = jobs.filter((j) => j.cleared === null).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
   const waiting = byAge.flatMap((job) => {
-    const items: StripItem[] = [...waitItems(job), ...atWorkItems(job, now, dismissed)];
+    const items: StripItem[] = [...waitItems(job), ...atWorkItems(job, now, dismissed, { jobs, runs })];
     return items.length > 0 ? [{ job, items }] : [];
   });
   return {
@@ -314,7 +393,12 @@ export function cardState(job: Job): CardState {
 export function nowLine(job: Job): string {
   if (job.stage === 'done') {
     if (job.closed) return 'Ended';
-    if (job.deploy?.state === 'running') return job.deploy.waitingFor !== null ? 'Done: waiting to restart' : 'Done: deploying';
+    if (job.deploy?.state === 'running') {
+      if (job.deploy.waitingFor === 0) return 'Done: restarting';
+      return job.deploy.waitingFor !== null ? 'Done: waiting to restart' : 'Done: deploying';
+    }
+    if (job.deploy?.state === 'failed') return 'Done: deploy failed';
+    if (job.deploy?.state === 'done' && job.deploy.alreadyRunning === true) return 'Done: already running';
     return job.deploy?.state === 'done' ? (job.deploy.restart ? 'Done: restarted' : 'Done: deployed') : 'Done';
   }
   if (job.stage === 'queued' && job.waiting?.kind === 'create-remote') {

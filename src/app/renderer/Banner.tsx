@@ -40,6 +40,11 @@ export function Banner({
         ))}
       </span>
       {update && bannerShowsUpdate(update.state) && <UpdateNote update={update} compact />}
+      {view.restart && (
+        <button type="button" className="link-note" title={view.restart.tooltip} onClick={() => open(view.restart?.jobId ?? '')}>
+          {view.restart.text}
+        </button>
+      )}
       {view.links.map((link) => (
         <span key={link.name} className="link-note" title={link.tooltip} role="status">
           {link.text}

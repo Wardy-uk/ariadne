@@ -170,7 +170,13 @@ function App() {
       {feedback && <FeedbackForm screen={screen} jobId={job?.id ?? null} shot={feedback.shot} close={() => setFeedback(null)} />}
       <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} update={state.update} />
       {job ? (
-        <JobScreen job={job} repos={state.repos} version={version} back={() => setJobId(null)} />
+        <JobScreen
+          job={job}
+          repos={state.repos}
+          version={version}
+          back={() => setJobId(null)}
+          others={{ jobs: state.jobs, runs: state.banner.runs, now, open: setJobId }}
+        />
       ) : project ? (
         <ProjectScreen
           key={`${project.name}\n${(projectKeys ?? []).join(' ')}`}
@@ -188,7 +194,7 @@ function App() {
       ) : view === 'options' && state.models ? (
         <Options view={state.models} back={() => show('agents')} />
       ) : view === 'setup' ? (
-        <Setup rows={state.setup} back={() => show('agents')} loginItem={state.loginItem ?? null} />
+        <Setup rows={state.setup} back={() => show('agents')} loginItem={state.loginItem ?? null} destinations={state.banner.destinations} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : view === 'plans' ? (

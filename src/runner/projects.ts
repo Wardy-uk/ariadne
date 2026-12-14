@@ -639,6 +639,11 @@ export interface ProjectsOptions {
   now?: () => Date;
   onChange?: () => void;
   newId?: () => string;
+  /**
+   * A restart holds the queue (the runner's `restartHeld`): keep going adds nothing meanwhile, and looks again once the
+   * hold ends (the runner's `onHoldEnded`). Nick's own Start still adds its job, queued until the restart.
+   */
+  held?: () => boolean;
 }
 
 export class Projects {
@@ -842,6 +847,8 @@ export class Projects {
     if (this.stopped) return;
     let picks: { project: ResolvedProject; planned: ResolvedPlanned }[];
     try {
+      // "No queued job starts meanwhile" holds for keep going too: it starts nothing until after the restart.
+      if (this.opts.held?.() === true) return;
       const read = this.read();
       picks = toAutoStart(
         read.projects,

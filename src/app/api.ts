@@ -184,8 +184,13 @@ export interface WorkLoopApi {
    * `whenChecksPass`: the question for arming Merge when checks pass.
    */
   mergeQuestion(jobId: string, whenChecksPass: boolean): Promise<string>;
-  /** Opens the job's last deploy log (only the one on its record, under <data>/logs/). Returns why not, or null. */
+  /** Opens the job's current deploy attempt's log (only the one on its record, under <data>/deploys/). Returns why not, or null. */
   openDeployLog(jobId: string): Promise<string | null>;
+  /**
+   * Restart now on the job's held restart: stops every running step (each job comes back stopped with Resume), then
+   * restarts ARIADNE. The window asks first, naming the steps. Returns why not, or null. Missing in other hosts.
+   */
+  restartNow?(jobId: string): Promise<string | null>;
   /** Up next: read the ND queues again. */
   upNextRefresh(): Promise<void>;
   /**
@@ -302,6 +307,7 @@ export const CHANNELS = {
   openPr: 'work-loop:open-pr',
   mergeQuestion: 'work-loop:merge-question',
   openDeployLog: 'work-loop:open-deploy-log',
+  restartNow: 'work-loop:restart-now',
   upNextRefresh: 'work-loop:up-next-refresh',
   upNextStart: 'work-loop:up-next-start',
   upNextSkip: 'work-loop:up-next-skip',
