@@ -193,3 +193,24 @@ describe('ctl jobs and clear', () => {
     expect(await run('clear job-d')).toBe('only a done job can be cleared');
   });
 });
+
+describe('ctl size (the too-big card)', () => {
+  const waiting = (id: string): Job => job(id, { stage: 'understanding', step: 'understand', waiting: { kind: 'size-limit', after: 'understand', breaches: [], reason: { summary: 's', limit: 'more than one repo' } } });
+
+  it('carry-on is recorded as the Setup-confirmed Jira account, else "you"', async () => {
+    const a = setup([waiting('job-a')]);
+    expect(await a.run('size job-a carry-on')).toBe('ok');
+    expect(a.store.getJob('job-a')?.sizeOverrides?.[0]).toMatchObject({ by: 'you', after: 'understand' });
+    const b = setup([waiting('job-b')]);
+    b.store.confirmAccount({ tool: 'twg', id: 'acc-1', name: 'Nick Ward', login: 'n@example.test', at: AT });
+    expect(await b.run('size job-b carry-on')).toBe('ok');
+    expect(b.store.getJob('job-b')?.sizeOverrides?.[0]).toMatchObject({ by: 'Nick Ward', after: 'understand' });
+  });
+
+  it('handoff ends the job handed off, and is the only word that does', async () => {
+    const a = setup([waiting('job-a')]);
+    expect(await a.run('size job-a handoff')).toBe('ok');
+    expect(a.store.getJob('job-a')?.outcome?.kind).toBe('handoff');
+    expect(await a.run('size job-a nonsense')).toBe('usage: size <job> handoff|carry-on');
+  });
+});

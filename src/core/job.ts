@@ -112,12 +112,22 @@ export type Wait =
   | ApprovePhaseWait
   | SizeLimitWait;
 
+/** Where the "too big for ARIADNE?" card was raised: the same card at each. */
+export type SizeAfter = 'understand' | 'plan' | 'build' | 'fix';
+
+/** The agent's own reason for a hand-off (handoff.md's `Summary:` and `Limit:` lines), when no limit measured it. */
+export interface SizeReason {
+  summary: string;
+  limit: string;
+}
+
 /**
- * The work is past a size limit (src/core/size.ts): at plan time (`after` plan, from the plan's or brief's file list), or
- * after build or fix (from the real diff), where the job stops before review. Hand off (the default) or Carry on anyway.
- * `estimated`: the measure is a plan's estimate, not a diff's count.
+ * "Too big for ARIADNE?": one card, three points, and the only way a job ends handed off is Nick answering Hand off.
+ * Raised after understand (the agent judged it from the ticket and wrote handoff.md: `reason`, `breaches` empty), at plan
+ * time (from the plan's or brief's file list), or after build or fix (from the real diff, before review). Hand off or
+ * Carry on. `estimated`: the measure is a plan's estimate, not a diff's count.
  */
-export type SizeLimitWait = { kind: 'size-limit'; after: 'plan' | 'build' | 'fix'; breaches: Breach[]; estimated?: boolean };
+export type SizeLimitWait = { kind: 'size-limit'; after: SizeAfter; breaches: Breach[]; estimated?: boolean; reason?: SizeReason };
 
 /**
  * A planning job's gate: Nick approves the phase plan (the app then adds it to the project's file: adding), or sends
@@ -347,12 +357,17 @@ export interface PlanSize {
   limits: { files: number; lines: number };
 }
 
-/** A limit carried on past: who said so, when, after which step, and the breaches. It lifts those limits for the job. */
+/**
+ * "Too big" carried on past: who said so, when, after which step, and the breaches (or, after understand, the agent's
+ * reason). The breaches lift those limits for the job; a reason lifts nothing measured. The model, effort and Hard
+ * flag are never changed by it.
+ */
 export interface SizeOverride {
   at: string;
   by: string;
-  after: 'plan' | 'build' | 'fix';
+  after: SizeAfter;
   breaches: Breach[];
+  reason?: SizeReason;
 }
 
 /** Which limits the job has carried on past. */

@@ -346,6 +346,6 @@ describe('an Answer or a Hand off in the report', () => {
     });
     const r = report([tripped]);
     expect(r.waits).toEqual([]);
-    expect(r.jobs[0]?.step).toBe('over the size limit: on the laptop');
+    expect(r.jobs[0]?.step).toBe('too big for ARIADNE?: on the laptop');
   });
 });

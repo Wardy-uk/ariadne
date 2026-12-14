@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { cardState, nowLine, outcomeLine, overrideLines, planCardLines, waitItems, waitLabel } from '../../src/app/board.js';
 import { type Job, createJob, isAnswered, isHandedOff, waitsOnYou } from '../../src/core/job.js';
 import { type Effect, type JobEvent, type StepCheck, describeWait, transition } from '../../src/core/machine.js';
+import { MODEL_DEFAULTS, modelFor } from '../../src/core/models.js';
 import { DEFAULT_LIMITS, type FileChange, measureDiff, measureList, parseFileList } from '../../src/core/size.js';
 
 const T0 = '2026-12-14T09:00:00.000Z';
@@ -79,13 +80,30 @@ describe('an Answer: a non-code ticket ends in finding.md (checks 1 and 4)', () 
   });
 });
 
-describe('a Hand off from understand (check 5)', () => {
+describe('a hand-off from understand is a question, not an end', () => {
   const handoffEvents: JobEvent[] = [{ type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { handoff: { summary: 'A new billing module', limit: 'more than one repo' } })];
+  const reason = { summary: 'A new billing module', limit: 'more than one repo' };
 
-  it('ends handed off: Done, closed null, an outcome of kind handoff, and the HandOff effect, with nothing removed', () => {
+  it('waits on Nick with the size card: not in Done, no outcome, no HandOff effect, nothing removed', () => {
     const { job, effects } = drive(newJob(), ...handoffEvents);
+    expect(job.stage).not.toBe('done');
+    expect(job.closed).toBeNull();
+    expect(job.outcome ?? null).toBeNull();
+    expect(isHandedOff(job)).toBe(false);
+    expect(job.waiting).toEqual({ kind: 'size-limit', after: 'understand', breaches: [], reason });
+    expect(waitsOnYou(job)).toBe(true);
+    expect(types(effects)).not.toContain('HandOff');
+    expect(types(effects)).not.toContain('CloseJob');
+    expect(types(effects)).not.toContain('RemoveWorktrees');
+    expect(describeWait(job.waiting!)).toContain('the agent judged it too big: more than one repo');
+  });
+
+  it('Hand off then ends it handed off: Done, closed null, the agent\'s summary and limit, and the HandOff effect', () => {
+    const waiting = drive(newJob(), ...handoffEvents).job;
+    const { job, effects } = drive(waiting, { type: 'SizeHandOff' });
     expect(job.stage).toBe('done');
     expect(job.closed).toBeNull();
+    expect(job.waiting).toBeNull();
     expect(job.outcome).toEqual({ kind: 'handoff', at: T1, summary: 'A new billing module', limit: 'more than one repo', branch: null });
     expect(isHandedOff(job)).toBe(true);
     expect(types(effects)).toContain('HandOff');
@@ -94,13 +112,13 @@ describe('a Hand off from understand (check 5)', () => {
   });
 
   it('the runner then records the branch it kept, and nothing else changes', () => {
-    const { job } = drive(newJob(), ...handoffEvents, { type: 'HandedOff', branch: { name: 'work-loop/job-1', sha: 'abc1234def' } });
+    const { job } = drive(newJob(), ...handoffEvents, { type: 'SizeHandOff' }, { type: 'HandedOff', branch: { name: 'work-loop/job-1', sha: 'abc1234def' } });
     expect(job.outcome).toMatchObject({ kind: 'handoff', branch: { name: 'work-loop/job-1', sha: 'abc1234def' } });
     expect(outcomeLine(job)).toContain('work-loop/job-1 at abc1234');
   });
 
   it('is its own card state, distinct from done (merged) and from ended (cancelled)', () => {
-    const handed = drive(newJob(), ...handoffEvents).job;
+    const handed = drive(newJob(), ...handoffEvents, { type: 'SizeHandOff' }).job;
     const merged = { ...handed, outcome: null };
     const cancelled = drive(newJob(), { type: 'Cancel' }).job;
     expect(cardState(handed)).toBe('handed-off');
@@ -110,8 +128,82 @@ describe('a Hand off from understand (check 5)', () => {
     expect(nowLine(cancelled)).toBe('Ended');
   });
 
-  it('HandedOff is refused on a job that was not handed off', () => {
-    expect(transition(newJob(), { type: 'HandedOff', branch: null }, T1).rejected).not.toBeNull();
+  it('Carry on records who and when (with the reason), runs understand again on its own session, and removes the agent\'s handoff.md', () => {
+    const waiting = drive(newJob(), ...handoffEvents).job;
+    const { job, effects } = drive(waiting, { type: 'SizeCarryOn', by: 'Nick' });
+    expect(job.waiting).toBeNull();
+    expect(job.stage).toBe('understanding');
+    expect(job.running).toBe(true);
+    expect(job.sizeOverrides).toEqual([{ at: T1, by: 'Nick', after: 'understand', breaches: [], reason }]);
+    const run = effects.find((e) => e.type === 'RunStep');
+    expect(run).toMatchObject({ step: 'understand', session: { mode: 'resume', sessionId: 'A' } });
+    expect((run as { message: string }).message).toContain('carry on past your hand-off (more than one repo)');
+    expect(types(effects)).toContain('DropHandoff');
+    expect(types(effects).indexOf('DropHandoff')).toBeLessThan(types(effects).indexOf('RunStep'));
+    expect(types(effects)).not.toContain('HandOff');
+    expect(overrideLines(job)[0]).toMatch(/^Carried on past the agent judged it too big: more than one repo: Nick, \d+ Dec \d\d:\d\d$/);
+  });
+
+  it('Carry on changes no model, effort or Hard setting', () => {
+    const waiting = drive(newJob(), ...handoffEvents).job;
+    const { job } = drive(waiting, { type: 'SizeCarryOn', by: 'Nick' });
+    expect(job.hard ?? false).toBe(false);
+    expect(job.opusSteps ?? []).toEqual([]);
+    for (const step of ['understand', 'plan', 'build', 'fix', 'review'] as const) {
+      expect(modelFor(step, job, MODEL_DEFAULTS)).toEqual(modelFor(step, waiting, MODEL_DEFAULTS));
+    }
+  });
+
+  it('a second hand-off after Carry on raises the card again, not an automatic end', () => {
+    const carried = drive(newJob(), ...handoffEvents, { type: 'SizeCarryOn', by: 'Nick' }).job;
+    const again = drive(carried, finished('understand', { handoff: { summary: 'Still too big', limit: 'a schema change' } }));
+    expect(again.job.stage).not.toBe('done');
+    expect(again.job.outcome ?? null).toBeNull();
+    expect(again.job.waiting).toMatchObject({ kind: 'size-limit', after: 'understand', reason: { limit: 'a schema change' } });
+    expect(types(again.effects)).not.toContain('HandOff');
+  });
+
+  it('Carry on then a brief goes on as a job always did', () => {
+    const carried = drive(newJob(), ...handoffEvents, { type: 'SizeCarryOn', by: 'Nick' }, finished('understand', brief));
+    expect(carried.effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'build' });
+  });
+});
+
+describe('only SizeHandOff ends a job handed off', () => {
+  const planOver = { measure: measureList(parseFileList('## Files\n' + Array.from({ length: 7 }, (_, i) => `- src/f${i}.ts`).join('\n')) ?? [], limits), limits };
+  const waits: Record<string, Job> = {
+    understand: drive(newJob(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { handoff: { summary: 's', limit: 'l' } })).job,
+    plan: drive(newJob(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { ...brief, visibleChange: true }), started('plan', 'A'), finished('plan', { planExists: true, size: planOver })).job,
+    build: drive(newJob(), ...built({ size: sizeOf(files(9, 50)) })).job,
+  };
+  const events: JobEvent[] = [
+    { type: 'SizeCarryOn', by: 'x' },
+    { type: 'Resume' },
+    { type: 'Cancel' },
+    { type: 'SlotGranted' },
+    { type: 'QuestionAnswered', answer: 'x' },
+    { type: 'PlanApproved' },
+    { type: 'PlanRejected', feedback: 'x' },
+    { type: 'OpenPrApproved' },
+    { type: 'SetHard', hard: true },
+    finished('understand', { handoff: { summary: 's', limit: 'l' } }),
+    finished('plan', { planExists: true, size: planOver }),
+    finished('build', { hasChanges: true, size: sizeOf(files(9, 50)) }),
+    finished('fix', { hasChanges: true, size: sizeOf(files(9, 50)) }),
+  ];
+
+  it('no event but SizeHandOff reaches an outcome of kind handoff, from any of the three waits', () => {
+    for (const [at, job] of Object.entries(waits)) {
+      expect(job.waiting?.kind, at).toBe('size-limit');
+      for (const event of events) {
+        const t = transition(job, event, T1);
+        expect(t.job.outcome?.kind === 'handoff', `${event.type} at ${at}`).toBe(false);
+        expect(types(t.effects), `${event.type} at ${at}`).not.toContain('HandOff');
+      }
+      const handed = transition(job, { type: 'SizeHandOff' }, T1);
+      expect(handed.job.outcome?.kind).toBe('handoff');
+      expect(types(handed.effects)).toContain('HandOff');
+    }
   });
 });
 
@@ -128,9 +220,19 @@ describe('an investigation ends in found, finding or handoff (check 7)', () => {
     expect(job.closed).toBeNull();
   });
 
-  it('handoff.md ends it handed off', () => {
+  it('handoff.md raises the size card: it does not end, and Hand off then ends it handed off', () => {
     const job = inv({ handoff: { summary: 'It spans three services', limit: 'more than one repo' } });
-    expect(job.outcome?.kind).toBe('handoff');
+    expect(job.stage).not.toBe('done');
+    expect(job.outcome ?? null).toBeNull();
+    expect(job.waiting).toMatchObject({ kind: 'size-limit', after: 'understand', reason: { summary: 'It spans three services', limit: 'more than one repo' } });
+    const handed = transition(job, { type: 'SizeHandOff' }, T1);
+    expect(handed.job.outcome).toMatchObject({ kind: 'handoff', summary: 'It spans three services', limit: 'more than one repo' });
+  });
+
+  it('Carry on runs the investigation\'s understand again on its session', () => {
+    const job = drive(newJob({ kind: 'investigate', repoPath: '', baseBranch: '' }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { handoff: { summary: 's', limit: 'l' } }), { type: 'SizeCarryOn', by: 'Nick' });
+    expect(job.effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'understand', session: { mode: 'resume', sessionId: 'A' } });
+    expect(types(job.effects)).toContain('DropHandoff');
   });
 
   it('ending with none of them stops, naming all of them', () => {
@@ -184,7 +286,7 @@ describe('the plan-time check (check 12)', () => {
     expect(job.waiting).toMatchObject({ kind: 'size-limit', after: 'plan', estimated: true });
     expect(waitsOnYou(job)).toBe(true);
     expect(waitItems(job)[0]?.kind).toBe('size-limit');
-    expect(waitLabel(waitItems(job)[0]!)).toBe('Waiting on you: over the size limit');
+    expect(waitLabel(waitItems(job)[0]!)).toBe('Waiting on you: too big for ARIADNE?');
     expect(describeWait(job.waiting!)).toContain('7 files (limit 5)');
   });
 

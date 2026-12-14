@@ -832,6 +832,12 @@ export class Runner {
       case 'HandOff':
         void this.handOff(after.id);
         return;
+      case 'DropHandoff': {
+        // Nick carried on past understand's hand-off: its handoff.md goes, so the re-run isn't read as a second one.
+        const folder = this.store.getWorkspace(after.id)?.worktree;
+        if (folder) removeHandover(folder, 'handoff.md');
+        return;
+      }
       case 'WriteJira':
         void this.writeJira(after.id, effect.write);
         return;

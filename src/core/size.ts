@@ -224,6 +224,15 @@ export function breachesLine(breaches: Breach[], estimated = false): string {
   return breaches.map((b) => breachLine(b, estimated)).join('; ');
 }
 
+/**
+ * Why a job is too big, in one line: the breaches' words when a limit measured it, else the agent's own reason
+ * ("the agent judged it too big: touches the billing schema"). The one place for these words.
+ */
+export function sizeWhyLine(breaches: Breach[], estimated: boolean, reason?: { limit: string } | null): string {
+  if (breaches.length > 0 || !reason) return breachesLine(breaches, estimated);
+  return `the agent judged it too big: ${reason.limit}`;
+}
+
 /** The measure in a line, for the plan card: "3 files (limit 5) · 120 lines estimated (limit 200)". */
 export function measureLine(measure: SizeMeasure, limits: Pick<SizeLimits, 'files' | 'lines'>): string {
   const parts = [`${measure.files} file${measure.files === 1 ? '' : 's'} (limit ${limits.files})`];

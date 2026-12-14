@@ -57,7 +57,10 @@ several files, or with real risk, gets more. Never a spec longer than the change
      no brief.md or done-when.md.
    - **Small code change.** The pipeline carries on: write brief.md and done-when.md (steps 3 and 4).
    - **Hand off to proper dev.** Too big for ARIADNE. End with `.work-loop/handoff.md`, below. Write no
-     done-when.md. Hand off **early**: do not read the whole codebase to prove it.
+     done-when.md. Hand off **early**: do not read the whole codebase to prove it. The file is a question for the
+     engineer, not an end: the app shows it as a card (Hand off to proper dev, or Carry on). If they carry on, you
+     are run again on this session and told so: the app has removed your handoff.md, so write brief.md and
+     done-when.md for the work, as small as it can be done.
    What counts as small is decided by the app from the work, not from your word: a change is **not small** if it
    touches more than 5 files or about 200 changed lines (lock files and generated files not counted), any migration
    or schema file (and any `.sql`), or more than one repo. A repo can change these limits in its settings, so
