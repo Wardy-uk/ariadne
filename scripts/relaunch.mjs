@@ -35,4 +35,5 @@ process.exit(await runRelaunch(argv, {
   now: () => Date.now(),
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
   platform: process.platform,
+  pid: process.pid,
 }));

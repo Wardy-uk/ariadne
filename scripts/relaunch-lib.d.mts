@@ -16,5 +16,7 @@ export interface RelaunchTools {
   now(): number;
   sleep(ms: number): Promise<void>;
   platform: NodeJS.Platform;
+  /** This relauncher's own pid, for its start line. */
+  pid?: number;
 }
 export function runRelaunch(argv: string[], tools: RelaunchTools): Promise<number>;

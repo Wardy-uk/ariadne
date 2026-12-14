@@ -11,7 +11,9 @@
 //   back on pipes ('ignore' and 'pipe' only), and this script writes it to the log itself.
 // - A child that isn't detached is killed when its node parent exits (libuv's kill-on-close job object). So this
 //   script stays running until the app's command ends, rather than starting it and exiting. It was itself started
-//   detached by the old app, so it outlives the old app.
+//   by the old app so as to outlive it (src/app/restart.ts: through WMI on Windows, which breaks away from any job
+//   object the old app is in; a detached child inherits the job and dies with it, 14 Dec 2026).
+// - Its first log line is written as soon as it starts, before it waits for the old app.
 
 /** How long the old app has to exit before nothing is started. */
 export const OLD_APP_WAIT_MS = 120_000;
@@ -48,6 +50,10 @@ export async function runRelaunch(argv, tools) {
     say(`usage: relaunch.mjs <pid> <checkout> <log file>; got ${argv.join(' ')}`);
     return 2;
   }
+
+  // The very first line, before any waiting: on 13 and 14 Dec 2026 restart-self died three times with nothing in the
+  // log at all, so no one could tell a relauncher that never started from one killed while it waited for the old app.
+  say(`relauncher started (pid ${tools.pid ?? 'unknown'}, ${tools.platform}): waiting for the old app (pid ${pid}) to exit, then npm run app in ${checkout}`);
 
   const end = tools.now() + OLD_APP_WAIT_MS;
   while (tools.alive(pid)) {
