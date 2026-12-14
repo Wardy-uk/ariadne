@@ -29,7 +29,7 @@ import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
-import { breachesLine, measureLine } from '../core/size.js';
+import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
 import { isOnPremTfs } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
 
@@ -223,7 +223,7 @@ export function waitLabel(item: StripItem): string {
       if (item.state === 'creating') return 'Creating the remote…';
       return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
     case 'size-limit':
-      return 'Waiting on you: over the size limit';
+      return 'Waiting on you: too big for ARIADNE?';
     case 'approve-phase':
       if (item.state === 'adding') return 'Adding the phase…';
       return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';
@@ -518,9 +518,49 @@ export function shortStamp(iso: string): string {
   return `${d.getDate()} ${months[d.getMonth()]} ${two(d.getHours())}:${two(d.getMinutes())}`;
 }
 
-/** Each limit carried on past, for the job screen: "Carried on past 9 files (limit 5): you, 14 Dec 15:02". */
+/** Each time "too big" was carried on past, for the job screen: "Carried on past 9 files (limit 5): you, 14 Dec 15:02". */
 export function overrideLines(job: Job): string[] {
-  return (job.sizeOverrides ?? []).map((o) => `Carried on past ${breachesLine(o.breaches, o.after === 'plan')}: ${o.by}, ${shortStamp(o.at)}`);
+  return (job.sizeOverrides ?? []).map((o) => `Carried on past ${sizeWhyLine(o.breaches, o.after === 'plan', o.reason)}: ${o.by}, ${shortStamp(o.at)}`);
+}
+
+/** The one "too big for ARIADNE?" card, at understand, plan and build or fix: why, and what is already done. */
+export interface SizeCard {
+  heading: string;
+  /** One line per breach ("18 files (limit 5)"), or the agent's own reason. */
+  why: string[];
+  /** How the why was measured, in a line (the real diff, the file list, or the agent's word). */
+  basis: string;
+  /** What is already done, so a hand-off loses nothing. */
+  done: string[];
+}
+
+export const SIZE_CARD_HEADING = 'Too big for ARIADNE?';
+
+export function sizeCardOf(job: Job, wait: SizeLimitWait): SizeCard {
+  const estimated = wait.estimated === true;
+  const why =
+    wait.breaches.length > 0
+      ? wait.breaches.map((b) => breachLine(b, estimated))
+      : wait.reason
+        ? [`The agent judged it too big: ${wait.reason.limit}`, ...(wait.reason.summary && wait.reason.summary !== wait.reason.limit ? [wait.reason.summary] : [])]
+        : ['It is past a size limit'];
+  const basis =
+    wait.after === 'understand'
+      ? "From the agent's own reading of the request, not from a measure. Its notes are in handoff.md."
+      : estimated
+        ? "Measured from the file list, not from what the agent said. Lock and generated files aren't counted."
+        : "Measured from the real diff against the base commit, not from what the agent said. Lock and generated files aren't counted.";
+  const done: string[] = [];
+  done.push(
+    wait.after === 'understand'
+      ? job.kind === 'investigate'
+        ? 'The investigation ran: its notes are in handoff.md'
+        : 'Understand ran: its notes are in handoff.md'
+      : 'Understand ran: brief.md and done-when.md are written',
+  );
+  if (wait.after !== 'understand' && job.visibleChange === true) done.push('The plan is written (plan.md)');
+  if (wait.after === 'build' || wait.after === 'fix') done.push(`The work is on work-loop/${job.id}`);
+  return { heading: SIZE_CARD_HEADING, why, basis, done };
 }
 
 /** What is happening now, in a few words: a card's middle line, and a banner chip's tooltip. */

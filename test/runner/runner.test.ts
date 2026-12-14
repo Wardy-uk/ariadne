@@ -2256,9 +2256,31 @@ describe('triage: an answer, a small change or a hand off', () => {
     expect(waitsOnYou(jobOf())).toBe(false);
   });
 
-  it('understand ending with handoff.md ends the job handed off with its branch name, and removes nothing (check 5)', async () => {
+  it('understand ending with handoff.md raises the size card and does not end the job; Carry on removes handoff.md and runs understand again', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }, { write: BRIEF_NO }], build: [{ write: { 'src/a.txt': 'a\n' } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    expect(jobOf().waiting).toMatchObject({ kind: 'size-limit', after: 'understand', breaches: [], reason: { summary: 'A new billing module', limit: 'more than one repo' } });
+    expect(jobOf().stage).toBe('understanding');
+    expect(jobOf().outcome ?? null).toBeNull();
+    expect(waitsOnYou(jobOf())).toBe(true);
+    // Nothing ended, and nothing was removed: the agent's file and the worktree are still there.
+    expect(existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'))).toBe(true);
+    expect(runsOf('build')).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'SizeCarryOn', by: 'Nick' })).toBeNull();
+    await until('understand ran again and the build started', () => runsOf('understand').length === 2 && runsOf('build').length === 1);
+    expect(existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'))).toBe(false);
+    expect(jobOf().outcome ?? null).toBeNull();
+    expect(jobOf().sizeOverrides?.[0]).toMatchObject({ by: 'Nick', after: 'understand', reason: { limit: 'more than one repo' } });
+    expect(jobOf().hard ?? false).toBe(false);
+  });
+
+  it('Hand off on that card ends the job handed off with its branch name, and removes nothing (check 5)', async () => {
     const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }] });
     await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    expect(runner.dispatch('job-1', { type: 'SizeHandOff' })).toBeNull();
     await until('handed off with its branch settled', () => jobOf().outcome?.kind === 'handoff' && existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md')) && readFileSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'), 'utf8').includes('No work was started'));
     const job = jobOf();
     expect(job.stage).toBe('done');
@@ -2377,6 +2399,9 @@ describe('triage: an answer, a small change or a hand off', () => {
   it('an investigation handed off keeps its folder as the record, with no branch (check 7)', async () => {
     const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }] });
     await addTicket(runner, 'investigate');
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    expect(jobOf().outcome ?? null).toBeNull();
+    expect(runner.dispatch('job-1', { type: 'SizeHandOff' })).toBeNull();
     await until('the investigation handed off', () => jobOf().outcome?.kind === 'handoff');
     await until('HandedOff', () => existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md')));
     expect(existsSync(join(workspaceOf()?.worktree ?? '', '.work-loop', 'handoff.md'))).toBe(true);
@@ -2390,6 +2415,8 @@ describe('a hand off is never thrown away', () => {
     let now = Date.parse('2026-12-14T09:00:00.000Z');
     const runner = await startRunner({ understand: [{ write: { '.work-loop/handoff.md': HANDOFF } }] }, { now: () => new Date(now).toISOString() });
     await addJob(runner);
+    await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+    runner.dispatch('job-1', { type: 'SizeHandOff' });
     const md = (): string => join(runner.worktreeOf('job-1') ?? '', '.work-loop', 'handoff.md');
     await until('handed off, handoff.md written', () => jobOf().outcome?.kind === 'handoff' && existsSync(md()) && readFileSync(md(), 'utf8').includes('## Branch'));
     // Eight days in Done: auto-clear runs with no one choosing.

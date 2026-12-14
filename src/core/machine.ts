@@ -10,6 +10,7 @@ import {
   type JiraMoment,
   type JiraWrite,
   type Job,
+  type SizeOverride,
   type JobOutcome,
   type PendingApproval,
   type PlanSize,
@@ -40,7 +41,7 @@ import {
 } from './job.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
-import { type Breach, type SizeLimits, type SizeMeasure, breachesLine, breachesOf } from './size.js';
+import { type Breach, type SizeLimits, type SizeMeasure, breachesOf, sizeWhyLine } from './size.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -127,6 +128,8 @@ export type Effect =
    * handoff.md (writing it from the brief and plan when the agent didn't), then send HandedOff. Removes nothing.
    */
   | { type: 'HandOff' }
+  /** Nick carried on past understand's hand-off: remove the agent's handoff.md so the re-run isn't read as a second one. */
+  | { type: 'DropHandoff' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -345,7 +348,9 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'SizeHandOff': {
       const w = job.waiting;
       if (w?.kind !== 'size-limit') return reject(job, 'no size limit is waiting');
-      const why = breachesLine(w.breaches, w.estimated === true);
+      // The only way a job ends handed off. After understand the agent's own summary and limit are the record.
+      if (w.reason && w.breaches.length === 0) return handOff(job, w.reason.summary, w.reason.limit, at);
+      const why = sizeWhyLine(w.breaches, w.estimated === true, w.reason);
       return handOff(job, `Over the size limit after ${w.after}: ${why}`, why, at);
     }
 
@@ -353,8 +358,15 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const w = job.waiting;
       if (w?.kind !== 'size-limit') return reject(job, 'no size limit is waiting');
       const by = event.by.trim() || 'you';
-      const carried: Job = { ...job, waiting: null, sizeOverrides: [...(job.sizeOverrides ?? []), { at, by, after: w.after, breaches: w.breaches }] };
-      const said = notify(job, `carried on past ${breachesLine(w.breaches, w.estimated === true)}: ${by}`);
+      const override: SizeOverride = { at, by, after: w.after, breaches: w.breaches, ...(w.reason ? { reason: w.reason } : {}) };
+      const carried: Job = { ...job, waiting: null, sizeOverrides: [...(job.sizeOverrides ?? []), override] };
+      const said = notify(job, `carried on past ${sizeWhyLine(w.breaches, w.estimated === true, w.reason)}: ${by}`);
+      // Understand's own hand-off: no brief exists yet, so it runs again on its session, told Nick chose to carry on. The
+      // model, effort and Hard flag are left as they were.
+      if (w.after === 'understand') {
+        const t = runStep(carried, 'understand', resumeOrNew(job.sessions.author), carryOnMessage(w.reason), at);
+        return { ...t, effects: [said, { type: 'DropHandoff' }, ...t.effects] };
+      }
       // Back to where the check stopped it: the build, the plan's gate, the review or the re-check.
       const next =
         job.step === 'understand'
@@ -965,6 +977,14 @@ function phaseInterrupted(job: Job): Job {
 /** What goes before Nick's answer to a planned job's questions, at the end of its request. */
 export const ANSWERS_LEAD = "Nick's answers before the start:";
 
+/** What understand is told when Nick carried on past its hand-off: there is still no brief, so it writes one. */
+export function carryOnMessage(reason?: { summary: string; limit: string }): string {
+  return (
+    `The engineer chose to carry on past your hand-off${reason ? ` (${reason.limit})` : ''}. Don't write handoff.md again unless it is impossible: ` +
+    'write brief.md and done-when.md (or found.md for an investigation) for the work, as small as it can be done.'
+  );
+}
+
 export const FIX_MESSAGE =
   'This is a fresh session, with no memory of the build. The reviewer wrote findings.md: read it, done-when.md, plan.md if there is one, ' +
   'and the diff against the base commit first. Fix each open finding, or say in findings.md why you disagree. Only a reviewer clears a finding.';
@@ -995,10 +1015,11 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
   switch (step) {
     case 'understand': {
       // stop.md is the engineer saying stop (or "not this repo"): the only bare end. A non-code ticket is an Answer, a too
-      // big one a Hand off: each a result the job shows.
+      // big one a hand-off card for Nick to answer: each a result the job shows, or a question.
       if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
       if (check.finding) return answered(job, check.finding.summary, at);
-      if (check.handoff) return handOff(job, check.handoff.summary, check.handoff.limit, at);
+      // A hand-off is a question, never an end: the card asks Nick, and only Hand off ends the job.
+      if (check.handoff) return wait(job, { kind: 'size-limit', after: 'understand', breaches: [], reason: check.handoff });
       if (job.kind === 'investigate') {
         if (check.foundRepo) return wait(job, { kind: 'repo-found', ...check.foundRepo });
         return stop(job, 'the investigation ended without found.md, finding.md, handoff.md, stop.md or a question');
@@ -1264,7 +1285,7 @@ export function describeWait(waiting: Wait): string {
         ? `${createRemoteQuestion(waiting)} The last try failed: ${waiting.error ?? 'no reason given'}`
         : createRemoteQuestion(waiting);
     case 'size-limit':
-      return `over the size limit after ${waiting.after}: ${breachesLine(waiting.breaches, waiting.estimated === true)}: hand off, or carry on anyway?`;
+      return `too big for ARIADNE after ${waiting.after}: ${sizeWhyLine(waiting.breaches, waiting.estimated === true, waiting.reason)}: hand off, or carry on?`;
     case 'approve-phase':
       if (waiting.state === 'adding') return 'adding the phase to the project';
       return waiting.state === 'failed'

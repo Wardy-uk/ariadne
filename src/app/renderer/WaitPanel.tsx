@@ -4,8 +4,7 @@
 import { useState } from 'react';
 import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, waitLabel } from '../board.js';
-import { breachLine } from '../../core/size.js';
+import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { GitLoginTerminal } from './GitLoginTerminal.js';
@@ -99,30 +98,45 @@ export function WaitPanel({
       );
       break;
     case 'size-limit': {
-      // Hand off is the default and comes first. Carry on anyway is the engineer's call, recorded on the job.
-      const estimated = item.estimated === true;
+      // One card at understand, plan and build or fix. Hand off to proper dev is the default and comes first; Carry on is
+      // the engineer's call, recorded on the job. Neither changes the model: the agent carries on as it was.
+      const card = sizeCardOf(job, item);
+      const carries =
+        item.after === 'understand'
+          ? 'understand runs again to write the brief, then the normal steps follow'
+          : item.after === 'plan'
+            ? 'the job goes on to approve the plan'
+            : item.after === 'build'
+              ? 'the job goes on to the independent review'
+              : 'the job goes on to the re-check';
       body = (
         <>
           <p className="ask">
-            <strong>{item.after === 'plan' ? 'The plan is past a size limit.' : `The ${item.after} is past a size limit.`}</strong>
+            <strong>{card.heading}</strong>
           </p>
           <ul className="breaches">
-            {item.breaches.map((b, i) => (
-              <li key={i}>{breachLine(b, estimated)}</li>
+            {card.why.map((line, i) => (
+              <li key={i}>{line}</li>
             ))}
           </ul>
-          <p className="muted small">
-            {estimated ? 'Measured from the file list' : 'Measured from the real diff against the base commit'}, not from what the agent said. Lock and generated files aren't counted.
+          <p className="muted small">{card.basis}</p>
+          <p>
+            <strong>Done so far:</strong>
+          </p>
+          <ul className="done-so-far">
+            {card.done.map((line, i) => (
+              <li key={i}>{line}</li>
+            ))}
+          </ul>
+          <p>
+            <strong>Hand off to proper dev:</strong> handoff.md is kept and the job ends as handed off. Any work stays on its branch. Nothing is thrown away.
           </p>
           <p>
-            <strong>Hand off:</strong> the job ends as handed off. Any work stays on its branch, and handoff.md says where it is and why. Nothing is thrown away.
-          </p>
-          <p>
-            <strong>Carry on anyway:</strong> the job goes on {item.after === 'plan' ? 'as planned' : item.after === 'build' ? 'to the independent review' : 'to the re-check'}. Your choice is recorded on the job, and these limits are lifted for it.
+            <strong>Carry on:</strong> the agent carries on through the job's normal steps, on the same model and effort: {carries}. Your choice is recorded on the job.
           </p>
           <div className="actions">
-            {button('Hand off', () => answer({ type: 'SizeHandOff' }), true)}
-            {button('Carry on anyway', () => answer({ type: 'SizeCarryOn', by: '' }))}
+            {button('Hand off to proper dev', () => answer({ type: 'SizeHandOff' }), true)}
+            {button('Carry on', () => answer({ type: 'SizeCarryOn', by: '' }))}
           </div>
         </>
       );

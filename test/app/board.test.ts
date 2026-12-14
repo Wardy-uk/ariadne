@@ -19,6 +19,7 @@ import {
   openingPr,
   outcomeLine,
   overrideLines,
+  sizeCardOf,
   planCardLines,
   prViewOf,
   stepsOf,
@@ -850,9 +851,42 @@ describe('an Answer, a Hand off and the size card on the board (checks 1, 5, 8, 
     });
     expect(waitsOnYou(tripped)).toBe(true);
     expect(waitItems(tripped).map((i) => i.kind)).toEqual(['size-limit']);
-    expect(waitLabel(waitItems(tripped)[0] as StripItem)).toBe('Waiting on you: over the size limit');
+    expect(waitLabel(waitItems(tripped)[0] as StripItem)).toBe('Waiting on you: too big for ARIADNE?');
     expect(cardState(tripped)).toBe('waiting');
     expect(boardOf([tripped], Date.parse(AT)).waitingOnYou).toBe(1);
+  });
+
+  it('is one card with one label at understand, plan, build and fix', () => {
+    const at = ['understand', 'plan', 'build', 'fix'] as const;
+    const labels = at.map((after) => waitLabel(waitItems(job({ stage: 'building', waiting: { kind: 'size-limit', after, breaches: [], reason: { summary: 's', limit: 'l' } } }))[0] as StripItem));
+    expect(new Set(labels)).toEqual(new Set(['Waiting on you: too big for ARIADNE?']));
+  });
+
+  it('sizeCardOf says why with the limit and measure, and what is already done', () => {
+    const breach = [{ limit: 'files' as const, measure: 18, max: 5, paths: [] }];
+    const built = job({ id: 'job-9', stage: 'building', step: 'build', visibleChange: true });
+    const card = sizeCardOf(built, { kind: 'size-limit', after: 'build', breaches: breach });
+    expect(card.heading).toBe('Too big for ARIADNE?');
+    expect(card.why).toEqual(['18 files (limit 5)']);
+    expect(card.basis).toContain('real diff');
+    expect(card.done).toEqual(['Understand ran: brief.md and done-when.md are written', 'The plan is written (plan.md)', 'The work is on work-loop/job-9']);
+    const planned = sizeCardOf(job({ stage: 'plan', step: 'plan', visibleChange: true }), { kind: 'size-limit', after: 'plan', breaches: breach, estimated: true });
+    expect(planned.basis).toContain('file list');
+    expect(planned.done.join(' ')).not.toContain('work-loop/');
+  });
+
+  it('sizeCardOf at understand gives the agent own reason and its notes, and an investigation says so', () => {
+    const wait = { kind: 'size-limit' as const, after: 'understand' as const, breaches: [], reason: { summary: 'A new billing module', limit: 'more than one repo' } };
+    const card = sizeCardOf(job({ stage: 'understanding', step: 'understand' }), wait);
+    expect(card.why).toEqual(['The agent judged it too big: more than one repo', 'A new billing module']);
+    expect(card.done).toEqual(['Understand ran: its notes are in handoff.md']);
+    expect(card.basis).toContain("agent's own reading");
+    expect(sizeCardOf(job({ kind: 'investigate', stage: 'understanding', step: 'understand' }), wait).done).toEqual(['The investigation ran: its notes are in handoff.md']);
+  });
+
+  it('records the Carry on at understand with its reason, who and when', () => {
+    const carried = job({ sizeOverrides: [{ at: AT, by: 'Nick Ward', after: 'understand', breaches: [], reason: { summary: 's', limit: 'more than one repo' } }] });
+    expect(overrideLines(carried)[0]).toMatch(/^Carried on past the agent judged it too big: more than one repo: Nick Ward, \d+ Dec \d\d:\d\d$/);
   });
 
   it('records each Carry on anyway for the job screen', () => {
