@@ -1,8 +1,9 @@
 // Feedback to Jira through twg, with no approval card: Nick's decision (13 Dec 2026), and the one Jira write that passes
 // none. It covers only these twg commands: `user get` (the owner's account), `jira workitem query` (the open
-// `ariadne-feedback` items), `jira workitem create` (a new item), `jira workitem comment create` (on an open feedback
-// item the query found, never another key) and `jira workitem attachment upload` (the screenshot). Every job's own Jira
-// writes (src/runner/jira.ts) keep their cards.
+// `ariadne-feedback` items), `jira workitem create` (a new item), `jira workitem transition` (the new item only: a
+// listing, then "Ready for DevOps work" by its id), `jira workitem comment create` (on an open feedback item the query
+// found, never another key) and `jira workitem attachment upload` (the screenshot). Every job's own Jira writes
+// (src/runner/jira.ts) keep their cards.
 //
 // Every item is saved in the store before a send is tried, so nothing is lost: a send that fails (Jira's reason, on one
 // line), twg missing or signed out, Setup's account hold, a bad feedback.json or the agents' daily cap keep it queued
@@ -19,12 +20,16 @@ import {
   type FeedbackSettings,
   FEEDBACK_FILE,
   FEEDBACK_LABEL,
+  READY_TRANSITION,
   WAITS_FOR_TOMORROW,
   agentCapLeft,
   defaultFeedbackSettings,
   feedbackLineOf,
+  fieldArgs,
   frictionLineOf,
   frictionOf,
+  issueTypeOf,
+  notMovedNote,
   parseFeedbackSettings,
   similarSummary,
   textsOf,
@@ -38,7 +43,14 @@ import { searchTickets, twgJson } from './twg.js';
 const RETRY_EVERY_MS = 5 * 60 * 1000;
 
 /** The only twg commands feedback runs (a test holds it to them). */
-export const FEEDBACK_COMMANDS = ['user get', 'jira workitem query', 'jira workitem create', 'jira workitem comment create', 'jira workitem attachment upload'] as const;
+export const FEEDBACK_COMMANDS = [
+  'user get',
+  'jira workitem query',
+  'jira workitem create',
+  'jira workitem transition',
+  'jira workitem comment create',
+  'jira workitem attachment upload',
+] as const;
 
 export const TWG_SIGNED_OUT = 'Feedback waits for twg: sign in on the Setup screen';
 export const TWG_MISSING = 'Feedback waits for twg: install it on the Setup screen';
@@ -62,8 +74,11 @@ export interface FeedbackOptions {
   retryEveryMs?: number;
 }
 
-/** What Send (or a friction note) came to: the key, or why it is kept. */
-export type SendResult = { key: string; commented: boolean } | { kept: string };
+/**
+ * What Send (or a friction note) came to: the key, or why it is kept. `note` says why a new item was left in its first
+ * status (the To Do transition wasn't offered, or failed); the item is sent all the same.
+ */
+export type SendResult = { key: string; commented: boolean; note?: string } | { kept: string };
 
 /** The board's feedback line, and nothing else: the job screen asks per job. */
 export interface FeedbackStatus {
@@ -283,7 +298,7 @@ export class Feedback {
     if (typeof settings === 'string') return this.keep(r, settings, false);
     if (r.item.source === 'agent' && agentCapLeft(this.sentToday()) === 0) return this.keep(r, WAITS_FOR_TOMORROW, false);
 
-    let sent: { key: string; commented: boolean };
+    let sent: { key: string; commented: boolean; note?: string };
     try {
       sent = await this.raise(r.item, settings);
     } catch (err) {
@@ -332,7 +347,7 @@ export class Feedback {
   }
 
   /** The item raised: a comment on a similar open feedback item, or a new one. Throws with why. */
-  private async raise(item: FeedbackItem, s: FeedbackSettings): Promise<{ key: string; commented: boolean }> {
+  private async raise(item: FeedbackItem, s: FeedbackSettings): Promise<{ key: string; commented: boolean; note?: string }> {
     const texts = textsOf(item);
     const open = await searchTickets(
       this.exec,
@@ -347,7 +362,7 @@ export class Feedback {
       return { key: similar.key, commented: true };
     }
     const assignee = await this.ownerId(s.owner);
-    const fields = Object.entries(s.fields).flatMap(([name, value]) => ['--field', `${name}=${value}`]);
+    const fields = fieldArgs(s.fields);
     const out = await this.withFile(texts.description, (file) =>
       twgJson(this.exec, [
         'jira',
@@ -356,7 +371,7 @@ export class Feedback {
         '--space',
         s.space,
         '--type',
-        s.issueType,
+        issueTypeOf(item, s),
         '--summary',
         texts.summary,
         '--description-file',
@@ -372,7 +387,30 @@ export class Feedback {
     );
     const key = createdKey(out, s.space);
     if (key === null) throw new Error('twg created the item but gave back no key: check the space for it before it is sent again');
-    return { key, commented: false };
+    // The item exists now: nothing below may throw, or it would be created twice.
+    const note = await this.moveToReady(key);
+    return note === null ? { key, commented: false } : { key, commented: false, note };
+  }
+
+  /**
+   * Moves a new item to To Do with the `READY_TRANSITION` transition, found by name in the item's offered transitions and
+   * run by its numeric id (never by status name: ND has two transitions to To Do, and twg refuses the name as ambiguous).
+   * Returns null once moved, else why it was left where it was. Never throws.
+   */
+  private async moveToReady(key: string): Promise<string | null> {
+    try {
+      // With no --transition-id, twg only lists the transitions on offer: a read.
+      const listed = (await twgJson(this.exec, ['jira', 'workitem', 'transition', '--id', key])) as {
+        data?: { transitions?: { id?: string | number; name?: string }[] };
+      };
+      const wanted = READY_TRANSITION.toLowerCase();
+      const t = (listed.data?.transitions ?? []).find((x) => typeof x.name === 'string' && x.name.trim().toLowerCase() === wanted && x.id !== undefined);
+      if (t === undefined) return notMovedNote('not-offered');
+      await twgJson(this.exec, ['jira', 'workitem', 'transition', '--id', key, '--transition-id', String(t.id)]);
+      return null;
+    } catch (err) {
+      return notMovedNote({ failed: oneLineOf(err instanceof Error ? err.message : String(err)) });
+    }
   }
 
   /** The text goes through a file of its own, so no feedback text but the summary is ever on a command line. */

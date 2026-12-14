@@ -12,6 +12,16 @@ export const FEEDBACK_LABEL = 'ariadne-feedback';
 /** ND's issue type for feedback, as checked with the Jira API (docs/feedback.md). feedback.json may name another. */
 export const DEFAULT_ISSUE_TYPE = 'Task';
 
+/** ND's issue type for a feedback item of type bug (id 1), as the NT-escalation automation makes a Bug for an Incident. */
+export const DEFAULT_BUG_ISSUE_TYPE = 'Bug';
+
+/**
+ * The transition that moves a new feedback item to To Do. Found by this name in the item's offered transitions and run
+ * by its numeric id: ND has two transitions to To Do ("Ready for Engineering" is the other), so the status name is
+ * ambiguous to twg.
+ */
+export const READY_TRANSITION = 'Ready for DevOps work';
+
 /** Agent items (creates or comments) each copy sends a day, from local midnight. People's are never capped. */
 export const AGENT_DAILY_CAP = 10;
 
@@ -70,27 +80,69 @@ export interface FeedbackSettings {
   /** An email or an account id, resolved by `twg user get` when an item is sent. */
   owner: string;
   issueType: string;
-  /** Extra fields by name, each sent as `--field "<name>=<value>"` (ND's Task requires Work Classification). */
+  /**
+   * The type for an item whose feedback type is bug. Missing: `issueType` for everything, so a feedback.json that
+   * names only `issueType` keeps one type.
+   */
+  bugIssueType?: string;
+  /**
+   * Extra fields, each sent to twg's `--field`. A key by name (`Work Classification`) is sent `<name>=<value>`; a key by
+   * id (`customfield_14147`) with an option's id as its value is sent as `customfield_14147={"id":"<value>"}`.
+   */
   fields: Record<string, string>;
 }
 
 /**
- * The settings every copy of ARIADNE carries (Nick, 14 Dec 2026), so feedback needs no file: ND, as a Task, with the one
- * field ND's Task requires, assigned to Nick. `owner` is his Jira account id (`twg user get` takes an id or an email).
- * It holds no token, key or secret: twg keeps its own login. A valid feedback.json replaces it whole. Frozen: use
- * `defaultFeedbackSettings()`, which gives a copy.
+ * The settings every copy of ARIADNE carries (Nick, 14 Dec 2026), so feedback needs no file: ND, a Bug for a bug and a
+ * Task for the rest, with the one field ND's Task and Bug require (Work Classification) and the Chapter and Squad the
+ * NT-escalation automation sets, so the item shows on the Chapter C (DevOps) / BAU board; assigned to Nick. Fields are
+ * by id and option id, as read from ND's create metadata (docs/feedback.md). `owner` is his Jira account id (`twg user
+ * get` takes an id or an email). It holds no token, key or secret: twg keeps its own login. A valid feedback.json
+ * replaces it whole. Frozen: use `defaultFeedbackSettings()`, which gives a copy.
  */
 export const DEFAULT_FEEDBACK_SETTINGS: Readonly<FeedbackSettings> = Object.freeze({
   space: 'ND',
   owner: '712020:f108bd7f-b362-41d7-83ca-f8c0c0bbac65',
   issueType: DEFAULT_ISSUE_TYPE,
-  fields: Object.freeze({ 'Work Classification': 'General Maintenance' }),
+  bugIssueType: DEFAULT_BUG_ISSUE_TYPE,
+  fields: Object.freeze({
+    // Chapter: Chapter C (DevOps)
+    customfield_15392: '14791',
+    // Squad: BAU
+    customfield_15391: '14786',
+    // Work Classification: General Maintenance
+    customfield_14147: '13596',
+  }),
 });
 
 /** A copy of the built-in settings, which the caller may change without touching the next one. */
 export function defaultFeedbackSettings(): FeedbackSettings {
   const d = DEFAULT_FEEDBACK_SETTINGS;
-  return { space: d.space, owner: d.owner, issueType: d.issueType, fields: { ...d.fields } };
+  return {
+    space: d.space,
+    owner: d.owner,
+    issueType: d.issueType,
+    ...(d.bugIssueType === undefined ? {} : { bugIssueType: d.bugIssueType }),
+    fields: { ...d.fields },
+  };
+}
+
+/** The issue type an item is created as: the bug type for a bug (when the settings name one), else the one type. */
+export function issueTypeOf(item: Pick<FeedbackItem, 'type'>, s: FeedbackSettings): string {
+  return item.type === 'bug' ? (s.bugIssueType ?? s.issueType) : s.issueType;
+}
+
+const FIELD_ID = /^customfield_\d+$/;
+
+/**
+ * The `--field` arguments for the settings' fields. By id with an option id (digits) it is `<id>={"id":"<option>"}`, which
+ * twg parses as JSON and Jira reads as an option; anything else is `<name>=<value>`.
+ */
+export function fieldArgs(fields: Record<string, string>): string[] {
+  return Object.entries(fields).flatMap(([name, value]) => [
+    '--field',
+    FIELD_ID.test(name) && /^\d+$/.test(value) ? `${name}=${JSON.stringify({ id: value })}` : `${name}=${value}`,
+  ]);
 }
 
 const KEY_LIKE = /token|secret|password|passwd|^pass$|^key$|api[_-]?key|private[_-]?key/i;
@@ -120,7 +172,7 @@ export function parseFeedbackSettings(raw: unknown): FeedbackSettings | string {
   const keyish = keyLikeField(raw);
   if (keyish) return `${FEEDBACK_FILE} has a "${keyish}" field: it holds no keys (twg keeps its own login)`;
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return `${FEEDBACK_FILE} must be an object`;
-  const o = raw as { space?: unknown; owner?: unknown; issueType?: unknown; fields?: unknown };
+  const o = raw as { space?: unknown; owner?: unknown; issueType?: unknown; bugIssueType?: unknown; fields?: unknown };
   if (typeof o.space !== 'string' || !/^[A-Z][A-Z0-9_]{0,19}$/.test(o.space.trim())) {
     return `${FEEDBACK_FILE} needs "space": the Jira space's key, like ND`;
   }
@@ -128,6 +180,7 @@ export function parseFeedbackSettings(raw: unknown): FeedbackSettings | string {
     return `${FEEDBACK_FILE} needs "owner": the feedback owner's email or account id`;
   }
   if (o.issueType !== undefined && (typeof o.issueType !== 'string' || !o.issueType.trim())) return `${FEEDBACK_FILE}'s "issueType" must be text`;
+  if (o.bugIssueType !== undefined && (typeof o.bugIssueType !== 'string' || !o.bugIssueType.trim())) return `${FEEDBACK_FILE}'s "bugIssueType" must be text`;
   const fields: Record<string, string> = {};
   if (o.fields !== undefined) {
     if (o.fields === null || typeof o.fields !== 'object' || Array.isArray(o.fields)) return `${FEEDBACK_FILE}'s "fields" must be an object of names and values`;
@@ -140,6 +193,7 @@ export function parseFeedbackSettings(raw: unknown): FeedbackSettings | string {
     space: o.space.trim(),
     owner: o.owner.trim(),
     issueType: typeof o.issueType === 'string' ? o.issueType.trim() : DEFAULT_ISSUE_TYPE,
+    ...(typeof o.bugIssueType === 'string' ? { bugIssueType: o.bugIssueType.trim() } : {}),
     fields,
   };
 }
@@ -188,9 +242,22 @@ export function frictionSteps(notes: FrictionNote[]): StepName[] {
   return [...new Set(notes.filter((n) => n.note.trim() !== '' && !isNone(n.note)).map((n) => n.step))];
 }
 
-const SUMMARY_MAX = 120;
+/** The summary's length, prefix included (the NT-escalation automation's cut). */
+export const SUMMARY_MAX = 230;
 
-/** The item's summary: `[Bug] <first line>`, or `[Friction] <the first note's first line>`, under 120 characters. */
+export const EMAIL_MASK = '[email]';
+export const PHONE_MASK = '[phone]';
+
+const EMAIL = /[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g;
+// Any run of 9 or more digits, spaces, brackets and dashes between digits: so it also takes a long id or timestamp.
+const PHONE = /\+?\d[\d ()-]{7,}\d/g;
+
+/** Email addresses become `[email]`, then phone numbers `[phone]`. Run after the secret scan, and before any cut. */
+export function maskContacts(text: string): string {
+  return text.replace(EMAIL, EMAIL_MASK).replace(PHONE, PHONE_MASK);
+}
+
+/** The item's summary: `[Bug] <first line>`, or `[Friction] <the first note's first line>`, at most 230 characters. */
 export function summaryOf(item: FeedbackItem): string {
   const label = FEEDBACK_TYPE_LABEL[item.type];
   // An agent's text is `<step>: <note>`: its summary is the note's first line, so the same friction from two jobs (or
@@ -225,21 +292,25 @@ export interface FeedbackTexts {
 }
 
 /**
- * The texts an item is sent as, every one scanned for secrets: a match becomes `[removed]`, and the description and
- * comment say how many were taken out (the summary is cut from the scanned text, so its matches are the text's).
+ * The texts an item is sent as, every one scanned for secrets (a match becomes `[removed]`, and the description and
+ * comment say how many were taken out) and then masked of email addresses and phone numbers (`[email]`, `[phone]`, not
+ * counted). The summary is cut from the scanned, masked text, so its matches are the text's and a cut never leaves half
+ * an address or secret.
  */
 export function textsOf(item: FeedbackItem): FeedbackTexts {
-  // The text is scanned before the summary is cut from it, so a cut never leaves half a secret no pattern knows.
-  const body = removeSecrets(item.text);
-  const summary = removeSecrets(summaryOf({ ...item, text: body.text }));
+  // Secrets first: a 32+ hex run is a secret, not a phone number.
+  const scanned = removeSecrets(item.text);
+  const bodyText = maskContacts(scanned.text);
+  const summary = removeSecrets(summaryOf({ ...item, text: bodyText }));
   const context = removeSecrets(contextOf(item));
-  const removed = body.removed + context.removed + summary.removed;
+  const contextText = maskContacts(context.text);
+  const removed = scanned.removed + context.removed + summary.removed;
   const tail = removed > 0 ? `\n\n${removedLine(removed)}` : '';
   const heading = item.source === 'person' ? 'What happened, and what was expected:' : 'Friction noted by the job\'s steps:';
   return {
     summary: summary.text,
-    description: `${heading}\n${body.text}\n\n${context.text}${tail}`,
-    comment: `Again, from ${item.source === 'person' ? 'a person' : `job ${item.jobId ?? '?'}`}:\n${body.text}\n\n${context.text}${tail}`,
+    description: `${heading}\n${bodyText}\n\n${contextText}${tail}`,
+    comment: `Again, from ${item.source === 'person' ? 'a person' : `job ${item.jobId ?? '?'}`}:\n${bodyText}\n\n${contextText}${tail}`,
     removed,
   };
 }
@@ -306,9 +377,15 @@ export function frictionLineOf(f: { key: string | null; why: string | null } | n
 }
 
 /** The form's line once Send is pressed. */
-export function sentLineOf(r: { key: string; commented: boolean } | { kept: string }): string {
+export function sentLineOf(r: { key: string; commented: boolean; note?: string } | { kept: string }): string {
   if ('kept' in r) return `Kept: ${r.kept}. ARIADNE will send it when it can`;
-  return r.commented ? `Added to ${r.key} (a similar item)` : `Sent as ${r.key}`;
+  if (r.commented) return `Added to ${r.key} (a similar item)`;
+  return r.note ? `Sent as ${r.key}; left in its first status: ${r.note}` : `Sent as ${r.key}`;
+}
+
+/** Why a new item was left in its first status: the transition wasn't offered, or it failed. */
+export function notMovedNote(why: 'not-offered' | { failed: string }): string {
+  return why === 'not-offered' ? `'${READY_TRANSITION}' wasn't offered` : `'${READY_TRANSITION}' failed (${why.failed})`;
 }
 
 /** A person's text checked: trimmed and cut, or why it can't be sent. */

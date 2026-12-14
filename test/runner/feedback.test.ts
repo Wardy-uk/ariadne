@@ -11,6 +11,7 @@ import {
   WAITS_FOR_TOMORROW,
   defaultFeedbackSettings,
   parseFeedbackSettings,
+  sentLineOf,
 } from '../../src/core/feedback.js';
 import { type FrictionNote, type Job, createJob } from '../../src/core/job.js';
 import type { Exec } from '../../src/runner/exec.js';
@@ -46,6 +47,11 @@ function fakeTwg(routes: Record<string, (c: Call, n: number) => Reply> = {}, bef
     'user get': (c) => ({ data: { accountId: c.args[2] === 'o@example.test' ? 'acc-1' : c.args[2] === DEFAULT_FEEDBACK_SETTINGS.owner ? 'acc-default' : 'acc-2' } }),
     'workitem query': () => ({ data: { issues: [] } }),
     'workitem create': (c, n) => ({ data: { key: `${c.flag('--space') ?? 'XY'}-${100 + n}` } }),
+    // No --transition-id is a listing; with one it is the move. Both go to To Do, as ND's two do.
+    'workitem transition': (c) =>
+      c.flag('--transition-id') === undefined
+        ? { data: { transitions: [{ id: '31', name: 'Ready for DevOps work', toName: 'To Do' }, { id: '41', name: 'Ready for Engineering', toName: 'To Do' }] } }
+        : { data: {} },
     'workitem comment create': () => ({ data: { id: '7' } }),
     'workitem attachment upload': () => ({ data: {} }),
   };
@@ -147,15 +153,15 @@ describe('settings, never hard-coded (check 2)', () => {
 describe('the built-in default (checks 1 to 6, 9 and 10 of the built-in settings job)', () => {
   const nickId = DEFAULT_FEEDBACK_SETTINGS.owner;
 
-  it('with no feedback.json sends an ND Task with Work Classification, assigned to the default owner, and queues nothing', async () => {
+  it('with no feedback.json sends an ND Bug for a bug with Chapter, Squad and Work Classification, assigned to the default owner, and queues nothing', async () => {
     settings(null);
     const twg = fakeTwg({ 'workitem create': (_c, n) => ({ data: { key: `ND-${900 + n}` } }) });
     const f = feedback(twg.exec);
     expect(await f.submit(person)).toEqual({ key: 'ND-901', commented: false });
     const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
     expect(c.flag('--space')).toBe('ND');
-    expect(c.flag('--type')).toBe('Task');
-    expect(c.flag('--field')).toBe('Work Classification=General Maintenance');
+    expect(c.flag('--type')).toBe('Bug');
+    expect(fieldsOf(c)).toEqual(DEFAULT_FIELDS);
     expect(c.flag('--assignee')).toBe('acc-default');
     // The owner was looked up by the account id, and the open-items search is on ND.
     expect(twg.calls.find((x) => x.route === 'user get')?.args.slice(0, 3)).toEqual(['user', 'get', nickId]);
@@ -169,7 +175,8 @@ describe('the built-in default (checks 1 to 6, 9 and 10 of the built-in settings
     const second = twg.calls.filter((x) => x.route === 'workitem create')[1] as Call;
     expect(second.flag('--space')).toBe('ND');
     expect(second.flag('--assignee')).toBe('acc-default');
-    expect(second.flag('--field')).toBe('Work Classification=General Maintenance');
+    expect(second.flag('--type')).toBe('Task');
+    expect(fieldsOf(second)).toEqual(DEFAULT_FIELDS);
   });
 
   it("a valid feedback.json replaces the default whole: its space, owner, no extra fields, type Task", async () => {
@@ -244,7 +251,8 @@ describe('the built-in default (checks 1 to 6, 9 and 10 of the built-in settings
       space: 'ND',
       owner: '712020:f108bd7f-b362-41d7-83ca-f8c0c0bbac65',
       issueType: 'Task',
-      fields: { 'Work Classification': 'General Maintenance' },
+      bugIssueType: 'Bug',
+      fields: { customfield_15392: '14791', customfield_15391: '14786', customfield_14147: '13596' },
     });
     const a = defaultFeedbackSettings();
     a.space = 'ZZ';
@@ -266,7 +274,7 @@ describe('the built-in default (checks 1 to 6, 9 and 10 of the built-in settings
     await f.retry();
     const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
     expect(c.flag('--space')).toBe('ND');
-    expect(c.flag('--type')).toBe('Task');
+    expect(c.flag('--type')).toBe('Bug');
     expect(store.queuedFeedback()).toEqual([]);
     expect(f.status().line).toBeNull();
   });
@@ -495,17 +503,198 @@ describe('the screenshot (check 13)', () => {
 });
 
 describe('only the feedback commands (check 12)', () => {
-  it('ran nothing in these tests but user get, query, create, comment create and attachment upload', () => {
+  it('ran nothing in these tests but user get, query, create, transition, comment create and attachment upload', () => {
     const allowed = new Set(FEEDBACK_COMMANDS.map((c) => c.replace(/^jira /, '')));
+    expect(FEEDBACK_COMMANDS).toContain('jira workitem transition');
     expect(everyCall.length).toBeGreaterThan(0);
     for (const c of everyCall) {
       expect(allowed.has(c.route), c.route).toBe(true);
       expect(c.args).not.toContain('update');
-      expect(c.args).not.toContain('transition');
+      if (c.route !== 'workitem transition') expect(c.args).not.toContain('transition');
       expect(c.args).not.toContain('--internal');
     }
     // A comment only ever goes on a key an open-feedback query returned.
     for (const c of everyCall.filter((x) => x.route === 'workitem comment create')) expect(c.flag('--issue-id')).toBe('XY-9');
+    // A transition only ever goes on an item the create just made, and only by id.
+    for (const c of everyCall.filter((x) => x.route === 'workitem transition')) {
+      expect(c.flag('--id')).toMatch(/^(XY|ND|AB)-\d+$/);
+      expect(c.args).not.toContain('--status');
+    }
+  });
+});
+
+/** Every `--field` of a create, as `[name, value]` pairs in the order sent. */
+function fieldsOf(c: Call): [string, string][] {
+  return c.args.flatMap((a, i): [string, string][] => {
+    if (a !== '--field') return [];
+    const v = c.args[i + 1] ?? '';
+    const eq = v.indexOf('=');
+    return [[v.slice(0, eq), v.slice(eq + 1)]];
+  });
+}
+
+const DEFAULT_FIELDS: [string, string][] = [
+  ['customfield_15392', '{"id":"14791"}'],
+  ['customfield_15391', '{"id":"14786"}'],
+  ['customfield_14147', '{"id":"13596"}'],
+];
+
+describe("ND's board rules for feedback (type, fields by id, transition)", () => {
+  const nd = () => settings(null);
+
+  it('creates a bug as a Bug, and confusing, idea and an agent friction item as a Task', async () => {
+    nd();
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    await f.submit(person);
+    await f.submit({ ...person, type: 'confusing', text: 'Why is this grey?' });
+    await f.submit({ ...person, type: 'idea', text: 'Dark mode please' });
+    await f.raiseFriction(jobWith('job-t1', [{ step: 'build', note: 'a card kept coming back for the build step' }]));
+    const types = twg.calls.filter((c) => c.route === 'workitem create').map((c) => c.flag('--type'));
+    expect(types).toEqual(['Bug', 'Task', 'Task', 'Task']);
+  });
+
+  it("a feedback.json with only issueType makes a bug the same type; with bugIssueType it keeps both", async () => {
+    settings({ space: 'XY', owner: 'o@example.test', issueType: 'Task' });
+    const a = fakeTwg();
+    await feedback(a.exec).submit(person);
+    expect(a.calls.find((c) => c.route === 'workitem create')?.flag('--type')).toBe('Task');
+    settings({ space: 'XY', owner: 'o@example.test', issueType: 'Task', bugIssueType: 'Defect' });
+    const b = fakeTwg();
+    const f = feedback(b.exec);
+    await f.submit(person);
+    await f.submit({ ...person, type: 'idea', text: 'Something else entirely' });
+    expect(b.calls.filter((c) => c.route === 'workitem create').map((c) => c.flag('--type'))).toEqual(['Defect', 'Task']);
+  });
+
+  it('sends Chapter, Squad and Work Classification by id and option id, and no name-keyed field or NT-only field', async () => {
+    nd();
+    const twg = fakeTwg();
+    await feedback(twg.exec).submit(person);
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    expect(fieldsOf(c)).toEqual(DEFAULT_FIELDS);
+    const sent = c.args.join('\n').toLowerCase();
+    for (const never of ['work classification', 'story type', 'escalation ticket', 'bc account', 'guild', 'starberry', 'chapter=', 'squad=']) {
+      expect(sent, never).not.toContain(never);
+    }
+    for (const flag of ['--priority', '--parent', '--reporter', '--fields-json']) expect(c.args).not.toContain(flag);
+    // No issue link: twg's create has no link flag, and no link call is made.
+    expect(twg.calls.some((x) => x.route.includes('link'))).toBe(false);
+  });
+
+  it("a feedback.json's own fields replace the default's whole", async () => {
+    settings({ space: 'XY', owner: 'o@example.test', fields: { 'Work Classification': 'General Maintenance' } });
+    const twg = fakeTwg();
+    await feedback(twg.exec).submit(person);
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    expect(fieldsOf(c)).toEqual([['Work Classification', 'General Maintenance']]);
+    expect(c.args.join(' ')).not.toContain('customfield_15392');
+    expect(c.args.join(' ')).not.toContain('customfield_15391');
+  });
+
+  it('masks emails and phone numbers in the summary, the description and a comment, after the secret scan', async () => {
+    nd();
+    const text = 'Mail ann.smith+x@example.test or ring +44 1234 567 890 or (01234) 567-890. password=hunter2 and nothing else of note.';
+    const twg = fakeTwg();
+    await feedback(twg.exec).submit({ ...person, text });
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    const summary = c.flag('--summary') ?? '';
+    // The specified phone pattern starts at the first digit, so a number's opening bracket stays.
+    expect(summary).toBe('[Bug] Mail [email] or ring [phone] or ([phone]. password=[removed] and nothing else of note.');
+    expect(c.file).toContain('Mail [email] or ring [phone] or ([phone]. password=[removed]');
+    for (const raw of ['ann.smith', 'example.test', '1234 567 890', '567-890', 'hunter2']) expect(`${summary}\n${c.file}`).not.toContain(raw);
+    // Only the secret is counted.
+    expect(c.file).toContain('ARIADNE removed 1 thing that looked like a secret');
+
+    // The comment path: a similar open item exists.
+    const open = fakeTwg({ 'workitem query': () => ({ data: { issues: [{ key: 'ND-9', summary }] } }) });
+    expect(await feedback(open.exec).submit({ ...person, text })).toEqual({ key: 'ND-9', commented: true });
+    const comment = open.calls.find((x) => x.route === 'workitem comment create') as Call;
+    expect(comment.file).toContain('Mail [email] or ring [phone] or ([phone].');
+    for (const raw of ['ann.smith', '1234 567 890', '567-890']) expect(comment.file).not.toContain(raw);
+  });
+
+  it('leaves plain text alone', async () => {
+    nd();
+    const twg = fakeTwg();
+    await feedback(twg.exec).submit({ ...person, text: 'Step 3 of 5 took 12 seconds on port 8080, see src/app/main.ts.' });
+    const c = twg.calls.find((x) => x.route === 'workitem create') as Call;
+    expect(c.flag('--summary')).toBe('[Bug] Step 3 of 5 took 12 seconds on port 8080, see src/app/main.ts.');
+    expect(c.file).toContain('Step 3 of 5 took 12 seconds on port 8080, see src/app/main.ts.');
+    expect(c.file).not.toContain('[email]');
+    expect(c.file).not.toContain('[phone]');
+  });
+
+  it('moves the new item with the Ready for DevOps work transition, by its numeric id, never by status name', async () => {
+    nd();
+    const twg = fakeTwg({ 'workitem create': () => ({ data: { key: 'ND-9' } }) });
+    const r = await feedback(twg.exec).submit(person);
+    expect(r).toEqual({ key: 'ND-9', commented: false });
+    expect('note' in (r as object)).toBe(false);
+    const i = twg.calls.findIndex((c) => c.route === 'workitem create');
+    const listing = twg.calls[i + 1] as Call;
+    const move = twg.calls[i + 2] as Call;
+    expect(listing.route).toBe('workitem transition');
+    expect(listing.flag('--id')).toBe('ND-9');
+    expect(listing.args).not.toContain('--transition-id');
+    expect(move.route).toBe('workitem transition');
+    expect(move.args.slice(0, 7)).toEqual(['jira', 'workitem', 'transition', '--id', 'ND-9', '--transition-id', '31']);
+    expect(twg.calls.filter((c) => c.flag('--transition-id') !== undefined)).toHaveLength(1);
+    expect(twg.calls.some((c) => c.args.includes('41') || c.args.includes('To Do'))).toBe(false);
+  });
+
+  it('finds the transition by name without case, and runs a numeric id given as a number', async () => {
+    nd();
+    const twg = fakeTwg({
+      'workitem create': () => ({ data: { key: 'ND-9' } }),
+      'workitem transition': (c) => (c.flag('--transition-id') === undefined ? { data: { transitions: [{ id: 7, name: 'ready for devops WORK' }] } } : { data: {} }),
+    });
+    await feedback(twg.exec).submit(person);
+    expect(twg.calls.filter((c) => c.route === 'workitem transition').pop()?.flag('--transition-id')).toBe('7');
+  });
+
+  it("a transition that isn't offered leaves the item sent, never queued or created twice, and says so", async () => {
+    nd();
+    const twg = fakeTwg({
+      'workitem create': () => ({ data: { key: 'ND-9' } }),
+      'workitem transition': () => ({ data: { transitions: [{ id: '41', name: 'Ready for Engineering', toName: 'To Do' }] } }),
+    });
+    const f = feedback(twg.exec);
+    const r = await f.submit(person);
+    expect(r).toEqual({ key: 'ND-9', commented: false, note: "'Ready for DevOps work' wasn't offered" });
+    expect(sentLineOf(r)).toBe("Sent as ND-9; left in its first status: 'Ready for DevOps work' wasn't offered");
+    expect(twg.calls.filter((c) => c.flag('--transition-id') !== undefined)).toHaveLength(0);
+    expect(store.queuedFeedback()).toEqual([]);
+    expect(store.feedback(1)).toMatchObject({ state: 'sent', key: 'ND-9' });
+    await f.retry();
+    expect(twg.calls.filter((c) => c.route === 'workitem create')).toHaveLength(1);
+  });
+
+  it('a transition that fails leaves the item sent, with why on one line', async () => {
+    nd();
+    const twg = fakeTwg({
+      'workitem create': () => ({ data: { key: 'ND-9' } }),
+      'workitem transition': (c) => (c.flag('--transition-id') === undefined ? { data: { transitions: [{ id: '31', name: 'Ready for DevOps work' }] } } : new Error('Field "Resolution"\nis required')),
+    });
+    const f = feedback(twg.exec);
+    const r = (await f.submit(person)) as { key: string; commented: boolean; note: string };
+    expect(r.key).toBe('ND-9');
+    expect(r.note).toContain("'Ready for DevOps work' failed");
+    expect(r.note).toContain('is required');
+    expect(r.note).not.toMatch(/[\r\n]/);
+    expect(store.queuedFeedback()).toEqual([]);
+    await f.retry();
+    expect(twg.calls.filter((c) => c.route === 'workitem create')).toHaveLength(1);
+    // An unreadable listing is the same: sent, with a note.
+    const bad = fakeTwg({ 'workitem create': () => ({ data: { key: 'ND-10' } }), 'workitem transition': () => new Error('twg went away') });
+    expect(await feedback(bad.exec).submit({ ...person, text: 'A quite different report' })).toMatchObject({ key: 'ND-10', note: expect.stringContaining('twg went away') });
+  });
+
+  it('a comment on a similar open item makes no transition call', async () => {
+    nd();
+    const twg = fakeTwg({ 'workitem query': () => ({ data: { issues: [{ key: 'ND-9', summary: '[Bug] The Merge button stayed grey.' }] } }) });
+    expect(await feedback(twg.exec).submit(person)).toEqual({ key: 'ND-9', commented: true });
+    expect(twg.calls.some((c) => c.route === 'workitem transition')).toBe(false);
   });
 });
 
