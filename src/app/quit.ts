@@ -7,6 +7,11 @@
 // that fires anyway once quitting has begun does nothing; quit stops every part that can reach the store, destroys the
 // tray, and only then closes the store; and an uncaught error while quitting is one line in the relaunch log, never a
 // dialog, and quitting goes on.
+//
+// And quitting ends the process (13 and 14 Dec 2026: after ctl quit and after the tray's Quit the main process, with
+// its GPU helper, stayed alive for over a minute and held the single-instance lock, so restart-self's relauncher gave
+// up). app.quit() only asks: anything still holding the process (a handle, a child, a blocked call) keeps it. So once
+// app.quit() has been called a grace timer is armed, and if the process is still here when it fires, app.exit() ends it.
 
 /** The timer calls, injected so a test can see what is armed and cleared, and in what order. */
 export interface Timers {
@@ -33,10 +38,17 @@ export interface QuitSteps {
   closeStore: () => void;
   /** Electron's app.quit(). */
   appQuit: () => void;
+  /** Electron's app.exit(0): ends the process now, whatever still holds it. Called only if the process is still here after the grace period. */
+  forceExit: () => void;
 }
+
+/** How long the process has to end by itself after app.quit() before it is ended for it. */
+export const QUIT_GRACE_MS = 5000;
 
 export interface AppLifeOptions {
   timers?: Timers;
+  /** The grace period between app.quit() and the forced exit. QUIT_GRACE_MS by default. */
+  graceMs?: number;
   /** Appends one line to <data>/logs/relaunch.log (the relauncher appends there too). Must not throw; if it does, it is ignored. */
   log: (line: string) => void;
   /** Electron's dialog.showErrorBox. */
@@ -117,9 +129,10 @@ export class AppLife {
   }
 
   /**
-   * Quits: clears every timer, stops each part, destroys the tray, closes the store, then app.quit(). Only the first
-   * call does anything (the tray's Quit and `ctl quit` together, or restart-self after a quit began): later ones return
-   * false. A part whose stop throws is logged and the rest go on, so app.quit() is always reached.
+   * Quits: clears every timer, stops each part, destroys the tray, closes the store, then app.quit(), and arms the
+   * grace timer that ends the process if it is still here afterwards. Only the first call does anything (the tray's
+   * Quit and `ctl quit` together, or restart-self after a quit began): later ones return false and arm nothing. A part
+   * whose stop throws is logged and the rest go on, so app.quit() is always reached and the grace timer always armed.
    */
   quit(steps: QuitSteps): boolean {
     if (this.quitting) return false;
@@ -131,7 +144,13 @@ export class AppLife {
     for (const { name, stop } of steps.stops) this.attempt(`stopping ${name}`, stop);
     this.attempt('destroying the tray', steps.destroyTray);
     this.attempt('closing the store', steps.closeStore);
-    steps.appQuit();
+    this.attempt('quitting the app', steps.appQuit);
+    // Armed after the clearing above, and kept out of `timeouts`, so nothing clears it: it is the one timer that must run.
+    const graceMs = this.opts.graceMs ?? QUIT_GRACE_MS;
+    this.timers.setTimeout(() => {
+      this.writeLog(`${this.now().toISOString()}  still running ${graceMs / 1000} s after app.quit(): ending the process with app.exit()`);
+      this.attempt('forcing the exit', steps.forceExit);
+    }, graceMs);
     return true;
   }
 

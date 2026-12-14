@@ -2,7 +2,7 @@
 // with its window closed, so jobs carry on. The window only draws the jobs and sends Nick's answers back.
 // Run this or the dev host, never both: each owns the jobs.
 
-import { execFileSync, spawn } from 'node:child_process';
+import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
@@ -48,6 +48,8 @@ import { type OptionsView, optionsRowsOf, todayCostOf } from './options.js';
 import { applyAction } from './phone.js';
 import { AppLife } from './quit.js';
 import { currentWaits, reportOf } from './report.js';
+import { DIRECT_SPAWN_OPTIONS, breakawayLauncher } from './restart.js';
+import { STALL_CHECK_MS, StallWatch } from './stall.js';
 import { NO_REPOS_YET, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { resumeTabArgs, trustTabArgs } from './terminal.js';
 
@@ -534,6 +536,8 @@ function showSetup(): void {
  * Quits, and only quits: it never starts the installer, so quitting mid-step can't install anything. A staged update
  * installs at the next start, before any step starts or resumes. Only the first call does anything. Every timer is
  * cleared, then everything that can reach the store is stopped and the tray destroyed, and only then the store closes.
+ * The one way out: the tray's Quit, `ctl quit` and restart-self all call this, and the process ends within the grace
+ * period (quit.ts) whatever still holds it.
  */
 function quit(): void {
   life.quit({
@@ -555,6 +559,9 @@ function quit(): void {
     },
     closeStore: () => store.close(),
     appQuit: () => app.quit(),
+    // Still here QUIT_GRACE_MS after app.quit(): something holds the process (14 Dec 2026), so it is ended. app.exit()
+    // skips the quit events and ends the helpers (the GPU process included) with the main process.
+    forceExit: () => app.exit(0),
   });
 }
 
@@ -564,19 +571,46 @@ function quit(): void {
  * runs `npm run app` in the checkout (a build, then the app) on a console with no window, and stays running as the new
  * app's parent until it ends. Not Electron's app.relaunch(), which starts the same build again and can race the lock.
  * The build's and the app's output go to <data>/logs/relaunch.log.
+ *
+ * On Windows the relauncher is started through WMI (restart.ts), not as a detached child: a detached child stays in the
+ * job object of the process that started it, and an app started by hand sits in one that kills everything in it when its
+ * launcher exits, which killed the relauncher before it wrote a line (13 and 14 Dec 2026). Started directly only off
+ * Windows, or when WMI fails (said in the relaunch log).
  */
 function restartFrom(checkout: string): void {
   const logs = logsDir(dataDir);
   mkdirSync(logs, { recursive: true });
   const script = join(root, 'scripts', 'relaunch.mjs');
-  const child = spawn(nodePath, [script, String(process.pid), checkout, join(logs, 'relaunch.log')], { detached: true, stdio: 'ignore', windowsHide: true });
-  child.once('error', (err) => {
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: err.message }).show();
-  });
-  // Only once the relauncher is running does the app quit: without it, nothing would start the app again.
-  child.once('spawn', () => {
-    child.unref();
-    quit();
+  const logFile = join(logs, 'relaunch.log');
+  const failed = (why: string): void => {
+    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't restart itself`, body: why }).show();
+  };
+  const direct = (): void => {
+    const child = spawn(nodePath, [script, String(process.pid), checkout, logFile], DIRECT_SPAWN_OPTIONS);
+    child.once('error', (err) => failed(err.message));
+    // Only once the relauncher is running does the app quit: without it, nothing would start the app again.
+    child.once('spawn', () => {
+      child.unref();
+      quit();
+    });
+  };
+  let launcher: ReturnType<typeof breakawayLauncher>;
+  try {
+    launcher = breakawayLauncher(process.platform, process.env, nodePath, script, process.pid, checkout, logFile);
+  } catch (err) {
+    failed(err instanceof Error ? err.message : String(err));
+    return;
+  }
+  if (launcher === null) return direct();
+  // Quits once the WMI call has made the relauncher (it exits 0 only then); if it can't, the direct start is the fallback.
+  execFile(launcher.file, launcher.args, launcher.options, (err, _out, stderr) => {
+    if (!err) return quit();
+    try {
+      relaunchLog(`${new Date().toISOString()}  starting the relauncher through WMI failed (${(String(stderr).trim() || err.message).replace(/\s+/g, ' ')}): starting it directly`);
+    } catch {
+      // The log is a record only: the restart goes on without it.
+    }
+    direct();
   });
 }
 
@@ -986,6 +1020,18 @@ void app
 
 async function startUp(): Promise<void> {
   Menu.setApplicationMenu(null);
+  // A main process that stalls (a blank window, a Quit that is never answered: 14 Dec 2026) leaves a line in the
+  // relaunch log when it is free again. Armed through life, so it stops with quit and writes nothing once quitting began.
+  const stall = new StallWatch({ now: () => Date.now() });
+  life.every(STALL_CHECK_MS, () => {
+    const line = stall.tick();
+    if (line === null) return;
+    try {
+      relaunchLog(line);
+    } catch {
+      // The log is a record only.
+    }
+  });
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
   // version is said (install-failed), never tried again by itself.

@@ -109,6 +109,60 @@ describe('starting the app again', () => {
   });
 });
 
+describe('the start line', () => {
+  it('is the first line, with its own pid, the old app\'s pid, the checkout and the platform', async () => {
+    const t = fakeRelaunch({ aliveFor: 3000 });
+    t.tools.pid = 9876;
+    const run = runRelaunch(['4242', 'C:\\ariadne', 'C:\\data\\logs\\relaunch.log'], t.tools);
+    for (let i = 0; i < 100 && t.spawned.length === 0; i++) await settle();
+    expect(t.log[0]).toBe(
+      '2026-12-13T10:00:00.000Z  relauncher started (pid 9876, win32): waiting for the old app (pid 4242) to exit, then npm run app in C:\\ariadne\n',
+    );
+    expect(t.log[1]).toMatch(/the old app \(pid 4242\) has exited/);
+    t.spawned[0]?.child.end(0);
+    await run;
+  });
+
+  it('is written before the wait: an old app that never exits, or a relauncher killed while waiting, still leaves it', async () => {
+    // Alive for ever: only the first poll runs before the relauncher is "killed" (the sleep never returns).
+    const t = fakeRelaunch({ aliveFor: Number.MAX_SAFE_INTEGER });
+    let polls = 0;
+    t.tools.sleep = () => {
+      polls += 1;
+      return new Promise<void>(() => {});
+    };
+    void runRelaunch(['4242', 'C:\\ariadne', 'L'], t.tools);
+    await settle();
+    expect(polls).toBe(1);
+    expect(t.log).toHaveLength(1);
+    expect(t.text()).toMatch(/relauncher started .*waiting for the old app \(pid 4242\) to exit/);
+    expect(t.spawned).toEqual([]);
+  });
+
+  it('is still the first line when the old app never exits in time, ahead of the give-up line', async () => {
+    const t = fakeRelaunch({ aliveFor: OLD_APP_WAIT_MS + 60_000 });
+    expect(await runRelaunch(['4242', 'C:\\ariadne', 'L'], t.tools)).toBe(1);
+    expect(t.log).toHaveLength(2);
+    expect(t.log[0]).toMatch(/relauncher started/);
+    expect(t.log[1]).toMatch(/still running after two minutes/);
+  });
+
+  it('says unknown when the host gave no pid, and writes none for bad arguments (the usage line is then the only one)', async () => {
+    const t = await started();
+    expect(t.log[0]).toContain('relauncher started (pid unknown, win32)');
+    t.call.child.end(0);
+    await t.run;
+    const bad = fakeRelaunch();
+    await runRelaunch(['x'], bad.tools);
+    expect(bad.log).toHaveLength(1);
+    expect(bad.log[0]).toMatch(/usage/);
+  });
+
+  it('relaunch.mjs gives its own pid', () => {
+    expect(read('scripts', 'relaunch.mjs')).toMatch(/pid: process\.pid,/);
+  });
+});
+
 describe('the log', () => {
   it("gets the command's stdout and stderr as they come, after the has-exited line", async () => {
     const t = await started();
