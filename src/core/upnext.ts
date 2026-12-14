@@ -2,6 +2,7 @@
 // It only suggests. Nothing starts until Nick presses Start.
 
 import type { Job } from './job.js';
+import { type TicketHolder, projectTicketKeys } from './project.js';
 
 /** Where a ticket came from, best first: Nick's own, then nobody's, then the rest of his Chapter's. */
 export type Tier = 'mine' | 'unassigned' | 'chapter';
@@ -92,9 +93,13 @@ function reasonFor(c: Candidate, now: Date): string {
   return parts.join(' · ');
 }
 
-/** Tickets a job is on until it reaches Done (merged, cancelled or stopped by understand). */
-export function busyKeys(jobs: Job[]): Set<string> {
-  return new Set(jobs.flatMap((j) => (j.ticketKey !== null && j.stage !== 'done' ? [j.ticketKey] : [])));
+/**
+ * Tickets a job is on until it reaches Done (merged, cancelled or stopped by understand), and tickets that are a
+ * project's planned job (added by Add to project or Add a job): upper case, so Jira's keys match whatever case was saved.
+ */
+export function busyKeys(jobs: Job[], projects: TicketHolder[] = []): Set<string> {
+  const onJob = jobs.flatMap((j) => (j.ticketKey !== null && j.stage !== 'done' ? [j.ticketKey] : []));
+  return new Set([...onJob, ...projectTicketKeys(projects)]);
 }
 
 /** What a job started from Up next asks for. Its first line is the ask; the summary is for the card. */

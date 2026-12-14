@@ -23,6 +23,7 @@ export function ProjectScreen({
   projects = [project],
   repos = [],
   newKeys = null,
+  tickKeys = false,
   hold = null,
   tags,
 }: {
@@ -35,6 +36,8 @@ export function ProjectScreen({
   repos?: KnownRepo[];
   /** Opened from "3 new feedback items": Add a job opens on From Jira with these listed. */
   newKeys?: string[] | null;
+  /** Opened by Up next's Add to project: those keys come ticked. */
+  tickKeys?: boolean;
   /** Why Jira isn't read now, or null. */
   hold?: string | null;
   /** `AppState.modelTags`: each started job's model, beside its row. */
@@ -57,7 +60,7 @@ export function ProjectScreen({
       </header>
       <ProjectBlock project={project} open={open} {...(tags ? { tags } : {})} />
       {adding ? (
-        <AddJob key={(newKeys ?? []).join(' ')} project={project} projects={projects} repos={repos} initialKeys={newKeys} hold={hold} close={() => setAdding(false)} />
+        <AddJob key={(newKeys ?? []).join(' ')} project={project} projects={projects} repos={repos} initialKeys={newKeys} tickInitial={tickKeys} hold={hold} close={() => setAdding(false)} />
       ) : (
         <p>
           <button type="button" onClick={() => setAdding(true)}>
