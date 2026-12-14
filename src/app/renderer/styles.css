@@ -145,6 +145,22 @@ input, select { height: 40px; box-sizing: border-box; }
 .project-list .project-row { display: grid; grid-template-columns: minmax(120px, auto) 1fr auto auto; align-items: center; gap: 12px; width: 100%; height: auto; min-height: 40px; padding: 6px 12px; text-align: left; background: var(--bg); }
 .project-row:hover { border-color: var(--accent); }
 .project-row .badge.on { color: var(--accent); }
+/* A kept search's new matches, beside a project's row or line: opens its From Jira. */
+.new-items { color: var(--accent); font-weight: 600; white-space: nowrap; }
+/* Add a job: two tabs (By hand, From Jira) and Close across its top; each form wraps like the box's. */
+.add-job { display: flex; flex-direction: column; gap: 12px; }
+.add-job-head { display: flex; align-items: flex-end; gap: 12px; }
+.add-job-head h2 { margin: 0; }
+.add-job-form textarea { flex: 1 1 100%; min-width: 0; }
+.add-job-form label { flex-basis: 100%; margin-bottom: -8px; font-weight: 600; }
+.add-job-form label.check { flex-basis: auto; margin: 0; font-weight: normal; }
+.add-job-phase { display: flex; gap: 8px; }
+.add-job-deps .tick-list, .work-items, .checked-items { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
+.find-by, .keep-search { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.work-item { display: flex; flex-direction: column; gap: 2px; padding: 6px 0; border-bottom: 1px solid var(--line); }
+.work-item.in-project { opacity: 0.6; }
+.checked-item { display: flex; flex-direction: column; gap: 6px; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.checked-item label { margin: 0; }
 /* The project screen: the project block full size, then Plan the next phase. */
 .project.full { padding: 16px 20px; }
 .project.full .project-head h1 { margin-bottom: 4px; }

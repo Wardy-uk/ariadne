@@ -9,6 +9,7 @@ export { type AccountWait, accountWaits } from './setup.js';
 export { CardMerge, JobCard, WaitingOnYou } from './renderer/Board.js';
 export { JobScreen } from './renderer/JobScreen.js';
 export { WaitPanel } from './renderer/WaitPanel.js';
+export { AddJob } from './renderer/AddJob.js';
 export {
   type BoardView,
   type CardState,
