@@ -3,14 +3,21 @@ import { describe, expect, it } from 'vitest';
 import {
   AGENT_DAILY_CAP,
   CODE_REMOVED,
+  DEFAULT_FEEDBACK_SETTINGS,
   DEFAULT_ISSUE_TYPE,
   type FeedbackItem,
+  SUMMARY_MAX,
   agentCapLeft,
   checkInput,
+  defaultFeedbackSettings,
   feedbackLineOf,
+  fieldArgs,
   frictionLineOf,
   frictionOf,
   isNone,
+  issueTypeOf,
+  maskContacts,
+  notMovedNote,
   parseFeedbackSettings,
   sentLineOf,
   similarSummary,
@@ -116,6 +123,113 @@ describe('what is sent (checks 1 and 7)', () => {
   });
 });
 
+describe('the summary: masked, then cut at 230 (the NT-escalation automation)', () => {
+  it('cuts a 300-character first line to at most 230, prefix included, ending in an ellipsis; 200 is not cut', () => {
+    const words = (n: number): string => Array.from({ length: n }, (_, i) => `w${i % 10}xx`).join(' ');
+    const long = words(80).slice(0, 300);
+    expect(long).toHaveLength(300);
+    const s = textsOf(item({ text: long })).summary;
+    expect(s.length).toBeLessThanOrEqual(230);
+    expect(s.length).toBeGreaterThan(200);
+    expect(s.startsWith('[Bug] ')).toBe(true);
+    expect(s.endsWith('…')).toBe(true);
+    const two = words(80).slice(0, 200).trimEnd();
+    expect(textsOf(item({ text: two })).summary).toBe(`[Bug] ${two}`);
+    expect(SUMMARY_MAX).toBe(230);
+    // A long word with no break is cut where it must be, still within 230.
+    expect(textsOf(item({ text: 'x'.repeat(400) })).summary.length).toBe(230);
+  });
+
+  it('masks an email before the cut, so no half an address is left at the cut point', () => {
+    // Masked, the first line fits: nothing is cut, and the address is gone.
+    const lead = 'abc '.repeat(45).trimEnd();
+    const s = textsOf(item({ text: `${lead} ann.smith+x@example.test and more words after it` })).summary;
+    expect(s).toBe(`[Bug] ${lead} [email] and more words after it`);
+    // Unmasked, the address would start at character 216 of the line and run past the cut (224): the cut would leave
+    // "ann.smi…". Masked first, it is cut after "[email]", whole.
+    const lead2 = 'abc '.repeat(54).trimEnd();
+    expect(lead2).toHaveLength(215);
+    const straddle = textsOf(item({ text: `${lead2} ann.smith+x@example.test tail` })).summary;
+    expect(straddle).toBe(`[Bug] ${lead2} [email]…`);
+    expect(straddle.length).toBe(230);
+  });
+
+  it('masks emails and phone numbers in the summary, description and comment, and counts only secrets', () => {
+    const text = 'Ann (ann.smith+x@example.test) on +44 1234 567 890 and (01234) 567-890 saw password=hunter2';
+    const t = textsOf(item({ text }));
+    for (const out of [t.summary, t.description, t.comment]) {
+      expect(out).toContain('[email]');
+      expect(out).toContain('[phone]');
+      for (const raw of ['ann.smith', 'example.test', '1234 567 890', '567-890', 'hunter2']) expect(out).not.toContain(raw);
+    }
+    expect(t.removed).toBe(1);
+    expect(t.description).toContain('ARIADNE removed 1 thing that looked like a secret');
+    expect(t.description).not.toContain('removed 2');
+  });
+
+  it('leaves text with neither alone, and a long hex run is a secret first, not a phone number', () => {
+    const plain = 'Step 3 of 5 took 12 seconds on port 8080 in version 1.2.3.';
+    expect(maskContacts(plain)).toBe(plain);
+    const hex = 'deadbeef'.repeat(5);
+    const t = textsOf(item({ text: `key ${hex} seen` }));
+    expect(t.removed).toBeGreaterThan(0);
+    expect(t.summary).not.toContain('[phone]');
+    expect(t.description).not.toContain(hex);
+  });
+
+  it('masks an email or phone number in the context too (a job title)', () => {
+    const t = textsOf(item({ source: 'agent', type: 'friction', text: 'build: a note', jobTitle: 'Reply to ann@example.test' }));
+    expect(t.description).toContain('Reply to [email]');
+    expect(t.description).not.toContain('ann@example.test');
+  });
+});
+
+describe("ND's types and fields (type, fields by id)", () => {
+  it('a bug takes the bug type when the settings name one, else the one type; the rest take issueType', () => {
+    const s = defaultFeedbackSettings();
+    expect(issueTypeOf({ type: 'bug' }, s)).toBe('Bug');
+    for (const type of ['confusing', 'idea', 'friction'] as const) expect(issueTypeOf({ type }, s)).toBe('Task');
+    const { bugIssueType: _drop, ...noBug } = s;
+    expect(issueTypeOf({ type: 'bug' }, noBug)).toBe('Task');
+  });
+
+  it('the default holds Chapter C (DevOps), Squad BAU and General Maintenance by id, and nothing from the NT-only rules', () => {
+    expect(DEFAULT_FEEDBACK_SETTINGS.fields).toEqual({ customfield_15392: '14791', customfield_15391: '14786', customfield_14147: '13596' });
+    expect(DEFAULT_FEEDBACK_SETTINGS.bugIssueType).toBe('Bug');
+    expect(DEFAULT_FEEDBACK_SETTINGS.issueType).toBe('Task');
+    expect(Object.isFrozen(DEFAULT_FEEDBACK_SETTINGS.fields)).toBe(true);
+    expect(JSON.stringify(DEFAULT_FEEDBACK_SETTINGS)).not.toMatch(/story|escalation|bc account|guild|starberry|priority/i);
+  });
+
+  it('sends an id-keyed field with an option id as JSON, and any other field as name=value', () => {
+    expect(fieldArgs({ customfield_15392: '14791', 'Work Classification': 'General Maintenance', customfield_20000: 'free text' })).toEqual([
+      '--field',
+      'customfield_15392={"id":"14791"}',
+      '--field',
+      'Work Classification=General Maintenance',
+      '--field',
+      'customfield_20000=free text',
+    ]);
+    expect(fieldArgs({})).toEqual([]);
+  });
+
+  it('feedback.json may name a bug type, and refuses one that is not text', () => {
+    expect(parseFeedbackSettings({ space: 'XY', owner: 'o', bugIssueType: ' Defect ' })).toEqual({ space: 'XY', owner: 'o', issueType: 'Task', bugIssueType: 'Defect', fields: {} });
+    expect(parseFeedbackSettings({ space: 'XY', owner: 'o', bugIssueType: 3 })).toContain('"bugIssueType"');
+    expect(parseFeedbackSettings({ space: 'XY', owner: 'o', bugIssueType: ' ' })).toContain('"bugIssueType"');
+    // The default's own shape is a valid file.
+    expect(parseFeedbackSettings(DEFAULT_FEEDBACK_SETTINGS)).toEqual(DEFAULT_FEEDBACK_SETTINGS);
+  });
+
+  it("says a new item was left in its first status, and why", () => {
+    expect(sentLineOf({ key: 'ND-9', commented: false, note: notMovedNote('not-offered') })).toBe(
+      "Sent as ND-9; left in its first status: 'Ready for DevOps work' wasn't offered",
+    );
+    expect(notMovedNote({ failed: 'twg went away' })).toBe("'Ready for DevOps work' failed (twg went away)");
+    expect(sentLineOf({ key: 'ND-9', commented: true, note: 'ignored for a comment' })).toBe('Added to ND-9 (a similar item)');
+  });
+});
+
 describe('similar summaries (check 6)', () => {
   it('match when only case, punctuation, the prefix or a word or two differ', () => {
     expect(similarSummary('[Bug] Merge button stays grey after checks pass', '[Confusing] merge button stays GREY, after checks pass!')).toBe(true);
@@ -173,5 +287,17 @@ describe("ND's check (check 14)", () => {
     expect(doc).toContain(`The type used is **${DEFAULT_ISSUE_TYPE}**`);
     expect(doc).toContain('| Work Classification | customfield_14147 |');
     expect(doc).toContain('Exactly one is required');
+  });
+
+  it("records Bug's create metadata and the full default, and its override example is the default's shape", () => {
+    const doc = readFileSync('docs/feedback.md', 'utf8');
+    expect(doc).toContain('twg -o json jira workitem field create-metadata --space ND --type Bug');
+    expect(doc).toContain("Bug's create metadata");
+    for (const id of ['customfield_15392', 'customfield_15391', 'customfield_14147', '14791', '14786', '13596', 'Ready for DevOps work', '[email]', '[phone]', '230']) {
+      expect(doc, id).toContain(id);
+    }
+    const example = /```json\r?\n([\s\S]*?)\r?\n```/.exec(doc)?.[1] ?? '';
+    expect(parseFeedbackSettings(JSON.parse(example))).toEqual(DEFAULT_FEEDBACK_SETTINGS);
+    expect(doc).toContain('Story Type');
   });
 });
