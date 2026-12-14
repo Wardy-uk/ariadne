@@ -4,8 +4,9 @@
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
 import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
+import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, gitVersionOf, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
 import { isOnPremTfs, isPlainRemoteName, prHostOf } from '../core/tfs.js';
 import { type Exec, run } from './exec.js';
@@ -236,7 +237,7 @@ export async function cloneRepo(
   url: string,
   kind: RepoKind,
   parent?: string,
-): Promise<AddedRepo> {
+): Promise<AddedRepo | RepoCheckFailed> {
   // Plain http only for an on-premises TFS, which some servers serve only on http.
   if (!/^(https:\/\/|git@|ssh:\/\/)\S+$/.test(url) && !(/^http:\/\/\S+$/.test(url) && isOnPremTfs(url))) {
     throw new Error("give the repo's https or ssh clone URL");
@@ -246,11 +247,27 @@ export async function cloneRepo(
   if (existsSync(target.path)) throw new Error(`${target.path} is already there: add it as a repo already cloned`);
   if (entryKey(loadAll(dataDir), target.path) !== null) throw new Error(`${target.path} is already in repos.json`);
   // `--` so a URL can never be read as an option.
-  await run(exec, 'git', ['clone', '-c', 'core.longpaths=true', '--', url, target.path]);
-  // A clone's origin is the URL it was cloned from.
+  const cloned = await exec('git', ['clone', '-c', 'core.longpaths=true', '--', url, target.path]);
+  if (cloned.code !== 0) {
+    const why = (cloned.stderr || cloned.stdout).trim();
+    if (!isAuthFailure(why)) throw new Error(`git clone failed: ${why.slice(0, 500)}`);
+    // Nothing is cloned, so there is no folder to run the steps in: they name the URL, and a terminal opens where the
+    // clone would have gone (or in the data folder, when that isn't there yet).
+    const into = dirname(target.path);
+    const gitVersion = await gitVersionRead(exec);
+    return { added: false, check: { kind: 'login', url, remote: 'origin', onUrl: true, ...(gitVersion ? { gitVersion } : {}) }, name: target.name, path: existsSync(into) ? into : dataDir };
+  }
+  // A clone's origin is the URL it was cloned from. What it says about the trunk is recorded, as for a repo already there.
   const tfs = isOnPremTfs(url);
-  addRepoEntry(dataDir, target.path, { name: target.name, ...guardrailsFor(kind), ...(tfs ? { prRemote: 'origin' } : {}) });
-  return { ...target, ...(tfs ? { prRemote: 'origin' } : {}) };
+  const check = await lsRemote(exec, target.path, 'origin', url);
+  if (check.kind !== 'ok') return { added: false, check, name: target.name, path: target.path };
+  addRepoEntry(dataDir, target.path, {
+    name: target.name,
+    ...guardrailsFor(kind),
+    ...(tfs ? { prRemote: 'origin' } : {}),
+    ...(check.trunk ? { trunk: check.trunk } : {}),
+  });
+  return { ...target, ...(tfs ? { prRemote: 'origin' } : {}), ...(check.trunk ? { trunk: check.trunk } : {}) };
 }
 
 /**
@@ -263,6 +280,23 @@ export interface AddedRepo {
   path: string;
   prRemote?: string;
   otherTfsRemote?: string;
+  /** The trunk the remote named, recorded in its entry; missing when the remote answered but named no HEAD. */
+  trunk?: string;
+}
+
+/**
+ * A repo Add a repo did not add, because its remote didn't pass the check: git has no saved login for it, it can't be
+ * reached, or the checkout has no remote. Nothing is written to repos.json. `path` is the folder a terminal opens in.
+ */
+export interface RepoCheckFailed {
+  added: false;
+  check: RemoteProblem;
+  name: string;
+  path: string;
+}
+
+export function isCheckFailed(result: AddedRepo | RepoCheckFailed): result is RepoCheckFailed {
+  return 'added' in result;
 }
 
 /** The line Add a repo's message gains for a TFS repo, or null for any other. */
@@ -278,20 +312,62 @@ export function tfsAddedLine(repo: AddedRepo): string | null {
 
 /**
  * Adds a repo Nick has already cloned to repos.json, with the guardrails for its kind. The folder must be the top of
- * a git checkout. Returns its name and path, and whether its PRs go to TFS.
+ * a git checkout. Its origin is asked first, in the background with no prompt (`checkRemoteLogin`): only one that
+ * answers is added, with the trunk it named. Returns its name and path, and whether its PRs go to TFS; or why it wasn't
+ * added (`RepoCheckFailed`), and Add a repo again, once that is put right, is the check again.
  */
-export async function registerRepo(exec: Exec, dataDir: string, folder: string, kind: RepoKind): Promise<AddedRepo> {
+export async function registerRepo(exec: Exec, dataDir: string, folder: string, kind: RepoKind): Promise<AddedRepo | RepoCheckFailed> {
   const path = resolve(folder).replace(/\\/g, '/');
   if (!existsSync(path)) throw new Error(`${path} isn't there`);
   if (entryKey(loadAll(dataDir), path) !== null) throw new Error(`${path} is already in repos.json`);
   const top = await run(exec, 'git', ['rev-parse', '--show-toplevel'], path).catch(() => '');
   if (repoKey(top) !== repoKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
   const name = path.split('/').pop() ?? path;
+  const check = await checkRemoteLogin(exec, path, 'origin');
+  if (check.kind !== 'ok') return { added: false, check, name, path };
   const tfs = await tfsRemotes(exec, path);
   const prRemote = tfs.includes('origin') ? 'origin' : undefined;
   const other = prRemote === undefined ? tfs[0] : undefined;
-  addRepoEntry(dataDir, path, { name, ...guardrailsFor(kind), ...(prRemote ? { prRemote } : {}) });
-  return { name, path, ...(prRemote ? { prRemote } : {}), ...(other ? { otherTfsRemote: other } : {}) };
+  addRepoEntry(dataDir, path, { name, ...guardrailsFor(kind), ...(prRemote ? { prRemote } : {}), ...(check.trunk ? { trunk: check.trunk } : {}) });
+  return { name, path, ...(prRemote ? { prRemote } : {}), ...(other ? { otherTfsRemote: other } : {}), ...(check.trunk ? { trunk: check.trunk } : {}) };
+}
+
+/**
+ * Asks a remote for its HEAD, from the repo's folder, in the background: `git ls-remote --symref <remote> HEAD` with
+ * prompts off (`GIT_NO_PROMPT`), so it never waits on a login nobody can type. Classified by `remoteCheckOf`: it
+ * answers (with the trunk it names, or none), it refuses the login, it can't be reached, or the repo has no such remote.
+ */
+export async function checkRemoteLogin(exec: Exec, repoPath: string, remote = 'origin'): Promise<RemoteCheck> {
+  const url = await remoteUrlOf(exec, repoPath, remote).catch(() => null);
+  if (url === null) return { kind: 'no-remote', why: `${repoPath} has no remote ${remote}` };
+  return lsRemote(exec, repoPath, remote, url);
+}
+
+async function lsRemote(exec: Exec, repoPath: string, remote: string, url: string): Promise<RemoteCheck> {
+  try {
+    const check = remoteCheckOf(remote, url, await exec('git', ['ls-remote', '--symref', remote, 'HEAD'], { cwd: repoPath, env: noPromptEnv() }));
+    // The steps need git 2.46 or later: a login problem carries the version, so they can say to update first.
+    if (check.kind !== 'login') return check;
+    const version = await gitVersionRead(exec);
+    return version ? { ...check, gitVersion: version } : check;
+  } catch (err) {
+    return { kind: 'unreachable', url, why: err instanceof Error ? err.message : String(err) };
+  }
+}
+
+/** The numbers of `git --version` (2.47.1), or null when git can't say. Never throws. */
+export async function gitVersionRead(exec: Exec): Promise<string | null> {
+  try {
+    const r = await exec('git', ['--version']);
+    return r.code === 0 ? gitVersionOf(r.stdout) : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The process's environment with git's prompts off. */
+function noPromptEnv(): NodeJS.ProcessEnv {
+  return { ...process.env, ...GIT_NO_PROMPT };
 }
 
 /** The repo's remotes on an on-premises TFS, origin first. Any remote that can't be read is left out. */
@@ -421,12 +497,20 @@ export function loadRepoConfig(dataDir: string, repoPath: string): RepoConfig {
 export async function resolveTrunk(exec: Exec, repoPath: string, config: RepoConfig, remote = 'origin'): Promise<string> {
   if (config.trunk) return config.trunk;
   await checkRemote(exec, repoPath, remote);
-  const r = await exec('git', ['ls-remote', '--symref', remote, 'HEAD'], { cwd: repoPath });
-  const m = /^ref: refs\/heads\/(\S+)\s+HEAD/m.exec(r.stdout);
-  if (r.code !== 0 || !m?.[1]) {
-    throw new Error(`can't find the trunk of ${repoPath}: set "trunk" for it in repos.json (${(r.stderr || r.stdout).trim().slice(0, 200)})`);
+  const r = await exec('git', ['ls-remote', '--symref', remote, 'HEAD'], { cwd: repoPath, env: noPromptEnv() });
+  const trunk = trunkOfLsRemote(r.stdout);
+  if (r.code === 0 && trunk) return trunk;
+  if (r.code !== 0) {
+    const why = (r.stderr || r.stdout).trim();
+    // Setting "trunk" would only move the failure to the first fetch: the login is what's missing.
+    if (isAuthFailure(why)) {
+      const url = await remoteUrlOf(exec, repoPath, remote).catch(() => remote);
+      throw new Error(loginMessage(url, remote, repoNameOf(repoPath, config), 'remote', await gitVersionRead(exec)));
+    }
+    throw new Error(`can't reach the remote ${remote} of ${repoPath}: ${firstLine(why) || `git exited with code ${r.code}`}`);
   }
-  return m[1];
+  // The remote answers but names no HEAD: only then is "trunk" the fix.
+  throw new Error(`can't find the trunk of ${repoPath}: set "trunk" for it in repos.json (the remote ${remote} names no HEAD)`);
 }
 
 /** Where a remote's trunk is fetched to: `refs/remotes/<remote>/<trunk>`. */
@@ -441,7 +525,15 @@ export function trunkRef(trunk: string, remote = 'origin'): string {
  */
 export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string, remote = 'origin'): Promise<string> {
   await checkRemote(exec, repoPath, remote);
-  await run(exec, 'git', ['fetch', remote, `+refs/heads/${trunk}:${trunkRef(trunk, remote)}`], repoPath);
+  const fetched = await exec('git', ['fetch', remote, `+refs/heads/${trunk}:${trunkRef(trunk, remote)}`], { cwd: repoPath, env: noPromptEnv() });
+  if (fetched.code !== 0) {
+    const why = (fetched.stderr || fetched.stdout).trim();
+    if (isAuthFailure(why)) {
+      const url = await remoteUrlOf(exec, repoPath, remote).catch(() => remote);
+      throw new Error(loginMessage(url, remote, repoPath.replace(/[\\/]+$/, '').split(/[\\/]/).pop() ?? repoPath, 'remote', await gitVersionRead(exec)));
+    }
+    throw new Error(`git fetch failed: ${why.slice(0, 500)}`);
+  }
   return run(exec, 'git', ['rev-parse', trunkRef(trunk, remote)], repoPath);
 }
 

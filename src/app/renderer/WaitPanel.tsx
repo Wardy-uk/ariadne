@@ -7,6 +7,7 @@ import type { Answer } from '../api.js';
 import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, prLinkLabel, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
+import { GitLoginTerminal } from './GitLoginTerminal.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
 import { MergeControl } from './MergeControl.js';
 import { RepoFound } from './RepoFound.js';
@@ -211,6 +212,7 @@ export function WaitPanel({
           {item.retryOnOpus ? <p className="muted">{RETRY_ON_OPUS_LINE}</p> : null}
           <div className="actions">
             {button('Resume', () => answer({ type: 'Resume' }), true)}
+            <GitLoginTerminal reason={item.reason} path={job.repoPath} />
             {item.retryOnOpus ? button('Retry on Opus', () => answer({ type: 'RetryOnOpus' })) : null}
             <CancelButton job={job} done={(said, cancelled) => setError(cancelled ? null : said)} />
           </div>

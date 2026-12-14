@@ -20,6 +20,7 @@ import { OpenProject } from './OpenProject.js';
 import { AccountButtons } from './Setup.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
+import { GitLoginTerminal } from './GitLoginTerminal.js';
 import { useHostWindow } from './apiContext.js';
 
 export function Board({
@@ -356,7 +357,11 @@ function NewJob({ state, reload }: { state: BoxState; reload: () => void }) {
         </div>
       )}
       {newRepo && <NewRepoFields draft={draft} set={setDraft} />}
-      {error && <p className="error wide">{error}</p>}
+      {error && (
+        <p className="error wide" style={{ whiteSpace: 'pre-line' }}>
+          {error} <GitLoginTerminal reason={error} path={repo} />
+        </p>
+      )}
       {state.reposError && <p className="error wide">{state.reposError}</p>}
     </form>
   );

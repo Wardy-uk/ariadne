@@ -17,6 +17,14 @@ export function resumeTabArgs(claude: ClaudeCommand, place: SessionPlace, title:
 }
 
 /**
+ * A plain shell tab in a repo's folder, for the steps that save git's login to its remote: wt's own options, then
+ * `new-tab` with its title and folder, and no command, so the tab opens wt's default shell where git can ask.
+ */
+export function repoTabArgs(folder: string, title: string): string[] {
+  return ['-w', '0', 'new-tab', '--title', title, '-d', folder];
+}
+
+/**
  * A new clone needs Claude Code's folder trust once, and only Nick may give it: a tab in the clone running the app's
  * claude, which asks. The app never writes ~/.claude.json itself (docs/claude-cli.md, "Folder trust").
  */

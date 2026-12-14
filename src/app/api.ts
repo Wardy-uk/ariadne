@@ -148,6 +148,17 @@ export const ANSWERS = [
 ] as const;
 export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
+/**
+ * What Add a repo answers. `login` is set when git has no saved login for the repo's remote: nothing was added, `lead`
+ * and `steps` are what to show, and `path` is the folder a terminal opens in (`openRepoTerminal`). Check again is the
+ * same call again with the same fields.
+ */
+export interface AddRepoResult {
+  ok: boolean;
+  text: string;
+  login?: { path: string; lead: string; steps: string[] };
+}
+
 export interface WorkLoopApi {
   state(): Promise<AppState>;
   /**
@@ -208,8 +219,18 @@ export interface WorkLoopApi {
   investigateStart(jobId: string, repoPath: string): Promise<string | null>;
   /** A folder Nick picks in the system's folder dialog, or null if he cancels. */
   pickFolder(): Promise<string | null>;
-  /** Adds a repo Nick has already cloned to repos.json, as business or personal, and opens it once for trust. */
-  registerRepo(folder: string, kind: RepoKind): Promise<{ ok: boolean; text: string }>;
+  /**
+   * Adds a repo Nick has already cloned to repos.json, as business or personal, and opens it once for trust. Its remote
+   * is asked first (in the background, no prompt): when git has no saved login for it nothing is added, and the answer
+   * carries `login`, the steps to save one.
+   */
+  registerRepo(folder: string, kind: RepoKind): Promise<AddRepoResult>;
+  /**
+   * A Windows Terminal tab in a repo's folder, for the steps that save git's login (`AddRepoResult.login`, or a job
+   * stopped on one). Only a folder the app named: a repo in repos.json, or one an Add a repo answer offered. Returns
+   * why not, or null. Missing in other hosts, which show no button.
+   */
+  openRepoTerminal?(path: string): Promise<string | null>;
   /** Up next: hide the ticket for 24 hours. */
   upNextSkip(key: string): Promise<void>;
   /** Up next: hide the ticket for good. */
@@ -217,7 +238,7 @@ export interface WorkLoopApi {
   /** Up next: none of Nick's own is left, and he said yes to suggesting tickets not assigned to him. */
   upNextAllowOthers(): Promise<void>;
   /** Clones a repo under the work root, adds it to repos.json as business or personal, and opens it once for trust. */
-  addRepo(url: string, kind: RepoKind, parent: string | null): Promise<{ ok: boolean; text: string }>;
+  addRepo(url: string, kind: RepoKind, parent: string | null): Promise<AddRepoResult>;
   /** The app's version and the claude it runs, for the About screen. */
   about(): Promise<AboutInfo>;
   /** A project's Start, or with `anyway` Start anyway (before its dependencies merge). Returns why not, or null. */
@@ -323,6 +344,7 @@ export const CHANNELS = {
   investigateStart: 'work-loop:investigate-start',
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
+  openRepoTerminal: 'work-loop:open-repo-terminal',
   projectStart: 'work-loop:project-start',
   projectSkip: 'work-loop:project-skip',
   projectKeepGoing: 'work-loop:project-keep-going',

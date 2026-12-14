@@ -25,7 +25,8 @@ import { checkInput, sentLineOf } from '../core/feedback.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
-import { cloneRepo, knownRepos, registerRepo, rememberProduct, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
+import { loginParts, problemText } from '../core/gitlogin.js';
+import { type RepoCheckFailed, cloneRepo, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
 import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
@@ -43,7 +44,7 @@ import { jiraHoldOf, opensOnSetup } from './setup.js';
 import { APP_ID, APP_NAME, ICONS, trayIconFiles, trayMenu, trayTooltip } from './about.js';
 import { registerAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
-import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
+import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
 import { INVESTIGATE, type WaitItem, modelTagsOf, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
@@ -55,7 +56,7 @@ import { currentWaits, reportOf } from './report.js';
 import { DIRECT_SPAWN_OPTIONS, breakawayLauncher } from './restart.js';
 import { STALL_CHECK_MS, StallWatch } from './stall.js';
 import { NO_REPOS_YET, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
-import { resumeTabArgs, trustTabArgs } from './terminal.js';
+import { repoTabArgs, resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
 // %APPDATA%\ARIADNE: an older copy still running would then not block this one, and both would run the jobs. Keep it
@@ -952,12 +953,24 @@ function handle(): void {
     }
   });
 
-  const KIND_MISSING = { ok: false, text: 'Say whether it is a business repo or a personal one.' };
+  const KIND_MISSING: AddRepoResult = { ok: false, text: 'Say whether it is a business repo or a personal one.' };
 
-  ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<{ ok: boolean; text: string }> => {
+  /** Folders an Add a repo answer offered a terminal in, besides the repos in repos.json: the only others that open. */
+  const offeredTerminals = new Set<string>();
+  /** The answer for a repo that wasn't added: why, and for a login problem the steps and the folder a terminal opens in. */
+  const notAdded = (failed: RepoCheckFailed): AddRepoResult => {
+    const why = problemText(failed.check, failed.name);
+    if (failed.check.kind !== 'login') return { ok: false, text: why };
+    offeredTerminals.add(failed.path);
+    const { url, remote, onUrl } = failed.check;
+    return { ok: false, text: why, login: { path: failed.path, ...loginParts(url, remote, failed.name, onUrl ? 'url' : 'remote') } };
+  };
+
+  ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<AddRepoResult> => {
     if (kind !== 'business' && kind !== 'personal') return KIND_MISSING;
     try {
       const repo = await cloneRepo(exec, dataDir, text(url).trim(), kind, text(parent) || undefined);
+      if (isCheckFailed(repo)) return notAdded(repo);
       changed();
       trustTab(repo);
       const tfs = tfsAddedLine(repo);
@@ -970,10 +983,11 @@ function handle(): void {
     }
   });
 
-  ipcMain.handle(CHANNELS.registerRepo, async (_e, folder: unknown, kind: unknown): Promise<{ ok: boolean; text: string }> => {
+  ipcMain.handle(CHANNELS.registerRepo, async (_e, folder: unknown, kind: unknown): Promise<AddRepoResult> => {
     if (kind !== 'business' && kind !== 'personal') return KIND_MISSING;
     try {
       const repo = await registerRepo(exec, dataDir, text(folder), kind);
+      if (isCheckFailed(repo)) return notAdded(repo);
       changed();
       trustTab(repo);
       const tfs = tfsAddedLine(repo);
@@ -984,6 +998,18 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
+  });
+
+  // A terminal where git can ask for a login: only in a repo of repos.json, or a folder an Add a repo answer offered.
+  ipcMain.handle(CHANNELS.openRepoTerminal, (_e, path: unknown): string | null => {
+    const folder = text(path).replace(/\\/g, '/');
+    const known = knownRepos(dataDir).some((r) => repoKey(r.path) === repoKey(folder)) || [...offeredTerminals].some((o) => repoKey(o) === repoKey(folder));
+    if (!known) return "That isn't a folder of a repo ARIADNE knows.";
+    if (!existsSync(folder)) return `${folder} isn't there.`;
+    const tab = spawn('wt.exe', repoTabArgs(folder, `Git login · ${folder.split('/').filter(Boolean).pop() ?? folder}`), { env: childEnv(process.env), detached: true, stdio: 'ignore' });
+    tab.on('error', () => {});
+    tab.unref();
+    return null;
   });
 
   ipcMain.handle(CHANNELS.pickFolder, async (): Promise<string | null> => {
