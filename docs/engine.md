@@ -163,8 +163,10 @@ import 'ariadne-screens/styles.css';
 
 The API is `WorkLoopApi` (`src/app/api.ts`). The screens call `answer`, `approve`, `details`, `tell`, `cancel`,
 `mergeQuestion`, `openPr`, `openSession`, `openFolder`, `openDeployLog`, `investigateStart`, `setupInstall`,
-`setupSignIn`, `setupCheck`, `setupConfirm`, `setupSwitch`, `pickFolder`, `addRepo` and `registerRepo`; a host answers
-what it can't do with why (a string), as the desktop does for a refused answer. A call with no provider throws
+`setupSignIn`, `setupCheck`, `setupConfirm`, `setupSwitch`, `pickFolder`, `addRepo` and `registerRepo` (answering an
+`AddRepoResult`, whose `login` carries the steps when git has no saved login for the repo's remote) and, where the host
+has it, the optional `openRepoTerminal` (a terminal tab in a repo's folder; without it the screens show no button); a
+host answers what it can't do with why (a string), as the desktop does for a refused answer. A call with no provider throws
 `NO_API`. `WaitingOnYou` takes an optional `accounts` (the desktop's changed sign-ins, `accountWaits`), and the Jira
 write card reads `AccountHoldContext` (null, nothing waits, unless the host provides a why).
 

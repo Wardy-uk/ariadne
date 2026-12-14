@@ -4,12 +4,17 @@ import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { checkRecipe } from '../../src/core/deploy.js';
-import { type Exec, exec as realExec } from '../../src/runner/exec.js';
+import { GIT_LOGIN_LEAD, problemText } from '../../src/core/gitlogin.js';
+import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/exec.js';
 import {
+  type AddedRepo,
+  type RepoCheckFailed,
   addRepoEntry,
   cloneRepo,
   cloneTarget,
   deployModeOf,
+  fetchTrunk,
+  isCheckFailed,
   isRepoCommandWithEnv,
   loadRepoConfig,
   prRemoteOf,
@@ -21,6 +26,7 @@ import {
   repoList,
   repoNameOf,
   reposForProduct,
+  resolveTrunk,
   tfsAddedLine,
   watchRepos,
   workRoot,
@@ -41,6 +47,12 @@ afterEach(() => {
   for (const close of closers.splice(0)) close();
   rmSync(dir, { recursive: true, force: true });
 });
+
+/** The result of an add that went through; fails the test, saying why, when the repo wasn't added. */
+function added(result: AddedRepo | RepoCheckFailed): AddedRepo {
+  if (isCheckFailed(result)) throw new Error(`not added: ${result.check.kind}`);
+  return result;
+}
 
 const reposJson = (): Record<string, { products?: string[]; protectTrunk?: boolean; askOnStartup?: boolean; name?: string }> =>
   JSON.parse(readFileSync(join(dir, 'repos.json'), 'utf8')) as Record<string, { products?: string[] }>;
@@ -115,8 +127,12 @@ describe('adding a repo', () => {
       calls.push([file, ...args]);
       return { code: 0, stdout: '', stderr: '' };
     };
-    const repo = await cloneRepo(exec, dir, 'https://github.com/someone/tally.git', 'personal');
-    expect(calls).toEqual([['git', 'clone', '-c', 'core.longpaths=true', '--', 'https://github.com/someone/tally.git', repo.path]]);
+    const repo = added(await cloneRepo(exec, dir, 'https://github.com/someone/tally.git', 'personal'));
+    // The clone, then the check of its remote (the trunk it names is recorded).
+    expect(calls).toEqual([
+      ['git', 'clone', '-c', 'core.longpaths=true', '--', 'https://github.com/someone/tally.git', repo.path],
+      ['git', 'ls-remote', '--symref', 'origin', 'HEAD'],
+    ]);
     expect(reposJson()[repo.path]).toEqual({ name: 'tally', protectTrunk: false, askOnStartup: false });
   });
 
@@ -138,7 +154,7 @@ describe('a folder Nick chooses', () => {
   it('clones into the folder Nick chose, by the name in the URL', async () => {
     const parent = join(dir, 'Claude').replace(/\\/g, '/');
     mkdirSync(parent);
-    const repo = await cloneRepo(ok, dir, 'https://dev.azure.com/o/p/_git/leadpro-admin', 'business', parent);
+    const repo = added(await cloneRepo(ok, dir, 'https://dev.azure.com/o/p/_git/leadpro-admin', 'business', parent));
     expect(repo).toEqual({ name: 'leadpro-admin', path: `${parent}/leadpro-admin` });
     expect(reposJson()[repo.path]).toEqual({ name: 'leadpro-admin', protectTrunk: true, askOnStartup: true });
   });
@@ -147,7 +163,7 @@ describe('a folder Nick chooses', () => {
     const folder = join(dir, 'leadpro-admin');
     mkdirSync(folder);
     const top: Exec = async (_file, _args, opts) => ({ code: 0, stdout: String(opts?.cwd ?? '').replace(/\\/g, '/'), stderr: '' });
-    const repo = await registerRepo(top, dir, folder, 'business');
+    const repo = added(await registerRepo(top, dir, folder, 'business'));
     expect(repo.name).toBe('leadpro-admin');
     expect(reposJson()[repo.path]).toEqual({ name: 'leadpro-admin', protectTrunk: true, askOnStartup: true });
     await expect(registerRepo(top, dir, folder, 'business')).rejects.toThrow('already in repos.json');
@@ -177,21 +193,21 @@ describe('Add a repo on an on-premises TFS (check 3)', () => {
 
   it('a clone from a TFS URL gets "prRemote": "origin", and its message says its PRs go through TFS', async () => {
     const ok: Exec = async () => ({ code: 0, stdout: '', stderr: '' });
-    const repo = await cloneRepo(ok, dir, TFS, 'business');
+    const repo = added(await cloneRepo(ok, dir, TFS, 'business'));
     expect(repo).toMatchObject({ name: 'Members-Hub', prRemote: 'origin' });
     expect(entry(repo.path)).toEqual({ name: 'Members-Hub', protectTrunk: true, askOnStartup: true, prRemote: 'origin' });
     expect(tfsAddedLine(repo)).toBe(
       "Its remote is on TFS, so its PRs open through TFS's create-PR page (prRemote: origin). Pushing uses your own git login to TFS.",
     );
     // A TFS served only on http clones too.
-    const http = await cloneRepo(ok, dir, 'http://tfs:8080/tfs/Coll/Proj/_git/Leads', 'business');
+    const http = added(await cloneRepo(ok, dir, 'http://tfs:8080/tfs/Coll/Proj/_git/Leads', 'business'));
     expect(entry(http.path)['prRemote']).toBe('origin');
   });
 
   it('a clone from GitHub or cloud Azure DevOps has no prRemote, and its message is as before', async () => {
     const ok: Exec = async () => ({ code: 0, stdout: '', stderr: '' });
     for (const url of ['https://github.com/someone/tally.git', 'https://dev.azure.com/o/p/_git/leadpro']) {
-      const repo = await cloneRepo(ok, dir, url, 'personal');
+      const repo = added(await cloneRepo(ok, dir, url, 'personal'));
       expect(repo).toEqual({ name: repo.name, path: repo.path });
       expect(entry(repo.path)).not.toHaveProperty('prRemote');
       expect(tfsAddedLine(repo)).toBeNull();
@@ -200,9 +216,13 @@ describe('Add a repo on an on-premises TFS (check 3)', () => {
     await expect(cloneRepo(ok, dir, 'http://github.com/someone/x.git', 'personal')).rejects.toThrow('https or ssh clone URL');
   });
 
+  // The checkouts are real, so the remotes' URLs are read for real; the remote itself never is (no network in a test).
+  const answers = (stdout = ''): Exec => (file, args, opts) =>
+    file === 'git' && args[0] === 'ls-remote' ? Promise.resolve({ code: 0, stdout, stderr: '' }) : realExec(file, args, opts);
+
   it('a checkout already there whose origin is on TFS gets "prRemote": "origin"', async () => {
     const folder = checkout('members-hub', { origin: TFS });
-    const repo = await registerRepo(realExec, dir, folder, 'business');
+    const repo = added(await registerRepo(answers(), dir, folder, 'business'));
     expect(repo).toMatchObject({ prRemote: 'origin' });
     expect(entry(repo.path)['prRemote']).toBe('origin');
     expect(tfsAddedLine(repo)).toContain('prRemote: origin');
@@ -210,7 +230,7 @@ describe('Add a repo on an on-premises TFS (check 3)', () => {
 
   it('a checkout on GitHub has no prRemote, and its message is as before', async () => {
     const folder = checkout('neuro', { origin: 'https://github.com/Wardy-uk/neuro.git' });
-    const repo = await registerRepo(realExec, dir, folder, 'personal');
+    const repo = added(await registerRepo(answers(), dir, folder, 'personal'));
     expect(repo).toEqual({ name: 'neuro', path: repo.path });
     expect(entry(repo.path)).toEqual({ name: 'neuro', protectTrunk: false, askOnStartup: false });
     expect(tfsAddedLine(repo)).toBeNull();
@@ -218,7 +238,7 @@ describe('Add a repo on an on-premises TFS (check 3)', () => {
 
   it("names a TFS remote that isn't origin (NOVA's azdo), and sets nothing", async () => {
     const folder = checkout('nova', { origin: 'https://github.com/Wardy-uk/NOVA.git', azdo: 'https://nickw@tfs.example.com/BYM2020/Core/_git/N.O.V.A' });
-    const repo = await registerRepo(realExec, dir, folder, 'business');
+    const repo = added(await registerRepo(answers(), dir, folder, 'business'));
     expect(repo).toMatchObject({ otherTfsRemote: 'azdo' });
     expect(entry(repo.path)).not.toHaveProperty('prRemote');
     expect(tfsAddedLine(repo)).toContain('add "prRemote": "azdo" to its entry in repos.json');
@@ -230,6 +250,234 @@ describe('Add a repo on an on-premises TFS (check 3)', () => {
     expect(await remoteUrlOf(realExec, folder, 'origin')).toBe(TFS);
     await expect(remoteUrlOf(realExec, folder, 'nope')).rejects.toThrow('the repo has no remote "nope"');
     await expect(remoteUrlOf(realExec, folder, '--upload-pack=x')).rejects.toThrow(`"--upload-pack=x" isn't a git remote's name`);
+  });
+});
+
+/** A git that answers from a script, never the network: what each call was, and the answer to each kind. */
+interface Call {
+  args: string[];
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+}
+
+function fakeGit(answers: { url?: string; lsRemote?: ExecResult; fetch?: ExecResult; clone?: ExecResult | null } = {}): { exec: Exec; calls: Call[] } {
+  const calls: Call[] = [];
+  const ok = (stdout = ''): ExecResult => ({ code: 0, stdout, stderr: '' });
+  const exec: Exec = async (_file, args, opts) => {
+    calls.push({ args, ...(opts?.cwd !== undefined ? { cwd: opts.cwd } : {}), ...(opts?.env ? { env: opts.env } : {}) });
+    const [sub, second] = args;
+    if (sub === 'rev-parse' && second === '--show-toplevel') return ok(String(opts?.cwd ?? '').replace(/\\/g, '/'));
+    if (sub === 'remote' && second === 'get-url') return ok(answers.url ?? 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads');
+    if (sub === 'remote') return ok('origin\n');
+    if (sub === 'config') return ok();
+    if (sub === 'ls-remote') return answers.lsRemote ?? ok('ref: refs/heads/main\tHEAD\nabc\tHEAD\n');
+    if (sub === 'fetch') return answers.fetch ?? ok();
+    if (sub === 'clone') return answers.clone ?? ok();
+    return ok('abc123');
+  };
+  return { exec, calls };
+}
+
+const AUTH_FAILED: ExecResult = { code: 128, stdout: '', stderr: "fatal: Authentication failed for 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads/'\n" };
+const NO_HOST: ExecResult = { code: 128, stdout: '', stderr: "fatal: unable to access 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads/': Could not resolve host: tfs.example.test\n" };
+const lsRemoteOf = (...args: string[][]): string[][] => args.filter((a) => a[0] === 'ls-remote');
+
+describe("a remote's login is checked when a repo is added", () => {
+  const folder = (name = 'leads'): string => {
+    const path = join(dir, name);
+    mkdirSync(path);
+    return path;
+  };
+  const entries = (): string[] => {
+    const read = readKnownRepos(dir);
+    return 'repos' in read ? read.repos.map((r) => r.path) : [];
+  };
+
+  it("doesn't add a repo whose remote rejects the login: the result carries the steps' remote and the folder (checks 1, 12)", async () => {
+    const path = folder();
+    const git = fakeGit({ lsRemote: AUTH_FAILED });
+    const result = await registerRepo(git.exec, dir, path, 'business');
+    if (!isCheckFailed(result)) throw new Error('it was added');
+    expect(result.check).toEqual({ kind: 'login', url: 'https://tfs.example.test/tfs/Coll/Proj/_git/Leads', remote: 'origin' });
+    expect(result).toMatchObject({ added: false, name: 'leads', path: path.replace(/\\/g, '/') });
+    expect(entries()).toEqual([]);
+    expect(existsSync(join(dir, 'repos.json'))).toBe(false);
+  });
+
+  it("Check again, with the login now saved, adds it with its trunk and the kind's guardrails (check 5)", async () => {
+    const path = folder();
+    const first = await registerRepo(fakeGit({ lsRemote: AUTH_FAILED }).exec, dir, path, 'business');
+    expect(isCheckFailed(first)).toBe(true);
+    const again = added(await registerRepo(fakeGit({ lsRemote: { code: 0, stdout: 'ref: refs/heads/main\tHEAD\nabc123\tHEAD\n', stderr: '' } }).exec, dir, path, 'business'));
+    expect(again).toMatchObject({ name: 'leads', trunk: 'main', prRemote: 'origin' });
+    expect(reposJson()[again.path]).toEqual({ name: 'leads', protectTrunk: true, askOnStartup: true, prRemote: 'origin', trunk: 'main' });
+  });
+
+  it('a personal repo gets its own guardrails and the trunk it was found with', async () => {
+    const path = folder('tally');
+    const repo = added(await registerRepo(fakeGit({ url: 'https://github.com/someone/tally.git', lsRemote: { code: 0, stdout: 'ref: refs/heads/live\tHEAD\n', stderr: '' } }).exec, dir, path, 'personal'));
+    expect(reposJson()[repo.path]).toEqual({ name: 'tally', protectTrunk: false, askOnStartup: false, trunk: 'live' });
+  });
+
+  it("a remote that can't be reached adds nothing and says what it is, not the login steps (check 6)", async () => {
+    const result = await registerRepo(fakeGit({ lsRemote: NO_HOST }).exec, dir, folder(), 'business');
+    if (!isCheckFailed(result)) throw new Error('it was added');
+    expect(result.check.kind).toBe('unreachable');
+    const text = problemText(result.check, result.name);
+    expect(text).toContain("can't reach https://tfs.example.test");
+    expect(text).toContain('Could not resolve host');
+    expect(text).not.toContain(GIT_LOGIN_LEAD);
+    expect(text).not.toContain('credential.');
+    expect(entries()).toEqual([]);
+  });
+
+  it('a checkout with no remote at all adds nothing and says so, not the login steps (check 6)', async () => {
+    const path = join(dir, 'bare');
+    execFileSync('git', ['init', '-q', '-b', 'main', path]);
+    const result = await registerRepo(realExec, dir, path, 'business');
+    if (!isCheckFailed(result)) throw new Error('it was added');
+    expect(result.check.kind).toBe('no-remote');
+    const text = problemText(result.check, result.name);
+    expect(text).toContain('has no remote origin');
+    expect(text).not.toContain(GIT_LOGIN_LEAD);
+    expect(entries()).toEqual([]);
+  });
+
+  it('a remote that answers but names no HEAD is added with no trunk, and a job on it still says set trunk (check 7)', async () => {
+    const path = folder();
+    const git = fakeGit({ lsRemote: { code: 0, stdout: '', stderr: '' } });
+    const repo = added(await registerRepo(git.exec, dir, path, 'business'));
+    expect(repo).not.toHaveProperty('trunk');
+    expect(reposJson()[repo.path]).not.toHaveProperty('trunk');
+    await expect(resolveTrunk(git.exec, repo.path, {})).rejects.toThrow('set "trunk"');
+  });
+
+  it('asks in the repo folder with prompts off, in the background (check 10)', async () => {
+    const path = folder();
+    const git = fakeGit();
+    await registerRepo(git.exec, dir, path, 'business');
+    const asks = git.calls.filter((c) => c.args[0] === 'ls-remote');
+    expect(asks).toHaveLength(1);
+    expect(asks[0]?.args).toEqual(['ls-remote', '--symref', 'origin', 'HEAD']);
+    expect(asks[0]?.cwd).toBe(path.replace(/\\/g, '/'));
+    expect(asks[0]?.env).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+  });
+
+  it("a clone refused on its login adds nothing and gives the steps for the URL, where a terminal can open (check 11)", async () => {
+    const url = 'https://alice@tfs.example.test/tfs/Coll/Proj/_git/Leads';
+    const git = fakeGit({ clone: AUTH_FAILED });
+    const result = await cloneRepo(git.exec, dir, url, 'business');
+    if (!isCheckFailed(result)) throw new Error('it was added');
+    expect(result.check).toMatchObject({ kind: 'login', url, onUrl: true });
+    expect(result.name).toBe('Leads');
+    // No folder was cloned into, so the terminal opens where the clone would have gone, or in the data folder.
+    expect(existsSync(result.path)).toBe(true);
+    const text = problemText(result.check, result.name);
+    expect(text).toContain('git ls-remote --symref https://tfs.example.test/tfs/Coll/Proj/_git/Leads HEAD');
+    expect(text).toContain('credential.https://tfs.example.test.provider generic');
+    expect(text).not.toContain('alice');
+    expect(entries()).toEqual([]);
+  });
+
+  it("a clone that fails for another reason throws git's own words", async () => {
+    const git = fakeGit({ clone: { code: 128, stdout: '', stderr: "fatal: repository 'https://tfs.example.test/x' not found\n" } });
+    await expect(cloneRepo(git.exec, dir, 'https://tfs.example.test/Coll/_git/Leads', 'business')).rejects.toThrow('git clone failed: fatal: repository');
+  });
+
+  it('a clone that succeeds records the trunk its remote names, but one whose check then fails is not added', async () => {
+    const ok = added(await cloneRepo(fakeGit().exec, dir, 'https://tfs.example.test/Coll/_git/Leads', 'business'));
+    expect(reposJson()[ok.path]).toMatchObject({ trunk: 'main' });
+    const failed = await cloneRepo(fakeGit({ lsRemote: AUTH_FAILED }).exec, dir, 'https://tfs.example.test/Coll/_git/Other', 'business');
+    expect(isCheckFailed(failed)).toBe(true);
+    expect(entries()).toEqual([ok.path]);
+  });
+});
+
+describe("a job's trunk and fetch name git's login, not the trunk (checks 8, 9, 10)", () => {
+  const REPO = 'C:/r/leads';
+
+  it('resolveTrunk on an authentication failure says it is git\'s login, with the host and the steps, never "set trunk"', async () => {
+    const git = fakeGit({ lsRemote: AUTH_FAILED });
+    const message = await resolveTrunk(git.exec, REPO, { name: 'leads' }).then(
+      () => '',
+      (err: Error) => err.message,
+    );
+    expect(message.startsWith(GIT_LOGIN_LEAD)).toBe(true);
+    expect(message).toContain('https://tfs.example.test (the remote of leads)');
+    expect(message).toContain('git config --global credential.https://tfs.example.test.provider generic');
+    expect(message).toContain('git ls-remote --symref origin HEAD');
+    expect(message).toContain('Code (read & write)');
+    expect(message).not.toContain('set "trunk"');
+    expect(message).not.toMatch(/extraheader/i);
+  });
+
+  it('resolveTrunk on any other failure says the remote can\'t be reached, with git\'s words and none of the steps', async () => {
+    const message = await resolveTrunk(fakeGit({ lsRemote: NO_HOST }).exec, REPO, {}).then(
+      () => '',
+      (err: Error) => err.message,
+    );
+    expect(message).toContain("can't reach the remote origin of C:/r/leads");
+    expect(message).toContain('Could not resolve host');
+    expect(message).not.toContain(GIT_LOGIN_LEAD);
+    expect(message).not.toContain('credential.');
+    expect(message).not.toContain('set "trunk"');
+  });
+
+  it('resolveTrunk on a remote that answers with no HEAD still says set trunk', async () => {
+    const git = fakeGit({ lsRemote: { code: 0, stdout: '', stderr: '' } });
+    await expect(resolveTrunk(git.exec, REPO, {})).rejects.toThrow(`can't find the trunk of ${REPO}: set "trunk" for it in repos.json`);
+  });
+
+  it('a configured trunk runs no git at all, and one found is the branch HEAD names', async () => {
+    const git = fakeGit({ lsRemote: AUTH_FAILED });
+    expect(await resolveTrunk(git.exec, REPO, { trunk: 'live' })).toBe('live');
+    expect(git.calls).toEqual([]);
+    expect(await resolveTrunk(fakeGit().exec, REPO, {})).toBe('main');
+  });
+
+  it("resolveTrunk names the repo's other remote's login when prRemote points there, in that remote's own steps", async () => {
+    const git = fakeGit({ lsRemote: AUTH_FAILED, url: 'http://other.test:8080/tfs/Coll/_git/Hub' });
+    const message = await resolveTrunk(git.exec, REPO, { name: 'hub' }, 'azdo').then(
+      () => '',
+      (err: Error) => err.message,
+    );
+    expect(message).toContain('credential.http://other.test:8080.provider generic');
+    expect(message).toContain('git ls-remote --symref azdo HEAD');
+    expect(message).not.toContain('tfs.example.test');
+  });
+
+  it('fetchTrunk failing on authentication gives the same login message', async () => {
+    const git = fakeGit({ fetch: { code: 128, stdout: '', stderr: "fatal: could not read Username for 'https://tfs.example.test': terminal prompts disabled\n" } });
+    const message = await fetchTrunk(git.exec, REPO, 'main').then(
+      () => '',
+      (err: Error) => err.message,
+    );
+    expect(message.startsWith(GIT_LOGIN_LEAD)).toBe(true);
+    expect(message).toContain('git ls-remote --symref origin HEAD');
+    expect(message).not.toContain('set "trunk"');
+  });
+
+  it('fetchTrunk failing for any other reason keeps its old message', async () => {
+    const git = fakeGit({ fetch: { code: 128, stdout: '', stderr: "fatal: couldn't find remote ref refs/heads/gone\n" } });
+    await expect(fetchTrunk(git.exec, REPO, 'gone')).rejects.toThrow("git fetch failed: fatal: couldn't find remote ref refs/heads/gone");
+  });
+
+  it('fetchTrunk fetches into the trunk ref and answers its commit', async () => {
+    const git = fakeGit();
+    expect(await fetchTrunk(git.exec, REPO, 'main')).toBe('abc123');
+    expect(git.calls.find((c) => c.args[0] === 'fetch')?.args).toEqual(['fetch', 'origin', '+refs/heads/main:refs/remotes/origin/main']);
+  });
+
+  it('asks with prompts off, in the repo, for the trunk and the fetch alike (check 10)', async () => {
+    const git = fakeGit();
+    await resolveTrunk(git.exec, REPO, {});
+    await fetchTrunk(git.exec, REPO, 'main');
+    for (const sub of ['ls-remote', 'fetch']) {
+      const call = git.calls.find((c) => c.args[0] === sub);
+      expect(call?.cwd, sub).toBe(REPO);
+      expect(call?.env, sub).toMatchObject({ GIT_TERMINAL_PROMPT: '0', GCM_INTERACTIVE: 'never' });
+    }
+    expect(lsRemoteOf(...git.calls.map((c) => c.args))).toHaveLength(1);
   });
 });
 

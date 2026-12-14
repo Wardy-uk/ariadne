@@ -38,6 +38,7 @@ const api: WorkLoopApi = {
   investigateStart: (jobId, repoPath) => ipcRenderer.invoke(CHANNELS.investigateStart, jobId, repoPath),
   pickFolder: () => ipcRenderer.invoke(CHANNELS.pickFolder),
   registerRepo: (folder, kind) => ipcRenderer.invoke(CHANNELS.registerRepo, folder, kind),
+  openRepoTerminal: (path) => ipcRenderer.invoke(CHANNELS.openRepoTerminal, path),
   about: () => ipcRenderer.invoke(CHANNELS.about),
   projectStart: (project, plannedId, anyway) => ipcRenderer.invoke(CHANNELS.projectStart, project, plannedId, anyway),
   projectSkip: (project, plannedId) => ipcRenderer.invoke(CHANNELS.projectSkip, project, plannedId),

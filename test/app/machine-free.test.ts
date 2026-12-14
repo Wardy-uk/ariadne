@@ -51,6 +51,14 @@ describe('README.md', () => {
     expect(text).toMatch(/2\.38 or later/);
   });
 
+  it('has a Repos on TFS section with the steps, and says Setup does not need it for GitHub-only work', () => {
+    expect(text).toMatch(/^#{2,3} Repos on TFS$/m);
+    const section = text.slice(text.search(/^#{2,3} Repos on TFS$/m)).split(/\n#{1,3} /)[0] ?? '';
+    for (const step of ['Code (read & write)', 'credential.<scheme>://<your TFS host>.provider generic', 'git ls-remote --symref origin HEAD', 'Windows Credential Manager', 'GitHub-only work']) {
+      expect(section, step).toContain(step);
+    }
+  });
+
   it('names only npm scripts that exist', () => {
     const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
     const named = [...text.matchAll(/npm run ([a-z][\w:-]*)/g)].map((m) => m[1]);
@@ -73,6 +81,14 @@ describe('docs/pilot.md', () => {
     expect(text).not.toBe('');
     for (const step of ['git clone', 'npm run setup', 'Start menu', 'Setup screen', 'Add a repo', 'Up next', 'npm run update']) {
       expect(text, step).toContain(step);
+    }
+  });
+
+  it('has a Repos on TFS section with the steps, and says Setup does not need it for GitHub-only work', () => {
+    expect(text).toMatch(/^#{2,3} Repos on TFS$/m);
+    const section = text.slice(text.search(/^#{2,3} Repos on TFS$/m)).split(/\n#{1,3} /)[0] ?? '';
+    for (const step of ['Code (read & write)', 'credential.<scheme>://<your TFS host>.provider generic', 'git ls-remote --symref origin HEAD', 'Windows Credential Manager', 'GitHub-only work']) {
+      expect(section, step).toContain(step);
     }
   });
 

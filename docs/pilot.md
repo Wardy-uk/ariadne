@@ -70,6 +70,24 @@ card shows **Open the PR in TFS**: it opens TFS's create-PR page with both branc
 description, each with a Copy button. ARIADNE sees the PR merged once the branch is in the trunk (a squash merge it
 can't see: use **It is merged** then). When a repo moves to GitHub, it goes back to GitHub's flow by itself.
 
+### Repos on TFS
+
+ARIADNE runs git in the background, where Git Credential Manager can't ask you for a login, so a repo whose remote is on
+a TFS or Azure DevOps Server needs git to have a login saved for that server first. People who use TFS through Visual
+Studio often have none for the git command line. Add a repo checks the remote before it adds the repo, and says so if
+git has no saved login for it. Save one once per server:
+
+1. In `<scheme>://<your TFS host>`, create a personal access token with the **Code (read & write)** scope.
+2. Run `git config --global credential.<scheme>://<your TFS host>.provider generic`.
+3. In a terminal in the repo, run `git ls-remote --symref origin HEAD`, and enter your username and the token when Git
+   Credential Manager asks. It saves them in Windows Credential Manager.
+
+Add a repo shows these steps worded for your server, with **Open a terminal here** (a terminal tab in the repo's folder)
+and **Check again**. A job that stops on the same problem says it too, with **Open a terminal in the repo**; **Resume**
+it once the login is saved.
+
+The Setup screen doesn't need any of this for GitHub-only work: for GitHub, git's login is gh's sign-in there.
+
 ## 6. Start a job from Up next
 
 **Up next** suggests one ticket at a time, for example `<KEY>-123`, with why it chose it. Pick the repo the work is in

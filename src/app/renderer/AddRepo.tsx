@@ -6,9 +6,64 @@
 
 import { useState } from 'react';
 import type { RepoKind } from '../../runner/repos.js';
+import type { AddRepoResult } from '../api.js';
 import { useApi } from './apiContext.js';
 
-export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: { initialUrl?: string; startOpen?: boolean; inTab?: boolean }) {
+/**
+ * Git has no saved login for the repo's remote, so nothing was added: why, the steps worded for its host, and the two
+ * buttons. Open a terminal here opens a tab in the repo's folder (`onOpen`, null in a host that can't); Check again adds
+ * the repo with the same fields. No hooks, so a test can draw it and press its buttons.
+ */
+export function LoginSteps({
+  login,
+  busy,
+  canCheck,
+  onOpen,
+  onCheck,
+  said,
+}: {
+  login: { lead: string; steps: string[] };
+  busy: boolean;
+  canCheck: boolean;
+  onOpen: (() => void) | null;
+  onCheck: () => void;
+  said: string | null;
+}) {
+  return (
+    <div className="login-steps wide">
+      <p className="error">{login.lead}</p>
+      <ol>
+        {login.steps.map((step) => (
+          <li key={step}>{step}</li>
+        ))}
+      </ol>
+      <div className="buttons">
+        {onOpen && (
+          <button type="button" disabled={busy} onClick={onOpen}>
+            Open a terminal here
+          </button>
+        )}
+        <button type="button" disabled={busy || !canCheck} onClick={onCheck}>
+          Check again
+        </button>
+      </div>
+      {said && <p className="muted small">{said}</p>}
+    </div>
+  );
+}
+
+export function AddRepo({
+  initialUrl = '',
+  startOpen = false,
+  inTab = false,
+  initialSaid = null,
+}: {
+  initialUrl?: string;
+  startOpen?: boolean;
+  inTab?: boolean;
+  /** What the form starts out saying (a test's, to draw a result without a click). */
+  initialSaid?: AddRepoResult | null;
+}) {
   const api = useApi();
   const [opened, setOpen] = useState(startOpen);
   const open = inTab || opened;
@@ -17,7 +72,8 @@ export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: {
   const [folder, setFolder] = useState('');
   const [kind, setKind] = useState<RepoKind | ''>('');
   const [busy, setBusy] = useState(false);
-  const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const [said, setSaid] = useState<AddRepoResult | null>(initialSaid);
+  const [terminalSaid, setTerminalSaid] = useState<string | null>(null);
 
   if (!open) {
     return (
@@ -34,6 +90,7 @@ export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: {
     if (kind === '') return;
     setBusy(true);
     setSaid(null);
+    setTerminalSaid(null);
     const result = mode === 'clone' ? await api.addRepo(url, kind, folder || null) : await api.registerRepo(folder, kind);
     setBusy(false);
     setSaid(result);
@@ -42,6 +99,9 @@ export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: {
       setFolder('');
       setKind('');
     }
+  };
+  const openTerminal = async (path: string): Promise<void> => {
+    setTerminalSaid((await api.openRepoTerminal?.(path)) ?? null);
   };
   const ready = kind !== '' && (mode === 'clone' ? url.trim() !== '' : folder !== '');
   return (
@@ -86,7 +146,17 @@ export function AddRepo({ initialUrl = '', startOpen = false, inTab = false }: {
           </button>
         )}
       </div>
-      {said && <p className={said.ok ? 'muted wide' : 'error wide'}>{said.text}</p>}
+      {said && !said.login && <p className={said.ok ? 'muted wide' : 'error wide'}>{said.text}</p>}
+      {said?.login && (
+        <LoginSteps
+          login={said.login}
+          busy={busy}
+          canCheck={ready}
+          onOpen={api.openRepoTerminal ? () => void openTerminal(said.login?.path ?? '') : null}
+          onCheck={() => void add()}
+          said={terminalSaid}
+        />
+      )}
     </div>
   );
 }
