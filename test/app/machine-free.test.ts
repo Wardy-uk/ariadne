@@ -35,6 +35,36 @@ describe("nothing assumes the author's machine", () => {
   });
 });
 
+describe('README.md', () => {
+  const page = join(ROOT, 'README.md');
+  const text = existsSync(page) ? readFileSync(page, 'utf8') : '';
+
+  it('starts with a heading naming ARIADNE', () => {
+    expect(text).toMatch(/^# .*ARIADNE/);
+  });
+
+  it('says how to set up, run and update a clone', () => {
+    for (const step of ['git clone', 'npm run setup', 'npm run app', 'npm run update', 'Start menu', 'Setup screen', 'Node.js', 'git']) {
+      expect(text, step).toContain(step);
+    }
+    expect(text).toMatch(/Node\.js\]?(\([^)]*\))? 24 or later/);
+    expect(text).toMatch(/2\.38 or later/);
+  });
+
+  it('names only npm scripts that exist', () => {
+    const pkg = JSON.parse(readFileSync(join(ROOT, 'package.json'), 'utf8')) as { scripts: Record<string, string> };
+    const named = [...text.matchAll(/npm run ([a-z][\w:-]*)/g)].map((m) => m[1]);
+    expect(named.length).toBeGreaterThan(0);
+    for (const script of named) expect(Object.keys(pkg.scripts), script).toContain(script);
+  });
+
+  it("names neither the author's machine nor a secret", () => {
+    expect(text).not.toMatch(/nickw/i);
+    expect(text).not.toMatch(/Nicks knowledge base/i);
+    expect(text).not.toMatch(/\b(gh[pous]_|sk-|xox[bp]-)[A-Za-z0-9]/);
+  });
+});
+
 describe('docs/pilot.md', () => {
   const page = join(ROOT, 'docs', 'pilot.md');
   const text = existsSync(page) ? readFileSync(page, 'utf8') : '';

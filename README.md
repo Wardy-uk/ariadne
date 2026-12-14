@@ -1,0 +1,83 @@
+# ARIADNE
+
+ARIADNE (Agentic Review, Implementation And Delivery, Nurtur Edition) runs a dev job, an ND ticket or a feature, as a
+series of short headless Claude Code sessions: understand, plan, build, independent review, fix and PR. Each job is one
+card on a board, and it waits on you only when it needs a decision. It is a Windows desktop app (Electron) that lives in
+the tray. Every step runs as Claude Code under your own claude.ai subscription: ARIADNE never uses an API key and never
+sees or keeps a password or token.
+
+## Prerequisites
+
+- Windows.
+- [Node.js](https://nodejs.org) 24 or later.
+- [git](https://git-scm.com) 2.38 or later.
+- [Windows Terminal](https://aka.ms/terminal), which ARIADNE opens its install and sign-in tabs in.
+
+You don't need to install claude (Claude Code), gh (GitHub's CLI) or twg (Atlassian's CLI, for Jira) first: the Setup
+screen installs and signs in each one for you.
+
+## Set up from a clone
+
+```
+git clone https://github.com/Wardy-uk/ariadne.git
+cd ariadne
+npm run setup
+```
+
+`npm run setup` checks Node and git (and, if either is missing or too old, says which and where to get it, before
+installing anything), installs the packages with `npm ci`, checks Electron's files are really there, builds the app, and
+adds an **ARIADNE** shortcut to your Start menu and desktop. It ends with `ARIADNE is set up.` If it stops, it says why
+in a sentence: fix that and run it again. It is safe to run any number of times.
+
+## Run
+
+Choose **ARIADNE** from the Start menu or double-click it on your desktop, or, from the clone:
+
+```
+npm run app
+```
+
+`npm run app` builds the app and starts it. ARIADNE lives in the tray: closing its window leaves it running so your jobs
+carry on. To stop it, right-click the tray icon and choose **Quit**.
+
+## First run
+
+1. **Setup screen.** ARIADNE opens on it, with a row each for claude, git, gh and twg. Use each row's button: **Install**,
+   **Sign in**, then **Is this you?** to confirm the account. Sign-ins happen in each tool's own browser flow, so no API
+   key or password is entered into ARIADNE. The **Setup** link in the header opens it again at any time.
+2. **Add a repo.** The box opens on it while your repo list is empty. Paste a clone URL, or pick a repo you already have,
+   and say whether it is a business or a personal one.
+3. **Start a job.** Type a request or a ticket key into the box, or take a suggestion from **Up next**. The job appears
+   as a card, and shows under **Waiting on you** when it needs an answer.
+
+## Update
+
+A clone doesn't update itself. To update it:
+
+```
+npm run update
+```
+
+This pulls the latest `main`, runs setup again, and quits ARIADNE first and starts it again afterwards if it was
+running. It refuses, and changes nothing, if the checkout has local changes (it lists the files) or isn't on `main` (it
+names the branch; run `git switch main`).
+
+## Development
+
+| Command | What it does |
+|---|---|
+| `npm test` | Runs the tests (Vitest). |
+| `npm run typecheck` | Type-checks the whole project (`tsc --noEmit`). |
+| `npm run app:build` | Builds the desktop app into `dist/app`. |
+| `npm run host` | Runs the dev host: jobs without a window, commands on stdin. Never run it alongside the app. |
+| `npm run ctl -- <command>` | Sends a command to the running app or dev host (`npm run ctl -- quit` stops either). |
+| `npm run engine:build` | Builds the engine and screens packages into `release/` (git-ignored). |
+| `npm run dist` | Builds the Windows installer into `release/installer/`. CI does this from a `v*` tag. |
+
+## More
+
+- [`docs/pilot.md`](docs/pilot.md): the installer route, for people who aren't running from a clone, and the first job
+  step by step.
+- [`docs/engine.md`](docs/engine.md): the engine's ports and how another host embeds it.
+- [`docs/feedback.md`](docs/feedback.md): how feedback reaches Jira.
+- [`CLAUDE.md`](CLAUDE.md): the code's layout and the rules that are easy to break.
