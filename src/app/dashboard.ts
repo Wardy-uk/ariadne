@@ -4,7 +4,7 @@
 import type { Job } from '../core/job.js';
 import type { StepActivity } from '../runner/runner.js';
 import type { StepRun } from '../store/store.js';
-import { displayTitle } from '../core/title.js';
+import { itemTitle } from '../core/title.js';
 import { STEP_NAMES, formatDuration, runMs } from './board.js';
 
 /**
@@ -108,7 +108,7 @@ export function dashboardOf({ jobs, runs, activity, now, dayStart }: DashboardIn
         return {
           runId: r.id,
           jobId: r.jobId,
-          title: job ? displayTitle(job) : r.jobId,
+          title: job ? itemTitle(job) : r.jobId,
           step: STEP_NAMES[r.step] ?? r.step,
           outcome: r.outcome ?? '',
           endedAt: r.endedAt ?? '',
@@ -127,7 +127,7 @@ function runningRow(job: Job, runs: StepRun[], activity: StepActivity | undefine
   const quietMs = quietMsOf(job, activity, now);
   return {
     id: job.id,
-    title: displayTitle(job),
+    title: itemTitle(job),
     step: job.step ? STEP_NAMES[job.step] : '',
     runMs: current ? ago(current.startedAt) : null,
     paused,

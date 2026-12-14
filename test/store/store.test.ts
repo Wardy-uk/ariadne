@@ -140,6 +140,30 @@ describe("a run's model and effort (check 5)", () => {
     expect(store.runsFor('j')[0]).toMatchObject({ model: 'sonnet', effort: 'high', modelUsed: 'claude-sonnet-5-5' });
   });
 
+  it("gives each job's latest run that has a model, skipping a later run with none, and answers [] after close", () => {
+    const store = new Store(':memory:');
+    const run = (job: string, step: 'understand' | 'build' | 'review' | 'open-pr', model: string | null, effort = 'high'): number => {
+      const id = store.startRun(job, step, `S-${job}-${step}`, '2026-12-14T10:00:00.000Z');
+      if (model !== null) {
+        store.setRunModel(id, model, effort);
+        store.setRunModelUsed(id, `claude-${model}-5-5`);
+      }
+      return id;
+    };
+    run('a', 'understand', 'sonnet', 'medium');
+    run('a', 'build', 'sonnet');
+    const review = run('a', 'review', 'opus');
+    run('a', 'open-pr', null); // an app step: no model, never the latest
+    const only = run('b', 'understand', 'sonnet', 'medium');
+    run('c', 'open-pr', null); // a job with no model run at all
+    const latest = store.latestModelRuns();
+    expect(latest.map((r) => r.id).sort((x, y) => x - y)).toEqual([review, only]);
+    expect(latest.find((r) => r.jobId === 'a')).toMatchObject({ step: 'review', model: 'opus', effort: 'high', modelUsed: 'claude-opus-5-5' });
+    expect(latest.find((r) => r.jobId === 'c')).toBeUndefined();
+    store.close();
+    expect(store.latestModelRuns()).toEqual([]);
+  });
+
   it('opens a database saved before the columns, and its old runs read null', async () => {
     const { mkdtempSync, rmSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');

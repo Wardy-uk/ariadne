@@ -3,7 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
-import { displaySummary, displayTitle } from '../../core/title.js';
+import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
@@ -75,7 +75,7 @@ export function JobScreen({
           ← My agents
         </button>
         <div className="grow">
-          <h1>{displayTitle(job)}</h1>
+          <h1>{itemTitle(job)}</h1>
           {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
           <JobId id={job.id} />
           <p className="meta">

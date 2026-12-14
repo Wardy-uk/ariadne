@@ -4,7 +4,7 @@
 // waitsOnYou, and "quiet" only from What's happening's own rule (`quietMsOf`), so the light and that screen agree.
 
 import { type Job, waitsOnYou } from '../core/job.js';
-import { displayTitle } from '../core/title.js';
+import { itemTitle } from '../core/title.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { StepActivity, UsageReading } from '../runner/runner.js';
 import type { StepRun } from '../store/store.js';
@@ -32,7 +32,7 @@ export type Life = 'live' | 'steady' | 'quiet' | 'stopped' | 'waiting' | 'idle';
 
 export interface BannerChip {
   id: string;
-  /** The short title (`displayTitle`). */
+  /** The short title (`itemTitle`: a project job has its item id first). */
   title: string;
   /** The card's state, for the chip's coloured edge. */
   state: CardState;
@@ -188,7 +188,7 @@ export function healthOf(jobs: Job[], activity: Record<string, StepActivity>, no
 const MARKS: Record<StepState, string> = { done: '✓', running: '▶', waiting: '⏸', stopped: '✕', later: '○' };
 
 function chipOf(job: Job, runs: StepRun[], activity: StepActivity | undefined, now: number): BannerChip {
-  const title = displayTitle(job);
+  const title = itemTitle(job);
   const ago = (at: string): number => Math.max(0, now - Date.parse(at));
   const current = runs.filter((r) => r.endedAt === null).sort((a, b) => b.id - a.id)[0];
   const step = job.step ? STEP_NAMES[job.step] : (COLUMNS.find((c) => c.stage === job.stage)?.label ?? job.stage);

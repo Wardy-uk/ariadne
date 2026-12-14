@@ -11,10 +11,11 @@ import type { Moscow, PlanShape, PlannedView, ProjectMove, ProjectView } from '.
 import { MOSCOW_LABEL, MOSCOW_ORDER, doneCount, hideDone, phaseLine, progressLine, stepMove, stepTarget } from '../../core/project.js';
 import { plannedTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
-import { COLUMNS } from '../board.js';
+import { COLUMNS, type ModelTag } from '../board.js';
 import { type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../box.js';
 import { type ProjectLine, moreLabel, projectLinesOf, runningLabel, waitingLabel } from '../projectLine.js';
 import { AddRepo } from './AddRepo.js';
+import { ModelTagLine } from './ModelTagLine.js';
 import { useHostWindow } from './apiContext.js';
 
 /** The window's own storage, where Hide done is kept. Reaching it may throw; loadHideDone and saveHideDone catch that. */
@@ -137,7 +138,7 @@ function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject:
 }
 
 /** One project full size, on its project screen: its name, goal, phase line and switch, then the whole plan. */
-export function ProjectBlock({ project, open }: { project: ProjectView; open: (jobId: string) => void }) {
+export function ProjectBlock({ project, open, tags }: { project: ProjectView; open: (jobId: string) => void; tags?: Record<string, ModelTag> }) {
   const window = useHostWindow();
   const { busy, why, act } = useAct();
   return (
@@ -159,7 +160,7 @@ export function ProjectBlock({ project, open }: { project: ProjectView; open: (j
         </label>
       </div>
       {why && <p className="error">{why}</p>}
-      <ProjectPhases project={project} open={open} />
+      <ProjectPhases project={project} open={open} {...(tags ? { tags } : {})} />
     </div>
   );
 }
@@ -181,14 +182,18 @@ export interface MoveSaid {
  * Hide done (shown only while something is done) leaves the merged rows out (`hideDone`); each phase's heading and
  * progress line stay as they are, band headings count the rows shown, and ▲ / ▼ step over the hidden rows
  * (`stepMove`). The choice is kept in the window's storage (`loadHideDone`), for every project.
+ *
+ * `tags` (`AppState.modelTags`): a started job's row shows the model it runs on, as its card does; none, none shown.
  */
 export function ProjectPhases({
   project,
   open,
+  tags = {},
   storage = windowStorage,
 }: {
   project: ProjectView;
   open: (jobId: string) => void;
+  tags?: Record<string, ModelTag>;
   storage?: () => ModeStorage | null;
 }) {
   const window = useHostWindow();
@@ -302,6 +307,7 @@ export function ProjectPhases({
                       <div className="grow planned-text">
                         <PlannedText job={j} />
                         <span className="muted">· {j.repo}</span>
+                        {j.jobId !== null && tags[j.jobId] && <ModelTagLine tag={tags[j.jobId] as ModelTag} className="planned-model" />}
                         {j.questions.length > 0 && j.state !== 'merged' && (
                           <span className="muted small" title={j.questions.join('\n')}>
                             · asks first: {j.questions.join(' / ')}

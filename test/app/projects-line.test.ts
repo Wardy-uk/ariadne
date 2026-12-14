@@ -407,7 +407,7 @@ describe('the Plans screen (checks 12 to 14)', () => {
   it('opens from a Plans button in the header, beside What’s happening', () => {
     const main = read('src', 'app', 'renderer', 'main.tsx');
     expect(main).toMatch(/What's happening\s*<\/button>\s*<button type="button" className="nav"[^>]*onClick=\{\(\) => show\('plans'\)\}>\s*Plans\s*<\/button>/);
-    expect(main).toMatch(/view === 'plans' \? \(\s*<Plans projects=\{state\.projects\} open=\{setJobId\} openProject=\{openProject\} \/>/);
+    expect(main).toMatch(/view === 'plans' \? \(\s*<Plans projects=\{state\.projects\} open=\{setJobId\} openProject=\{openProject\}[^>]*\/>/);
   });
 
   it('has a group per project, in order, each headed by its name and phase line', () => {

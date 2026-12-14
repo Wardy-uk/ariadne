@@ -11,7 +11,7 @@ import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeIm
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { parseMove } from '../core/project.js';
-import { displayTitle, oneLine, ticketTitle } from '../core/title.js';
+import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
@@ -44,7 +44,8 @@ import { APP_ID, APP_NAME, ICONS, trayIconFiles, trayMenu, trayTooltip } from '.
 import { registerAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
-import { INVESTIGATE, type WaitItem, waitItems, waitLabel } from './board.js';
+import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
+import { INVESTIGATE, type WaitItem, modelTagsOf, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
 import { localMidnight } from './dashboard.js';
 import { type OptionsView, optionsRowsOf, todayCostOf } from './options.js';
@@ -432,7 +433,7 @@ function noteActivity(jobId: string, text: string): void {
   // Merge when checks pass giving up, or a merge gh refused, isn't a wait, but Nick is told at once: he chose to merge.
   if ((text.includes(MERGE_GAVE_UP) || text.includes(MERGE_FAILED)) && Notification.isSupported()) {
     const job = store.getJob(jobId);
-    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${displayTitle(job)}: ${text}` : text, icon: notifyIcon });
+    const n = new Notification({ title: text.includes(MERGE_GAVE_UP) ? MERGE_GAVE_UP : "Couldn't merge the PR", body: job ? `${itemTitle(job)}: ${text}` : text, icon: notifyIcon });
     n.on('click', () => showJob(jobId));
     n.show();
   }
@@ -469,7 +470,7 @@ function noticeWaits(job: Job): void {
   if (!waitsOnYou(job)) return;
   const fresh = items.find((i) => !before.includes(waitKey(i)));
   if (!fresh || !Notification.isSupported()) return;
-  const n = new Notification({ title: waitLabel(fresh), body: displayTitle(job), icon: notifyIcon });
+  const n = new Notification({ title: waitLabel(fresh), body: itemTitle(job), icon: notifyIcon });
   n.on('click', () => showJob(job.id));
   n.show();
 }
@@ -666,6 +667,12 @@ function modelsView(): OptionsView {
   return 'error' in read ? { rows: optionsRowsOf(null), error: read.error } : { rows: optionsRowsOf(read), error: null };
 }
 
+/** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
+function modelSettingsNow(): ModelSettings {
+  const read = readModelSettings(dataDir);
+  return 'error' in read ? MODEL_DEFAULTS : read;
+}
+
 /** The header's spend today, from runs ended since local midnight. */
 function todayCost(): number {
   const midnight = new Date(localMidnight(Date.now())).toISOString();
@@ -708,6 +715,7 @@ function handle(): void {
       loginItem: loginOn,
       models: modelsView(),
       todayCostUsd: todayCost(),
+      modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
     };
   });
 

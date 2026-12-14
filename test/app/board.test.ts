@@ -23,9 +23,12 @@ import {
   ownCostsOf,
   hardViewOf,
   RETRY_ON_OPUS_LINE,
+  modelTagOf,
+  modelTagsOf,
   waitItems,
   waitLabel,
 } from '../../src/app/board.js';
+import { MODEL_DEFAULTS } from '../../src/core/models.js';
 import { type Deploy, type Job, type StepName, createJob, waitsOnYou } from '../../src/core/job.js';
 import { type JobEvent, OPENING_PR_REFUSAL, transition } from '../../src/core/machine.js';
 import { displayTitle } from '../../src/core/title.js';
@@ -301,7 +304,7 @@ describe('the board', () => {
     const board = boardOf([j], Date.parse(AT) + 12 * 60_000);
     const plan = board.columns.find((c) => c.stage === 'plan');
     expect(plan?.cards).toEqual([
-      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting', prOpen: false, conflicts: null, merge: false },
+      { id: 'j1', title: 'ND-1 · Fix the export', repo: 'neuro', now: 'Plan: waiting on you', inStageMs: 12 * 60_000, wait: 'Waiting on you: plan', state: 'waiting', prOpen: false, conflicts: null, merge: false, model: null },
     ]);
     expect(board.columns.map((c) => c.cards.length)).toEqual([0, 0, 1, 0, 0, 0, 0]);
   });
@@ -309,7 +312,7 @@ describe('the board', () => {
   it('shows a long request as a short title, never the request itself (check 6)', () => {
     const request = `${'Board cards show the whole request, so a long request turns a card into a wall of text. '.repeat(5)}Fix it.`;
     const card = boardOf([job({ kind: 'build', ticketKey: null, request })], Date.parse(AT)).columns[0]?.cards[0];
-    expect(Object.keys(card ?? {}).sort()).toEqual(['conflicts', 'id', 'inStageMs', 'merge', 'now', 'prOpen', 'repo', 'state', 'title', 'wait']);
+    expect(Object.keys(card ?? {}).sort()).toEqual(['conflicts', 'id', 'inStageMs', 'merge', 'model', 'now', 'prOpen', 'repo', 'state', 'title', 'wait']);
     expect(card?.title.length).toBeLessThan(60);
     expect(card?.title).toMatch(/\w…$/);
     expect(JSON.stringify(card)).not.toContain(request);
@@ -367,7 +370,8 @@ describe('a title in the strip and on the job screen (check 5)', () => {
     const j = job({ kind: 'build', ticketKey: null, request: 'Do A\n\nDone when: A is done', project: { project: 'Test', plannedId: 'A' } });
     const card = boardOf([j], Date.parse(AT)).columns[0]?.cards[0];
     expect(card?.repo).toBe('neuro · Test · A');
-    expect(card?.title).toBe('Do A');
+    // The project item's id comes first (itemTitle), so a card says which item it is.
+    expect(card?.title).toBe('A · Do A');
   });
 });
 
@@ -658,6 +662,115 @@ describe('the Hard switch (check 11)', () => {
     expect(hardViewOf(job({ hard: true, step: 'build', running: true }))).toEqual({ on: true, why: 'set it once this step ends' });
     expect(hardViewOf(job({ stage: 'done' }))).toMatchObject({ why: 'the job has ended' });
     expect(hardViewOf(job({ kind: 'investigate' }))).toBeNull();
+  });
+});
+
+describe('the model on a job card (D23 follow-up)', () => {
+  const live = (step: StepName, over: Partial<StepRun> = {}): StepRun => run(step, { endedAt: null, outcome: null, durationMs: null, ...over });
+
+  it('a running job shows its step\'s model and effort in the live style (check 1)', () => {
+    const j = job({ stage: 'building', step: 'build', running: true });
+    expect(modelTagOf(j, live('build', { model: 'sonnet', effort: 'high' }), MODEL_DEFAULTS)).toEqual({
+      text: 'build · Sonnet, high',
+      tone: 'live',
+      next: false,
+      hard: false,
+      title: null,
+    });
+  });
+
+  it('a running step whose run is not saved yet shows what the app is passing it, from Options (check 1)', () => {
+    const j = job({ stage: 'building', step: 'build', running: true });
+    expect(modelTagOf(j, null, MODEL_DEFAULTS)).toMatchObject({ text: 'build · Sonnet, high', tone: 'live', next: false });
+    // A finished earlier run is not this step's run: the gap shows the settings, not the old run.
+    const earlier = run('understand', { model: 'sonnet', effort: 'medium' });
+    expect(modelTagOf(j, earlier, { ...MODEL_DEFAULTS, build: { model: 'opus', effort: 'xhigh' } })).toMatchObject({ text: 'build · Opus, xhigh', tone: 'live' });
+  });
+
+  it("a waiting, stopped, queued-after-steps or done job shows its last model run's, muted (check 2)", () => {
+    const last = run('review', { model: 'opus', effort: 'high' });
+    const jobs = [
+      job({ stage: 'plan', step: 'plan', waiting: { kind: 'approve-plan' } }),
+      job({ stage: 'review', step: 'review', stopped: { reason: 'review failed: x' } }),
+      job({ stage: 'pr', step: null, prUrl: 'https://github.com/o/r/pull/1' }),
+      job({ stage: 'done', step: null, closed: null }),
+    ];
+    for (const j of jobs) expect(modelTagOf(j, last, MODEL_DEFAULTS)).toMatchObject({ text: 'review · Opus, high', tone: 'muted', next: false });
+  });
+
+  it('an app step with no model (open-pr) never replaces the last model run: the store query skips it, and so does modelTagsOf', () => {
+    const j = job({ stage: 'pr', step: null });
+    const review = run('review', { id: 10, model: 'opus', effort: 'high' });
+    const openPr = run('open-pr', { id: 11 });
+    expect(modelTagsOf([j], [review, openPr], MODEL_DEFAULTS)['j1']).toMatchObject({ text: 'review · Opus, high', tone: 'muted' });
+  });
+
+  it('a Hard job says Hard, running or not; one that is not Hard does not (check 3)', () => {
+    const running = job({ hard: true, stage: 'building', step: 'build', running: true });
+    expect(modelTagOf(running, live('build', { model: 'opus', effort: 'high' }), MODEL_DEFAULTS)).toMatchObject({ text: 'build · Opus, high', hard: true });
+    const idle = job({ hard: true, stage: 'review', step: 'review', waiting: { kind: 'findings-remain', openFindings: 1 } });
+    expect(modelTagOf(idle, run('review', { model: 'opus', effort: 'high' }), MODEL_DEFAULTS)?.hard).toBe(true);
+    expect(modelTagOf(job({ hard: false }), null, MODEL_DEFAULTS)?.hard).toBe(false);
+    expect(modelTagOf(job(), null, MODEL_DEFAULTS)?.hard).toBe(false);
+  });
+
+  it("shows the model claude reported when it differs from the one passed, with a tooltip saying both (check 4)", () => {
+    const j = job({ stage: 'building', step: 'build', running: true });
+    const tag = modelTagOf(j, live('build', { model: 'sonnet', effort: 'high', modelUsed: 'claude-opus-5-5' }), MODEL_DEFAULTS);
+    expect(tag).toMatchObject({ text: 'build · claude-opus-5-5, high', title: 'ARIADNE asked for sonnet, high; claude ran claude-opus-5-5' });
+  });
+
+  it('the same model under its full name, or none reported, shows the passed one with no tooltip (check 4)', () => {
+    const j = job({ stage: 'building', step: 'build', running: true });
+    for (const used of ['claude-sonnet-5-5', 'CLAUDE-SONNET-5-5', 'sonnet', null]) {
+      expect(modelTagOf(j, live('build', { model: 'sonnet', effort: 'high', modelUsed: used }), MODEL_DEFAULTS)).toMatchObject({ text: 'build · Sonnet, high', title: null });
+    }
+    // A full model name passed is compared whole, and shown as it is.
+    expect(modelTagOf(j, live('build', { model: 'claude-opus-5-5', effort: 'high', modelUsed: 'claude-opus-5-5' }), MODEL_DEFAULTS)).toMatchObject({
+      text: 'build · claude-opus-5-5, high',
+      title: null,
+    });
+  });
+
+  it("a job with no run yet shows its next step's model, labelled next (check 5)", () => {
+    expect(modelTagOf(job(), null, MODEL_DEFAULTS)).toEqual({ text: 'next · understand · Sonnet, medium', tone: 'muted', next: true, hard: false, title: null });
+    // Options' settings when they differ.
+    expect(modelTagOf(job(), null, { ...MODEL_DEFAULTS, understand: { model: 'opus', effort: 'low' } })?.text).toBe('next · understand · Opus, low');
+    // A planning job's next step is plan-phase.
+    expect(modelTagOf(job({ kind: 'plan-phase' }), null, MODEL_DEFAULTS)?.text).toBe('next · plan-phase · Sonnet, medium');
+    // A Hard job's next step is still understand's settings, not build's.
+    expect(modelTagOf(job({ hard: true }), null, MODEL_DEFAULTS)).toMatchObject({ text: 'next · understand · Sonnet, medium', hard: true, next: true });
+    // A queued job already at a step (a resumed one) shows that step.
+    expect(modelTagOf(job({ step: 'plan' }), null, MODEL_DEFAULTS)?.text).toBe('next · plan · Opus, high');
+  });
+
+  it('a closed or cleared job with no run shows nothing; one that ran still shows its last (check 5)', () => {
+    expect(modelTagOf(job({ stage: 'done', closed: { reason: 'cancelled' } }), null, MODEL_DEFAULTS)).toBeNull();
+    expect(modelTagOf(job({ stage: 'done', cleared: { at: AT, auto: false } }), null, MODEL_DEFAULTS)).toBeNull();
+    expect(modelTagOf(job({ stage: 'done', closed: { reason: 'cancelled' } }), run('build', { model: 'sonnet', effort: 'high' }), MODEL_DEFAULTS)).toMatchObject({
+      text: 'build · Sonnet, high',
+      tone: 'muted',
+    });
+  });
+
+  it('modelTagsOf tags every job by id from its latest model run, and an unreadable job never throws', () => {
+    const a = job({ id: 'a', stage: 'done' });
+    const b = job({ id: 'b' });
+    const tags = modelTagsOf(
+      [a, b],
+      [run('build', { id: 1, jobId: 'a', model: 'sonnet', effort: 'high' }), run('review', { id: 2, jobId: 'a', model: 'opus', effort: 'high' })],
+      MODEL_DEFAULTS,
+    );
+    expect(tags['a']?.text).toBe('review · Opus, high');
+    expect(tags['b']?.text).toBe('next · understand · Sonnet, medium');
+  });
+
+  it('boardOf puts each job\'s tag on its card, and none without tags (check 7)', () => {
+    const j = job({ stage: 'building', step: 'build', running: true });
+    const tags = modelTagsOf([j], [live('build', { model: 'sonnet', effort: 'high' })], MODEL_DEFAULTS);
+    const cards = (b: ReturnType<typeof boardOf>) => b.columns.flatMap((c) => c.cards);
+    expect(cards(boardOf([j], Date.parse(AT), new Set(), [], tags))[0]?.model).toMatchObject({ text: 'build · Sonnet, high', tone: 'live' });
+    expect(cards(boardOf([j], Date.parse(AT)))[0]?.model).toBeNull();
   });
 });
 

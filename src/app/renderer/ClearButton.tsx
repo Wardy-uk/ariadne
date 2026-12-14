@@ -5,7 +5,7 @@
 import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import { PR_OPEN_QUESTION } from '../../core/machine.js';
-import { displayTitle } from '../../core/title.js';
+import { itemTitle } from '../../core/title.js';
 import type { ClearedView } from '../board.js';
 import { useApi } from './apiContext.js';
 
@@ -88,7 +88,7 @@ export function ClearAllDone({ jobs }: { jobs: Job[] }) {
     for (const job of done) {
       const why = await api.answer(job.id, { type: 'Clear' });
       if (why === PR_OPEN_QUESTION) open.push(job);
-      else if (why !== null) refused.push(`${displayTitle(job)}: ${why}`);
+      else if (why !== null) refused.push(`${itemTitle(job)}: ${why}`);
     }
     setAsking(open);
     setRefusals(refused);
@@ -99,7 +99,7 @@ export function ClearAllDone({ jobs }: { jobs: Job[] }) {
     setAsking((list) => list.filter((j) => j.id !== job.id));
     if (!yes) return;
     const why = await api.answer(job.id, { type: 'Clear', anyway: true });
-    if (why !== null) setRefusals((list) => [...list, `${displayTitle(job)}: ${why}`]);
+    if (why !== null) setRefusals((list) => [...list, `${itemTitle(job)}: ${why}`]);
   };
 
   return (
@@ -112,7 +112,7 @@ export function ClearAllDone({ jobs }: { jobs: Job[] }) {
       {asking.map((job) => (
         <div key={job.id} className="clear-ask">
           <span className="meta">
-            {displayTitle(job)}: {PR_OPEN_QUESTION}
+            {itemTitle(job)}: {PR_OPEN_QUESTION}
           </span>
           <span className="row">
             <button type="button" className="primary small" onClick={() => void answer(job, true)}>

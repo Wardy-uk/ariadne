@@ -5,16 +5,20 @@
 
 import { phaseLine } from '../../core/project.js';
 import type { ProjectsView } from '../../runner/projects.js';
+import type { ModelTag } from '../board.js';
 import { ProjectPhases } from './Projects.js';
 
 export function Plans({
   projects,
   open,
   openProject,
+  tags,
 }: {
   projects: ProjectsView;
   open: (jobId: string) => void;
   openProject: (name: string) => void;
+  /** `AppState.modelTags`: each started job's model, beside its row. */
+  tags?: Record<string, ModelTag>;
 }) {
   return (
     <main className="page plans">
@@ -40,7 +44,7 @@ export function Plans({
                 Open project screen
               </button>
             </summary>
-            <ProjectPhases project={p} open={open} />
+            <ProjectPhases project={p} open={open} {...(tags ? { tags } : {})} />
           </details>
         ))
       )}

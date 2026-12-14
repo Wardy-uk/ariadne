@@ -17,6 +17,7 @@ import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.
 import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
+import type { ModelTag } from './board.js';
 import type { OptionsView } from './options.js';
 import type { KnownRepo, TicketAsk } from './request.js';
 
@@ -59,6 +60,11 @@ export interface AppState {
   models?: OptionsView;
   /** The header's spend today: the cost claude reported for runs ended since local midnight. Missing in other hosts. */
   todayCostUsd?: number;
+  /**
+   * Each job's model tag (`modelTagsOf`), by job id: what cards and project rows show beside the job. It covers every
+   * job, Done ones too, which the banner's runs leave out. Missing in other hosts: nothing is drawn.
+   */
+  modelTags?: Record<string, ModelTag>;
 }
 
 /** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */

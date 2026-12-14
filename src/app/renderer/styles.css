@@ -122,6 +122,10 @@ input, select { height: 40px; box-sizing: border-box; }
 .field > span:first-child { font-size: 12px; font-weight: 600; color: var(--muted); }
 .field .fixed { height: 40px; display: flex; align-items: center; }
 .check { display: flex; align-items: center; gap: 6px; font-size: 12px; }
+/* The start form's Hard field is built like Run: its label, then one 40px row (checkbox and text, never wrapping). It has its
+   own class because .check, which the add-job form and project line share, centres the whole field. */
+.field.hard .fixed { gap: 6px; white-space: nowrap; }
+.field.hard input { height: auto; width: auto; padding: 0; margin: 0; }
 .row { display: flex; gap: 8px; }
 .row input { flex: 1; min-width: 0; }
 
@@ -130,6 +134,8 @@ input, select { height: 40px; box-sizing: border-box; }
 .start .grow, .plan-next .grow { flex: 999 1 480px; }
 .start .grow input { font-size: 15px; }
 .start-row button { height: 40px; }
+/* Repo's "refresh" is a link inside the label, not a 40px button: left tall, it lifted the Repo label above Run and Hard. */
+.start-row button.link { height: auto; }
 .start-row .wide { flex-basis: 100%; margin: 0; }
 .start .new-repo { flex-wrap: wrap; gap: 12px; align-items: flex-end; }
 /* The Add a repo tab: Choose… sits beside its folder at the height of the other fields. */
@@ -205,6 +211,12 @@ input, select { height: 40px; box-sizing: border-box; }
 .card-line { display: block; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; line-height: 1.35; }
 .card-title { font-weight: 600; }
 .card-meta { font-size: 12px; color: var(--muted); }
+/* The model a job runs on: normal while a step runs (live), muted otherwise. Its text is cut with …, its Hard badge kept. */
+.card-model, .planned-model { display: flex; align-items: center; gap: 6px; font-size: 12px; min-width: 0; }
+.planned-model { display: inline-flex; max-width: 100%; vertical-align: bottom; margin-left: 6px; }
+.model-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.card-model.muted, .planned-model.muted { color: var(--muted); }
+.badge.hard { flex: none; padding: 0 6px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-size: 11px; font-weight: 600; line-height: 1.5; }
 .card-wait { font-size: 12px; font-weight: 600; color: var(--wait-text); }
 .card.failed .card-wait { color: var(--stop-text); }
 /* Up next's suggestion is a card to act on, not a job: it wraps, and only its buttons click. */

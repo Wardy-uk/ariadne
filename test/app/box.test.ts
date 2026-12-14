@@ -525,3 +525,29 @@ describe('Browse… (check 13)', () => {
     expect(handler).toContain('picked.canceled ? null : (picked.filePaths[0] ?? null)');
   });
 });
+
+describe("the start form's Hard field (check 8)", () => {
+  const html = renderBox(() => memory());
+  const hard = /<label class="field hard"[^>]*>.*?<\/label>/s.exec(html)?.[0] ?? '';
+
+  it('is built like the Run field: its label span first, then one non-wrapping row holding the checkbox and its text', () => {
+    expect(hard).not.toBe('');
+    expect(hard).toMatch(/^<label class="field hard" title="Build and fix run on Opus, high, whatever Options says for them"><span>Hard<\/span><span class="fixed"><input type="checkbox"[^>]*\/> build and fix on Opus<\/span><\/label>$/);
+    // Run, beside it, is the same shape: a span label, then a .fixed row.
+    expect(html).toContain('<div class="field"><span>Run</span><span class="fixed">On this laptop, now</span></div>');
+  });
+
+  it("styles that row as a 40px nowrap flex row, and leaves the shared .check rule (add-job form, project line) alone", () => {
+    const css = read('src', 'app', 'renderer', 'styles.css');
+    expect(css).toContain('.field .fixed { height: 40px; display: flex; align-items: center; }');
+    expect(css).toContain('.field.hard .fixed { gap: 6px; white-space: nowrap; }');
+    expect(css).toContain('.field.hard input { height: auto; width: auto; padding: 0; margin: 0; }');
+    expect(css).toContain('.check { display: flex; align-items: center; gap: 6px; font-size: 12px; }');
+    expect(css).toContain('.add-job-form label.check { flex-basis: auto; margin: 0; font-weight: normal; }');
+    expect(css).toContain('.project-next button, .project-line .check { flex: none; }');
+    // Repo's refresh link is not a 40px button (it lifted the Repo label above Run and Hard).
+    expect(css).toContain('.start-row button.link { height: auto; }');
+    // The Hard field no longer uses .check, which centred the label above the inputs.
+    expect(hard).not.toMatch(/class="[^"]*\bcheck\b/);
+  });
+});

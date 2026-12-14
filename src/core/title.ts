@@ -50,6 +50,16 @@ export function displayTitle(job: Pick<Job, 'request' | 'ticketKey'> & { title?:
 }
 
 /**
+ * A job's title as the window and the desktop notifications show it: a job started from a project's planned job (`project`)
+ * has that item's id in front, "D11 · Held restart: show what it waits on", so Waiting on you says which project item a
+ * card belongs to. Any other job is `displayTitle` alone.
+ */
+export function itemTitle(job: Pick<Job, 'request' | 'ticketKey'> & { title?: string | null; project?: { plannedId: string } | null }): string {
+  const title = displayTitle(job);
+  return job.project ? `${job.project.plannedId} · ${title}` : title;
+}
+
+/**
  * A planned job's title, where the main screen's project line and the project screen name it: `Add <repo>` for an
  * Add a repo step, else its request cut as a job with no title is (`displayTitle`'s rule). The full request stays
  * behind a click.

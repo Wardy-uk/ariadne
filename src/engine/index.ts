@@ -169,7 +169,7 @@ export {
   transition,
 } from '../core/machine.js';
 export { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
-export { displaySummary, displayTitle, plannedTitle, shortTitle, ticketTitle } from '../core/title.js';
+export { displaySummary, displayTitle, itemTitle, plannedTitle, shortTitle, ticketTitle } from '../core/title.js';
 export { mergeBlock, mergeQuestion } from '../core/merge.js';
 export * from '../core/models.js';
 export { modelSettingsFile, readModelSettings } from '../runner/models.js';
