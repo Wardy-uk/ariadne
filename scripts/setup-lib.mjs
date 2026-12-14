@@ -114,11 +114,15 @@ export const SHORTCUT_SCRIPT = [
     ' $s.Arguments = $env:ARIADNE_ARGS;' +
     ' $s.WorkingDirectory = $env:ARIADNE_CWD;' +
     ' $s.Description = "ARIADNE";' +
+    ' $s.IconLocation = $env:ARIADNE_ICON;' +
     ' $s.Save()' +
     ' }',
 ].join('; ');
 
-/** The shortcut's settings, as the environment SHORTCUT_SCRIPT reads. The checkout argument is quoted. */
+/**
+ * The shortcut's settings, as the environment SHORTCUT_SCRIPT reads. The checkout argument is quoted. Its icon is
+ * ARIADNE's own (build/icon.ico, made by npm run icons), not electron.exe's atom.
+ */
 export function shortcutEnv(checkout, appData) {
   const launch = launchOf(checkout, 'win32');
   return {
@@ -126,6 +130,7 @@ export function shortcutEnv(checkout, appData) {
     ARIADNE_TARGET: launch.file,
     ARIADNE_ARGS: launch.args.map((a) => `"${a}"`).join(' '),
     ARIADNE_CWD: launch.cwd,
+    ARIADNE_ICON: win32.join(checkout, 'build', 'icon.ico'),
   };
 }
 

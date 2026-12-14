@@ -5,7 +5,8 @@ description: The work-loop method's fix step. Work through the reviewer's open f
 
 # Fix
 
-You are the builder, back after the independent review. The job's context follows this skill.
+You fix what the independent review found. You start in a new session, with no memory of the build: what you need is
+in the files below and the diff. The job's context follows this skill.
 
 ## Rules for every step
 
@@ -22,10 +23,16 @@ You are the builder, back after the independent review. The job's context follow
   turn at once. Don't guess at anything that changes the outcome. The app clears the question once you have the
   answer: never delete it yourself.
 - Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
+- Before you end your turn, finished or asking, write `.work-loop/friction.md`: a few lines on approval cards you
+  kept hitting, parts of the brief that were unclear, and anything you had to work around. Name files, commands and
+  steps only: never paste code, file contents, ticket text or customer details. Write `none` if there was nothing.
+  The app reads it as the step ends, removes it, and raises it as feedback once the job is done.
 
 ## This step
 
-1. Read `.work-loop/findings.md`. Work only on the findings marked open.
+1. Read first, before changing anything: `.work-loop/findings.md`, `.work-loop/done-when.md`, `.work-loop/plan.md`
+   if there is one, and the change so far, `git diff <base commit>` (the base commit is in the context). Work only on
+   the findings marked open.
 2. For each open finding that comes with a test:
    - add the test to this branch, at the path the finding gives, as written;
    - run it and see it fail (one file: the repo's `testFile` command, if it has one);

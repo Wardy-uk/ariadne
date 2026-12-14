@@ -3,9 +3,10 @@
 // install and left alone by an update, and an uninstaller that keeps the engineer's data unless asked, deleting it
 // only through safe-remove. CI's smoke check (installer-smoke.test.ts) runs the real installer.
 
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
+import { ICONS, trayIconFiles } from '../../src/app/about.js';
 
 const require = createRequire(import.meta.url);
 interface Config {
@@ -39,9 +40,9 @@ describe('the installer settings', () => {
     expect(config.nsis['artifactName']).toBe('ARIADNE-Setup-${version}.exe');
   });
 
-  it("uses Electron's icon until D5's lands, the one line to change named", () => {
-    expect(config.win.icon).toBeUndefined();
-    expect(readFileSync('electron-builder.cjs', 'utf8')).toMatch(/D5[\s\S]*icon: 'build\/icon\.ico'/);
+  it("uses ARIADNE's own icon, the .ico npm run icons makes, which is there", () => {
+    expect(config.win.icon).toBe('build/icon.ico');
+    expect(existsSync(config.win.icon ?? '')).toBe(true);
   });
 
   it('never publishes: no publish provider, and npm run dist builds with --publish never', () => {
@@ -70,6 +71,13 @@ describe("the files the app's scripts need", () => {
       expect(packaged(file), file).toBe(true);
     }
     for (const file of ['dist/app/main.mjs', 'dist/app/renderer.js', 'dist/app/styles.css', 'scripts/safe-remove/link-safe.cjs', 'package.json']) expect(packaged(file), file).toBe(true);
+  });
+
+  it("packages every icon file the app reads at run time (the window's, tray's, notifications' and About's)", () => {
+    const main = readFileSync('src/app/main.ts', 'utf8');
+    expect(main).toContain("const iconsDir = join(root, 'dist', 'app', 'icons');");
+    const files = [ICONS.ico, ICONS.notify, ICONS.about, ...[false, true].flatMap((w) => Object.values(trayIconFiles(w)))];
+    for (const file of files) expect(packaged(`dist/app/icons/${file}`), file).toBe(true);
   });
 
   it('packages no data file: no repos.json, jobs.sqlite, handover folder or node_modules', () => {

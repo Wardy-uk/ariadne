@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <!--
+    ARIADNE's icon: Ariadne's red thread, a ball of it with one strand leading out. The one source: npm run icons
+    makes every PNG and the .ico from this file (scripts/make-icons.mjs). Drawn on a 64 grid with nothing thinner
+    than 3 units, so the 16 px still reads as a ball with a tail; crimson with a dark outline, so it shows on light
+    and dark taskbars alike.
+  -->
+  <defs>
+    <clipPath id="ball">
+      <circle cx="38" cy="26" r="20" />
+    </clipPath>
+  </defs>
+  <!-- The strand leading out, under the ball: a dark edge, then the thread. -->
+  <path d="M34 45 C 28 52, 20 44, 14 50 S 10 59, 4 58" fill="none" stroke="#3a0a10" stroke-width="9" stroke-linecap="round" />
+  <path d="M34 45 C 28 52, 20 44, 14 50 S 10 59, 4 58" fill="none" stroke="#d8323f" stroke-width="4.5" stroke-linecap="round" />
+  <!-- The ball. -->
+  <circle cx="38" cy="26" r="21.5" fill="#3a0a10" />
+  <circle cx="38" cy="26" r="19" fill="#d8323f" />
+  <!-- The wraps of thread round it. -->
+  <g clip-path="url(#ball)" fill="none" stroke="#ffd6d9" stroke-width="3.2" stroke-linecap="round">
+    <g transform="rotate(-30 38 26)">
+      <path d="M14 15 Q 38 25 62 15" />
+      <path d="M14 24 Q 38 34 62 24" />
+      <path d="M14 33 Q 38 43 62 33" />
+    </g>
+    <g transform="rotate(60 38 26)">
+      <path d="M14 30 Q 38 42 62 30" />
+    </g>
+  </g>
+</svg>

@@ -59,6 +59,11 @@ const repos = [
 const id = (key: string | null): string => `${key ?? 'job'}-1`;
 
 describe('the one box', () => {
+  it('marks the job hard when the box says so (check 11), and leaves it out otherwise', () => {
+    expect(jobFromBox('fix the export', repos, 'C:/r/nuero', { id, hard: true })).toMatchObject({ hard: true });
+    expect(jobFromBox('fix the export', repos, 'C:/r/nuero', { id })).not.toHaveProperty('hard');
+  });
+
   it('makes a ticket job from a ticket key, in the repo picked', () => {
     expect(jobFromBox('ND-1244 find the problem and fix it', repos, 'C:/r/nuero', { id })).toEqual({
       id: 'ND-1244-1',

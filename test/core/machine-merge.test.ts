@@ -194,6 +194,8 @@ describe('only Nick merges (check 9)', () => {
     FindingsDecision: { type: 'FindingsDecision', choice: 'open-pr-anyway' },
     PrFoundDecision: { type: 'PrFoundDecision', choice: 'carry-on' },
     PrMerged: { type: 'PrMerged', sha: SHA },
+    RetryOnOpus: { type: 'RetryOnOpus' },
+    SetHard: { type: 'SetHard', hard: true },
     DeployPlanned: { type: 'DeployPlanned', mode: 'auto', repo: 'r', sha: SHA, restart: false, lines: [] },
     DeployAnswered: { type: 'DeployAnswered', choice: 'yes' },
     DeployProgress: { type: 'DeployProgress', steps: [], waitingFor: null, sha: SHA, log: null },

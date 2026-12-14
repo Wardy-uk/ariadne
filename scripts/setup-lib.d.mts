@@ -26,7 +26,7 @@ export const SHORTCUT_SCRIPT: string;
 export function shortcutEnv(
   checkout: string,
   appData: string,
-): { ARIADNE_LNK: string; ARIADNE_TARGET: string; ARIADNE_ARGS: string; ARIADNE_CWD: string };
+): { ARIADNE_LNK: string; ARIADNE_TARGET: string; ARIADNE_ARGS: string; ARIADNE_CWD: string; ARIADNE_ICON: string };
 
 export interface SetupTools {
   say(line: string): void;

@@ -42,6 +42,9 @@ const run = (jobId: string, step: StepRun['step'], over: Partial<StepRun> = {}):
   costUsd: null,
   claudePath: null,
   claudeVersion: null,
+  model: null,
+  effort: null,
+  modelUsed: null,
   ...over,
 });
 

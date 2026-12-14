@@ -188,6 +188,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   const ticket = typeof job.ticket === 'string' ? job.ticket.trim().toUpperCase() : null;
   if (job.ticket !== undefined && (ticket === null || !WORK_ITEM_KEY.test(ticket))) return `${at}: "ticket" should be a work item key, like ND-123`;
   if (job.ticket !== undefined && addRepo) return `${at}: an add-repo step has no "ticket"`;
+  if (job.hard !== undefined && typeof job.hard !== 'boolean') return `${at}: "hard" is true or false`;
   const repo = String(job.repo).trim();
   const planned: PlannedJob = {
     id: String(job.id).trim(),
@@ -203,6 +204,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (isText(job.done)) planned.done = job.done.trim();
   if (isMoscow(job.moscow)) planned.moscow = job.moscow;
   if (ticket !== null) planned.ticket = ticket;
+  if (job.hard === true) planned.hard = true;
   return planned;
 }
 
@@ -878,6 +880,7 @@ export class Projects {
         ...(ticket !== null ? { title: ticketTitle(ticket, firstLine) } : {}),
         repoPath: planned.repoPath,
         project: { project: project.name, plannedId: planned.id },
+        ...(planned.hard === true ? { hard: true } : {}),
         ...(question !== null ? { waiting: { kind: 'question' as const, text: question } } : {}),
       });
       this.errors.delete(key);

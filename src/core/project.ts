@@ -41,6 +41,8 @@ export interface PlannedJob {
    * that key, with the Jira write cards a ticket job proposes. Kept only where given.
    */
   ticket?: string;
+  /** `"hard": true`: its job runs build and fix on Opus, high (src/core/models.ts). Kept only where true. */
+  hard?: boolean;
 }
 
 /**

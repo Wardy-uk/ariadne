@@ -260,9 +260,14 @@ describe('the launch and the shortcut', () => {
       ARIADNE_TARGET: 'C:\\x\\ariadne\\node_modules\\electron\\dist\\electron.exe',
       ARIADNE_ARGS: '"C:\\x\\ariadne"',
       ARIADNE_CWD: 'C:\\x\\ariadne',
+      ARIADNE_ICON: 'C:\\x\\ariadne\\build\\icon.ico',
     });
     expect(SHORTCUT_SCRIPT).not.toMatch(/[A-Z]:\\/);
-    for (const name of ['ARIADNE_LNK', 'ARIADNE_TARGET', 'ARIADNE_ARGS', 'ARIADNE_CWD']) expect(SHORTCUT_SCRIPT).toContain(`$env:${name}`);
+    for (const name of ['ARIADNE_LNK', 'ARIADNE_TARGET', 'ARIADNE_ARGS', 'ARIADNE_CWD', 'ARIADNE_ICON']) expect(SHORTCUT_SCRIPT).toContain(`$env:${name}`);
+  });
+
+  it("carries ARIADNE's own icon, the .ico npm run icons makes, not electron.exe's atom", () => {
+    expect(SHORTCUT_SCRIPT).toContain('$s.IconLocation = $env:ARIADNE_ICON;');
     expect(read('scripts', 'setup.mjs')).toContain('shortcutEnv(checkout, appData)');
     expect(read('scripts', 'update.mjs')).toContain('launchOf(checkout)');
   });

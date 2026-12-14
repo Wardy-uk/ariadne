@@ -1,0 +1,367 @@
+// Feedback to Jira through twg, with no approval card: Nick's decision (13 Dec 2026), and the one Jira write that passes
+// none. It covers only these twg commands: `user get` (the owner's account), `jira workitem query` (the open
+// `ariadne-feedback` items), `jira workitem create` (a new item), `jira workitem comment create` (on an open feedback
+// item the query found, never another key) and `jira workitem attachment upload` (the screenshot). Every job's own Jira
+// writes (src/runner/jira.ts) keep their cards.
+//
+// Every item is saved in the store before a send is tried, so nothing is lost: a send that fails, twg signed out,
+// Setup's account hold, a missing feedback.json or the agents' daily cap keep it queued with why, and it is retried
+// every few minutes, at start and when twg signs in. One send runs at a time, so nothing goes out twice.
+
+import { randomUUID } from 'node:crypto';
+import { existsSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
+import {
+  type FeedbackInput,
+  type FeedbackItem,
+  type FeedbackSettings,
+  FEEDBACK_FILE,
+  FEEDBACK_LABEL,
+  WAITS_FOR_TOMORROW,
+  agentCapLeft,
+  feedbackLineOf,
+  frictionLineOf,
+  frictionOf,
+  parseFeedbackSettings,
+  similarSummary,
+  textsOf,
+} from '../core/feedback.js';
+import { type Job, frictionNotesOf } from '../core/job.js';
+import type { FeedbackRecord, Store } from '../store/store.js';
+import { type Exec, exec as realExec } from './exec.js';
+import { searchTickets, twgJson } from './twg.js';
+
+/** How often queued items are tried again. */
+const RETRY_EVERY_MS = 5 * 60 * 1000;
+
+/** The only twg commands feedback runs (a test holds it to them). */
+export const FEEDBACK_COMMANDS = ['user get', 'jira workitem query', 'jira workitem create', 'jira workitem comment create', 'jira workitem attachment upload'] as const;
+
+export const TWG_SIGNED_OUT = 'twg is signed out: sign in on the Setup screen';
+export const TWG_MISSING = "twg isn't installed: install it on the Setup screen";
+
+export interface FeedbackOptions {
+  store: Store;
+  /** feedback.json is read from here, fresh each send; screenshots are kept in `<data>/feedback/`. */
+  dataDir: string;
+  /** Which copy of ARIADNE this is (the machine's name), said in each item. */
+  copy: string;
+  /** ARIADNE's version, said in an agent's item (a person's comes with the form). */
+  version: string;
+  exec?: Exec;
+  now?: () => Date;
+  /** Asks twg whether it is signed in, after a send fails (Setup's probe). Without it, a failure keeps twg's own error. */
+  signInProbe?: (tool: 'twg') => Promise<'missing' | 'signed-out' | 'ok'>;
+  /** Why Jira writes wait now (Setup's twg account hold), or null. While it gives a why, nothing is sent. */
+  accountHold?: () => string | null;
+  /** Something kept or sent changed: the board redraws. */
+  onChange?: () => void;
+  retryEveryMs?: number;
+}
+
+/** What Send (or a friction note) came to: the key, or why it is kept. */
+export type SendResult = { key: string; commented: boolean } | { kept: string };
+
+/** The board's feedback line, and nothing else: the job screen asks per job. */
+export interface FeedbackStatus {
+  line: string | null;
+}
+
+/** Local midnight of the day `now` falls in, as an ISO string: the daily cap's start. */
+export function startOfLocalDay(now: Date): string {
+  return new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+}
+
+export function feedbackSettingsFile(dataDir: string): string {
+  return join(dataDir, FEEDBACK_FILE);
+}
+
+/** feedback.json read now: the settings, or why nothing can be sent. */
+export function readFeedbackSettings(dataDir: string): FeedbackSettings | string {
+  const file = feedbackSettingsFile(dataDir);
+  if (!existsSync(file)) return `${FEEDBACK_FILE} isn't set up in ARIADNE's data folder (docs/feedback.md)`;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(readFileSync(file, 'utf8'));
+  } catch (err) {
+    return `${FEEDBACK_FILE} doesn't read as JSON: ${err instanceof Error ? err.message : String(err)}`;
+  }
+  return parseFeedbackSettings(raw);
+}
+
+/** The folder screenshots wait in until sent. */
+export function screenshotsDir(dataDir: string): string {
+  return join(dataDir, 'feedback');
+}
+
+/**
+ * The screenshots in the folder no queued item names: a form closed without sending one, Send with it left unticked,
+ * or an app closed with the form open. Only `.png` files; names are compared without case (Windows).
+ */
+export function staleShots(dir: string, files: string[], keep: (string | null)[]): string[] {
+  const kept = new Set(keep.flatMap((k) => (k === null ? [] : [resolve(k).toLowerCase()])));
+  return files.filter((f) => /\.png$/i.test(f)).map((f) => join(dir, f)).filter((p) => !kept.has(resolve(p).toLowerCase()));
+}
+
+/** A work item's key from what twg printed for create: the first `<SPACE>-<n>` it names. */
+function createdKey(out: unknown, space: string): string | null {
+  const d = (out as { data?: Record<string, unknown> }).data ?? {};
+  const pick = (v: unknown): string | null => (typeof v === 'string' && new RegExp(`^${space}-\\d+$`).test(v) ? v : null);
+  const nested = (k: string): unknown => (d[k] && typeof d[k] === 'object' ? (d[k] as { key?: unknown }).key : undefined);
+  const direct = pick(d.key) ?? pick(d.issueKey) ?? pick(nested('issue')) ?? pick(nested('workItem')) ?? pick(nested('item'));
+  if (direct) return direct;
+  const m = new RegExp(`"(?:key|issueKey)"\\s*:\\s*"(${space}-\\d+)"`).exec(JSON.stringify(out));
+  return m?.[1] ?? null;
+}
+
+export class Feedback {
+  private readonly store: Store;
+  private readonly exec: Exec;
+  private readonly now: () => Date;
+  /** Owner (as written in feedback.json) to account id, looked up once per run. */
+  private readonly owners = new Map<string, string>();
+  /** The send in progress: the next waits for it. */
+  private chain: Promise<unknown> = Promise.resolve();
+  private timer: NodeJS.Timeout | null = null;
+
+  constructor(private readonly opts: FeedbackOptions) {
+    this.store = opts.store;
+    this.exec = opts.exec ?? realExec;
+    this.now = opts.now ?? (() => new Date());
+  }
+
+  /** Sweeps screenshots nothing will send, then tries what is queued now, and every few minutes. */
+  start(): void {
+    this.sweepShots();
+    void this.retry();
+    if (this.timer === null) {
+      this.timer = setInterval(() => void this.retry(), this.opts.retryEveryMs ?? RETRY_EVERY_MS);
+      this.timer.unref?.();
+    }
+  }
+
+  stop(): void {
+    if (this.timer !== null) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  /** The screenshots kept for queued items: never swept or dropped. */
+  private queuedShots(): (string | null)[] {
+    return this.store.queuedFeedback().map((r) => r.item.screenshot);
+  }
+
+  /**
+   * Deletes every screenshot no queued item names. Called at start, before any form can be open: the window can show
+   * ticket or customer text, so no copy of it is kept that won't be sent.
+   */
+  sweepShots(): void {
+    const dir = screenshotsDir(this.opts.dataDir);
+    if (!existsSync(dir)) return;
+    for (const file of staleShots(dir, readdirSync(dir), this.queuedShots())) rmSync(file, { force: true });
+  }
+
+  /**
+   * The Feedback form closed: its screenshot goes, unless a queued item will still send it (one sent is gone already).
+   * Only a plain id in the screenshots folder.
+   */
+  dropShot(id: string): void {
+    if (!/^[\w-]{1,64}$/.test(id)) return;
+    const dir = screenshotsDir(this.opts.dataDir);
+    for (const file of staleShots(dir, [`${id}.png`], this.queuedShots())) rmSync(file, { force: true });
+  }
+
+  /** A person's Send: saved first, then sent at once. Never capped. */
+  async submit(input: FeedbackInput & { version: string; screenshot: string | null }): Promise<SendResult> {
+    const item: FeedbackItem = {
+      source: 'person',
+      type: input.type,
+      text: input.text,
+      version: input.version,
+      screen: input.screen,
+      jobId: input.jobId,
+      jobTitle: null,
+      copy: this.opts.copy,
+      screenshot: input.screenshot,
+    };
+    const id = this.store.saveFeedback(item, this.now().toISOString());
+    this.opts.onChange?.();
+    return this.send(id);
+  }
+
+  /**
+   * A job that entered Done: its friction notes other than `none` become one agent item, saved, then sent (or kept).
+   * Nothing at all for a job whose notes are all `none`, or that has none, or whose notes were raised already.
+   */
+  async raiseFriction(job: Job): Promise<SendResult | null> {
+    const text = frictionOf(frictionNotesOf(job));
+    if (text === null) return null;
+    if (this.store.agentFeedbackFor(job.id) !== null) return null;
+    const item: FeedbackItem = {
+      source: 'agent',
+      type: 'friction',
+      text,
+      version: this.opts.version,
+      screen: 'job',
+      jobId: job.id,
+      jobTitle: job.title,
+      copy: this.opts.copy,
+      screenshot: null,
+    };
+    const id = this.store.saveFeedback(item, this.now().toISOString());
+    this.opts.onChange?.();
+    return this.send(id);
+  }
+
+  /** Tries every queued item, oldest first. Agent items past the day's cap stay queued till tomorrow. */
+  async retry(): Promise<void> {
+    for (const r of this.store.queuedFeedback()) await this.send(r.id);
+  }
+
+  /** The board's line: how many are kept and why, and how many friction notes wait for tomorrow. */
+  status(): FeedbackStatus {
+    const queued = this.store.queuedFeedback();
+    const waiting = queued.filter((r) => r.error === WAITS_FOR_TOMORROW);
+    const kept = queued.filter((r) => r.error !== WAITS_FOR_TOMORROW);
+    const why = kept.length > 0 ? (kept[kept.length - 1]?.error ?? null) : null;
+    return {
+      line: feedbackLineOf({ kept: kept.length, why, waitingForTomorrow: waiting.length, sentToday: this.sentToday() }),
+    };
+  }
+
+  /** The job screen's line for a job's friction note: its key, or why it is kept; null when none was raised. */
+  jobLine(jobId: string): string | null {
+    const r = this.store.agentFeedbackFor(jobId);
+    return r === null ? null : frictionLineOf({ key: r.state === 'sent' ? r.key : null, why: r.error });
+  }
+
+  private sentToday(): number {
+    return this.store.agentFeedbackSentSince(startOfLocalDay(this.now()));
+  }
+
+  /** One item's send, after any send in progress. */
+  private send(id: number): Promise<SendResult> {
+    const next = this.chain.then(() => this.trySend(id));
+    this.chain = next.catch(() => undefined);
+    return next;
+  }
+
+  private keep(r: FeedbackRecord, why: string, tried: boolean): SendResult {
+    this.store.feedbackKept(r.id, why, tried);
+    this.opts.onChange?.();
+    return { kept: why };
+  }
+
+  private async trySend(id: number): Promise<SendResult> {
+    const r = this.store.feedback(id);
+    if (r === null) return { kept: 'the item is gone' };
+    if (r.state === 'sent' && r.key !== null) return { key: r.key, commented: r.commented };
+    const hold = this.opts.accountHold?.() ?? null;
+    if (hold !== null) return this.keep(r, hold, false);
+    const settings = readFeedbackSettings(this.opts.dataDir);
+    if (typeof settings === 'string') return this.keep(r, settings, false);
+    if (r.item.source === 'agent' && agentCapLeft(this.sentToday()) === 0) return this.keep(r, WAITS_FOR_TOMORROW, false);
+
+    let sent: { key: string; commented: boolean };
+    try {
+      sent = await this.raise(r.item, settings);
+    } catch (err) {
+      return this.keep(r, await this.whyFailed(err), true);
+    }
+    this.store.feedbackSent(r.id, sent.key, sent.commented, this.now().toISOString());
+    // The screenshot goes once the item is there; one that won't attach doesn't send the item twice.
+    if (r.item.screenshot !== null) {
+      try {
+        if (existsSync(r.item.screenshot)) {
+          await twgJson(this.exec, ['jira', 'workitem', 'attachment', 'upload', '--issue-id', sent.key, '--file', r.item.screenshot]);
+        }
+      } catch {
+        // The item is sent; its text says what happened. A lost screenshot isn't worth a second item.
+      } finally {
+        rmSync(r.item.screenshot, { force: true });
+      }
+    }
+    this.opts.onChange?.();
+    return sent;
+  }
+
+  /** Why a send failed: twg asked whether it is signed in, rather than its error read. */
+  private async whyFailed(err: unknown): Promise<string> {
+    const own = err instanceof Error ? err.message : String(err);
+    if (!this.opts.signInProbe) return own;
+    try {
+      const state = await this.opts.signInProbe('twg');
+      if (state === 'signed-out') return TWG_SIGNED_OUT;
+      if (state === 'missing') return TWG_MISSING;
+    } catch {
+      // The probe failing says nothing more than the send did.
+    }
+    return own;
+  }
+
+  /** The owner's account id, by `twg user get <owner>`, once per run. */
+  private async ownerId(owner: string): Promise<string> {
+    const known = this.owners.get(owner);
+    if (known) return known;
+    const out = (await twgJson(this.exec, ['user', 'get', owner])) as { data?: { accountId?: string } };
+    const id = out.data?.accountId;
+    if (!id) throw new Error(`twg found no account for the feedback owner in ${FEEDBACK_FILE}`);
+    this.owners.set(owner, id);
+    return id;
+  }
+
+  /** The item raised: a comment on a similar open feedback item, or a new one. Throws with why. */
+  private async raise(item: FeedbackItem, s: FeedbackSettings): Promise<{ key: string; commented: boolean }> {
+    const texts = textsOf(item);
+    const open = await searchTickets(
+      this.exec,
+      `project = "${s.space}" AND labels = "${FEEDBACK_LABEL}" AND statusCategory != Done ORDER BY created DESC`,
+      50,
+    );
+    const similar = open.find((t) => t.key.startsWith(`${s.space}-`) && similarSummary(t.summary, texts.summary)) ?? null;
+    if (similar !== null) {
+      await this.withFile(texts.comment, (file) =>
+        twgJson(this.exec, ['jira', 'workitem', 'comment', 'create', '--issue-id', similar.key, '--body-file', file, '--body-format', 'plain']),
+      );
+      return { key: similar.key, commented: true };
+    }
+    const assignee = await this.ownerId(s.owner);
+    const fields = Object.entries(s.fields).flatMap(([name, value]) => ['--field', `${name}=${value}`]);
+    const out = await this.withFile(texts.description, (file) =>
+      twgJson(this.exec, [
+        'jira',
+        'workitem',
+        'create',
+        '--space',
+        s.space,
+        '--type',
+        s.issueType,
+        '--summary',
+        texts.summary,
+        '--description-file',
+        file,
+        '--description-format',
+        'plain',
+        '--assignee',
+        assignee,
+        '--labels',
+        FEEDBACK_LABEL,
+        ...fields,
+      ]),
+    );
+    const key = createdKey(out, s.space);
+    if (key === null) throw new Error('twg created the item but gave back no key: check the space for it before it is sent again');
+    return { key, commented: false };
+  }
+
+  /** The text goes through a file of its own, so no feedback text but the summary is ever on a command line. */
+  private async withFile<T>(text: string, run: (file: string) => Promise<T>): Promise<T> {
+    const file = join(tmpdir(), `ariadne-feedback-${randomUUID()}.txt`);
+    writeFileSync(file, text, { flag: 'wx' });
+    try {
+      return await run(file);
+    } finally {
+      rmSync(file, { force: true });
+    }
+  }
+}

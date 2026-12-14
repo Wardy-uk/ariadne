@@ -100,6 +100,8 @@ export class UpNext {
    * finds one of his clears it, so the next time his run out Up next asks again. Held in memory, never saved.
    */
   private othersAllowed = false;
+  /** The app is quitting: nothing reads Jira or the store again, and a read in flight changes nothing. */
+  private stopped = false;
 
   constructor(private readonly opts: UpNextOptions) {}
 
@@ -107,7 +109,18 @@ export class UpNext {
     return this.opts.now?.() ?? new Date();
   }
 
+  /**
+   * The app is quitting (before the store closes): every later call reads nothing, from the store or Jira, and tells
+   * no one; a read already in flight ends without touching either.
+   */
+  stop(): void {
+    this.stopped = true;
+  }
+
   view(): UpNextView {
+    if (this.stopped) {
+      return { suggestion: null, askOthers: 0, readAt: this.readAt, reading: false, error: null, signIn: null, accountHold: null, product: null, repoPath: null };
+    }
     const { suggestion, othersWaiting } = this.pick();
     const key = suggestion?.candidate.key ?? null;
     if (key !== null) this.readProduct(key);
@@ -135,7 +148,7 @@ export class UpNext {
       .then((p) => this.products.set(key, p), () => this.products.set(key, null))
       .finally(() => {
         this.productReads.delete(key);
-        this.opts.onChange();
+        if (!this.stopped) this.opts.onChange();
       });
   }
 
@@ -147,12 +160,14 @@ export class UpNext {
 
   /** Nick said yes to tickets not assigned to him. Re-ranks what is held; Jira isn't read again. */
   allowOthers(): void {
+    if (this.stopped) return;
     this.othersAllowed = true;
     this.opts.onChange();
   }
 
   /** Reads the queues from Jira. A read already going is shared, not repeated. Reads nothing while the account hold is on. */
   refresh(): Promise<void> {
+    if (this.stopped) return Promise.resolve();
     if (this.reading === null && (this.opts.accountHold?.() ?? null) !== null) {
       this.skippedOnHold = true;
       this.opts.onChange();
@@ -161,7 +176,7 @@ export class UpNext {
     this.skippedOnHold = false;
     this.reading ??= this.read().finally(() => {
       this.reading = null;
-      this.opts.onChange();
+      if (!this.stopped) this.opts.onChange();
     });
     this.opts.onChange();
     return this.reading;
@@ -173,6 +188,7 @@ export class UpNext {
       const found: (Candidate & { linkedNt: string[] })[] = [];
       for (const tier of TIERS) {
         const rows = await searchTickets(this.opts.exec, queues[tier], PER_TIER);
+        if (this.stopped) return;
         rows.forEach((r, order) => found.push({ ...r, tier, order, overdueNt: null }));
       }
       // One read for every linked NT, not one per ticket. Without it the queue still ranks, and the card says why.
@@ -183,6 +199,7 @@ export class UpNext {
       } catch (err) {
         note = `Ranked without the linked NT check: ${err instanceof Error ? err.message : String(err)}`;
       }
+      if (this.stopped) return;
       this.candidates = found.map(({ linkedNt, ...c }) => ({ ...c, overdueNt: linkedNt.find((k) => overdue.has(k)) ?? null }));
       this.readAt = this.now().toISOString();
       this.error = note;
@@ -190,6 +207,7 @@ export class UpNext {
       // A read that finds one of Nick's own ends the yes to others, even before the window shows it.
       this.pick();
     } catch (err) {
+      if (this.stopped) return;
       this.error = err instanceof Error ? err.message : String(err);
       // twg is asked whether it is signed in, rather than its error read.
       const found = this.opts.signInProbe ? await this.opts.signInProbe('twg').catch(() => 'ok' as const) : 'ok';
@@ -228,6 +246,7 @@ export class UpNext {
   }
 
   private dismiss(key: string, kind: 'skip' | 'not-mine'): void {
+    if (this.stopped) return;
     const now = this.now();
     this.opts.store.dismiss({ key, kind, until: kind === 'skip' ? skipUntil(now) : null }, now.toISOString());
     // Re-ranked from what is held; Jira is read again only once nothing is left. An ask isn't nothing: others are held.

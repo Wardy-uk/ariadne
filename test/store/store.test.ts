@@ -96,17 +96,19 @@ describe('the store', () => {
     expect(store.runsEndedSince('2026-12-13T00:00:00.000Z')).toEqual([]);
   });
 
-  it('keeps no tool call text: step_runs has the columns it had before, and there is no new table', () => {
+  it('keeps no tool call text: step_runs has the columns it had before (and the model), and there is no new table', () => {
     const store = new Store(':memory:');
     const db = (store as unknown as { db: { prepare(sql: string): { all(): { name: string }[] } } }).db;
     const columns = (table: string): string[] => db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name);
     expect(columns('step_runs')).toEqual([
       'id', 'job_id', 'step', 'session_id', 'pid', 'started_at', 'ended_at', 'api_key_source', 'outcome',
-      'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version',
+      'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version', 'model', 'effort', 'model_used',
     ]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
-    // project_switches is the projects' keep going switch, and accounts Setup's confirmed accounts: neither is activity.
-    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    // project_switches is the projects' keep going switch, accounts Setup's confirmed accounts, and feedback the outbox of
+    // items to Jira (what a person or a job's notes said, already meant to leave): none is a step's activity.
+    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    expect(columns('feedback')).toEqual(['id', 'source', 'job_id', 'json', 'state', 'key', 'commented', 'error', 'tries', 'created_at', 'sent_at']);
     // The accounts table holds only the account: no token, no other field a tool reports.
     expect(columns('accounts')).toEqual(['tool', 'account_id', 'name', 'login', 'at']);
   });
@@ -125,5 +127,70 @@ describe('the store', () => {
     const { prOpenedAt: _p, ...old } = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
     store.saveJob(old as never);
     expect(store.getJob('j')?.prOpenedAt).toBeNull();
+  });
+});
+
+describe("a run's model and effort (check 5)", () => {
+  it('keeps the model and effort a run started with, and the model claude reported', () => {
+    const store = new Store(':memory:');
+    const id = store.startRun('j', 'build', 'S', '2026-12-13T10:00:00.000Z');
+    expect(store.runsFor('j')[0]).toMatchObject({ model: null, effort: null, modelUsed: null });
+    store.setRunModel(id, 'sonnet', 'high');
+    store.setRunModelUsed(id, 'claude-sonnet-5-5');
+    expect(store.runsFor('j')[0]).toMatchObject({ model: 'sonnet', effort: 'high', modelUsed: 'claude-sonnet-5-5' });
+  });
+
+  it('opens a database saved before the columns, and its old runs read null', async () => {
+    const { mkdtempSync, rmSync } = await import('node:fs');
+    const { tmpdir } = await import('node:os');
+    const { join } = await import('node:path');
+    const { DatabaseSync } = await import('node:sqlite');
+    const dir = mkdtempSync(join(tmpdir(), 'store-old-'));
+    const file = join(dir, 'jobs.sqlite');
+    try {
+      const old = new DatabaseSync(file);
+      old.exec(`CREATE TABLE step_runs (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, step TEXT NOT NULL, session_id TEXT NOT NULL,
+        pid INTEGER, started_at TEXT NOT NULL, ended_at TEXT, api_key_source TEXT, outcome TEXT,
+        duration_ms INTEGER, num_turns INTEGER, cost_usd REAL, claude_path TEXT, claude_version TEXT)`);
+      old.prepare("INSERT INTO step_runs (job_id, step, session_id, started_at, cost_usd) VALUES ('j', 'fix', 'S', 'T0', 8.88)").run();
+      old.close();
+      const store = new Store(file);
+      expect(store.runsFor('j')).toEqual([expect.objectContaining({ step: 'fix', costUsd: 8.88, model: null, effort: null, modelUsed: null })]);
+      store.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('the store after close (13 Dec 2026: a timer read it as the app quit, and threw)', () => {
+  it('answers quietly: reads give nothing, writes do nothing, and close again does not throw', () => {
+    const store = new Store(':memory:');
+    const job = createJob({ id: 'j', request: 'r', kind: 'build', repoPath: '.', baseBranch: 'main' }, 'T0');
+    store.saveJob(job);
+    store.confirmAccount({ tool: 'twg', id: 'a', name: 'A', login: null, at: 'T0' });
+    store.close();
+    expect(store.isClosed).toBe(true);
+    expect(store.allJobs()).toEqual([]);
+    expect(store.getJob('j')).toBeNull();
+    expect(store.confirmedAccounts()).toEqual([]);
+    expect(() => store.saveJob({ ...job, request: 'changed' })).not.toThrow();
+    expect(store.getJob('j')).toBeNull();
+    expect(() => store.close()).not.toThrow();
+  });
+
+  it('no method throws after close, whatever it is given', () => {
+    const store = new Store(':memory:');
+    store.close();
+    const methods = Object.getOwnPropertyNames(Store.prototype).filter(
+      (m) => m !== 'constructor' && typeof Object.getOwnPropertyDescriptor(Store.prototype, m)?.value === 'function',
+    );
+    expect(methods.length).toBeGreaterThan(20);
+    const anything = [{ id: 'x', jobId: 'x', item: {}, key: 'x', tool: 'twg' }, 'x', 'x', 'x', 'x'];
+    for (const m of methods) {
+      const call = (store as unknown as Record<string, (...a: unknown[]) => unknown>)[m];
+      expect(() => call?.apply(store, anything), m).not.toThrow();
+    }
   });
 });

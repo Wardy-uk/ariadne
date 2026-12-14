@@ -10,6 +10,12 @@ describe('opening a session in Windows Terminal', () => {
       '-w', '0', 'new-tab', '--title', 'ND-1', '-d', 'C:/data/work/jobs/nd-1-abc', 'C:/Programs/Claude Code/claude.exe', '--resume', 'S1',
     ]);
   });
+
+  it("resumes on the model and effort the session last ran with, not the laptop's own", () => {
+    const claude = { file: 'claude.exe', args: [], version: '2.1.341' };
+    const place = { folder: 'C:/w', sessionId: 'S1', model: { model: 'sonnet', effort: 'high' as const } };
+    expect(resumeTabArgs(claude, place, 'ND-1').slice(-6)).toEqual(['--resume', 'S1', '--model', 'sonnet', '--effort', 'high']);
+  });
 });
 
 describe('trusting a new clone', () => {
