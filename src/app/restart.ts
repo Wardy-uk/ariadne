@@ -32,10 +32,14 @@ export const WMI_LAUNCH_SCRIPT = [
   'if ($r.ReturnValue -ne 0) { [Console]::Error.WriteLine("Win32_Process.Create returned " + $r.ReturnValue); exit 1 }',
 ].join('\n');
 
-/** One path or argument as part of a Windows command line: quoted whole. A quote inside it can't be put in one, so none is accepted. */
+/**
+ * One path or argument as part of a Windows command line: quoted whole. A quote inside it can't be put in one, so none
+ * is accepted. Backslashes right before the closing quote are doubled (CommandLineToArgvW: `\"` is a literal quote), so
+ * a path ending in a backslash doesn't swallow the argument after it.
+ */
 function quoted(part: string): string {
   if (part.includes('"') || /[\r\n\0]/.test(part)) throw new Error(`can't start the relauncher: "${part}" has a character a command line can't carry`);
-  return `"${part}"`;
+  return `"${part}${'\\'.repeat(/\\*$/.exec(part)![0].length)}"`;
 }
 
 /** The relauncher's own command line: node, scripts/relaunch.mjs, the old app's pid, the checkout and the log file. */

@@ -60,6 +60,50 @@ describe('the relauncher is started outside the old app\'s job', () => {
     );
   });
 
+  it('a checkout ending in a backslash reaches the relauncher as itself, not swallowing the log path (Windows argv rules)', () => {
+    // CommandLineToArgvW / the C runtime's rules, which node's own argv follows: 2n backslashes then a quote are n
+    // backslashes and the quote toggles; 2n+1 then a quote are n and a literal quote; other backslashes are literal.
+    const argvOf = (line: string): string[] => {
+      const out: string[] = [];
+      let cur = '';
+      let inQuotes = false;
+      let any = false;
+      for (let i = 0; i < line.length; i++) {
+        const c = line[i];
+        if (c === '\\') {
+          let n = 0;
+          while (line[i] === '\\') { n++; i++; }
+          if (line[i] === '"') {
+            cur += '\\'.repeat(Math.floor(n / 2));
+            if (n % 2 === 1) cur += '"';
+            else inQuotes = !inQuotes;
+            any = true;
+          } else {
+            cur += '\\'.repeat(n);
+            i--;
+          }
+          any = true;
+        } else if (c === '"') {
+          inQuotes = !inQuotes;
+          any = true;
+        } else if ((c === ' ' || c === '\t') && !inQuotes) {
+          if (any) out.push(cur);
+          cur = '';
+          any = false;
+        } else {
+          cur += c;
+          any = true;
+        }
+      }
+      if (any) out.push(cur);
+      return out;
+    };
+    const checkout = 'C:\\Users\\Pilot\\ariadne\\';
+    expect(argvOf(relauncherCommandLine(NODE, SCRIPT, 4242, checkout, LOG))).toEqual([NODE, SCRIPT, '4242', checkout, LOG]);
+    const spaced = 'C:\\Users\\Pilot\\my ariadne\\\\';
+    expect(argvOf(relauncherCommandLine(NODE, SCRIPT, 4242, spaced, LOG))).toEqual([NODE, SCRIPT, '4242', spaced, LOG]);
+  });
+
   it("refuses a path with a quote or a line break in it: a command line can't carry one", () => {
     expect(() => relauncherCommandLine(NODE, SCRIPT, 1, 'C:\\a"b', LOG)).toThrow(/can't start the relauncher/);
     expect(() => relauncherCommandLine(NODE, SCRIPT, 1, 'C:\\a\nb', LOG)).toThrow(/can't start the relauncher/);
