@@ -2,7 +2,8 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
-import { type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
+import { dataCardOf } from '../../core/datacard.js';
+import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
@@ -142,6 +143,10 @@ export function WaitPanel({
       );
       break;
     }
+    case 'data-request':
+      // Only a person runs the SQL; the pasted rows go to the step, masked, and who ran it is recorded by the app.
+      body = <DataCard item={item} busy={busy} onRan={(result) => answer({ type: 'DataRan', result, by: '' })} />;
+      break;
     case 'open-pr':
       body = (
         <>
@@ -335,11 +340,62 @@ export function WaitPanel({
   }
 
   return (
-    <section className={`wait ${item.kind === 'stopped' || item.kind === 'sign-in' ? 'stopped' : ''}`}>
+    <section className={panelClass(item)}>
       <h3>{waitLabel(item)}</h3>
       {body}
       {error && <p className="error">{error}</p>}
     </section>
+  );
+}
+
+/** A panel's classes: a stop is red, a data card amber (read) or red (fix), anything else the plain amber wait. */
+function panelClass(item: StripItem): string {
+  if (item.kind === 'stopped' || item.kind === 'sign-in') return 'wait stopped';
+  if (item.kind === 'data-request') return `wait data-card ${dataCardOf(item).tone === 'fix' ? 'data-fix' : 'data-read'}`;
+  return 'wait';
+}
+
+/**
+ * A data card: the database, why it is asked, the SQL with Copy, a paste box and "I ran this" (off while the box is
+ * empty). A fix is headed "Run this FIX" and drawn in its own colour (`data-fix`). A refused paste shows its why under it.
+ * ARIADNE runs nothing: the person runs the SQL themselves.
+ */
+export function DataCard({ item, busy, onRan }: { item: DataRequestWait; busy: boolean; onRan: (result: string) => void }) {
+  const [result, setResult] = useState('');
+  const [copied, setCopied] = useState(false);
+  const card = dataCardOf(item);
+  const copy = (): void => {
+    void navigator.clipboard.writeText(item.sql).then(() => setCopied(true));
+  };
+  return (
+    <>
+      <p className="ask">
+        <strong {...(card.tone === 'fix' ? { className: 'data-fix-heading' } : {})}>{card.heading}</strong>
+      </p>
+      <p>
+        <strong>Database:</strong> {item.database}
+      </p>
+      <p>
+        <strong>Why:</strong> {item.why}
+      </p>
+      <p className="muted small">{card.note}</p>
+      <pre className="data-sql">{item.sql}</pre>
+      <div className="actions">
+        <button type="button" onClick={copy}>
+          {copied ? 'Copied' : 'Copy'}
+        </button>
+      </div>
+      <label className="field">
+        <span>Paste the result here (rows only: a password, token or connection string is refused)</span>
+        <textarea rows={5} value={result} onChange={(e) => setResult(e.target.value)} />
+      </label>
+      {item.refused && <p className="error">{item.refused}</p>}
+      <div className="actions">
+        <button type="button" className="primary" disabled={busy || !result.trim()} onClick={() => onRan(result)}>
+          I ran this
+        </button>
+      </div>
+    </>
   );
 }
 

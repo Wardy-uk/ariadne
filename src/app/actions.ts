@@ -41,6 +41,8 @@ export function windowActions({ runner, projects, who }: WindowActionDeps): Wind
       if (a.type === 'MergePr') return runner.mergeNow(jobId);
       if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(jobId, a.on === true);
       if (a.type === 'SizeCarryOn') return runner.dispatch(jobId, { type: 'SizeCarryOn', by: who?.() ?? 'you' });
+      // "I ran this" is recorded under the confirmed account's name, never the window's.
+      if (a.type === 'DataRan') return runner.dispatch(jobId, { type: 'DataRan', result: typeof a.result === 'string' ? a.result : '', by: who?.() ?? 'you' });
       return runner.dispatch(jobId, a);
     },
     approve(approvalId, allow) {

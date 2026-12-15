@@ -124,6 +124,8 @@ export const ANSWERS = [
   // The size card: Hand off (the default) ends the job as handed off; Carry on anyway is recorded on the job, with who.
   'SizeHandOff',
   'SizeCarryOn',
+  // A data card's "I ran this": the pasted result goes to the step, the app says who ran it.
+  'DataRan',
   'OpenPrApproved',
   'FindingsDecision',
   'PrFoundDecision',

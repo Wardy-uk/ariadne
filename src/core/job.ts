@@ -110,7 +110,30 @@ export type Wait =
   | { kind: 'repo-found'; repo: string; why: string }
   | CreateRemoteWait
   | ApprovePhaseWait
-  | SizeLimitWait;
+  | SizeLimitWait
+  | DataRequestWait;
+
+/** A data card's kind: a read (SELECT only) or a fix (a checked UPDATE or DELETE). Both are SQL for a person to run. */
+export type DataKind = 'read' | 'fix';
+
+/**
+ * A step needs live data: it wrote data-request.md and ended its turn. A person runs the SQL (ARIADNE never touches a
+ * database), pastes the result and says "I ran this" (DataRan). `refused`: why the last paste wasn't taken (a connection
+ * string, a password or a token); the wait stays.
+ */
+export type DataRequestWait = { kind: 'data-request'; request: DataKind; database: string; why: string; sql: string; refused?: string };
+
+/** One answered data card: who ran it (the Setup-confirmed Jira account), when, for which ticket, and what came back. */
+export interface DataRun {
+  at: string;
+  by: string;
+  ticketKey: string | null;
+  kind: DataKind;
+  database: string;
+  lines: number;
+  masked: number;
+  cut: boolean;
+}
 
 /** Where the "too big for ARIADNE?" card was raised: the same card at each. */
 export type SizeAfter = 'understand' | 'plan' | 'build' | 'fix';
@@ -341,6 +364,8 @@ export interface Job {
   planSize?: PlanSize | null;
   /** Each time Nick (or the engineer) carried on past a size limit: who, when and what. Read `?? []`. */
   sizeOverrides?: SizeOverride[];
+  /** Each data card answered ("I ran this"): a fix card is offered only once a read is here. The result is never kept. Read `?? []`. */
+  dataRuns?: DataRun[];
 }
 
 /** What triage decided: a code change small enough for ARIADNE, an answer, or a hand off to proper dev. */

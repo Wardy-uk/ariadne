@@ -22,6 +22,13 @@ You are the builder. The job's context follows this skill: the request, and the 
   turn at once. Don't guess at anything that changes the outcome. The app clears the question once you have the
   answer: never delete it yourself.
 - Don't push, don't open a PR and don't write to Jira: the app does those, after the engineer approves.
+- If you need live data (a count, a few rows, a fix to rows), never connect to a database and never ask for a login: write
+  `.work-loop/data-request.md` and end your turn at once. Its first lines are `Database: <name>`, `Kind: read` (or `fix`) and
+  `Why: <what and why, one line>`, then one fenced ```sql block. A read is SELECT only, with TOP or WHERE and no `SELECT *`
+  over a whole table. A fix is allowed only after a read card was answered, and holds in order a preview SELECT with a
+  `-- expected: N` line before it, a before-values SELECT, BEGIN TRAN, one UPDATE or DELETE with a WHERE, a check of
+  @@ROWCOUNT against N that rolls back when it differs, and COMMIT. A person runs the SQL, and you are resumed with the
+  result: live data, with emails and phone numbers masked. Don't copy it into code, tests, logs or the PR.
 - Before you end your turn, finished or asking, write `.work-loop/friction.md`: a few lines on approval cards you
   kept hitting, parts of the brief that were unclear, and anything you had to work around. Name files, commands and
   steps only: never paste code, file contents, ticket text or customer details. Write `none` if there was nothing.

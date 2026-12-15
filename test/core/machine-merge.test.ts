@@ -197,6 +197,7 @@ describe('only Nick merges (check 9)', () => {
     RetryOnOpus: { type: 'RetryOnOpus' },
     SizeHandOff: { type: 'SizeHandOff' },
     SizeCarryOn: { type: 'SizeCarryOn', by: 'you' },
+    DataRan: { type: 'DataRan', result: 'a', by: 'you' },
     HandedOff: { type: 'HandedOff', branch: null },
     SetHard: { type: 'SetHard', hard: true },
     DeployPlanned: { type: 'DeployPlanned', mode: 'auto', repo: 'r', sha: SHA, restart: false, lines: [] },

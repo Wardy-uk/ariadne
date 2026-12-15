@@ -99,3 +99,20 @@ describe('docs/pilot.md', () => {
     expect(text).toContain('<KEY>-123');
   });
 });
+
+describe('docs/pilot.md: data cards', () => {
+  const page = join(ROOT, 'docs', 'pilot.md');
+  const text = existsSync(page) ? readFileSync(page, 'utf8') : '';
+  const section = text.slice(text.search(/^#{2,3} Data cards/m)).split(/\n#{1,3} /)[0] ?? '';
+
+  it('describes the read and fix cards, the guards file, and what is masked and capped', () => {
+    expect(text).toMatch(/^#{2,3} Data cards/m);
+    for (const word of ['ARIADNE never touches a database', 'data-request.md', 'Copy', 'I ran this', 'SELECT only', 'Fix card', 'only once a read card has been answered', '-- expected: N', 'BEGIN TRAN', '@@ROWCOUNT', 'ROLLBACK', 'data-guards.json', 'neverQuery', '[email]', '[phone]', '200 lines or 50 KB', 'connection string']) {
+      expect(section, word).toContain(word);
+    }
+  });
+
+  it('no longer says data cards are not in ARIADNE yet', () => {
+    expect(text).not.toMatch(/are not in\s+ARIADNE yet/);
+  });
+});
