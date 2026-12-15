@@ -4,6 +4,7 @@
 import {
   type ApprovePhaseWait,
   type CreateRemoteWait,
+  type DataRequestWait,
   type Deploy,
   type JiraWrite,
   type Job,
@@ -25,6 +26,7 @@ import {
   shortSha,
   waitsOnYou,
 } from '../core/job.js';
+import { dataWaitLine } from '../core/datacard.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
@@ -61,6 +63,8 @@ export type WaitItem =
   | ApprovePhaseWait
   /** The work is past a size limit: Hand off (the default) or Carry on anyway. */
   | SizeLimitWait
+  /** A step needs live data: SQL for a person to run, the result pasted back. A fix card has `request: 'fix'` (its own colour). */
+  | DataRequestWait
   /** `retryOnOpus`: the step failed twice on another model, so Retry on Opus is offered beside Resume. */
   | { kind: 'stopped'; reason: string; retryOnOpus?: boolean }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
@@ -224,6 +228,8 @@ export function waitLabel(item: StripItem): string {
       return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
     case 'size-limit':
       return 'Waiting on you: too big for ARIADNE?';
+    case 'data-request':
+      return `Waiting on you: ${dataWaitLine(item)}`;
     case 'approve-phase':
       if (item.state === 'adding') return 'Adding the phase…';
       return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';

@@ -3,6 +3,7 @@
 
 import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { type DataGuards, NO_GUARDS, assessDataRequest, fixOffered, parseGuards } from '../core/datacard.js';
 import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
 import { type SizeLimits, measureList, parseFileList } from '../core/size.js';
@@ -23,6 +24,7 @@ export type HandoverFile =
   | 'finding.md'
   | 'handoff.md'
   | 'update.md'
+  | 'data-request.md'
   | 'friction.md';
 
 /**
@@ -35,8 +37,27 @@ export function takeFriction(folder: string): string | null {
   return text === null || text.trim() === '' ? null : text.trim();
 }
 
+/** `<data>/data-guards.json`: no file is no guards. One that doesn't read is `{ error }`, never "no guards". */
+export function readDataGuards(dataDir: string): DataGuards | { error: string } {
+  const file = join(dataDir, 'data-guards.json');
+  return existsSync(file) ? parseGuards(readFileSync(file, 'utf8')) : NO_GUARDS;
+}
+
+/**
+ * What the step's data-request.md asks for (a step that needs live data writes it and ends its turn), held to the SQL
+ * rules and to data-guards.json, read fresh each time; null when the step wrote none. A guards file that doesn't
+ * read refuses the request, saying so, rather than letting it through.
+ */
+export function readDataRequest(folder: string, dataDir: string, job: Job): StepCheck['dataRequest'] {
+  const text = readHandover(folder, 'data-request.md');
+  if (text === null) return null;
+  const guards = readDataGuards(dataDir);
+  if ('error' in guards) return { refused: [`${guards.error}: fix data-guards.json, then Resume`] };
+  return assessDataRequest(text, guards, fixOffered(job));
+}
+
 /** The handover files the job screen shows, in its order. */
-export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'finding.md', 'handoff.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md'];
+export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'finding.md', 'handoff.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md', 'data-request.md'];
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);

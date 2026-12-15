@@ -47,7 +47,7 @@ import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { copyHandover, gatherCheck, handoverPath, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
+import { copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
@@ -243,6 +243,8 @@ const PR_WATCH_EVERY_MS = 3 * 60 * 1000;
 /** How often an armed job's PR is read again, to merge it soon after its checks pass. */
 /** The most of finding.md a Jira write carries. */
 const FINDING_MAX = 30_000;
+/** The Claude steps that may ask for live data (data-request.md). A reviewer may not: its review stays independent of it. */
+const DATA_STEPS: string[] = ['understand', 'plan', 'build', 'fix', 'plan-phase'];
 const MERGE_WATCH_EVERY_MS = 30_000;
 /** After the app's merge, the tries at reading its merge commit, and the time between them. */
 const MERGE_SHA_TRIES = 3;
@@ -836,6 +838,12 @@ export class Runner {
         // Nick carried on past understand's hand-off: its handoff.md goes, so the re-run isn't read as a second one.
         const folder = this.store.getWorkspace(after.id)?.worktree;
         if (folder) removeHandover(folder, 'handoff.md');
+        return;
+      }
+      case 'DropDataRequest': {
+        // The data card was answered (or its request refused): the file goes, so the step that carries on isn't read as asking.
+        const folder = this.store.getWorkspace(after.id)?.worktree;
+        if (folder) removeHandover(folder, 'data-request.md');
         return;
       }
       case 'WriteJira':
@@ -1629,6 +1637,12 @@ export class Runner {
       }
       friction = readFriction();
       outcome = await this.outcomeOf(e.step, result, live, stepDir, limits);
+      // A step that needs live data writes data-request.md and ends. The reviewer isn't told about it, so a review stays
+      // independent of live data. Read fresh (rules, guards, and whether a read was answered), judged by the machine.
+      if (outcome.kind === 'finished' && DATA_STEPS.includes(e.step)) {
+        const dataRequest = readDataRequest(stepDir.worktree, this.opts.dataDir, this.mustGetJob(jobId));
+        if (dataRequest) outcome = { ...outcome, check: { ...outcome.check, dataRequest } };
+      }
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
       }

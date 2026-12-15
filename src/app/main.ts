@@ -490,6 +490,8 @@ function waitKey(item: WaitItem): string {
   if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;
   // The same card after a step is news again; Carry on anyway into a different breach is too.
   if (item.kind === 'size-limit') return `size-limit:${item.after}:${item.breaches.map((b) => b.limit).join(',')}:${item.reason?.limit ?? ''}`;
+  // A read card then a fix card is news each time; a refused paste is not.
+  if (item.kind === 'data-request') return `data-request:${item.request}:${item.database}`;
   return item.kind;
 }
 

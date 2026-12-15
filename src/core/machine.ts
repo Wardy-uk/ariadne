@@ -2,9 +2,11 @@
 // and the effects the runner must carry out. No I/O, no clock (callers pass `at`), so every move is
 // unit-tested. This is the part Theseus spread across leads and duties.
 
+import { type DataRequest, checkResult, dataMessage, dataWaitLine } from './datacard.js';
 import type { DraftWrite } from './jira.js';
 import { checksPending, mergeBlock, mergeGivesUp } from './merge.js';
 import {
+  type DataRun,
   type Deploy,
   type DeployStepRecord,
   type JiraMoment,
@@ -130,10 +132,17 @@ export type Effect =
   | { type: 'HandOff' }
   /** Nick carried on past understand's hand-off: remove the agent's handoff.md so the re-run isn't read as a second one. */
   | { type: 'DropHandoff' }
+  /** The data card was answered (or refused): remove data-request.md, so the resumed run isn't read as asking again. */
+  | { type: 'DropDataRequest' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
 export interface StepCheck {
+  /**
+   * From data-request.md, which the step left to ask for live data: parsed, linted and held to data-guards.json by the
+   * runner (`assessDataRequest`), so the machine only decides. Checked before the step's own checks.
+   */
+  dataRequest?: { ok: DataRequest } | { refused: string[] } | null;
   briefExists?: boolean;
   /** done-when.md: how we'll know it's fixed. The reviewer's only view of the brief. */
   doneWhenExists?: boolean;
@@ -200,6 +209,11 @@ export type JobEvent =
   | { type: 'SizeHandOff' }
   /** The size card's Carry on anyway: recorded on the job (`by`: who, as the app knows them), those limits lifted. */
   | { type: 'SizeCarryOn'; by: string }
+  /**
+   * "I ran this" on a data card: `result` is what the engineer pasted, `by` who (as the app knows them: never taken from
+   * the window). A paste with a connection string, password or token is refused and the wait stays.
+   */
+  | { type: 'DataRan'; result: string; by: string }
   /** The app committed the work and wrote handoff.md: where the branch and its commit are. Null: no work on the branch. */
   | { type: 'HandedOff'; branch: { name: string; sha: string | null } | null }
   /** Nick marks the job hard (build and fix on Opus, high), or not. Only while no step runs. */
@@ -377,6 +391,21 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
               ? runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at)
               : runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
       return { ...next, effects: [said, ...next.effects] };
+    }
+
+    case 'DataRan': {
+      const w = job.waiting;
+      if (w?.kind !== 'data-request') return reject(job, 'no data request is waiting');
+      if (!isClaudeStep(job.step)) return reject(job, 'no step is waiting for the data');
+      const checked = checkResult(event.result);
+      // A refused paste records nothing and sends nothing: the wait stays, with the reason on its card.
+      if ('refused' in checked) return ok({ ...job, waiting: { ...w, refused: checked.refused } });
+      const by = event.by.trim() || 'you';
+      const run: DataRun = { at, by, ticketKey: job.ticketKey ?? null, kind: w.request, database: w.database, lines: checked.lines, masked: checked.masked, cut: checked.cut.length > 0 };
+      const answered: Job = { ...job, dataRuns: [...(job.dataRuns ?? []), run] };
+      // The same step carries on in its own session, told the result is live data. The request file goes first.
+      const t = runStep(answered, job.step, resumeOrNew(job.stepSessionId), dataMessage(checked), at);
+      return { ...t, effects: [notify(job, `${dataWaitLine(w)}: ran by ${by}`), { type: 'DropDataRequest' }, ...t.effects] };
     }
 
     case 'HandedOff': {
@@ -1012,6 +1041,16 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
   if (outcome.kind === 'question') return wait(job, { kind: 'question', text: outcome.text });
 
   const check = outcome.check;
+  // A step that asked for live data ends here, whatever else it wrote: the card comes first, and the step's own checks
+  // run when it ends again. A refused request stops the step; Resume tells it why, and the file goes so it isn't read again.
+  if (check.dataRequest) {
+    if ('refused' in check.dataRequest) {
+      const stopped = stop(job, `${step}'s data request was refused: ${check.dataRequest.refused.join('; ')}`);
+      return { ...stopped, effects: [{ type: 'DropDataRequest' }, ...stopped.effects] };
+    }
+    const { kind, database, why, sql } = check.dataRequest.ok;
+    return wait(job, { kind: 'data-request', request: kind, database, why, sql });
+  }
   switch (step) {
     case 'understand': {
       // stop.md is the engineer saying stop (or "not this repo"): the only bare end. A non-code ticket is an Answer, a too
@@ -1286,6 +1325,8 @@ export function describeWait(waiting: Wait): string {
         : createRemoteQuestion(waiting);
     case 'size-limit':
       return `too big for ARIADNE after ${waiting.after}: ${sizeWhyLine(waiting.breaches, waiting.estimated === true, waiting.reason)}: hand off, or carry on?`;
+    case 'data-request':
+      return `${dataWaitLine(waiting)}, then paste the result`;
     case 'approve-phase':
       if (waiting.state === 'adding') return 'adding the phase to the project';
       return waiting.state === 'failed'

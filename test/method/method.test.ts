@@ -283,3 +283,28 @@ describe('triage: the three outcomes and the size limits', () => {
     }
   });
 });
+
+describe('data requests: live data is SQL for a person to run (check 11)', () => {
+  const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8');
+
+  it('understand, build and fix tell the step to write data-request.md, end its turn, and never connect to a database', () => {
+    for (const step of ['understand', 'build', 'fix'] as const) {
+      const text = skill(step).replace(/\s+/g, ' ');
+      expect(text, step).toContain('.work-loop/data-request.md');
+      expect(text, step).toMatch(/never connect to a database/);
+      expect(text, step).toMatch(/end your turn at once/);
+      expect(text, step).toContain('-- expected: N');
+      expect(text, step).toMatch(/live data/);
+    }
+  });
+
+  it('no reviewer is told it may ask for data, so a review stays independent of live data', () => {
+    for (const step of ['review', 'recheck'] as const) expect(skill(step)).not.toContain('data-request.md');
+  });
+
+  it('the README holds the contract: the lines, both kinds, the guards file, what is masked and capped', () => {
+    for (const word of ['`data-request.md`', '`Database: <name>`', '`Kind: read`', '`Why:', 'SELECT only', '`-- expected: N`', 'BEGIN TRAN', '@@ROWCOUNT', 'ROLLBACK', 'COMMIT', 'data-guards.json', 'neverQuery', '200 lines and 50 KB', 'masked', 'I ran this', 'ARIADNE never touches a database']) {
+      expect(readme, word).toContain(word);
+    }
+  });
+});

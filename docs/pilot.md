@@ -156,9 +156,42 @@ To change the limits for a repo, edit its entry in `repos.json` (in ARIADNE's da
 leading `!` leaves a path out. A value ARIADNE can't read stops the step with the reason: it never quietly uses the
 default instead.
 
-**Data cards** (a diagnosis that needs a query, and proposed data fixes) are the next piece of this work and are not in
-ARIADNE yet. ARIADNE never touches a database: it holds no login and runs no query. When they arrive, the agent will write
-SQL into a card and you will run it yourself and paste the result back.
+### Data cards: SQL for you to run
+
+ARIADNE never touches a database: it holds no login, stores no password or connection string and runs no query. When a
+step (understand, plan, build or fix; never a reviewer) needs live data, it writes `.work-loop/data-request.md` and ends
+its turn, and the job shows a **data card** in Waiting on you: the database, what the step wants and why, the SQL with a
+**Copy** button, and a box to paste the result into. You run the SQL yourself, in SSMS or Azure Data Studio, paste the
+rows and press **I ran this**. The same step carries on with the result, told it is live data. ARIADNE records who ran it
+(the Jira account confirmed on Setup, never what the window says), when, and the ticket key.
+
+- **Read card** (amber). SELECT only. ARIADNE refuses a request with INSERT, UPDATE, DELETE, MERGE, DROP, ALTER,
+  TRUNCATE, EXEC or EXECUTE in it, a `SELECT INTO`, or a `SELECT *` with neither `TOP` nor `WHERE` (`COUNT(*)` is fine).
+  A keyword inside a string or a comment doesn't count. The step is stopped with each reason, and Resume tells it.
+- **Fix card** (red, headed "Run this FIX: it changes live data"). Offered only once a read card has been answered in the
+  same job. It must hold, in order: a preview SELECT with a `-- expected: N` comment before it, a before-values SELECT,
+  `BEGIN TRAN`, one UPDATE or DELETE with a WHERE, a check of `@@ROWCOUNT` against N that does `ROLLBACK` when it differs,
+  and `COMMIT`. It refuses a missing WHERE, DROP, TRUNCATE, ALTER, EXEC, INSERT and MERGE. Run the preview first and
+  check the count is what the card says before you run the rest.
+
+The checks are a guard, not a parser: they read the SQL's keywords and order, so they may refuse SQL that is odd but
+valid, and they don't prove a transaction is right. Read the SQL before you run it.
+
+**Tables nothing may query.** Put them in `data-guards.json` in ARIADNE's data folder (`%LOCALAPPDATA%\work-loop`):
+
+```
+{ "neverQuery": ["dbo.Customers", "Payments"] }
+```
+
+A read or fix card whose SQL names one of them (with or without the schema or brackets, in any case) is refused, naming
+the table. No file means no guards. A file that doesn't read, or that holds any key but `neverQuery` (so it can never hold
+a credential), stops the step with the reason: it is never treated as no guards.
+
+**What comes back is masked and capped.** Email addresses become `[email]` and phone numbers `[phone]` before the step sees
+them (any long run of digits, spaces and dashes counts as a phone number, so a long id or a timestamp may be masked too).
+A result is cut to the first 200 lines or 50 KB, whichever comes first, and says it was cut. A paste holding a connection
+string, a password, a token or a key is refused whole: nothing is kept or sent, and the card says why. Paste only the rows.
+The result itself is not kept on the job; the job keeps only who ran it, when, which database and how many lines.
 
 ## 7. Feedback
 

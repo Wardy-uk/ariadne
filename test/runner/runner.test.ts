@@ -2428,3 +2428,127 @@ describe('a hand off is never thrown away', () => {
     expect(existsSync(md())).toBe(true);
   });
 });
+
+describe('data cards: SQL for a person to run, the result pasted back', () => {
+  const READ = 'Database: Techservices\nKind: read\nWhy: count the old members\n\n```sql\nSELECT COUNT(*) FROM dbo.Members WHERE Status = \'Old\'\n```\n';
+  const FIX = [
+    'Database: Techservices',
+    'Kind: fix',
+    'Why: archive them',
+    '```sql',
+    '-- expected: 2',
+    "SELECT COUNT(*) FROM dbo.Members WHERE Status = 'Old';",
+    "SELECT Id, Status FROM dbo.Members WHERE Status = 'Old';",
+    'BEGIN TRAN;',
+    "UPDATE dbo.Members SET Status = 'Archived' WHERE Status = 'Old';",
+    'IF @@ROWCOUNT <> 2 ROLLBACK TRAN ELSE COMMIT TRAN;',
+    '```',
+    '',
+  ].join('\n');
+  const request = (text: string) => ({ write: { '.work-loop/data-request.md': text } });
+  const requestFile = (): string => join(workspaceOf()?.worktree ?? '', '.work-loop', 'data-request.md');
+  const guards = (text: string): void => {
+    mkdirSync(join(root, 'data'), { recursive: true });
+    writeFileSync(join(root, 'data', 'data-guards.json'), text);
+  };
+
+  it('a step that writes data-request.md waits on a card; "I ran this" removes the file and resumes the same step with the live-data result (checks 1, 8 and 9)', async () => {
+    const runner = await startRunner({ understand: [request(READ), { write: BRIEF_NO }], build: [{ write: { 'src/a.txt': 'a\n' } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the data card', () => jobOf().waiting?.kind === 'data-request');
+    expect(jobOf().waiting).toMatchObject({ kind: 'data-request', request: 'read', database: 'Techservices', why: 'count the old members' });
+    expect(waitsOnYou(jobOf())).toBe(true);
+    expect(waitItems(jobOf()).map((i) => i.kind)).toEqual(['data-request']);
+    // The job screen reads the request with the other handover files.
+    expect(SHOWN_HANDOVER).toContain('data-request.md');
+    expect(existsSync(requestFile())).toBe(true);
+    expect(runsOf('build')).toEqual([]);
+
+    expect(runner.dispatch('job-1', { type: 'DataRan', result: 'Count\n42\njo.bloggs@example.com', by: 'Nick Ward' })).toBeNull();
+    await until('understand resumed and the build started', () => runsOf('understand').length === 2 && runsOf('build').length === 1);
+    const resumed = runsOf('understand')[1];
+    // The same step, on its own session, told it is live data, with the masked rows.
+    expect(resumed?.resume).toBe(true);
+    expect(resumed?.sessionId).toBe(runsOf('understand')[0]?.sessionId);
+    expect(resumed?.prompt).toContain('live data, not test data');
+    expect(resumed?.prompt).toContain('Count\n42');
+    expect(resumed?.prompt).toContain('[email]');
+    expect(resumed?.prompt).not.toContain('jo.bloggs');
+    // The file was gone before the step carried on, so it wasn't read as asking again.
+    expect(resumed?.handover).not.toContain('data-request.md');
+    expect(existsSync(requestFile())).toBe(false);
+    expect(jobOf().dataRuns).toMatchObject([{ by: 'Nick Ward', kind: 'read', database: 'Techservices', ticketKey: null, masked: 1 }]);
+    expect(JSON.stringify(jobOf())).not.toContain('jo.bloggs');
+  });
+
+  it('a step that writes a new request asks again, and a fix then comes after the read (checks 3 and 9)', async () => {
+    const runner = await startRunner({ understand: [request(READ), request(FIX), { write: BRIEF_NO }] });
+    await addJob(runner);
+    await until('the read card', () => jobOf().waiting?.kind === 'data-request');
+    runner.dispatch('job-1', { type: 'DataRan', result: 'Count\n2', by: 'Nick' });
+    await until('the fix card', () => jobOf().waiting?.kind === 'data-request' && (jobOf().waiting as { request?: string }).request === 'fix');
+    expect(jobOf().dataRuns).toHaveLength(1);
+    expect(runsOf('understand')).toHaveLength(2);
+    runner.dispatch('job-1', { type: 'DataRan', result: 'Count\n2', by: 'Nick' });
+    await until('understand ran a third time', () => runsOf('understand').length === 3);
+    expect(jobOf().dataRuns?.map((r) => r.kind)).toEqual(['read', 'fix']);
+  });
+
+  it('a fix with no read answered stops the step, saying a read card comes first; no card is raised', async () => {
+    const runner = await startRunner({ understand: [request(FIX)] });
+    await addJob(runner);
+    await until('the step stopped', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain('a read card');
+    expect(jobOf().waiting).toBeNull();
+    expect(existsSync(requestFile())).toBe(false);
+  });
+
+  it('a read that is not SELECT only stops the step with the reasons, and Resume tells the agent', async () => {
+    const runner = await startRunner({ understand: [request('Database: D\nKind: read\nWhy: w\n```sql\nDELETE FROM dbo.Members\n```\n'), { write: BRIEF_NO }] });
+    await addJob(runner);
+    await until('the step stopped', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain('DELETE is not allowed in a read card');
+    expect(jobOf().waiting).toBeNull();
+    runner.dispatch('job-1', { type: 'Resume' });
+    await until('understand resumed', () => runsOf('understand').length === 2);
+    expect(runsOf('understand')[1]?.prompt).toContain('DELETE is not allowed in a read card');
+  });
+
+  it('data-guards.json neverQuery refuses a read, naming the table; no file means no guards', async () => {
+    guards('{ "neverQuery": ["dbo.Customers"] }');
+    const runner = await startRunner({ understand: [request('Database: D\nKind: read\nWhy: w\n```sql\nSELECT TOP 1 Id FROM [dbo].[customers]\n```\n')] });
+    await addJob(runner);
+    await until('the step stopped', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain('dbo.Customers is in data-guards.json neverQuery');
+    expect(jobOf().waiting).toBeNull();
+  });
+
+  it('a data-guards.json that does not read stops the step saying so, and is never treated as no guards', async () => {
+    guards('{ "neverQuery": ["dbo.Customers"], "password": "not-printed" }');
+    const runner = await startRunner({ understand: [request(READ)] });
+    await addJob(runner);
+    await until('the step stopped', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain('fix data-guards.json, then Resume');
+    expect(jobOf().stopped?.reason).not.toContain('not-printed');
+    expect(jobOf().waiting).toBeNull();
+  });
+
+  it('a paste holding a password keeps the card, with why, and records nothing', async () => {
+    const runner = await startRunner({ understand: [request(READ)] });
+    await addJob(runner);
+    await until('the data card', () => jobOf().waiting?.kind === 'data-request');
+    expect(runner.dispatch('job-1', { type: 'DataRan', result: 'Server=db;Database=x;User Id=sa;Password=hunter2;', by: 'Nick' })).toBeNull();
+    expect(jobOf().waiting).toMatchObject({ kind: 'data-request', refused: expect.stringContaining('nothing was kept') });
+    expect(jobOf().dataRuns ?? []).toEqual([]);
+    expect(JSON.stringify(jobOf())).not.toContain('hunter2');
+    expect(existsSync(requestFile())).toBe(true);
+    expect(runsOf('understand')).toHaveLength(1);
+  });
+
+  it('a reviewer is not read for data requests: a review stays independent of live data', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'src/a.txt': 'a\n' } }], review: [{ write: { ...findings(0), '.work-loop/data-request.md': READ } }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(jobOf().dataRuns ?? []).toEqual([]);
+  });
+});

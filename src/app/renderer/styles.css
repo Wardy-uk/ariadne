@@ -375,4 +375,9 @@ span.moscow-tag { display: inline-block; }
 .notice.outcome { border-left: 4px solid #7b5cc4; }
 .panel.finding pre { white-space: pre-wrap; max-height: 28rem; overflow: auto; }
 .wait .breaches { margin: 0.25rem 0 0.5rem 1.25rem; }
+/* Data cards: SQL for a person to run. A fix changes live data, so it is drawn red, like a stop; a read stays amber. */
+.wait .data-sql { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 40vh; overflow: auto; }
+.wait.data-fix { background: var(--stop-bg); border-color: var(--stop-line); border-left: 6px solid var(--stop-text); }
+.wait.data-fix h3, .wait .data-fix-heading { color: var(--stop-text); }
+.wait.data-read { border-left: 6px solid var(--wait-line); }
 .plan-line { margin: 0.1rem 0; font-weight: 600; }
