@@ -29,6 +29,7 @@ import {
   sendNewProject,
   sendPlanNext,
 } from '../../src/app/box.js';
+import { INVESTIGATE } from '../../src/app/board.js';
 import { briefsDir } from '../../src/app/briefs.js';
 import { AddRepo } from '../../src/app/renderer/AddRepo.js';
 import { StartBox } from '../../src/app/renderer/Board.js';
@@ -238,16 +239,19 @@ describe('the modes and their memory (check 1)', () => {
 describe('New job (checks 2 and 3)', () => {
   const html = renderBox(() => memory());
 
-  it("the Repo list is Named in the request, each repo and New repo…, with no Plan a phase…", () => {
+  it("the Repo list is Named in the request, each repo, Not sure: investigate first and New repo…, with no Plan a phase…", () => {
     expect(repoOptions(REPOS)).toEqual([
       { value: '', label: 'Named in the request' },
       { value: 'C:/r/work-loop', label: 'work-loop' },
       { value: 'C:/r/nuero', label: 'nuero' },
+      { value: INVESTIGATE, label: 'Not sure: investigate first' },
       { value: NEW_REPO, label: 'New repo…' },
     ]);
+    // The value Up next's card sends, and never a repo's path (those have a slash).
+    expect(INVESTIGATE).not.toContain('/');
     const select = html.slice(html.indexOf('<select id="start-repo"'), html.indexOf('</select>'));
     const options = [...select.matchAll(/<option[^>]*>([^<]+)<\/option>/g)].map((m) => m[1]);
-    expect(options).toEqual(['Named in the request', 'work-loop', 'nuero', 'New repo…']);
+    expect(options).toEqual(['Named in the request', 'work-loop', 'nuero', 'Not sure: investigate first', 'New repo…']);
     expect(html).not.toContain('Plan a phase');
     expect(read('src', 'app', 'renderer', 'Board.tsx')).not.toMatch(/PLAN_PHASE|PlanPhaseFields|startPlanPhase/);
   });

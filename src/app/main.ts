@@ -55,7 +55,7 @@ import { AppLife } from './quit.js';
 import { currentWaits, reportOf } from './report.js';
 import { DIRECT_SPAWN_OPTIONS, breakawayLauncher } from './restart.js';
 import { STALL_CHECK_MS, StallWatch } from './stall.js';
-import { NO_REPOS_YET, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { NO_REPOS_YET, investigationFromBox, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { repoTabArgs, resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -873,6 +873,17 @@ function handle(): void {
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown, hard: unknown): Promise<StartResult> => {
     // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.
     const options = { ticket: ticket === null ? null : typeof ticket === 'string' && ticket ? ticket : undefined, hard: hard === true };
+    if (repoPath === INVESTIGATE) {
+      // Not sure of the repo: an investigation, as Up next's, with the ticket's title when there is one. Hard doesn't apply.
+      const found = investigationFromBox(text(box), { ticket: options.ticket });
+      if (typeof found === 'string' || isTicketAsk(found)) return found;
+      try {
+        await runner.add(await withTicketTitle(found, (k) => ticketSummary(exec, k)));
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
     let input = jobFromBox(text(box), knownRepos(dataDir), typeof repoPath === 'string' && repoPath ? repoPath : null, options);
     if (isTicketAsk(input)) return input;
     const key = ticketOfBox(text(box), options.ticket);

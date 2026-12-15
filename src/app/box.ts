@@ -4,6 +4,7 @@
 import type { NewRepoSpec } from '../core/job.js';
 import { type ProjectView, phaseLine } from '../core/project.js';
 import type { StartResult, WorkLoopApi } from './api.js';
+import { INVESTIGATE } from './board.js';
 import type { KnownRepo } from './request.js';
 
 export const BOX_MODES = ['new-job', 'new-project', 'open-project', 'add-repo'] as const;
@@ -88,9 +89,14 @@ export function hideDoneLabel(hidden: boolean, n: number): string {
 /** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
 export const NEW_REPO = 'new-repo';
 
-/** New job's Repo list: Named in the request, each repo, then New repo…. */
+/** New job's Repo list: Named in the request, each repo, Not sure: investigate first (as Up next's card), then New repo…. */
 export function repoOptions(repos: KnownRepo[]): { value: string; label: string }[] {
-  return [{ value: '', label: 'Named in the request' }, ...repos.map((r) => ({ value: r.path, label: r.name })), { value: NEW_REPO, label: 'New repo…' }];
+  return [
+    { value: '', label: 'Named in the request' },
+    ...repos.map((r) => ({ value: r.path, label: r.name })),
+    { value: INVESTIGATE, label: 'Not sure: investigate first' },
+    { value: NEW_REPO, label: 'New repo…' },
+  ];
 }
 
 /** A brief for a planning job: the file's full path, and an optional note to the planner. */
