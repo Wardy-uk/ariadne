@@ -58,7 +58,7 @@ const MARK = '\u0001';
  * The SQL as the lint reads it: comments gone (an `-- expected: N` comment kept as a marker), string literals emptied,
  * `[bracketed]` names unwrapped, so a keyword in a literal or a comment never counts.
  */
-function cleaned(sql: string): string {
+function cleaned(sql: string, unwrapDouble = false): string {
   let out = '';
   let i = 0;
   while (i < sql.length) {
@@ -87,6 +87,12 @@ function cleaned(sql: string): string {
         }
       }
       out += ' ';
+    } else if (unwrapDouble && c === '"') {
+      // QUOTED_IDENTIFIER ON (the default): "dbo"."T" names a table. For the guards, read it as one.
+      let j = i + 1;
+      while (j < sql.length && !(sql[j] === '"' && sql[j + 1] !== '"')) j += sql[j] === '"' ? 2 : 1;
+      out += sql.slice(i + 1, j).replace(/""/g, '"');
+      i = j + 1;
     } else if (c === "'" || c === '"') {
       let j = i + 1;
       while (j < sql.length && !(sql[j] === c && sql[j + 1] !== c)) j += sql[j] === c ? 2 : 1;
@@ -162,13 +168,44 @@ const FIX_FORBIDDEN = ['DROP', 'TRUNCATE', 'ALTER', 'EXEC', 'EXECUTE', 'INSERT',
 
 const found = (words: string, list: string[]): string[] => list.filter((w) => new RegExp(`\\b${w}\\b`).test(words));
 
+/** The text with everything inside parentheses blanked to `x` (the parentheses kept), so only the statement's own level is left. */
+function blankNested(text: string): string {
+  let depth = 0;
+  let out = '';
+  for (const c of text) {
+    if (c === ')') depth = Math.max(0, depth - 1);
+    out += depth > 0 && c !== '(' ? 'x' : c;
+    if (c === '(') depth++;
+  }
+  return out;
+}
+
+/** From `start` to the parenthesis that closes the level `start` is at (or the end), its subqueries blanked. */
+function ownLevel(text: string, start: number): string {
+  let depth = 0;
+  let end = text.length;
+  for (let i = start; i < text.length; i++) {
+    if (text[i] === '(') depth++;
+    else if (text[i] === ')') {
+      if (depth === 0) {
+        end = i;
+        break;
+      }
+      depth--;
+    }
+  }
+  return blankNested(text.slice(start, end));
+}
+
 /** A SELECT whose list is a `*` (not COUNT(*)) with neither TOP nor WHERE would pull a whole table. */
 function unboundedStar(statements: Statement[]): boolean {
   return statements.some((s) => {
     if (s.kind !== 'SELECT' && s.kind !== 'WITH') return false;
-    if (/\bWHERE\b/.test(s.text)) return false;
     for (const m of s.text.matchAll(/\bSELECT\b/g)) {
-      const list = s.text.slice((m.index ?? 0) + 6).split(/\bFROM\b/)[0] ?? '';
+      // Each SELECT is bounded only by a WHERE of its own, not one inside a subquery.
+      const own = ownLevel(s.text, (m.index ?? 0) + 6);
+      if (/\bWHERE\b/.test(own)) continue;
+      const list = own.split(/\bFROM\b/)[0] ?? '';
       const top = /^\s*(?:(?:ALL|DISTINCT)\s+)?TOP\b/.test(list);
       const body = list.replace(/^\s*(?:(?:ALL|DISTINCT)\s+)?(?:TOP\s*(?:\(\s*\w+\s*\)|\w+)(?:\s+PERCENT)?(?:\s+WITH\s+TIES)?)?/, '');
       if (!top && /(?:^|,)\s*(?:\w+\.)*\*/.test(body)) return true;
@@ -222,12 +259,13 @@ export function lintFix(sql: string): string[] {
   if (change === undefined) reasons.push('no UPDATE or DELETE');
   else {
     if (changes.length > 1) reasons.push('more than one UPDATE or DELETE: a fix card changes rows in one statement');
-    if (!/\bWHERE\b/.test(change.s.text)) reasons.push(`${change.s.kind} with no WHERE would change every row`);
+    if (!/\bWHERE\b/.test(blankNested(change.s.text))) reasons.push(`${change.s.kind} with no WHERE would change every row`);
     if (beginAt >= 0 && change.i < beginAt) reasons.push(`the ${change.s.kind} comes before BEGIN TRAN: it must run inside the transaction`);
     const after = st.slice(change.i + 1);
     const expected = st.find((s) => s.kind === 'EXPECTED')?.expected;
-    const checkAt = after.findIndex((s) => /@@ROWCOUNT/.test(s.text));
-    if (checkAt < 0) reasons.push('no @@ROWCOUNT check after the change');
+    // @@ROWCOUNT is the last statement's count, so the check must read it straight after the change.
+    const checkAt = after.length > 0 && /@@ROWCOUNT/.test(after[0]?.text ?? '') ? 0 : -1;
+    if (checkAt < 0) reasons.push('no @@ROWCOUNT check straight after the change: it must be the next statement, or it counts another statement\'s rows');
     else if (expected !== undefined && !after.slice(checkAt).some((s) => new RegExp(`(?<![\\w.@])${expected}(?![\\w.])`).test(s.text))) {
       reasons.push(`the @@ROWCOUNT check doesn't compare with the expected ${expected}`);
     }
@@ -243,7 +281,7 @@ const guardName = (name: string): string => (name.replace(/[[\]]/g, '').split('.
 
 /** Why the SQL is refused by `neverQuery`: each guarded table it names, as written in the guard, case and schema ignored. */
 export function guardReasons(sql: string, guards: DataGuards): string[] {
-  const names = new Set((cleaned(sql).toLowerCase().match(/[\w$#@]+(?:\s*\.\s*[\w$#@]+)*/g) ?? []).map((t) => guardName(t.replace(/\s+/g, ''))));
+  const names = new Set((cleaned(sql, true).toLowerCase().match(/[\w$#@]+(?:\s*\.\s*[\w$#@]+)*/g) ?? []).map((t) => guardName(t.replace(/\s+/g, ''))));
   return guards.neverQuery.filter((g) => names.has(guardName(g))).map((g) => `${g} is in data-guards.json neverQuery: no data card may query it`);
 }
 
