@@ -115,10 +115,25 @@ export function newRepoJobOf(text: string, id = newJobId): Omit<JobInput, 'repoP
   return { id: id(ticketKey), request, title: null, summary: null, kind: ticketKey ? 'ticket' : 'build', ticketKey };
 }
 
-/** A ticket Nick doesn't know the repo for yet: an investigation, with no repo. */
+/**
+ * The box's job when the Repo list says "Not sure: investigate first": `jobFromBox`'s rules for the text and the ticket
+ * (blank text, a key further in asks first), with no repo to pick. Hard isn't carried: an investigation has no build
+ * or fix. Plain words with no ticket make an investigation with no ticket key.
+ */
+export function investigationFromBox(text: string, options: Pick<BoxOptions, 'ticket' | 'id'> = {}): (JobInput & { baseBranch: string }) | TicketAsk | string {
+  const request = text.trim();
+  if (!request) return 'Type what you want done: a ticket key, or plain words.';
+  if (options.ticket === undefined) {
+    const named = ticketKeyIn(request);
+    if (named !== null && leadingTicketKey(request) === null) return { ask: `Is this work on ${named}?`, ticketKey: named };
+  }
+  return investigationOf(request, ticketOfBox(request, options.ticket), options.id ? { id: options.id } : {});
+}
+
+/** A job Nick doesn't know the repo for yet: an investigation, with no repo. `ticketKey` is null for plain words. */
 export function investigationOf(
   request: string,
-  ticketKey: string,
+  ticketKey: string | null,
   options: Pick<BoxOptions, 'title' | 'summary' | 'id'> = {},
 ): JobInput & { baseBranch: string } {
   return {

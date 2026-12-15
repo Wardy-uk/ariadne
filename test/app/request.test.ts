@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { isCloneUrl, matchRepo } from '../../src/app/board.js';
 import {
+  investigationFromBox,
   investigationOf,
   isTicketAsk,
   jobFromBox,
@@ -215,6 +216,29 @@ describe('investigating first', () => {
       repoPath: '',
       baseBranch: '',
     });
+  });
+
+  it('with no ticket, makes an investigation with a null key and a job- id', () => {
+    const job = investigationOf('customers see a blank page', null);
+    expect(job).toMatchObject({ kind: 'investigate', ticketKey: null, repoPath: '', baseBranch: '' });
+    expect(job.id).toMatch(/^job-/);
+  });
+
+  it('from the box: a ticket, plain words, a key further in, and blank text', () => {
+    const ticket = investigationFromBox('ND-917 export fails', {});
+    expect(ticket).toMatchObject({ kind: 'investigate', ticketKey: 'ND-917', repoPath: '', baseBranch: '', request: 'ND-917 export fails' });
+
+    const plain = investigationFromBox('customers see a blank page', {});
+    expect(plain).toMatchObject({ kind: 'investigate', ticketKey: null, repoPath: '', baseBranch: '' });
+
+    // A key only further in asks first; the answer then settles it.
+    expect(investigationFromBox('fix the bug in ND-12 export', {})).toEqual({ ask: 'Is this work on ND-12?', ticketKey: 'ND-12' });
+    expect(investigationFromBox('fix the bug in ND-12 export', { ticket: 'ND-12' })).toMatchObject({ kind: 'investigate', ticketKey: 'ND-12' });
+    expect(investigationFromBox('fix the bug in ND-12 export', { ticket: null })).toMatchObject({ kind: 'investigate', ticketKey: null });
+
+    const blank = investigationFromBox('   ', {});
+    expect(blank).toBe(jobFromBox('   ', [], null));
+    expect(blank).toContain('Type what you want done');
   });
 
   it('matches the repo found to a known one by name, folder or clone URL, and only when one matches', () => {
