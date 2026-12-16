@@ -1,7 +1,9 @@
 // The app's own PR steps. GitHub, cloud Azure DevOps or on-premises TFS is decided per repo from the URL of its PR
 // remote (repos.json `prRemote`, origin by default), each time it is used.
-// open-pr commits what the builder left uncommitted, pushes the branch and opens the PR (on TFS: only pushes, and gives
-// TFS's create-PR page, as neither az nor the REST API reaches an on-premises server with Windows login).
+// open-pr commits what the builder left uncommitted, pushes the branch and opens the PR. On an on-premises TFS neither
+// gh nor az reaches it, so after the push the app makes the PR itself through TFS's Git REST API, with the credential
+// git holds for the remote (`git credential fill`, in memory for that call only); when it can't, it gives TFS's own
+// create-PR page and says why.
 // check-pr only reads: is the branch on the remote, and is a PR already open from it?
 // readPrMerge only reads too: can the open PR still merge into its trunk, and if not, which files conflict?
 
@@ -9,7 +11,19 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Job, type PrChecks, type PrState, isSha } from '../core/job.js';
-import { type PrHost, prHostOf, tfsCreatePrUrl } from '../core/tfs.js';
+import { GIT_NO_PROMPT } from '../core/gitlogin.js';
+import {
+  type PrHost,
+  chooseApiVersion,
+  cutDescription,
+  maskSecrets,
+  prHostOf,
+  tfsApiBase,
+  tfsCreatePrUrl,
+  tfsPrApiUrl,
+  tfsPrLink,
+  tfsWebUrl,
+} from '../core/tfs.js';
 import type { Workspace } from '../store/store.js';
 import { type Exec, run } from './exec.js';
 import { readHandover } from './handover.js';
@@ -131,11 +145,98 @@ export function prText(w: Workspace, job: Job, openFindings: number): { title: s
   return { title: prTitle(job, h.summary), body: prBody(job, openFindings, h) };
 }
 
+/** What a TFS PR attempt gave: the PR's own link, or why not (one line, no secret). */
+export type TfsPrResult = { ok: true; prUrl: string } | { ok: false; why: string };
+
+const TFS_TIMEOUT_MS = 30_000;
+
 /**
- * Opens the PR on the repo's PR remote (origin by default) and returns its URL. On an on-premises TFS it only pushes
- * the branch, with git's own login, and returns TFS's create-PR page for it: no gh, no az, no API call.
+ * Makes the PR on an on-premises TFS through its Git REST API, never throwing. The login is whatever git holds for the
+ * remote, asked for here (`git credential fill`, prompts off) and kept in local variables for these two requests: a
+ * Basic header to the remote's own host, never written anywhere, never passed to `git credential approve` or `reject`,
+ * and hidden from every reason. Two requests: an OPTIONS read for the api-version the server takes, then the one POST,
+ * the only write. No reviewers, no work items. Any failure is a `why`; the branch has already been pushed.
  */
-export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boolean, openFindings: number, remote = 'origin'): Promise<string> {
+export async function createTfsPr(exec: Exec, w: Workspace, remoteUrl: string, title: string, body: string): Promise<TfsPrResult> {
+  let secrets: string[] = [];
+  const fail = (why: string): TfsPrResult => ({ ok: false, why: maskSecrets(why, secrets) });
+  try {
+    const web = new URL(tfsWebUrl(remoteUrl));
+    const asked = ['protocol=' + web.protocol.replace(':', ''), 'host=' + web.host];
+    const user = new URL(remoteUrl.trim()).username;
+    if (user !== '') asked.push('username=' + decodeURIComponent(user));
+    const filled = await exec('git', ['credential', 'fill'], {
+      cwd: w.worktree,
+      env: { ...process.env, ...GIT_NO_PROMPT },
+      input: asked.join('\n') + '\n\n',
+    });
+    const fields = new Map<string, string>();
+    if (filled.code === 0) {
+      for (const line of filled.stdout.split(/\r?\n/)) {
+        const eq = line.indexOf('=');
+        if (eq > 0) fields.set(line.slice(0, eq), line.slice(eq + 1));
+      }
+    }
+    const password = fields.get('password') ?? '';
+    const username = fields.get('username') ?? '';
+    if (password === '' || username === '') return fail(`git has no saved login for ${web.host}`);
+    const encoded = Buffer.from(`${username}:${password}`).toString('base64');
+    secrets = [password, encoded];
+    const headers = { Authorization: `Basic ${encoded}`, Accept: 'application/json' };
+    // Never follow a redirect with the header: it goes to the remote's host only.
+    const send = (url: string, init: RequestInit) => fetch(url, { ...init, redirect: 'manual', signal: AbortSignal.timeout(TFS_TIMEOUT_MS) });
+
+    const options = await send(`${tfsApiBase(remoteUrl)}/_apis/git`, { method: 'OPTIONS', headers });
+    const optionsText = await options.text();
+    if (options.status === 401) return fail('TFS refused the login (401)');
+    if (options.status === 403) return fail("the account can't create PRs on this repo (403)");
+    const version = options.ok ? chooseApiVersion(optionsText) : null;
+    if (version === null) return fail(`TFS didn't say which API version it takes (${options.status})`);
+
+    const description = cutDescription(body).text;
+    const created = await send(`${tfsPrApiUrl(remoteUrl)}?api-version=${encodeURIComponent(version)}`, {
+      method: 'POST',
+      headers: { ...headers, 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        sourceRefName: `refs/heads/${w.branch}`,
+        targetRefName: `refs/heads/${w.baseBranch}`,
+        title,
+        description,
+      }),
+    });
+    const text = await created.text();
+    let reply: { pullRequestId?: unknown; message?: unknown } = {};
+    try {
+      reply = (JSON.parse(text) ?? {}) as typeof reply;
+    } catch {
+      /* not JSON: the status decides */
+    }
+    if (created.status === 401) return fail('TFS refused the login (401)');
+    if (created.status === 403) return fail("the account can't create PRs on this repo (403)");
+    if (created.status !== 200 && created.status !== 201) {
+      const said = typeof reply.message === 'string' ? reply.message : text;
+      return fail(`TFS refused the PR (${created.status}): ${said}`);
+    }
+    if (typeof reply.pullRequestId !== 'number' || !Number.isInteger(reply.pullRequestId)) return fail('TFS gave no PR id');
+    return { ok: true, prUrl: tfsPrLink(remoteUrl, reply.pullRequestId) };
+  } catch (e) {
+    return fail(`couldn't reach TFS: ${e instanceof Error ? (e.cause instanceof Error ? e.cause.message : e.message) : String(e)}`);
+  }
+}
+
+/**
+ * Opens the PR on the repo's PR remote (origin by default) and returns its URL. On an on-premises TFS it pushes the
+ * branch, then makes the PR through TFS's REST API (`createTfsPr`) and returns its own link; when that can't be done it
+ * returns TFS's create-PR page for the branch with `fallbackWhy`, the reason in one line. The other hosts never set it.
+ */
+export async function openPr(
+  exec: Exec,
+  w: Workspace,
+  job: Job,
+  pushBranch: boolean,
+  openFindings: number,
+  remote = 'origin',
+): Promise<{ prUrl: string; fallbackWhy?: string }> {
   const { host, url: remoteUrl } = await remoteHost(exec, w, remote);
   const { title, body } = prText(w, job, openFindings);
   await run(exec, 'git', ['add', '-A'], w.worktree);
@@ -144,7 +245,11 @@ export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boo
   }
   if (pushBranch) await run(exec, 'git', ['push', '-u', remote, w.branch], w.worktree);
 
-  if (host === 'tfs') return tfsCreatePrUrl(remoteUrl, w.branch, w.baseBranch);
+  if (host === 'tfs') {
+    const made = await createTfsPr(exec, w, remoteUrl, title, body);
+    if (made.ok) return { prUrl: made.prUrl };
+    return { prUrl: tfsCreatePrUrl(remoteUrl, w.branch, w.baseBranch), fallbackWhy: made.why };
+  }
 
   if (host === 'github') {
     const out = await run(
@@ -155,7 +260,7 @@ export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boo
     );
     const url = out.split(/\r?\n/).reverse().find((l) => /^https?:\/\//.test(l.trim()));
     if (!url) throw new Error(`gh pr create gave no PR link: ${out.slice(0, 200)}`);
-    return url.trim();
+    return { prUrl: url.trim() };
   }
 
   // Azure DevOps: az is a .cmd on Windows, so it runs through cmd. Title and description go in files
@@ -168,7 +273,7 @@ export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boo
       'repos', 'pr', 'create', '--source-branch', w.branch, '--target-branch', w.baseBranch,
       '--title', `@${join(dir, 'title.txt')}`, '--description', `@${join(dir, 'description.md')}`, '--output', 'json',
     ]);
-    return azPrUrl(JSON.parse(out) as AzPr);
+    return { prUrl: azPrUrl(JSON.parse(out) as AzPr) };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
@@ -176,7 +281,7 @@ export async function openPr(exec: Exec, w: Workspace, job: Job, pushBranch: boo
 
 /**
  * TFS can't be asked for an open PR, so there a pushed branch gives no link: the pr-found card then carries on with
- * open-pr, without a push, which makes the create-PR link.
+ * open-pr, without a push, which makes the PR (or gives the create-PR link).
  */
 export async function checkPr(exec: Exec, w: Workspace, remote = 'origin'): Promise<{ branchPushed: boolean; prUrl: string | null }> {
   const { host } = await remoteHost(exec, w, remote);

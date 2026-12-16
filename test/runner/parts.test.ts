@@ -321,7 +321,7 @@ describe('PRs', () => {
       if (file === 'gh') return { code: 0, stdout: 'https://github.com/Wardy-uk/x/pull/7\n', stderr: '' };
       return { code: 0, stdout: '', stderr: '' };
     };
-    expect(await openPr(fake, w, job, true, 0)).toBe('https://github.com/Wardy-uk/x/pull/7');
+    expect(await openPr(fake, w, job, true, 0)).toEqual({ prUrl: 'https://github.com/Wardy-uk/x/pull/7' });
     expect(calls).toContain('git commit -m ND-1: Fix the import');
     expect(calls).toContain('git push -u origin work-loop/j');
     expect(calls.find((c) => c.startsWith('gh pr create'))).toContain('--head work-loop/j --base main');

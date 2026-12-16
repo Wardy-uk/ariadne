@@ -64,10 +64,12 @@ you). ARIADNE then opens the repo once in Windows Terminal so Claude Code can as
 there.
 
 **A repo on TFS.** If the repo's remote is on the on-premises TFS (a clone URL with `/_git/` in it, on a server that
-isn't dev.azure.com), Add a repo sees that and says so: there is nothing to edit. Its PRs are made on TFS's own page.
-When a job reaches the PR, ARIADNE pushes the job's branch to TFS with your own git login, as you push today, and the
-card shows **Open the PR in TFS**: it opens TFS's create-PR page with both branches filled in, beside the PR's title and
-description, each with a Copy button. ARIADNE sees the PR merged once the branch is in the trunk (a squash merge it
+isn't dev.azure.com), Add a repo sees that and says so: there is nothing to edit. When a job reaches the PR, ARIADNE pushes the job's branch to TFS with your own git login, as you push today, and makes
+the PR there itself, with its title and description filled in, using the same saved token (Code (read & write)). The card
+then shows the PR's own link, and **Open the PR in TFS**. If it can't make the PR (no saved login, TFS refuses it, the
+account can't create PRs, or TFS can't be reached), the branch stays pushed and the card shows **Make the PR:**, TFS's
+create-PR page with both branches filled in, beside the PR's title and description with **Copy title** and **Copy
+description**, and one line saying why. ARIADNE sees the PR merged once the branch is in the trunk (a squash merge it
 can't see: use **It is merged** then). When a repo moves to GitHub, it goes back to GitHub's flow by itself.
 
 ### Repos on TFS
@@ -92,6 +94,14 @@ git has no saved login for it. Save one once per server:
 
 The token is only ever typed into Git Credential Manager's prompt. The header route (`http.extraheader`) isn't needed,
 and must not be used.
+
+The same token is what lets ARIADNE make the PR on TFS. At the PR, ARIADNE asks git for that saved login (`git
+credential fill`, with prompts off), holds it in memory for that one call, and sends it to your TFS server only, to ask
+which API version it takes and to create the PR with its title and description filled in (the same text GitHub PRs
+get, cut to 4,000 characters, the server's limit, with a line saying so). It never saves, logs or shows the login, and
+sets no reviewers or work items. The card then shows the PR's own link as **PR:**. If it can't (git has no saved login,
+TFS refuses it, the account can't create PRs, or TFS can't be reached), the branch stays pushed and the card falls back
+to **Make the PR:**, TFS's create-PR page, with **Copy title** and **Copy description** and one line saying why.
 
 Add a repo shows these steps worded for your server, with **Open a terminal here** (a terminal tab in the repo's folder)
 and **Check again**. A job that stops on the same problem says it too, with **Open a terminal in the repo**; **Resume**

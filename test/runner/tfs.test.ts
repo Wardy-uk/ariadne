@@ -51,6 +51,8 @@ beforeEach(() => {
   git(repo, 'init', '-q', '-b', 'main');
   git(repo, 'config', 'user.email', 'test@example.invalid');
   git(repo, 'config', 'user.name', 'Test');
+  // No credential helper at all, so open-pr's `git credential fill` never reaches a real login on this machine.
+  git(repo, 'config', 'credential.helper', '');
   writeFileSync(join(repo, 'README.md'), 'scratch\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-q', '-m', 'start');
@@ -195,6 +197,8 @@ describe('opening the PR on TFS', () => {
       expect(jobOf()).toMatchObject({ stage: 'pr', step: null, stopped: null, prUrl: LINK });
       expect(jobOf().prDraft?.title).toBe('Add a greeting');
       expect(jobOf().prDraft?.body).toContain('## Done when');
+      // With no saved login the app can't make the PR itself: the link and draft stay, with why.
+      expect(jobOf().prDraft?.why).toContain('git has no saved login for tfs.example.com');
       expect(pushes()).toEqual([['git', 'push', '-u', remote, BRANCH]]);
       expect(branchOn('tfs')).toBe(true);
       if (remote !== 'origin') expect(branchOn('origin')).toBe(false);

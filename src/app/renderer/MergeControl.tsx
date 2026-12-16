@@ -139,8 +139,9 @@ function BringUpToDate({ jobId, compact }: { jobId: string; compact: boolean }) 
 }
 
 /**
- * A TFS PR's title and description, for Nick to paste into TFS's create-PR page: each with its Copy button, "Copied"
- * for 2 s after a click. Compact (the card) shows only the two buttons.
+ * A TFS PR's title and description, for Nick to paste into TFS's create-PR page when the app couldn't make the PR (its
+ * `why` above them): each with its Copy button, "Copied" for 2 s after a click. Compact (the card) shows the why and the
+ * two buttons only.
  */
 export function DraftCopy({ draft, compact }: { draft: PrDraft; compact: boolean }) {
   const [copied, setCopied] = useState<'title' | 'body' | null>(null);
@@ -158,9 +159,12 @@ export function DraftCopy({ draft, compact }: { draft: PrDraft; compact: boolean
       {copied === what ? 'Copied' : label}
     </button>
   );
+  // Why the app couldn't make the PR itself (a job saved before this has no why: no line).
+  const why = draft.why ?? null;
   if (compact) {
     return (
       <>
+        {why && <span className="meta merge-why">ARIADNE couldn't make the PR: {why}</span>}
         {button('title', 'Copy title')}
         {button('body', 'Copy description')}
       </>
@@ -168,6 +172,7 @@ export function DraftCopy({ draft, compact }: { draft: PrDraft; compact: boolean
   }
   return (
     <div className="pr-draft" aria-label="The PR's title and description">
+      {why && <p className="meta small pr-draft-why">ARIADNE couldn't make the PR: {why}. Make it on TFS's page with the title and description below.</p>}
       <p className="pr-draft-title">
         <strong>{draft.title}</strong> {button('title', 'Copy title')}
       </p>

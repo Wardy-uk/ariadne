@@ -3,7 +3,20 @@
 import { describe, expect, it } from 'vitest';
 import { prLinkLabel } from '../../src/app/board.js';
 import { draftWrites } from '../../src/core/jira.js';
-import { isOnPremTfs, isPlainRemoteName, opensInBrowser, tfsCreatePrUrl, tfsWebUrl } from '../../src/core/tfs.js';
+import {
+  TFS_DESCRIPTION_MAX,
+  chooseApiVersion,
+  cutDescription,
+  isOnPremTfs,
+  isPlainRemoteName,
+  maskSecrets,
+  opensInBrowser,
+  tfsApiBase,
+  tfsCreatePrUrl,
+  tfsPrApiUrl,
+  tfsPrLink,
+  tfsWebUrl,
+} from '../../src/core/tfs.js';
 import { hostOf } from '../../src/runner/pr.js';
 
 const TFS = 'https://nickw@tfs.example.com/Coll/Proj/_git/Repo';
@@ -92,5 +105,62 @@ describe("a TFS job's Jira comments", () => {
     const pr = 'https://github.com/a/b/pull/1';
     expect(draftWrites('pr', facts, pr, '13/12')[0]?.comment).toBe(`PR for review: ${pr}`);
     expect(draftWrites('merged', facts, pr, '13/12')[0]?.value).toContain(`under ND-1: ${pr}.`);
+  });
+});
+
+describe("TFS's Git REST API addresses", () => {
+  it.each([
+    ['https://nickw@tfs.example.com/Coll/Proj/_git/Repo', 'https://tfs.example.com/Coll/Proj'],
+    ['http://tfs.example.com:8080/tfs/Coll/Proj/_git/Repo.git/', 'http://tfs.example.com:8080/tfs/Coll/Proj'],
+    ['ssh://tfs.example.com:22/Coll/Proj/_git/Repo', 'https://tfs.example.com/Coll/Proj'],
+    ['https://tfs.example.com/Coll/_git/Repo', 'https://tfs.example.com/Coll'],
+  ])('%s: the API hangs from %s', (remote, base) => {
+    expect(tfsApiBase(remote)).toBe(base);
+    expect(tfsPrApiUrl(remote)).toBe(`${base}/_apis/git/repositories/Repo/pullrequests`);
+    expect(tfsPrLink(remote, 42)).toBe(`${base}/_git/Repo/pullrequest/42`);
+    // The PR's own link is still read as TFS, and is not a create-PR page.
+    expect(hostOf(tfsPrLink(remote, 42))).toBe('tfs');
+    expect(prLinkLabel(tfsPrLink(remote, 42))).toBe('PR:');
+  });
+});
+
+describe('the api-version, from the server\'s own list', () => {
+  const list = (e: object): string => JSON.stringify({ count: 2, value: [{ resourceName: 'repositories', releasedVersion: '9.9', maxVersion: '9.9' }, e] });
+  it('takes the pullRequests entry, whatever its case: its released version, else its max as a preview', () => {
+    expect(chooseApiVersion(list({ resourceName: 'pullRequests', releasedVersion: '7.1', maxVersion: '7.2' }))).toBe('7.1');
+    expect(chooseApiVersion(list({ resourceName: 'PullRequests', releasedVersion: '6.0', maxVersion: '6.0' }))).toBe('6.0');
+    expect(chooseApiVersion(list({ resourceName: 'pullRequests', releasedVersion: '0.0', maxVersion: '5.1' }))).toBe('5.1-preview');
+    expect(chooseApiVersion(list({ resourceName: 'pullRequests', maxVersion: '4.1' }))).toBe('4.1-preview');
+  });
+  it('is null (no guess) when the reply names no usable version', () => {
+    expect(chooseApiVersion(list({ resourceName: 'pullRequestQuery', releasedVersion: '7.1' }))).toBeNull();
+    expect(chooseApiVersion(list({ resourceName: 'pullRequests', releasedVersion: '0.0', maxVersion: '0.0' }))).toBeNull();
+    expect(chooseApiVersion(list({ resourceName: 'pullRequests', releasedVersion: 'x; drop' }))).toBeNull();
+    expect(chooseApiVersion('{}')).toBeNull();
+    expect(chooseApiVersion('{"value": 3}')).toBeNull();
+    expect(chooseApiVersion('not json')).toBeNull();
+    expect(chooseApiVersion('null')).toBeNull();
+  });
+});
+
+describe('the description limit', () => {
+  it.each([3999, 4000])('%i characters are sent unchanged', (n) => {
+    const body = 'd'.repeat(n);
+    expect(cutDescription(body)).toEqual({ text: body, cut: false });
+  });
+  it('4,100 characters are cut to within 4,000, ending in a line that says so', () => {
+    const { text, cut } = cutDescription('d'.repeat(4100));
+    expect(cut).toBe(true);
+    expect(text.length).toBeLessThanOrEqual(TFS_DESCRIPTION_MAX);
+    expect(text.split('\n').pop()).toBe('_Cut to 4,000 characters: the full description is in ARIADNE._');
+    expect(text.startsWith('d'.repeat(3900))).toBe(true);
+  });
+});
+
+describe('hiding a secret from a reason', () => {
+  it('replaces each secret, makes one line and keeps it to 200 characters', () => {
+    const out = maskSecrets('bad tok-1 and Basic abc==\nsecond line', ['tok-1', 'abc==', '']);
+    expect(out).toBe('bad [hidden] and Basic [hidden] second line');
+    expect(maskSecrets('z'.repeat(500), []).length).toBe(200);
   });
 });
