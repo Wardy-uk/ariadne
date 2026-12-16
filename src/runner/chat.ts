@@ -350,6 +350,11 @@ export class Chat {
       prompt: t.prompt,
       onTool: (call) => calls.push(toolLine(call, t.contextDir)),
       onInit: (init) => {
+        // claude has the session from here on, even if the app quits before the reply: the next turn must resume it.
+        if (!this.conv.sessionStarted) {
+          this.conv.sessionStarted = true;
+          this.save();
+        }
         store.setRunApiKeySource(runId, init.apiKeySource);
         if (init.model !== null) store.setRunModelUsed(runId, init.model);
         if (init.apiKeySource !== 'none') {
