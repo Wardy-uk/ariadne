@@ -155,7 +155,7 @@ describe('the card says what the command does', () => {
     for (const command of ['winget show X', 'winget search X', 'winget list', 'winget --verbose search X']) {
       expect(whyAsk('Bash', { command }, FOLDER), command).toBe(NOT_ALLOWED_ALONE);
     }
-    expect(whyAsk('Bash', { command: 'winget show X && npm i' }, FOLDER)).toBe(NOT_ALLOWED_ALONE);
+    expect(whyAsk('Bash', { command: 'winget show X && npm i' }, FOLDER)).toBe('it would download from the internet');
   });
 
   it('keeps the install reason for every other winget command', () => {

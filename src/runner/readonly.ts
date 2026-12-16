@@ -3,8 +3,9 @@
 // on to the safety check and the card as before. Pure: the runner passes the folder and the repos' paths.
 //
 // A command passes only if every part does. Parts are split at `; | & newline` (quotes are ignored, so a quoted
-// operator only makes an extra part: that can only add a card). Any redirection, backtick, `$(` or `${` refuses the
-// whole command, and so does any path-like word outside the folder and the known repos.
+// operator only makes an extra part: that can only add a card). Any redirection, backtick, `$(`, `${`, `$'`, brace or
+// carriage return refuses the whole command (see UNSAFE), and so does any path-like word outside the folder and the
+// known repos.
 
 import { posix } from 'node:path';
 import { CHANGE_REASONS, NOT_ALLOWED_ALONE, commandName, inside, normal } from './asking.js';
@@ -19,8 +20,11 @@ const WINGET_SUBS = new Set(['show', 'search', 'list']);
 /** Flags that run a program or write a file, whichever sub-command they sit on. */
 const REFUSED_FLAGS = /^(--output|--ext-diff|--textconv|--open-files-in-pager|--exec|--git-dir|--work-tree|--config-env|--pre|--pre-glob|--search-zip|--hostname-bin)(=|$)|^-O|^-z$/;
 
-/** Substitution, redirection and anything else that makes a command more than words and operators. */
-const UNSAFE = /[<>`\r]|\$\(|\$\{/;
+/**
+ * Substitution, redirection and anything else that makes a command more than words and operators. Braces and `$'` are
+ * expanded by the shell into words the check never sees (`{..,x}`, `$'\x2fetc'`).
+ */
+const UNSAFE = /[<>`\r{}]|\$[('"{]/;
 
 interface Where {
   /** The step's folder, normal form. */
@@ -89,7 +93,8 @@ function placeOk(w: string, { folder, roots }: Where): boolean {
   if (w === '' || (w.startsWith('-') && !w.includes('/'))) return true;
   if (/^~|\$[A-Za-z_]|%[A-Za-z_]\w*%/.test(w)) return false;
   const absolute = /^[A-Za-z]:(\/|$)/.test(w) || w.startsWith('/');
-  if (absolute) return roots.some((r) => inside(normal(w), r));
+  // `..` is resolved here too: `<repo>/../../.ssh` is not inside the repo.
+  if (absolute) return roots.some((r) => inside(posix.normalize(normal(w)), r));
   if (w.split('/').includes('..')) {
     const resolved = posix.normalize(`${folder}/${w.toLowerCase()}`);
     return roots.some((r) => inside(resolved, r));

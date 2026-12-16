@@ -90,11 +90,15 @@ const WRAPPERS = new Set(['env', 'sudo', 'nohup', 'time', 'command', 'exec', 'ni
 function whyAskCommand(command: string, folder: string): string | null {
   // Split at every operator, subshell and substitution. Quotes are ignored, so a quoted `;` makes an extra part:
   // that can only add a card.
+  // A winget look-up's NOT_ALLOWED_ALONE never hides a later part's install or download: it is the answer only if no
+  // other part gives a reason.
+  let alone = false;
   for (const part of command.split(/[;|&\n()`]+/)) {
     const why = whyAskPart(part, folder);
-    if (why !== null) return why;
+    if (why === NOT_ALLOWED_ALONE) alone = true;
+    else if (why !== null) return why;
   }
-  return null;
+  return alone ? NOT_ALLOWED_ALONE : null;
 }
 
 function whyAskPart(part: string, folder: string): string | null {

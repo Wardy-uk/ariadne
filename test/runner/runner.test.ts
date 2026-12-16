@@ -1109,9 +1109,10 @@ describe('approvals', () => {
         reasons.push(card?.reason ?? '');
         expect(runner.answerApproval(card?.id ?? '', false)).toBeNull();
       }
+      // The look-up part never gives the install reason; a later part that goes outside the copy says so, as it is.
       expect(reasons).toEqual([
-        "it runs a command this step isn't allowed to run without asking",
-        "it runs a command this step isn't allowed to run without asking",
+        "it would touch files outside the job's copy",
+        "it would touch files outside the job's copy",
         'it would install software on your machine',
       ]);
     });
