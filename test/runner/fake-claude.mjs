@@ -6,8 +6,9 @@
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
 //                   An action: { permission?: {tool, input} or a list of them, tools?: [{name, input}], sleepMs?,
 //                   write?: {path: text}, git?: [[arg, ...], ...] (run in order after the writes, each must succeed),
-//                   ask?: text, fail?: text, rateLimit?: info or a list of them }. `tools` are sent as tool_use
-//                   events before the sleep; each `rateLimit` before them, as a rate_limit_event with that rate_limit_info.
+//                   ask?: text, fail?: text, reply?: text ({prompt} is the message), cost?: number, rateLimit?: info or a
+//                   list of them }. `tools` are sent as tool_use
+//                   events before the sleep; the chat (no /work-loop: prompt, `--tools` given) is step `chat`; each `rateLimit` before them, as a rate_limit_event with that rate_limit_info.
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai); FAKE_STATE/auth, when there, wins: `signed-out`
@@ -76,7 +77,7 @@ const resumeId = arg('--resume');
 const sessionId = resumeId ?? arg('--session-id');
 const state = process.env.FAKE_STATE;
 const sessionFile = join(state, 'sessions', sessionId);
-const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1];
+const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1] ?? (argv.includes('--tools') ? 'chat' : undefined);
 const pluginDir = arg('--plugin-dir');
 const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
 const handover = existsSync('.work-loop') ? readdirSync('.work-loop').sort() : [];
@@ -88,7 +89,7 @@ const merging =
         unmerged: spawnSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/).filter(Boolean),
       }
     : {};
-log({ step, sessionId, resume: resumeId !== null, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), model: arg('--model'), effort: arg('--effort'), ...merging });
+log({ step, sessionId, resume: resumeId !== null, argv, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), model: arg('--model'), effort: arg('--effort'), ...merging });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });
@@ -172,7 +173,7 @@ const takeIn = (text) => {
   log({ step, message: text });
 };
 while (inbox.length > 0) takeIn(inbox.shift());
-const success = { type: 'result', subtype: 'success', is_error: false, result: 'done', num_turns: 1, duration_ms: 5, total_cost_usd: 0.01 };
+const success = { type: 'result', subtype: 'success', is_error: false, result: action.reply === undefined ? 'done' : action.reply.replaceAll('{prompt}', prompt), num_turns: 1, duration_ms: 5, total_cost_usd: action.cost ?? 0.01 };
 out(success);
 for (let m = await nextMessage(); m !== null; m = await nextMessage()) {
   takeIn(m);

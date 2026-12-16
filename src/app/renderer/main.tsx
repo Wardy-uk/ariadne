@@ -11,6 +11,7 @@ import { singleFlight } from '../refresh.js';
 import { About } from './About.js';
 import { Banner } from './Banner.js';
 import { Board } from './Board.js';
+import { Chat } from './Chat.js';
 import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
@@ -27,7 +28,7 @@ import { AccountHoldContext } from './accountHold.js';
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
  * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'setup' | 'options' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'chat' | 'setup' | 'options' | 'about';
 
 declare global {
   interface Window {
@@ -132,6 +133,9 @@ function App() {
         <button type="button" className="nav" aria-current={!job && !project && view === 'plans' ? 'page' : undefined} onClick={() => show('plans')}>
           Plans
         </button>
+        <button type="button" className="nav" aria-current={!job && !project && view === 'chat' ? 'page' : undefined} title="Ask about jobs, projects, repos and findings (read-only)" onClick={() => show('chat')}>
+          Chat
+        </button>
         <span className="grow" />
         <span>
           {board.running} running · <span className={waiting > 0 ? 'hot' : ''}>{waiting} waiting on you</span>
@@ -202,6 +206,8 @@ function App() {
         <Setup rows={state.setup} back={() => show('agents')} loginItem={state.loginItem ?? null} destinations={state.banner.destinations} />
       ) : view === 'happening' ? (
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
+      ) : view === 'chat' ? (
+        <Chat />
       ) : view === 'plans' ? (
         <Plans projects={state.projects} open={setJobId} openProject={openProject} {...(state.modelTags ? { tags: state.modelTags } : {})} />
       ) : (

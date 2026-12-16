@@ -28,10 +28,12 @@ const TABLE: Record<string, [string, string]> = {
   recheck: ['sonnet', 'medium'],
   update: ['sonnet', 'medium'],
   'plan-phase': ['sonnet', 'medium'],
+  // The window's chat: a step of its own, never run by a job (done-when 10).
+  chat: ['sonnet', 'medium'],
 };
 
 describe('the defaults (check 1)', () => {
-  it('with no saved settings, each of the eight steps resolves to the table exactly', () => {
+  it('with no saved settings, each step resolves to the table exactly', () => {
     expect([...MODEL_STEPS].sort()).toEqual(Object.keys(TABLE).sort());
     for (const step of MODEL_STEPS) {
       const m = modelFor(step, job(), MODEL_DEFAULTS);
