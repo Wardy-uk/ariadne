@@ -54,6 +54,11 @@ export function tfsCreatePrUrl(remoteUrl: string, branch: string, trunk: string)
   return `${tfsWebUrl(remoteUrl)}/pullrequestcreate?sourceRef=${encodeURIComponent(branch)}&targetRef=${encodeURIComponent(trunk)}`;
 }
 
+/** Whether a link is TFS's create-PR page (the fallback, no PR made yet), not a PR's own page. */
+export function isTfsCreatePrLink(url: string | null): boolean {
+  return url !== null && isOnPremTfs(url) && /\/pullrequestcreate(?:[?#]|$)/i.test(url);
+}
+
 /**
  * A git remote's name as repos.json may give it (`prRemote`): letters, digits, `.`, `_` and `-`, starting with neither
  * a dot nor a dash, so git never reads it as an option or a path.

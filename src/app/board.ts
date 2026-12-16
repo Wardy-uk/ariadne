@@ -32,7 +32,7 @@ import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
-import { isOnPremTfs } from '../core/tfs.js';
+import { isOnPremTfs, isTfsCreatePrLink } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
 
 export { conflictOf };
@@ -658,7 +658,7 @@ export type MergeView =
  * pushed the branch; the PR is made there).
  */
 export function prLinkLabel(prUrl: string | null): string {
-  return prUrl !== null && isOnPremTfs(prUrl) && /\/pullrequestcreate(?:[?#]|$)/i.test(prUrl) ? 'Make the PR:' : 'PR:';
+  return isTfsCreatePrLink(prUrl) ? 'Make the PR:' : 'PR:';
 }
 
 /** The line over a TFS create-PR link on the PR opened panel. */

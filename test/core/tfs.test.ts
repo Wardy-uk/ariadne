@@ -108,6 +108,16 @@ describe("a TFS job's Jira comments", () => {
   });
 });
 
+describe("a TFS job's Jira comments once ARIADNE made the PR itself", () => {
+  const facts = { me: { accountId: 'acc', name: 'Nick Ward' }, nd: { key: 'ND-1', status: 'In Progress', assigneeId: 'acc' }, nts: ['NT-2'] };
+  const MADE = 'https://tfs.example.com/Coll/Proj/_git/Repo/pullrequest/42';
+
+  it('give the PR for review with its link, and keep the link in the merged note, as for a GitHub PR', () => {
+    expect(draftWrites('pr', facts, MADE, '16/12')[0]?.comment).toBe(`PR for review: ${MADE}`);
+    expect(draftWrites('merged', { ...facts, nd: { ...facts.nd, status: 'To Peer Review' } }, MADE, '16/12')[0]?.value).toContain(`under ND-1: ${MADE}.`);
+  });
+});
+
 describe("TFS's Git REST API addresses", () => {
   it.each([
     ['https://nickw@tfs.example.com/Coll/Proj/_git/Repo', 'https://tfs.example.com/Coll/Proj'],
