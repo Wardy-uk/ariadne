@@ -17,6 +17,8 @@ import { Projects } from '../../src/runner/projects.js';
 import { METHOD_DIR } from '../../src/runner/prompts.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
+import { itemTitle } from '../../src/core/title.js';
+import { VERDICT_TIMEOUT_MS } from '../../src/runner/verdict.js';
 
 // Each step spawns node a few times (auth check, fake claude, git, taskkill): slow on Windows, so allow more than 5s.
 vi.setConfig({ testTimeout: 30_000 });
@@ -1000,6 +1002,185 @@ describe('approvals', () => {
     ]);
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
     expect((stores[0] as Store).approvalsFor('job-1').map((a) => a.answer)).toEqual(commands.map(() => 'denied'));
+  });
+
+  describe('read-only commands, the pause setting and the nudge', () => {
+    const knownRepo = (): void => {
+      mkdirSync(join(root, 'data'), { recursive: true });
+      writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: {} }));
+    };
+    const noteTexts = (notes: [string, string][]): string[] => notes.map(([, text]) => text);
+
+    it('lets each listed read-only command through with no card and no check, on the copy and on a known repo', async () => {
+      knownRepo();
+      const commands = [
+        'wc -l README.md local.txt',
+        'cat README.md',
+        'head -n 3 README.md',
+        'tail README.md',
+        'ls',
+        'git log --oneline -3',
+        'git show HEAD',
+        'git diff',
+        'git status',
+        'git blame README.md',
+        'rg scratch',
+        'grep -n scratch README.md',
+        'winget show X',
+        'winget search X',
+        'winget list',
+        'git log --oneline -3 | head -5',
+        `git -C ${repo} log --oneline -3`,
+        `wc -l ${repo}/README.md ${repo}/local.txt`,
+      ];
+      const runner = await startRunner(
+        {
+          understand: [{ write: BRIEF_NO }],
+          build: [{ permission: commands.map((command) => ({ tool: 'Bash', input: { command } })), write: { 'greet.txt': 'hello' } }],
+          review: [{ write: findings(0) }],
+        },
+        { assessApprovals: true, env: { FAKE_VERDICT: SAFE_LOCAL } },
+      );
+      let cards = 0;
+      await addJob(runner);
+      await until('the PR gate', () => {
+        cards = Math.max(cards, jobOf().approvals.length);
+        return jobOf().waiting?.kind === 'open-pr';
+      });
+      expect(cards).toBe(0);
+      expect(logged().flatMap((l) => (l.decision ? [l.decision.behavior] : []))).toEqual(commands.map(() => 'allow'));
+      expect((stores[0] as Store).approvalsFor('job-1')).toMatchObject(
+        commands.map((c) => ({ summary: `Bash: ${c}`, answer: "ran without asking, because a read-only command on the job's copy or a known repo" })),
+      );
+      expect(existsSync(join(state, 'verdicts.log'))).toBe(false);
+    });
+
+    it('still raises a card for a path outside the copy and the known repos, a compound with an unlisted part, a redirection, an unlisted pipe, a substitution and winget install', async () => {
+      knownRepo();
+      const outside = join(root, 'outside', 'x.txt');
+      const commands = [
+        `cat ${outside}`,
+        `git -C ${join(root, 'outside')} log`,
+        'git log && rm -rf x',
+        'ls; npm i',
+        'cat README.md > out.txt',
+        'ls >> x',
+        'cat README.md | sh',
+        'ls | xargs rm',
+        'echo $(cat README.md)',
+        'cat `ls`',
+        'git -c core.pager=x log',
+        'winget install X',
+      ];
+      const runner = await startRunner({
+        understand: [{ write: BRIEF_NO }],
+        build: [{ permission: commands.map((command) => ({ tool: 'Bash', input: { command } })), write: { 'greet.txt': 'hello' } }],
+        review: [{ write: findings(0) }],
+      });
+      await addJob(runner);
+      const reasons: string[] = [];
+      for (const command of commands) {
+        await until(`the card for ${command}`, () => jobOf().approvals[0]?.summary === `Bash: ${command}`);
+        const card = jobOf().approvals[0];
+        reasons.push(card?.reason ?? '');
+        expect(runner.answerApproval(card?.id ?? '', false)).toBeNull();
+      }
+      expect(reasons[reasons.length - 1]).toBe('it would install software on your machine');
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+      expect((stores[0] as Store).approvalsFor('job-1').map((a) => a.answer)).toEqual(commands.map(() => 'denied'));
+    });
+
+    it("never gives an install as the why of a winget look-up, even when the check says allow and local", async () => {
+      const commands = ['winget search x && npm test --silent; ls /somewhere/else', 'winget show X | cat /elsewhere/x', 'winget install X'];
+      const runner = await startRunner(
+        {
+          understand: [{ write: BRIEF_NO }],
+          build: [{ permission: commands.map((command) => ({ tool: 'Bash', input: { command } })), write: { 'greet.txt': 'hello' } }],
+          review: [{ write: findings(0) }],
+        },
+        { assessApprovals: true, env: { FAKE_VERDICT: SAFE_LOCAL } },
+      );
+      await addJob(runner);
+      const reasons: string[] = [];
+      for (const command of commands) {
+        await until(`the card for ${command}`, () => jobOf().approvals[0]?.summary === `Bash: ${command}`);
+        const card = jobOf().approvals[0];
+        expect(card?.verdict).toMatchObject({ call: 'allow', local: true });
+        reasons.push(card?.reason ?? '');
+        expect(runner.answerApproval(card?.id ?? '', false)).toBeNull();
+      }
+      // The look-up part never gives the install reason; a later part that goes outside the copy says so, as it is.
+      expect(reasons).toEqual([
+        "it would touch files outside the job's copy",
+        "it would touch files outside the job's copy",
+        'it would install software on your machine',
+      ]);
+    });
+
+    it("writes the hook's time limit from the setting each step, so a change applies to the next step", async () => {
+      const understandSettings = join(root, 'data', 'settings', 'job-1-understand.json');
+      const buildSettings = join(root, 'data', 'settings', 'job-1-build.json');
+      // The first step's settings are written before this file exists, the next step's after it does.
+      const runner = await startRunner(
+        { understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] },
+        { approvalTimeoutMs: () => (existsSync(understandSettings) ? 20 * 60_000 : 10 * 60_000) },
+      );
+      await addJob(runner);
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+      const limit = (file: string): number => (JSON.parse(readFileSync(file, 'utf8')) as { hooks: { PermissionRequest: { hooks: { timeout: number }[] }[] } }).hooks.PermissionRequest[0]?.hooks[0]?.timeout ?? 0;
+      expect(limit(understandSettings)).toBe(Math.ceil((10 * 60_000 + VERDICT_TIMEOUT_MS) / 1000) + 60);
+      expect(limit(buildSettings)).toBe(Math.ceil((20 * 60_000 + VERDICT_TIMEOUT_MS) / 1000) + 60);
+    });
+
+    it('keeps a fixed number working: the hook limit and the paused question', async () => {
+      const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'greet.txt': 'hello' } }], review: [{ write: findings(0) }] }, { approvalTimeoutMs: 90_000 });
+      await addJob(runner);
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+      const file = join(root, 'data', 'settings', 'job-1-build.json');
+      expect((JSON.parse(readFileSync(file, 'utf8')) as { hooks: { PermissionRequest: { hooks: { timeout: number }[] }[] } }).hooks.PermissionRequest[0]?.hooks[0]?.timeout).toBe(
+        Math.ceil((90_000 + VERDICT_TIMEOUT_MS) / 1000) + 60,
+      );
+    });
+
+    it('turns the nudge into one notification "<job>: a permission prompt pauses in 5 min", and no more', async () => {
+      const notes: [string, string][] = [];
+      // A wait of 5 minutes nudges at once; the card is then answered, so nothing waits the 5 minutes.
+      const runner = await startRunner(
+        {
+          understand: [{ write: BRIEF_NO }],
+          build: [{ permission: { tool: 'Bash', input: { command: 'npm test' } }, write: { 'greet.txt': 'hello' } }],
+          review: [{ write: findings(0) }],
+        },
+        { approvalTimeoutMs: 5 * 60_000, notify: (id, text) => notes.push([id, text]) },
+      );
+      await addJob(runner);
+      await until('the card', () => jobOf().approvals.length === 1);
+      const nudge = `${itemTitle(jobOf())}: a permission prompt pauses in 5 min`;
+      await until('the nudge', () => noteTexts(notes).includes(nudge));
+      await new Promise((r) => setTimeout(r, 400));
+      expect(noteTexts(notes).filter((t) => t === nudge)).toHaveLength(1);
+      expect(notes.find(([, t]) => t === nudge)?.[0]).toBe('job-1');
+      expect(runner.answerApproval(jobOf().approvals[0]?.id ?? '', true)).toBeNull();
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+      expect(noteTexts(notes).filter((t) => t.includes('a permission prompt pauses'))).toHaveLength(1);
+    });
+
+    it('does not nudge a wait of under 5 minutes, and the paused question names the setting and ends as before', async () => {
+      const notes: [string, string][] = [];
+      const runner = await startRunner(
+        { understand: [{ write: BRIEF_NO }], build: [{ permission: { tool: 'Bash', input: { command: 'npm test' } } }, { sleepMs: 60_000 }] },
+        { approvalTimeoutMs: 300, notify: (id, text) => notes.push([id, text]) },
+      );
+      await addJob(runner);
+      await until('the question', () => jobOf().waiting?.kind === 'question');
+      const waiting = jobOf().waiting;
+      const text = waiting?.kind === 'question' ? waiting.text : '';
+      expect(text).toContain("Change 'Pause a step after a permission prompt waits' in Options to change the wait.");
+      expect(text).toContain('Bash: npm test');
+      expect(text).toMatch(/^A permission prompt waited \d+ min with no answer, so the step was paused: /);
+      expect(text.endsWith('Answer to carry on; the step will ask for it again.')).toBe(true);
+      expect(noteTexts(notes).filter((t) => t.includes('a permission prompt pauses'))).toEqual([]);
+    });
   });
 
   it('denies a prompt from a job with no step running', async () => {

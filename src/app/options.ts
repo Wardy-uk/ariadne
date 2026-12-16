@@ -2,6 +2,7 @@
 // and the header's spend today. Saving is main.ts's (src/runner/models.ts `saveModelSettings`).
 
 import { EFFORTS, MODEL_DEFAULTS, MODEL_STEPS, MODEL_SUGGESTIONS, type ModelSettings, type ModelStep, type StepModel } from '../core/models.js';
+import { PAUSE_DEFAULT_MIN, pauseCheck } from '../core/pause.js';
 import type { StepRun } from '../store/store.js';
 import { STEP_NAMES, ownCostsOf } from './board.js';
 
@@ -19,6 +20,19 @@ export interface OptionsRow {
 export interface OptionsView {
   rows: OptionsRow[];
   error: string | null;
+  /** "Pause a step after a permission prompt waits": the minutes in force, and a note when settings.json was out of range or unreadable. */
+  pause: { minutes: number; note: string | null };
+}
+
+/** The pause when nothing has been read (a host with no settings). */
+export const NO_PAUSE: OptionsView['pause'] = { minutes: PAUSE_DEFAULT_MIN, note: null };
+
+/** What the minutes box holds, as Save would send it: whole minutes, or why not (the range). */
+export function pauseInputOf(text: string): { minutes: number } | { error: string } {
+  const t = text.trim();
+  const minutes = /^\d+$/.test(t) ? Number(t) : Number.NaN;
+  const error = pauseCheck(minutes);
+  return error === null ? { minutes } : { error };
 }
 
 export { EFFORTS, MODEL_SUGGESTIONS };

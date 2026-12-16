@@ -10,7 +10,7 @@ describe("a planning job whose brief's folder holds the job's own folder", () =>
       commands: {},
       protectedTrunks: null,
       request: 'Plan a phase of ARIADNE from C:/Users/N/brief.md',
-      searchRepos: ['C:/r/ariadne', 'C:/Users/N'],
+      readRepos: ['C:/r/ariadne', 'C:/Users/N'],
     });
     const own = `${absoluteRulePath(jobWorktree)}/.work-loop/plan.md`;
     const covering = p.deny.filter((r) => {

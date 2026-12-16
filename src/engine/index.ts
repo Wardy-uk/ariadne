@@ -35,8 +35,8 @@ export type WaitNotice =
  * itself: the store (`<data>/jobs.sqlite`) and its own method, hook and safe-remove.
  */
 export interface EnginePorts extends Omit<RunnerOptions, 'store' | 'hookScript' | 'safeRemove' | 'methodDir' | 'approvalTimeoutMs'> {
-  /** How long an approval card may wait. Default: 30 minutes. */
-  approvalTimeoutMs?: number;
+  /** How long an approval card may wait: a number, or a function read for every card and every step's hook. Default: 30 minutes. */
+  approvalTimeoutMs?: number | (() => number);
   /**
    * A job newly waits on Nick: a question, an approval card, or another gate. Called once the change that made it is
    * saved and carried out, so answering from inside it is safe. Not called for what already waited at start.
