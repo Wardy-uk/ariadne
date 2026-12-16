@@ -13,6 +13,8 @@ export interface ExecOptions {
   verbatim?: boolean;
   /** Close the program's stdin at once: PowerShell can wait on an open stdin pipe before it exits. */
   closeStdin?: boolean;
+  /** Text written to the program's stdin, which is then closed (`git credential fill` reads its question there). */
+  input?: string;
 }
 
 export type Exec = (file: string, args: string[], opts?: ExecOptions) => Promise<ExecResult>;
@@ -32,7 +34,10 @@ export const exec: Exec = (file, args, opts = {}) =>
     child.stderr.on('data', (d: Buffer) => (stderr += d.toString()));
     child.on('error', reject);
     child.on('close', (code) => resolve({ code: code ?? -1, stdout, stderr }));
-    if (opts.closeStdin === true) child.stdin.end();
+    if (opts.input !== undefined) {
+      child.stdin.on('error', () => {});
+      child.stdin.end(opts.input);
+    } else if (opts.closeStdin === true) child.stdin.end();
   });
 
 /** Like exec, but throws with the command's stderr when it fails. */

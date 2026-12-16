@@ -79,6 +79,39 @@ describe("a TFS job's PR card (check 5)", () => {
     }
   });
 
+  it('shows why the app could not make the PR above the link and the Copy buttons, on the screen, the panel and the card (check 6)', () => {
+    const why = 'TFS refused the login (401)';
+    const job = tfsJob({ prDraft: { ...DRAFT, why } });
+    expect(mergeViewOf(job)).toMatchObject({ draft: { ...DRAFT, why } });
+    const text = (html: string): string => html.replace(/&#x27;/g, "'");
+    const screen = text(renderToStaticMarkup(createElement(PrLine, { job })));
+    const panel = text(renderToStaticMarkup(createElement(WaitPanel, { job, item: { kind: 'pr-opened', prUrl: LINK }, repos: [], onDismiss: () => {} })));
+    const card = text(renderToStaticMarkup(createElement(CardMerge, { jobs: [job], id: 'job-1' })));
+    for (const html of [screen, panel]) {
+      expect(html).toContain(`ARIADNE couldn't make the PR: ${why}. Make it on TFS`);
+      expect(html.indexOf("couldn't make the PR")).toBeLessThan(html.indexOf('>Copy title</button>'));
+    }
+    expect(card).toContain(`ARIADNE couldn't make the PR: ${why}`);
+    expect(card.indexOf("couldn't make the PR")).toBeLessThan(card.indexOf('>Copy title</button>'));
+    expect(card).toContain('>Copy description</button>');
+  });
+
+  it('shows no such line for a draft with no why (a job saved before it), and none once the PR is made', () => {
+    for (const job of [tfsJob(), tfsJob({ prDraft: null, prUrl: 'https://tfs.example.com/Coll/Proj/_git/Repo/pullrequest/42' })]) {
+      for (const html of [
+        renderToStaticMarkup(createElement(PrLine, { job })),
+        renderToStaticMarkup(createElement(CardMerge, { jobs: [job], id: 'job-1' })),
+      ]) {
+        expect(html).not.toContain("couldn't make the PR");
+      }
+    }
+    const made = tfsJob({ prDraft: null, prUrl: 'https://tfs.example.com/Coll/Proj/_git/Repo/pullrequest/42' });
+    const html = renderToStaticMarkup(createElement(PrLine, { job: made }));
+    expect(html).toContain('PR:');
+    expect(html).not.toContain('Make the PR:');
+    expect(html).not.toContain('Copy');
+  });
+
   it('with no draft (a job saved before it), still opens the link, with nothing to copy', () => {
     const { prDraft: _saved, ...before } = tfsJob();
     const html = renderToStaticMarkup(createElement(MergeControl, { job: before as Job }));

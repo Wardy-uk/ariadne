@@ -810,9 +810,10 @@ export class Runner {
         this.track(
           after.id,
           this.appStep(after.id, 'open-pr', async (w, job) => {
-            const prUrl = await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings, this.prRemote(job));
-            // On TFS the link is its create-PR page: the title and description are kept for Nick to paste there.
-            return hostOf(prUrl) === 'tfs' ? { prUrl, prDraft: prText(w, job, effect.openFindings) } : { prUrl };
+            const { prUrl, fallbackWhy } = await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings, this.prRemote(job));
+            // On TFS the app makes the PR itself. Only when it couldn't is the link its create-PR page: the title and
+            // description are then kept for Nick to paste there, with why.
+            return fallbackWhy !== undefined ? { prUrl, prDraft: { ...prText(w, job, effect.openFindings), why: fallbackWhy } } : { prUrl };
           }),
         );
         return;

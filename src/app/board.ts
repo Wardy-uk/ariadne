@@ -32,7 +32,7 @@ import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
-import { isOnPremTfs } from '../core/tfs.js';
+import { isOnPremTfs, isTfsCreatePrLink } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
 
 export { conflictOf };
@@ -636,7 +636,8 @@ export function prViewOf(job: Job): PrView {
  *   `offerWhenPass` while only running checks hold it back; `armed` once Nick chose Merge when checks pass, with
  *   `armedLine`; `merging` while the app merges; `conflict` to put Bring up to date beside it; `error` gh's last refusal.
  * - open-in: any other PR (Azure DevOps, TFS) is merged on its own page, never from ARIADNE. On an on-premises TFS
- *   (`tfs`) the link is TFS's create-PR page for the pushed branch, and `draft` is the title and description to paste.
+ *   (`tfs`) the link is the PR's own page, or, when the app couldn't make the PR (`draft` set, with its `why`), TFS's
+ *   create-PR page for the pushed branch, and `draft` is the title and description to paste.
  *   `conflict` puts Bring up to date beside it, as on a GitHub PR.
  */
 export type MergeView =
@@ -657,7 +658,7 @@ export type MergeView =
  * pushed the branch; the PR is made there).
  */
 export function prLinkLabel(prUrl: string | null): string {
-  return prUrl !== null && isOnPremTfs(prUrl) && /\/pullrequestcreate(?:[?#]|$)/i.test(prUrl) ? 'Make the PR:' : 'PR:';
+  return isTfsCreatePrLink(prUrl) ? 'Make the PR:' : 'PR:';
 }
 
 /** The line over a TFS create-PR link on the PR opened panel. */

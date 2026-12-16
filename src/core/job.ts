@@ -56,6 +56,8 @@ export interface PrMerge {
 export interface PrDraft {
   title: string;
   body: string;
+  /** Why the app couldn't make the PR itself (on an on-premises TFS) and gives its create-PR page instead; one line, never a secret. Read `?? null`. */
+  why?: string;
 }
 
 /** Whether the PR is open, a draft, closed unmerged, or merged, by the host. */
@@ -285,8 +287,8 @@ export interface Job {
   /** When the job's PR link was set (opened, or an earlier one taken over): What's happening counts PRs opened today. */
   prOpenedAt: string | null;
   /**
-   * The PR's title and description, kept where the app can't open the PR itself (an on-premises TFS: `prUrl` is TFS's
-   * create-PR page), for Nick to copy into it. Null otherwise, and in jobs saved before it: read `?? null`.
+   * The PR's title and description, kept where the app couldn't make the PR itself (an on-premises TFS whose REST call
+   * failed: `prUrl` is TFS's create-PR page, and `why` says why), for Nick to copy into it. Null otherwise, and in jobs saved before it: read `?? null`.
    */
   prDraft?: PrDraft | null;
 

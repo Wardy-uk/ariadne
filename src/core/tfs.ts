@@ -1,6 +1,7 @@
-// On-premises TFS (Azure DevOps Server), pure. Neither az nor the REST API can reach it with Windows login, and the app
-// holds no tokens, so a TFS repo's PR is made on TFS's own create-PR page: the app pushes the branch with git's own
-// login and opens that page with the branches filled in. Everything here works from a remote's URL alone.
+// On-premises TFS (Azure DevOps Server), pure. Neither az nor gh reaches it, so after pushing the branch with git's own
+// login the app makes the PR through TFS's Git REST API with the credential git holds for the remote (pr.ts). When it
+// can't, TFS's own create-PR page, with the branches filled in, is the fallback. Everything here works from a remote's
+// URL (or a server's reply) alone.
 
 import { isGitHubPr } from './job.js';
 
@@ -53,6 +54,11 @@ export function tfsCreatePrUrl(remoteUrl: string, branch: string, trunk: string)
   return `${tfsWebUrl(remoteUrl)}/pullrequestcreate?sourceRef=${encodeURIComponent(branch)}&targetRef=${encodeURIComponent(trunk)}`;
 }
 
+/** Whether a link is TFS's create-PR page (the fallback, no PR made yet), not a PR's own page. */
+export function isTfsCreatePrLink(url: string | null): boolean {
+  return url !== null && isOnPremTfs(url) && /\/pullrequestcreate(?:[?#]|$)/i.test(url);
+}
+
 /**
  * A git remote's name as repos.json may give it (`prRemote`): letters, digits, `.`, `_` and `-`, starting with neither
  * a dot nor a dash, so git never reads it as an option or a path.
@@ -69,4 +75,72 @@ export function isPlainRemoteName(name: string): boolean {
 export function opensInBrowser(url: string, jobPrUrls: readonly string[]): boolean {
   if (/^https:\/\//.test(url)) return true;
   return /^http:\/\//.test(url) && isOnPremTfs(url) && jobPrUrls.includes(url);
+}
+
+/** The part of a TFS repo's web address before `/_git/<repo>`: the project (or collection) the Git REST API hangs from. */
+export function tfsApiBase(remoteUrl: string): string {
+  const web = tfsWebUrl(remoteUrl);
+  return web.slice(0, web.indexOf('/_git/'));
+}
+
+/** The repo's name, the path segment after `/_git/`. */
+export function tfsRepoName(remoteUrl: string): string {
+  const web = tfsWebUrl(remoteUrl);
+  return decodeURIComponent(web.slice(web.indexOf('/_git/') + '/_git/'.length).split('/')[0] ?? '');
+}
+
+/** Git REST API: where a repo's pull requests are listed and created. */
+export function tfsPrApiUrl(remoteUrl: string): string {
+  const web = tfsWebUrl(remoteUrl);
+  const at = web.indexOf('/_git/');
+  const repo = web.slice(at + '/_git/'.length).split('/')[0] ?? '';
+  return `${web.slice(0, at)}/_apis/git/repositories/${repo}/pullrequests`;
+}
+
+/** A made PR's own page: the repo's web address and `/pullrequest/<id>` (it keeps `/_git/`, so the host is still read as TFS). */
+export function tfsPrLink(remoteUrl: string, id: number): string {
+  return `${tfsWebUrl(remoteUrl)}/pullrequest/${id}`;
+}
+
+/** The longest PR description TFS takes (Azure DevOps's documented limit). */
+export const TFS_DESCRIPTION_MAX = 4000;
+const CUT_LINE = `\n\n_Cut to 4,000 characters: the full description is in ARIADNE._`;
+
+/** The description as TFS takes it: unchanged when it fits, else cut so that it ends in a line saying so and is within the limit. */
+export function cutDescription(body: string): { text: string; cut: boolean } {
+  if (body.length <= TFS_DESCRIPTION_MAX) return { text: body, cut: false };
+  return { text: body.slice(0, TFS_DESCRIPTION_MAX - CUT_LINE.length).trimEnd() + CUT_LINE, cut: true };
+}
+
+/**
+ * The api-version to send, from the server's own list of its git resources (its reply to OPTIONS on `_apis/git`,
+ * `{ value: [{ resourceName, releasedVersion, maxVersion }] }`): the `pullRequests` entry's released version, else its
+ * max version as a preview (`6.0-preview`). Null when the reply names neither, so nothing is guessed.
+ */
+export function chooseApiVersion(json: string): string | null {
+  let parsedJson: unknown;
+  try {
+    parsedJson = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  const value = (parsedJson as { value?: unknown } | null)?.value;
+  if (!Array.isArray(value)) return null;
+  const entry = value.find((e: unknown) => String((e as { resourceName?: unknown } | null)?.resourceName ?? '').toLowerCase() === 'pullrequests') as
+    | { releasedVersion?: unknown; maxVersion?: unknown }
+    | undefined;
+  if (entry === undefined) return null;
+  const version = (v: unknown): string | null => (typeof v === 'string' && /^\d+(\.\d+)?$/.test(v.trim()) ? v.trim() : null);
+  const released = version(entry.releasedVersion);
+  if (released !== null && !/^0(\.0+)?$/.test(released)) return released;
+  const max = version(entry.maxVersion);
+  return max !== null && !/^0(\.0+)?$/.test(max) ? `${max}-preview` : null;
+}
+
+/** A reason as one line of at most 200 characters, with every secret in it (the token, a header made from it) hidden. */
+export function maskSecrets(text: string, secrets: readonly string[]): string {
+  let out = text;
+  for (const s of secrets) if (s !== '') out = out.split(s).join('[hidden]');
+  out = out.replace(/\s+/g, ' ').trim();
+  return out.length > 200 ? `${out.slice(0, 199)}…` : out;
 }

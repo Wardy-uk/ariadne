@@ -76,6 +76,14 @@ git has no saved login for it. Save one once per server:
 The token is only ever typed into Git Credential Manager's prompt. The header route (`http.extraheader`) isn't needed,
 and must not be used.
 
+The same token is what lets ARIADNE make the PR on TFS. At the PR, ARIADNE asks git for that saved login (`git
+credential fill`, with prompts off), holds it in memory for that one call, and sends it to your TFS server only, to ask
+which API version it takes and to create the PR with its title and description filled in (the same text GitHub PRs
+get, cut to 4,000 characters, the server's limit, with a line saying so). It never saves, logs or shows the login, and
+sets no reviewers or work items. The card then shows the PR's own link as **PR:**. If it can't (git has no saved login,
+TFS refuses it, the account can't create PRs, or TFS can't be reached), the branch stays pushed and the card falls back
+to **Make the PR:**, TFS's create-PR page, with **Copy title** and **Copy description** and one line saying why.
+
 Add a repo shows these steps worded for your server, with **Open a terminal here** (a terminal tab in the repo's folder)
 and **Check again**. A job that stops on the same problem says it too, with **Open a terminal in the repo**; **Resume**
 it once the login is saved.
