@@ -14,6 +14,7 @@ import { parseMove } from '../core/project.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
+import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
 import { credentialReader } from '../runner/credentials.js';
@@ -303,6 +304,25 @@ const savedSearches = new SavedSearches({
   projects: () => projects.views().projects,
   onChange: () => changed(),
   accountHold: () => jiraHold(),
+});
+/**
+ * The chat: a read-only conversation over a masked copy of ARIADNE's state (src/runner/chat.ts). It is given no way to
+ * change anything, so it is made with nothing but reads: no runner, projects or Jira handle.
+ */
+const chat = new Chat({
+  dataDir,
+  store,
+  claude: () => claudeNow(),
+  exec,
+  modelSettings: () => modelSettingsNow(),
+  projects: () => projects.views(),
+  jobFile: (job, name) => {
+    const w = store.getWorkspace(job.id);
+    return w ? readHandover(w.worktree, name) : null;
+  },
+  onChange: () => {
+    if (!life.isQuitting) changed();
+  },
 });
 /** Nick's answers, as the window's clicks make them: the IPC handlers and the phone both go through these. */
 // Carry on anyway is recorded as the Jira account confirmed on Setup (its name), else "you".
@@ -594,6 +614,7 @@ function quit(): void {
       { name: 'Up next', stop: () => upNext.stop() },
       { name: 'the updater', stop: () => updater?.stop() },
       { name: 'Setup', stop: () => setup.stop() },
+      { name: 'the chat', stop: () => chat.stop() },
       { name: 'feedback', stop: () => feedback.stop() },
       { name: 'the reporter', stop: () => reporter.stop() },
       { name: 'the destinations watch', stop: () => unwatchDestinations() },
@@ -759,6 +780,11 @@ function handle(): void {
       modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
     };
   });
+
+  // The chat: the saved conversation, Send (one reply at a time) and New chat.
+  ipcMain.handle(CHANNELS.chatState, () => chat.view());
+  ipcMain.handle(CHANNELS.chatSend, (_e, message: unknown): Promise<string | null> => chat.send(text(message)));
+  ipcMain.handle(CHANNELS.chatNew, (): string | null => chat.newChat());
 
   // Options' Save: every model that changed is asked of claude first; nothing is written on a refusal.
   ipcMain.handle(CHANNELS.saveModels, async (_e, settings: unknown): Promise<string | null> => {

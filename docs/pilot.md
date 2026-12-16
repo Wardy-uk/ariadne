@@ -208,6 +208,42 @@ why ("Feedback waits for twg: sign in on the Setup screen", or Jira's own reason
 A `feedback.json` in ARIADNE's data folder (`%LOCALAPPDATA%\work-loop`) is an optional override that replaces the
 built-in settings whole; most people never need one. `docs/feedback.md` has the rest.
 
+## 8. Chat
+
+The **Chat** link in the header (beside Plans) opens a conversation with ARIADNE, in plain language: "what is running
+and why", "show me this job's findings", "which project items are still planned". One conversation is kept between
+sessions of the app, in ARIADNE's data folder; **New chat** files it away and starts an empty one. Under each answer it
+shows what it read, one line per read, and a reply takes a moment ("Thinking…"): send the next message once it has come.
+
+**What it can read.** Before each message ARIADNE takes a copy of its own state and the chat reads only that copy, with
+the Read, Grep and Glob tools: every job (title, step, what its card waits on, PR link, deploy line, request), the
+projects and their planned jobs, the runs (model, effort, cost, time), `repos.json` and `feedback.json`, the end of the
+app's logs, and a job's `brief.md`, `done-when.md`, `plan.md`, `findings.md`, `finding.md`, `handoff.md`, `summary.md`
+and `update.md` where its worktree still has them. It is a copy: if a card was answered a moment ago, ask again.
+
+**What it changes: nothing yet.** This first version is read-only. Asked to add a project item, change a repo's entry or
+the feedback settings, or start a job, it says it can't. Asked for a code change it makes none: it says that adding the
+change to a project as a planned job isn't available in the chat yet, and you add it with **Add a job** on the project
+screen. Changing things from the chat comes later, and only with a before-and-after shown first and your yes.
+
+**What it will never do from the chat**, now or later: approve or deny a card, OK a plan or send it back, merge, deploy,
+use Restart now, write to Jira, or delete or clear anything. Those stay on the cards, and the chat can show you the card
+and where it is. A chat never answers a card, its own or another job's.
+
+**Nothing secret is shown.** Passwords, keys, tokens and connection strings in anything it reads are replaced with
+`[hidden]`, and a field in `repos.json` or `feedback.json` whose name looks like a key (token, secret, password, anything
+ending in key) is not copied at all. Email addresses and phone numbers become `[email]` and `[phone]`. The same masking
+applies to what you type and to what it says before either is saved or sent, so the saved conversation holds none of them.
+Still, don't paste a password into the chat.
+
+**Model and cost.** The chat has its own row in **Options**, called Chat (Sonnet, medium until you change it), and Reset
+to defaults restores it. Each reply is a run like any other: its cost counts in the header's "Today". It uses your
+Claude sign-in, so if claude is missing or signed out the chat says so and keeps your message and the conversation.
+
+**The phone.** The chat is in the app only. The phone's view of ARIADNE is unchanged and has no chat. A phone chat could
+later reuse the same pieces (the snapshot, the read-only tools and the turn), sent through the same collect the phone's
+approvals use; it isn't built.
+
 ## Updates
 
 ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the

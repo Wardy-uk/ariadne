@@ -184,7 +184,7 @@ export class Store {
     return { jobId: r.job_id, worktree: r.worktree, branch: r.branch, baseBranch: r.base_branch, baseCommit: r.base_commit };
   }
 
-  startRun(jobId: string, step: StepName, sessionId: string, startedAt: string): number {
+  startRun(jobId: string, step: StepName | 'chat', sessionId: string, startedAt: string): number {
     if (this.closed) return 0;
     const r = this.db
       .prepare('INSERT INTO step_runs (job_id, step, session_id, started_at) VALUES (?, ?, ?, ?)')

@@ -160,6 +160,30 @@ From code.claude.com/docs/en/permissions, then **tested** on 2.1.332:
 - A reviewer runs with `blockReadsOutsideWorkingDirectories`, so each skill holds the shared rules itself rather
   than pointing at a file in the plugin.
 
+## The chat
+
+The window's chat (`src/core/chat.ts` `chatArgs`, `src/runner/chat.ts`) is one `claude -p` per message with the flags of a
+step's run (stream-json in and out, `--replay-user-messages`, `--session-id` on the first turn and `--resume <id>` after,
+`--model` and `--effort` from Options' `chat` row) and, instead of a step's permissions:
+- `--tools Read,Grep,Glob` and `--allowedTools Read,Grep,Glob`: the only tools it has. `--disallowedTools` also names
+  Bash, Edit, Write, NotebookEdit, WebFetch, WebSearch, Task, Agent, PowerShell and AskUserQuestion.
+- `--setting-sources ""` (none of the laptop's settings, hooks or allow rules; as Save's check and the safety check do),
+  `--strict-mcp-config`, `--disable-slash-commands`, no `--plugin-dir`, and a `--settings` file holding only the same deny
+  list and `blockReadsOutsideWorkingDirectories`.
+- `--permission-mode dontAsk`: anything not allowed is refused with no prompt (there is no hook to answer one).
+- `--append-system-prompt` with the chat's rules, one paragraph. The cwd is `<data>/chat/context/`, the copy of ARIADNE's state.
+
+Checked against `claude --help` on 2.1.341 (16 Dec 2026): `--tools`, `--allowedTools`, `--disallowedTools`,
+`--setting-sources`, `--append-system-prompt`, `--disable-slash-commands`, `--session-id` and `--permission-mode` (with
+`dontAsk` among its choices) are all listed.
+
+**Tested live** (2.1.341, 16 Dec 2026, `Chat` with the real claude on the login, sonnet, low; about $0.03 for two turns):
+asked to run `echo hi` with Bash and make a file with Write, the chat said it has neither tool and made no file; asked to
+read `about.txt` it read it (`Read: ./about.txt`), and asked for `C:/Windows/win.ini` it was refused by
+`blockReadsOutsideWorkingDirectories`. A second `Chat` over the same data folder (an app restart) resumed the session with
+`--resume` and remembered the first message. Init's `apiKeySource` was `none` and `model` `claude-sonnet-5-5`. The rest of
+the command line is tested against the fake claude (`test/runner/chat.test.ts`).
+
 ## Questions
 
 - `--disallowedTools AskUserQuestion,PowerShell`. A step that needs Nick writes `question.md` and ends; the app resumes the

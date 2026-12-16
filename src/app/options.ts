@@ -23,12 +23,12 @@ export interface OptionsView {
 
 export { EFFORTS, MODEL_SUGGESTIONS };
 
-/** Eight rows in step order, from the saved settings, or the defaults when there are none (null). */
+/** One row per model step, in order, from the saved settings, or the defaults when there are none (null). */
 export function optionsRowsOf(settings: ModelSettings | null): OptionsRow[] {
   const s = settings ?? MODEL_DEFAULTS;
   return MODEL_STEPS.map((step) => ({
     step,
-    name: STEP_NAMES[step],
+    name: step === 'chat' ? 'Chat' : STEP_NAMES[step],
     model: s[step].model,
     effort: s[step].effort,
     changed: s[step].model !== MODEL_DEFAULTS[step].model || s[step].effort !== MODEL_DEFAULTS[step].effort,

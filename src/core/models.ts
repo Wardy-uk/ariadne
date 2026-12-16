@@ -3,8 +3,8 @@
 
 import type { Job } from './job.js';
 
-/** The steps that run a Claude session: one row each in Options. */
-export const MODEL_STEPS = ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'update', 'plan-phase'] as const;
+/** The steps that run a Claude session: one row each in Options. `chat` is the window's chat, which belongs to no job. */
+export const MODEL_STEPS = ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'update', 'plan-phase', 'chat'] as const;
 export type ModelStep = (typeof MODEL_STEPS)[number];
 
 /** `claude --effort`'s levels, as `claude --help` lists them (2.1.341). */
@@ -37,6 +37,7 @@ export const MODEL_DEFAULTS: ModelSettings = {
   recheck: SONNET_MEDIUM,
   update: SONNET_MEDIUM,
   'plan-phase': SONNET_MEDIUM,
+  chat: SONNET_MEDIUM,
 };
 
 /** The aliases Options suggests. Any other name claude takes may be typed. */

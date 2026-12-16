@@ -15,6 +15,7 @@ describe('the Options screen (check 6)', () => {
       ['Review again', 'sonnet', 'medium'],
       ['Bring up to date', 'sonnet', 'medium'],
       ['Plan the phase', 'sonnet', 'medium'],
+      ['Chat', 'sonnet', 'medium'],
     ]);
     expect(rows.every((r) => !r.changed)).toBe(true);
   });

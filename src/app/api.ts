@@ -2,6 +2,7 @@
 // owns the one Runner; the window only draws the jobs and sends Nick's answers back.
 
 import type { UpdateView } from '../core/appupdate.js';
+import type { ChatView } from '../core/chat.js';
 import type { FeedbackInput } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
@@ -296,6 +297,15 @@ export interface WorkLoopApi {
    * retried. Returns the form's line: "Sent as ND-1234", "Added to ND-1201 (a similar item)" or "Kept: <why>…".
    */
   sendFeedback?(input: FeedbackInput): Promise<{ ok: boolean; text: string }>;
+  /**
+   * The Chat screen (read-only in this slice): the saved conversation, whether a reply is coming, and why the last Send
+   * couldn't run. Optional: a host with no chat (NEURO's) leaves the three out.
+   */
+  chatState?(): Promise<ChatView>;
+  /** Sends a message. Returns why it didn't go (a reply is still coming, nothing typed), or null once taken on. */
+  chatSend?(text: string): Promise<string | null>;
+  /** New chat: the conversation is filed away and an empty one starts. Returns why not, or null. */
+  chatNew?(): Promise<string | null>;
   /** About's Check now: looks for a newer release on the update source, through gh. The desktop app's only. */
   updateCheck?(): Promise<void>;
   /**
@@ -377,4 +387,7 @@ export const CHANNELS = {
   openUpdateLog: 'work-loop:open-update-log',
   setLoginItem: 'work-loop:set-login-item',
   saveModels: 'work-loop:save-models',
+  chatState: 'work-loop:chat-state',
+  chatSend: 'work-loop:chat-send',
+  chatNew: 'work-loop:chat-new',
 } as const;
