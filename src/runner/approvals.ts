@@ -9,6 +9,7 @@ import { randomUUID } from 'node:crypto';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { type PendingApproval, ranWithoutAsking } from '../core/job.js';
+import { PAUSE_NUDGE_BEFORE_MS, nudgeDelayMs } from '../core/pause.js';
 
 export interface ApprovalHandlers {
   /**
@@ -19,8 +20,13 @@ export interface ApprovalHandlers {
   /** Show the card. Return null once it is shown, or a reason to deny the prompt at once instead. */
   requested(jobId: string, approval: PendingApproval): string | null;
   /** Nick has not answered in time. The prompt has been denied. */
-  timedOut(jobId: string, approval: PendingApproval): void;
+  timedOut(jobId: string, approval: PendingApproval, waitedMs: number): void;
+  /** A card has waited until 5 minutes before its timeout (once per card, never if it is answered first). */
+  nudge?(jobId: string, approval: PendingApproval): void;
 }
+
+/** How long a card waits: a number, or a function read afresh each time a card is shown (the Options setting). */
+export type ApprovalTimeout = number | (() => number);
 
 /** Any other route the host wants on the same port (the dev host's control route). Return false if not handled. */
 export type ExtraRoute = (req: IncomingMessage, res: ServerResponse, body: string) => boolean;
@@ -30,6 +36,7 @@ interface Pending {
   approval: PendingApproval;
   res: ServerResponse;
   timer: NodeJS.Timeout;
+  nudgeTimer: NodeJS.Timeout | undefined;
 }
 
 export type Decision = { behavior: 'allow' } | { behavior: 'deny'; message: string };
@@ -40,7 +47,7 @@ export class ApprovalServer {
 
   constructor(
     private readonly handlers: ApprovalHandlers,
-    readonly timeoutMs: number,
+    private readonly timeoutSetting: ApprovalTimeout,
     private readonly extra: ExtraRoute | null = null,
   ) {
     this.server = createServer((req, res) => {
@@ -48,6 +55,11 @@ export class ApprovalServer {
       req.on('data', (d: Buffer) => (body += d.toString()));
       req.on('end', () => this.route(req, res, body));
     });
+  }
+
+  /** How long the next card waits. */
+  get timeoutMs(): number {
+    return typeof this.timeoutSetting === 'function' ? this.timeoutSetting() : this.timeoutSetting;
   }
 
   listen(): Promise<number> {
@@ -92,6 +104,7 @@ export class ApprovalServer {
       const p = this.pending.get(approval.id);
       if (p?.res === res) {
         clearTimeout(p.timer);
+        clearTimeout(p.nudgeTimer);
         this.pending.delete(approval.id);
       }
     });
@@ -105,18 +118,29 @@ export class ApprovalServer {
   private show(jobId: string, approval: PendingApproval, res: ServerResponse): void {
     const refusal = this.handlers.requested(jobId, approval);
     if (refusal !== null) return reply(res, { behavior: 'deny', message: refusal });
+    // Read once per card: a change to the setting applies from the next card.
+    const timeoutMs = this.timeoutMs;
     const timer = setTimeout(() => {
       if (this.settle(approval.id, { behavior: 'deny', message: 'Nick did not answer in time.' })) {
-        this.handlers.timedOut(jobId, approval);
+        this.handlers.timedOut(jobId, approval, timeoutMs);
       }
-    }, this.timeoutMs);
-    this.pending.set(approval.id, { jobId, approval, res, timer });
+    }, timeoutMs);
+    // One warning, 5 minutes before the pause. settle clears it, so an answered card never nudges.
+    // A pause sooner than that (only a test's, or a host's own number) has no 5 minutes to warn of.
+    const nudgeTimer =
+      timeoutMs < PAUSE_NUDGE_BEFORE_MS
+        ? undefined
+        : setTimeout(() => {
+            if (this.pending.has(approval.id)) this.handlers.nudge?.(jobId, approval);
+          }, nudgeDelayMs(timeoutMs));
+    this.pending.set(approval.id, { jobId, approval, res, timer, nudgeTimer });
   }
 
   private settle(id: string, decision: Decision): boolean {
     const p = this.pending.get(id);
     if (!p) return false;
     clearTimeout(p.timer);
+    clearTimeout(p.nudgeTimer);
     this.pending.delete(id);
     reply(p.res, decision);
     return true;

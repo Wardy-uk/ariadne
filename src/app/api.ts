@@ -322,6 +322,8 @@ export interface WorkLoopApi {
    * written if claude refuses one (or couldn't be asked). Returns why not, naming the model, or null once saved.
    */
   saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
+  /** Options' "Pause a step after a permission prompt waits": whole minutes, 5 to 120. Returns why not (nothing saved), or null. */
+  savePause?(minutes: number): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -387,6 +389,7 @@ export const CHANNELS = {
   openUpdateLog: 'work-loop:open-update-log',
   setLoginItem: 'work-loop:set-login-item',
   saveModels: 'work-loop:save-models',
+  savePause: 'work-loop:save-pause',
   chatState: 'work-loop:chat-state',
   chatSend: 'work-loop:chat-send',
   chatNew: 'work-loop:chat-new',

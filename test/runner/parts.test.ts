@@ -608,7 +608,7 @@ describe('permissions and repo settings', () => {
       commands: {},
       protectedTrunks: null,
       request: 'Plan a phase of ARIADNE from C:/vault/Projects/brief.md',
-      searchRepos: ['C:/r/ariadne', 'C:/vault/Projects'],
+      readRepos: ['C:/r/ariadne', 'C:/vault/Projects'],
     });
     expect(p.allow).toEqual(expect.arrayContaining(['Read', 'Grep', 'Glob', 'Read(//c/r/ariadne/**)', 'Read(//c/vault/Projects/**)']));
     expect(p.deny).toEqual(['Edit(//c/r/ariadne/**)', 'Edit(//c/vault/Projects/**)', 'Bash(gh pr merge *)', 'Bash(gh pr merge)']);

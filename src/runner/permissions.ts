@@ -125,11 +125,11 @@ export interface StepPermissionInput {
   /** The job's request: the sites it links to may be fetched without a card. */
   request: string;
   /**
-   * An investigation's understand, or a planning job: the folders it may read (the known repos; for planning, the
-   * brief's folder too). They get Read rules, never `--add-dir`: in acceptEdits an added folder could be edited
-   * without a card. Edits there are denied outright.
+   * The folders every step may read: the known repos (for a planning job, the brief's folder too). They get Read
+   * rules, never `--add-dir`: in acceptEdits an added folder could be edited without a card. Edits there are denied
+   * outright.
    */
-  searchRepos?: string[] | undefined;
+  readRepos?: string[] | undefined;
 }
 
 export interface Permissions {
@@ -151,29 +151,33 @@ export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): P
   return { ...base, allow: [...base.allow, ...linkRules(input.request)], deny: [...new Set([...base.deny, ...NEVER_A_STEP, ...guard])] };
 }
 
+/**
+ * Read rules for the folders a step may read beyond its own, and Edit denies for them. A deny beats acceptEdits, so a
+ * folder that holds the step's own folder (a brief in the home folder, or at a drive root, holds the data folder) gets
+ * no Edit deny: the step must still write its handover files. An edit there outside its own folder still raises a
+ * card, as any edit outside the working folder does.
+ */
+export function repoReadRules(input: Pick<StepPermissionInput, 'jobWorktree' | 'readRepos'>): { allow: string[]; deny: string[] } {
+  const folders = (input.readRepos ?? []).map(absoluteRulePath);
+  const own = absoluteRulePath(input.jobWorktree).toLowerCase();
+  const holdsOwn = (f: string): boolean => own === f.toLowerCase() || own.startsWith(`${f.toLowerCase().replace(/\/$/, '')}/`);
+  return { allow: folders.map((f) => `Read(${f}/**)`), deny: folders.filter((f) => !holdsOwn(f)).map((f) => `Edit(${f}/**)`) };
+}
+
 function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
+  // Every step may read the known repos (13 Dec 2026: a review sat 30 minutes on a card to read another repo).
+  const repos = repoReadRules(input);
   switch (step) {
     // A ticket read matches the never-trust twg rule, and ask beats allow, so the app answers a plain read itself
     // (approvals.ts isTicketRead) and every other twg command raises a card.
     // understand reads customer-written NT text, so it is the step most exposed to injected instructions: it may read
     // and nothing more. Any other command raises a card.
     // A planning job reads a brief Nick names, and the notes it links: as exposed as understand, so it gets understand's
-    // rules. It reads the brief's folder and the known repos (searchRepos) to size jobs and name repos, edits none of
+    // rules. It reads the brief's folder and the known repos (readRepos) to size jobs and name repos, edits none of
     // them, and writes only its own .work-loop/.
     case 'understand':
-    case 'plan-phase': {
-      const folders = (input.searchRepos ?? []).map(absoluteRulePath);
-      // A deny beats acceptEdits, so a folder that holds the step's own folder (a brief in the home folder, or at a
-      // drive root, holds the data folder) gets no Edit deny: the step must still write its handover files. An edit
-      // there outside its own folder still raises a card, as any edit outside the working folder does.
-      const own = absoluteRulePath(input.jobWorktree).toLowerCase();
-      const holdsOwn = (f: string): boolean => own === f.toLowerCase() || own.startsWith(`${f.toLowerCase().replace(/\/$/, '')}/`);
-      return {
-        allow: [...READ_ONLY, ...folders.map((f) => `Read(${f}/**)`)],
-        ask: ASK,
-        deny: folders.filter((f) => !holdsOwn(f)).map((f) => `Edit(${f}/**)`),
-      };
-    }
+    case 'plan-phase':
+      return { allow: [...READ_ONLY, ...repos.allow], ask: ASK, deny: repos.deny };
     // Every other step but the reviewers may run any command in its own worktree (job-c2a323's plan step asked to
     // screenshot its own mockup).
     // Bring up to date takes fix's rules: the app fetches, merges and pushes, so those stay on the never-trust list,
@@ -182,14 +186,14 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     case 'build':
     case 'fix':
     case 'update':
-      return { allow: [...READ_ONLY, 'Bash'], ask: ASK, deny: [] };
+      return { allow: [...READ_ONLY, ...repos.allow, 'Bash'], ask: ASK, deny: repos.deny };
     case 'review':
     case 'recheck': {
       const job = `${absoluteRulePath(input.jobWorktree)}/**`;
       return {
-        allow: [...READ_ONLY, ...commandRules(input.commands)],
+        allow: [...READ_ONLY, ...repos.allow, ...commandRules(input.commands)],
         ask: ASK,
-        deny: [`Read(${job})`, `Edit(${job})`],
+        deny: [`Read(${job})`, `Edit(${job})`, ...repos.deny],
         blockReadsOutsideWorkingDirectories: true,
       };
     }

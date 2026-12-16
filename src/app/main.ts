@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
+import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
 import { parseMove } from '../core/project.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
@@ -17,6 +18,7 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
+import { readPauseSettings, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
@@ -151,7 +153,8 @@ const runner: Runner = new Runner({
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),
   safeRemove: join(root, 'scripts', 'safe-remove', 'safe-remove.cjs'),
-  approvalTimeoutMs: 30 * 60_000,
+  // Options' "Pause a step after a permission prompt waits" (settings.json), read fresh for every card and every step.
+  approvalTimeoutMs: () => pauseTimeoutMs(dataDir),
   assessApprovals: true,
   // In Electron, process.execPath is the app itself, not node: a checkout's hook needs a real node, an installed
   // copy's runs on the app's own exe as node.
@@ -462,6 +465,12 @@ function noteActivity(jobId: string, text: string): void {
     n.on('click', () => showJob(jobId));
     n.show();
   }
+  // A card that has waited nearly as long as the pause: Nick is told once, and a click opens the job.
+  if (text.includes(PAUSE_NUDGE_TEXT) && Notification.isSupported()) {
+    const n = new Notification({ title: 'Permission prompt waiting', body: text, icon: notifyIcon });
+    n.on('click', () => showJob(jobId));
+    n.show();
+  }
   // Some news changes no job (a worktree removed after a cancel), but the job screen still has to redraw.
   changed();
 }
@@ -726,7 +735,8 @@ const acceptedModels = new Set<string>();
 /** Options' rows: models.json, or the defaults with why it can't be read. */
 function modelsView(): OptionsView {
   const read = readModelSettings(dataDir);
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error } : { rows: optionsRowsOf(read), error: null };
+  const pause = readPauseSettings(dataDir);
+  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause } : { rows: optionsRowsOf(read), error: null, pause };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -793,6 +803,13 @@ function handle(): void {
     const r = await saveModelSettings(dataDir, settings, (model) => checkModel(exec, found, childEnv(process.env), model, dataDir), acceptedModels);
     changed();
     return r.ok ? null : r.error;
+  });
+
+  // Options' pause setting: refused (and nothing written) outside 5 to 120 minutes. Returns why not, or null.
+  ipcMain.handle(CHANNELS.savePause, (_e, minutes: unknown): string | null => {
+    const why = savePauseMinutes(dataDir, minutes);
+    changed();
+    return why;
   });
 
   // The Feedback button: the window as it is now, before the form draws over it. Deleted once sent, or when the form

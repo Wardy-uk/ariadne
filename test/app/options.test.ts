@@ -1,7 +1,11 @@
-import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { MODEL_DEFAULTS } from '../../src/core/models.js';
-import { dollars, optionsRowsOf, settingsOfRows, todayCostOf, todayLine } from '../../src/app/options.js';
+import { PAUSE_SETTING } from '../../src/core/pause.js';
+import { dollars, optionsRowsOf, pauseInputOf, settingsOfRows, todayCostOf, todayLine } from '../../src/app/options.js';
+import { readPauseSettings, savePauseMinutes } from '../../src/runner/settings.js';
 
 describe('the Options screen (check 6)', () => {
   it('lists one row per step, with its model and effort, showing the defaults when nothing is saved', () => {
@@ -63,5 +67,45 @@ describe("the header's total today (check 19)", () => {
   it('is shown in the header', () => {
     expect(readFileSync('src/app/renderer/main.tsx', 'utf8')).toContain('{todayLine(state.todayCostUsd)}');
     expect(readFileSync('src/app/main.ts', 'utf8')).toContain('todayCostOf(jobs.flatMap((id) => store.runsFor(id)), midnight)');
+  });
+});
+
+describe('the Options screen: pause a step after a permission prompt waits', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'ariadne-options-'));
+  afterEach(() => rmSync(join(dir, 'settings.json'), { force: true }));
+  afterAll(() => rmSync(dir, { recursive: true, force: true }));
+
+  // main.ts's handler is savePauseMinutes; its view is readPauseSettings.
+  const save = (text: string): string | null => {
+    const input = pauseInputOf(text);
+    return 'error' in input ? input.error : savePauseMinutes(dir, input.minutes);
+  };
+
+  it('refuses 4, 121 and anything not whole minutes, saying the range, and saves nothing', () => {
+    for (const text of ['4', '121', '2.5', '', 'abc', '-1', '0', '1e2']) expect(pauseInputOf(text), text).toEqual({ error: expect.stringContaining('5 to 120') });
+    for (const text of ['4', '121']) expect(save(text)).toContain('5 to 120');
+    expect(existsSync(join(dir, 'settings.json'))).toBe(false);
+  });
+
+  it('saves 60, and the view then shows 60', () => {
+    expect(pauseInputOf(' 60 ')).toEqual({ minutes: 60 });
+    expect(save('60')).toBeNull();
+    expect(readPauseSettings(dir)).toEqual({ minutes: 60, note: null });
+  });
+
+  it('shows the note when settings.json was edited out of range', () => {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ pauseAfterMinutes: 500 }));
+    const view = { rows: optionsRowsOf(null), error: null, pause: readPauseSettings(dir) };
+    expect(view.pause).toEqual({ minutes: 120, note: 'settings.json said 500: using 120 (5 to 120)' });
+  });
+
+  it('is on the screen with its range, saved through savePause, and the main process builds the view from settings.json', () => {
+    const screen = readFileSync('src/app/renderer/Options.tsx', 'utf8');
+    expect(screen).toContain('api.savePause(input.minutes)');
+    expect(screen).toContain('PAUSE_SETTING');
+    expect(screen).toContain('view.pause.note');
+    expect(readFileSync('src/app/main.ts', 'utf8')).toContain('savePauseMinutes(dataDir, minutes)');
+    expect(readFileSync('src/app/main.ts', 'utf8')).toContain('approvalTimeoutMs: () => pauseTimeoutMs(dataDir)');
+    expect(PAUSE_SETTING).toBe('Pause a step after a permission prompt waits');
   });
 });

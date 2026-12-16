@@ -40,11 +40,14 @@ import {
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
 import { plannedState } from '../core/project.js';
+import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
+import { itemTitle } from '../core/title.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
+import { cardReason, readOnlyWhy } from './readonly.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
@@ -165,8 +168,12 @@ export interface RunnerOptions {
   methodDir?: string;
   /** Absolute path to scripts/safe-remove/safe-remove.cjs: the only way the app removes a worktree. */
   safeRemove: string;
-  /** How long an approval may wait before the step is paused as a question. */
-  approvalTimeoutMs: number;
+  /**
+   * How long an approval may wait before the step is paused as a question. A function is read fresh when a card is
+   * shown and when a step's settings are written (the hook's own limit follows it), so a change applies from the next
+   * card and the next step run.
+   */
+  approvalTimeoutMs: number | (() => number);
   slots?: number;
   exec?: Exec;
   env?: NodeJS.ProcessEnv;
@@ -266,6 +273,8 @@ interface Live {
   claude: RunningClaude | null;
   /** Set when an approval waited too long and the step was ended for it. */
   approvalTimedOut: string | null;
+  /** How long that card waited, in ms (the setting may change meanwhile). */
+  approvalWaitedMs: number;
   /** Set when the run must not go on, e.g. it is not on the claude.ai login. */
   refused: string | null;
   /** Set when the job was closed: the step must not start its session, or must end it. */
@@ -352,17 +361,29 @@ export class Runner {
           if (refused === null) this.store.approvalAsked({ ...approval, jobId, step, askedAt: this.now() });
           return refused;
         },
-        timedOut: (jobId, approval) => {
+        timedOut: (jobId, approval, waitedMs) => {
           this.store.approvalAnswered(approval.id, this.now(), 'timed out');
           const live = this.live.get(jobId);
           if (!live) return;
           live.approvalTimedOut = approval.summary;
+          live.approvalWaitedMs = waitedMs;
           live.claude?.kill();
         },
+        // 5 minutes before the pause: a notification, the way any other news reaches Nick (main.ts noteActivity).
+        nudge: (jobId) => {
+          const job = this.store.getJob(jobId);
+          if (job && this.live.has(jobId)) this.opts.notify?.(jobId, `${itemTitle(job)}: ${PAUSE_NUDGE_TEXT}`);
+        },
       },
-      opts.approvalTimeoutMs,
+      () => this.approvalTimeout(),
       opts.extraRoute ?? null,
     );
+  }
+
+  /** How long a card waits now: the port's number, or what its function says. */
+  private approvalTimeout(): number {
+    const t = this.opts.approvalTimeoutMs;
+    return typeof t === 'function' ? t() : t;
   }
 
   get serverPort(): number {
@@ -1457,6 +1478,7 @@ export class Runner {
     const live: Live = {
       claude: null,
       approvalTimedOut: null,
+      approvalWaitedMs: 0,
       refused: null,
       cancelled: false,
       stoppedForRestart: false,
@@ -1547,7 +1569,8 @@ export class Runner {
       }
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
-      const searchRepos = investigating ? this.repos.list() : null;
+      const knownRepos = this.repos.list();
+      const searchRepos = investigating ? knownRepos : null;
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
       const prompt = stepPrompt(
@@ -1566,8 +1589,8 @@ export class Runner {
       );
       // The trunk from repos.json, and the job's own base if it differs.
       const protectedTrunks = !plain && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
-      // What it may read beyond its own folder: the known repos, and for planning the brief's folder (it links notes).
-      const readable = planning ? [...planning.repos.map((r) => r.path), dirname(planning.brief)] : searchRepos?.map((r) => r.path);
+      // What it may read beyond its own folder: the known repos in every step, and for planning the brief's folder (it links notes).
+      const readable = planning ? [...planning.repos.map((r) => r.path), dirname(planning.brief)] : knownRepos.map((r) => r.path);
       const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, readable);
       const model = modelFor(e.step, job, this.stepModels());
       chosen = model;
@@ -1696,9 +1719,10 @@ export class Runner {
   private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace, limits: SizeLimits | null = null): Promise<StepOutcome> {
     if (live.refused !== null) return { kind: 'failed', reason: live.refused };
     if (live.approvalTimedOut !== null) {
-      const minutes = Math.round(this.opts.approvalTimeoutMs / 60000);
+      const minutes = Math.round(live.approvalWaitedMs / 60000);
       const text =
         `A permission prompt waited ${minutes} min with no answer, so the step was paused: ${live.approvalTimedOut}. ` +
+        `Change '${PAUSE_SETTING}' in Options to change the wait. ` +
         `Answer to carry on; the step will ask for it again.`;
       writeFileSync(handoverPath(w.worktree, 'question.md'), text);
       return { kind: 'question', text };
@@ -1821,13 +1845,13 @@ export class Runner {
     w: Workspace,
     commands: RepoCommands,
     protectedTrunks: string[] | null,
-    searchRepos?: string[],
+    readRepos?: string[],
   ): string {
     const dir = join(this.opts.dataDir, 'settings');
     mkdirSync(dir, { recursive: true });
     // The safety check runs before the card shows, so the hook may wait for both: it must outlast them.
-    const timeout = Math.ceil((this.opts.approvalTimeoutMs + VERDICT_TIMEOUT_MS) / 1000) + 60;
-    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request, searchRepos });
+    const timeout = Math.ceil((this.approvalTimeout() + VERDICT_TIMEOUT_MS) / 1000) + 60;
+    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request, readRepos });
     const hook = hookCommand(this.opts.nodePath ?? process.execPath, this.opts.hookScript, `http://127.0.0.1:${this.port}/permission/${job.id}`, this.opts.nodeEnv);
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', ...hook, timeout }] }] } };
     const file = join(dir, `${job.id}-${step}.json`);
@@ -1845,6 +1869,11 @@ export class Runner {
     const live = this.live.get(jobId);
     const job = this.store.getJob(jobId);
     if (!live || !job || live.folder === null) return approval;
+    // A listed read-only command on the job's copy or a known repo (13 Dec 2026: a review sat 30 min on one): no card, no
+    // check. It runs before everything else, so the never-trust rules can't ask about a plain `winget search` either.
+    const command = approval.tool === 'Bash' && typeof input['command'] === 'string' ? input['command'] : null;
+    const readOnly = command === null ? null : readOnlyWhy(command, live.folder, this.repos.list().map((r) => r.path));
+    if (readOnly !== null) return this.ranWithoutAsking(jobId, job, approval, readOnly);
     const must = whyAsk(approval.tool, input, live.folder);
     // One of the repo's own commands with variables set before it (`WALL_REPORT=1 node …`): the allow rules can't see
     // past the variables, so the app lets it through itself, with no need for the check.
@@ -1874,7 +1903,9 @@ export class Runner {
       changes: `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`,
     });
     if (must === null && hostWhy === null && verdict.call === 'allow' && verdict.local) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
-    return { ...approval, reason: must ?? hostWhy ?? checkReason(verdict), verdict };
+    // The why must agree with what the command does: a command that only reads is never put down as an install or change.
+    const why = cardReason(must, verdict.call === 'allow' && verdict.local, command ?? '');
+    return { ...approval, reason: why ?? hostWhy ?? checkReason(verdict), verdict };
   }
 
   /** The host's approver's answer; one that throws or answers something else is taken as ask, so a card shows. */

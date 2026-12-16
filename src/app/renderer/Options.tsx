@@ -3,7 +3,8 @@
 
 import { useEffect, useState } from 'react';
 import { MODEL_DEFAULTS } from '../../core/models.js';
-import { EFFORTS, MODEL_SUGGESTIONS, type OptionsRow, type OptionsView, optionsRowsOf, settingsOfRows } from '../options.js';
+import { PAUSE_MAX, PAUSE_MIN, PAUSE_SETTING } from '../../core/pause.js';
+import { EFFORTS, MODEL_SUGGESTIONS, type OptionsRow, type OptionsView, optionsRowsOf, pauseInputOf, settingsOfRows } from '../options.js';
 import { useApi } from './apiContext.js';
 
 export function Options({ view, back }: { view: OptionsView; back: () => void }) {
@@ -12,6 +13,10 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ ok: boolean; text: string } | null>(null);
   const [refused, setRefused] = useState<string | null>(null);
+  const [pause, setPause] = useState(String(view.pause.minutes));
+  const [pauseSaid, setPauseSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  // A save of the pause (or a hand edit of settings.json) redraws the box from what is in force.
+  useEffect(() => setPause(String(view.pause.minutes)), [view.pause.minutes]);
   // A save (or a change to models.json) redraws the rows from what is saved.
   const saved = JSON.stringify(view.rows);
   useEffect(() => setRows(view.rows), [saved]);
@@ -34,6 +39,18 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
     }
     setSaid({ ok: false, text: why });
     setRefused(/`([^`]+)`/.exec(why)?.[1] ?? null);
+  };
+
+  // Refused here, before anything is sent, when it isn't whole minutes from 5 to 120: nothing is saved.
+  const savePause = async (): Promise<void> => {
+    if (!api.savePause) return;
+    const input = pauseInputOf(pause);
+    if ('error' in input) {
+      setPauseSaid({ ok: false, text: input.error });
+      return;
+    }
+    const why = await api.savePause(input.minutes).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    setPauseSaid(why === null ? { ok: true, text: `Saved: the next prompt waits ${input.minutes} min.` } : { ok: false, text: why });
   };
 
   return (
@@ -109,6 +126,36 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
         </button>
       </div>
       {said && <p className={said.ok ? 'muted' : 'error'}>{said.text}</p>}
+      <h2>Permission prompts</h2>
+      <p className="muted">
+        A step that asks for a permission waits for your answer, holding a slot and a running claude. After this long it is paused as a question, and
+        you are warned 5 minutes before.
+      </p>
+      <div className="actions">
+        <label>
+          {PAUSE_SETTING} (minutes){' '}
+          <input
+            type="number"
+            aria-label={`${PAUSE_SETTING} (minutes)`}
+            min={PAUSE_MIN}
+            max={PAUSE_MAX}
+            step={1}
+            value={pause}
+            onChange={(e) => {
+              setPauseSaid(null);
+              setPause(e.target.value);
+            }}
+          />
+        </label>
+        <span className="muted">
+          {PAUSE_MIN} to {PAUSE_MAX}
+        </span>
+        <button type="button" className="primary" disabled={!api.savePause} onClick={() => void savePause()}>
+          Save
+        </button>
+      </div>
+      {view.pause.note && <p className="error">{view.pause.note}</p>}
+      {pauseSaid && <p className={pauseSaid.ok ? 'muted' : 'error'}>{pauseSaid.text}</p>}
     </main>
   );
 }

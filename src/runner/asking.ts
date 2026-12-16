@@ -54,6 +54,10 @@ const SETTINGS = 'it would change settings on your machine';
 const SHELL = "it runs a command through another shell, which the app can't read";
 const OUTSIDE = "it would touch files outside the job's copy";
 const UNREADABLE_DELETE = "it deletes a path the app can't read";
+/** What a card says for a command that only reads but sits where the step's rules don't let it through alone (a winget search in a compound). */
+export const NOT_ALLOWED_ALONE = "it runs a command this step isn't allowed to run without asking";
+/** The reasons that say a command changes something: never the card's why for a command that only reads. */
+export const CHANGE_REASONS: ReadonlySet<string> = new Set([REPO, DOWNLOAD, INSTALL, PUBLISH, SETTINGS]);
 
 /** Commands that are never safe wherever they appear in a part of the command, even after xargs or a full path. */
 const ANYWHERE: Record<string, string> = {
@@ -123,7 +127,7 @@ function commandWords(words: string[]): string[] {
 }
 
 /** A program's own name: no folder, no .exe, lower case. */
-function commandName(word: string): string {
+export function commandName(word: string): string {
   return (word.replace(/\\/g, '/').split('/').pop() ?? '').replace(/\.exe$/i, '').toLowerCase();
 }
 
@@ -133,6 +137,7 @@ function whyAskProgram(name: string, args: string[]): string | null {
   if (['python', 'python3', 'py'].includes(name) && args[0] === '-m') return whyAskProgram(commandName(args[1] ?? ''), args.slice(2));
   if (['pip', 'pip3', 'pipx', 'gem', 'cargo'].includes(name) && args.includes('install')) return INSTALL;
   if (name === 'go' && ['install', 'get'].includes(args[0] ?? '')) return INSTALL;
+  if (name === 'winget') return whyAskWinget(args);
   if (INSTALLERS.has(name)) return INSTALL;
   if (DEPLOYERS.has(name) || (name === 'docker' && args[0] === 'push')) return PUBLISH;
   if (MACHINE_SETTINGS.has(name)) return SETTINGS;
@@ -140,6 +145,12 @@ function whyAskProgram(name: string, args: string[]): string | null {
   if (name === 'cmd' && args.some((a) => /^\/\/?[ck]$/i.test(a))) return SHELL;
   if (['powershell', 'pwsh', 'eval', 'wsl'].includes(name)) return SHELL;
   return null;
+}
+
+/** winget's look-ups only read; everything else it does (install, upgrade, source, settings, ...) changes the machine. */
+function whyAskWinget(args: string[]): string {
+  const sub = args.find((a) => !a.startsWith('-')) ?? args[0] ?? '';
+  return ['show', 'search', 'list', '--version', '--info', '-?'].includes(sub) ? NOT_ALLOWED_ALONE : INSTALL;
 }
 
 /** git's subcommand: the first word that isn't an option or the value of -C or -c. */
@@ -174,7 +185,7 @@ function whyAskPackages(name: string, args: string[]): string | null {
 }
 
 /** A path as c:/a/b in lower case: drive, Git Bash (/c/a) and //c/a forms alike. */
-function normal(path: string): string {
+export function normal(path: string): string {
   const p = path.replace(/\\/g, '/').replace(/\/+$/, '');
   const msys = /^\/\/?([A-Za-z])(\/.*)?$/.exec(p);
   return (msys ? `${msys[1]}:${msys[2] ?? ''}` : p).toLowerCase();
@@ -192,7 +203,7 @@ function outside(word: string, folder: string): boolean {
   return w.split('/').includes('..') && !inside(posix.normalize(`${folder}/${w.toLowerCase()}`), folder);
 }
 
-function inside(path: string, folder: string): boolean {
+export function inside(path: string, folder: string): boolean {
   const p = path.replace(/\/+$/, '');
   return p === folder || p.startsWith(`${folder}/`);
 }
