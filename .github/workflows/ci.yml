@@ -1,0 +1,42 @@
+# ARIADNE's CI: typecheck and the whole test suite on every pull request and every push to main, on the same kind of
+# machine the release runs on (windows-latest), so a failure shows on the PR and not when a release is cut.
+#
+# A release (release.yml, on a v* tag) runs these two steps again as its guard: tag a commit whose CI is green.
+#
+# No secret is used and nothing is written: the workflow can only read the repo (contents: read), and it holds no token
+# beyond the one GitHub gives every run. test/scripts/ci.test.ts holds this file to all of that.
+
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: windows-latest
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      - name: Install
+        run: npm ci
+
+      # Electron 45 has no install script (it downloads on first use): fetch its files now, for the tests.
+      - name: Electron's files
+        run: node node_modules/electron/install.js
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Test
+        run: npm test

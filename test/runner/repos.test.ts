@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, w
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { shortPathOf } from '../helpers/shortpath.js';
 import { checkRecipe } from '../../src/core/deploy.js';
 import { GIT_LOGIN_LEAD, problemText } from '../../src/core/gitlogin.js';
 import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/exec.js';
@@ -24,6 +25,8 @@ import {
   rememberProduct,
   remoteUrlOf,
   repoList,
+  realKey,
+  repoKey,
   repoNameOf,
   reposForProduct,
   resolveTrunk,
@@ -242,6 +245,49 @@ describe('Add a repo on an on-premises TFS (check 3)', () => {
     expect(repo).toMatchObject({ otherTfsRemote: 'azdo' });
     expect(entry(repo.path)).not.toHaveProperty('prRemote');
     expect(tfsAddedLine(repo)).toContain('add "prRemote": "azdo" to its entry in repos.json');
+  });
+
+  // GitHub's windows-latest runner has its temp folder under C:\Users\RUNNER~1: git answers with the long form of a
+  // checkout's top, so a folder given in its 8.3 short form must still be found to be that top.
+  describe('a folder given as its 8.3 short name (Windows)', () => {
+    const shortOf = (folder: string): string | null => shortPathOf(folder);
+
+    it('a checkout at the top of its repo is added, under the path as given', async ({ skip }) => {
+      const folder = checkout('members-hub', { origin: TFS });
+      const short = shortOf(folder);
+      if (short === null) return skip();
+      expect(short.toLowerCase()).not.toBe(folder.toLowerCase());
+      const repo = added(await registerRepo(answers(), dir, short, 'business'));
+      expect(repo).toMatchObject({ name: 'members-hub', prRemote: 'origin' });
+      expect(repo.path.toLowerCase()).toBe(short.replace(/\\/g, '/').toLowerCase());
+    });
+
+    it('a checkout with no remote is still found to be the top, and adds nothing for its missing remote', async ({ skip }) => {
+      const folder = checkout('bare', {});
+      const short = shortOf(folder);
+      if (short === null) return skip();
+      const result = await registerRepo(realExec, dir, short, 'business');
+      if (!isCheckFailed(result)) throw new Error('it was added');
+      expect(result.check.kind).toBe('no-remote');
+    });
+
+    it("a subfolder of a checkout, in either form, is still not the top", async ({ skip }) => {
+      const folder = checkout('members-hub', { origin: TFS });
+      mkdirSync(join(folder, 'src'));
+      const short = shortOf(folder);
+      if (short === null) return skip();
+      await expect(registerRepo(answers(), dir, join(short, 'src'), 'business')).rejects.toThrow("isn't the top of a git checkout");
+      await expect(registerRepo(answers(), dir, join(folder, 'src'), 'business')).rejects.toThrow("isn't the top of a git checkout");
+    });
+
+    it('realKey gives one key for a folder whatever form it is given in, and keeps a path that is not there as repoKey has it', () => {
+      const folder = checkout('members-hub', { origin: TFS });
+      expect(realKey(folder)).toBe(realKey(join(folder, '.')));
+      const short = shortOf(folder);
+      if (short !== null) expect(realKey(short)).toBe(realKey(folder));
+      const missing = join(dir, 'not-there');
+      expect(realKey(missing)).toBe(repoKey(missing));
+    });
   });
 
   it("reads a remote's URL as configured when insteadOf points it somewhere else", async () => {
