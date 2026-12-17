@@ -8,7 +8,8 @@
 //                   write?: {path: text}, git?: [[arg, ...], ...] (run in order after the writes, each must succeed),
 //                   ask?: text, fail?: text, reply?: text ({prompt} is the message), cost?: number, rateLimit?: info or a
 //                   list of them }. `tools` are sent as tool_use
-//                   events before the sleep; the chat (no /work-loop: prompt, `--tools` given) is step `chat`; each `rateLimit` before them, as a rate_limit_event with that rate_limit_info.
+//                   events before the sleep; the chat (no /work-loop: prompt, `--tools` given) is step `chat`; a follow-up on a
+//                   Jira draft (prompt starting `ARIADNE follow-up on a Jira draft`) is step `revise`; each `rateLimit` before them, as a rate_limit_event with that rate_limit_info.
 //                   Messages from the card that arrive during sleepMs are taken in before the result, and logged.
 //   FAKE_VERDICT    the answer to a safety check on a prompt (default "VERDICT: ASK"); each check's prompt goes to verdicts.log
 //   FAKE_AUTH       authMethod for `auth status` (default claude.ai); FAKE_STATE/auth, when there, wins: `signed-out`
@@ -77,7 +78,8 @@ const resumeId = arg('--resume');
 const sessionId = resumeId ?? arg('--session-id');
 const state = process.env.FAKE_STATE;
 const sessionFile = join(state, 'sessions', sessionId);
-const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1] ?? (argv.includes('--tools') ? 'chat' : undefined);
+// A follow-up on a Jira draft (src/core/revise.ts's REVISE_MARK) is step `revise`, ahead of the chat rule: it has `--tools` too.
+const step = /^\/work-loop:(\S+)/.exec(prompt)?.[1] ?? (prompt.startsWith('ARIADNE follow-up on a Jira draft') ? 'revise' : argv.includes('--tools') ? 'chat' : undefined);
 const pluginDir = arg('--plugin-dir');
 const log = (entry) => appendFileSync(join(state, 'runs.log'), `${JSON.stringify(entry)}\n`);
 const handover = existsSync('.work-loop') ? readdirSync('.work-loop').sort() : [];

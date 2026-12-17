@@ -146,6 +146,9 @@ export const ANSWERS = [
   'MergeWhenReady',
   'JiraWriteApproved',
   'JiraWriteSkipped',
+  // Nick's follow-up on a drafted note or comment. JiraWriteRevised, the revision's result, is the runner's alone:
+  // it isn't here, so nothing the window (or a session) sends can set a draft.
+  'JiraWriteRevise',
   'CreateRemoteAnswered',
   // The deploy card's Yes / Not now; Yes is also Retry and Deploy now.
   'DeployAnswered',

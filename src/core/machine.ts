@@ -25,8 +25,10 @@ import {
   type StepName,
   type Triage,
   type Wait,
+  canRevise,
   createRemoteQuestion,
   deployQuestion,
+  draftsOf,
   frictionNotesOf,
   hasGap,
   hasOpenPr,
@@ -39,6 +41,7 @@ import {
   nextJiraWrite,
   prStillOpen,
   restartHeld,
+  revisingOf,
   shortSha,
   stageOf,
 } from './job.js';
@@ -89,6 +92,12 @@ export type Effect =
   | { type: 'ProposeJira'; moment: JiraMoment }
   /** Make one Jira write Nick approved, and read it back. Ends with JiraWriteEnded. */
   | { type: 'WriteJira'; write: JiraWrite }
+  /**
+   * Ask Claude, in the session that read the ticket, to revise a drafted note or comment (`text` is the card's text as
+   * Nick has it now, hand edits included). Writes nothing anywhere: the run has Read, Grep and Glob only. Ends with
+   * JiraWriteRevised.
+   */
+  | { type: 'ReviseJira'; id: string; text: string; instruction: string }
   /** Read now, past the throttle, whether the job's PR can merge. Only reads the host. Ends with PrMergeRead. */
   | { type: 'ReadPrMerge' }
   /**
@@ -289,6 +298,11 @@ export type JobEvent =
   /** Nick approves the next write, with the note as he edited it. Approving a failed write tries it again. */
   | { type: 'JiraWriteApproved'; id: string; value?: string }
   | { type: 'JiraWriteSkipped'; id: string }
+  /** Nick's follow-up on the next note or comment: `text` is what the box holds now, `instruction` what to change. */
+  | { type: 'JiraWriteRevise'; id: string; text: string; instruction: string }
+  /** The app's, never the window's (it isn't in `ANSWERS`): the revision's text, or why it failed. Only while revising. */
+  | { type: 'JiraWriteRevised'; id: string; ok: true; text: string }
+  | { type: 'JiraWriteRevised'; id: string; ok: false; reason: string }
   /** `signIn` on a failure: twg, asked after it, said it is signed out (or isn't installed). */
   | { type: 'JiraWriteEnded'; id: string; ok: boolean; result: string; signIn?: SignInHold }
   /**
@@ -387,6 +401,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const answered: Job = { ...job, dataRuns: [...(job.dataRuns ?? []), run] };
       // The same step carries on in its own session, told the result is live data. The request file goes first.
       const t = runStep(answered, job.step, resumeOrNew(job.stepSessionId), dataMessage(checked), at);
+      if (t.rejected !== null) return t;
       return { ...t, effects: [notify(job, `${dataWaitLine(w)}: ran by ${by}`), { type: 'DropDataRequest' }, ...t.effects] };
     }
 
@@ -761,9 +776,36 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return ok(failed, [notify(job, `couldn't read Jira for the ${event.moment} writes: ${event.reason}`)]);
     }
 
+    case 'JiraWriteRevise': {
+      const next = nextJiraWrite(job);
+      if (next === null || next.id !== event.id) return reject(job, next ? `${next.title} comes first` : 'no Jira write is waiting');
+      if (!canRevise(next)) return reject(job, `${next.title} has no text to revise`);
+      if (next.state !== 'proposed' && next.state !== 'failed') return reject(job, `${next.title} is already being written`);
+      if (revisingOf(next)) return reject(job, `Claude is already revising ${next.title}`);
+      if (job.running) return reject(job, 'a step is running on this job: ask again once it has ended');
+      const instruction = event.instruction.trim();
+      if (instruction === '') return reject(job, 'say what to change first');
+      const text = event.text.trim() === '' ? next.value : event.text;
+      const said = notify(job, `asked Claude to revise ${next.title}: ${instruction.slice(0, 80)}`);
+      return ok(replaceWrite(job, { ...next, revising: true, reviseError: null, revisedFrom: text }), [said, { type: 'ReviseJira', id: next.id, text, instruction }]);
+    }
+
+    case 'JiraWriteRevised': {
+      const w = job.jiraWrites.find((x) => x.id === event.id);
+      if (!w || !revisingOf(w)) return reject(job, `Claude is not revising ${w ? w.title : event.id}`);
+      if (!event.ok) {
+        return ok(replaceWrite(job, { ...w, revising: false, reviseError: event.reason, revisedFrom: null }), [notify(job, `revision of ${w.title} failed: ${event.reason}`)]);
+      }
+      // What the revision started from is Nick's own text, edits included, so it is kept in the log; the draft as the
+      // card held it is kept too when his edit differs. Oldest first, none twice.
+      const earlier = [...draftsOf(w), w.value, w.revisedFrom ?? ''].filter((t, i, all) => t !== '' && all.indexOf(t) === i);
+      return ok(replaceWrite(job, { ...w, value: event.text, revising: false, reviseError: null, revisedFrom: null, drafts: earlier }), [notify(job, `revised ${w.title}`)]);
+    }
+
     case 'JiraWriteApproved': {
       const next = nextJiraWrite(job);
       if (next === null || next.id !== event.id) return reject(job, next ? `approve ${next.title} first: writes are made in order` : 'no Jira write is waiting');
+      if (revisingOf(next)) return reject(job, `Claude is still revising ${next.title}`);
       if (next.state !== 'proposed' && next.state !== 'failed') return reject(job, `${next.title} is already being written`);
       // Nick's answer by hand: a twg hold on this write has done its job.
       const answered = clearHold(job, 'twg');
@@ -779,6 +821,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'JiraWriteSkipped': {
       const next = nextJiraWrite(job);
       if (next === null || next.id !== event.id) return reject(job, next ? `${next.title} comes first` : 'no Jira write is waiting');
+      if (revisingOf(next)) return reject(job, `Claude is still revising ${next.title}`);
       if (next.state === 'writing') return reject(job, `${next.title} is already being written`);
       return afterClaim(ok(replaceWrite(clearHold(job, 'twg'), { ...next, state: 'skipped', result: 'skipped by Nick' })), at);
     }
@@ -882,13 +925,18 @@ function replaceWrite(job: Job, write: JiraWrite): Job {
   return { ...job, jiraWrites: job.jiraWrites.map((w) => (w.id === write.id ? write : w)) };
 }
 
+/** A revision the app was waiting on when it stopped: the draft is as it was, and the box is there to ask again. */
+export const REVISE_INTERRUPTED = 'the app stopped while Claude was revising: ask again';
+
 /** A write the app was making when it stopped may or may not have happened: Nick checks, then retries or skips. */
 function writesInterrupted(job: Job): Job {
-  if (!job.jiraWrites.some((w) => w.state === 'writing')) return job;
+  if (!job.jiraWrites.some((w) => w.state === 'writing' || revisingOf(w))) return job;
   return {
     ...job,
     jiraWrites: job.jiraWrites.map((w) =>
-      w.state !== 'writing'
+      revisingOf(w)
+        ? { ...w, revising: false, revisedFrom: null, reviseError: REVISE_INTERRUPTED }
+        : w.state !== 'writing'
         ? w
         : {
             ...w,
@@ -1224,7 +1272,11 @@ function handOff(job: Job, summary: string, limit: string, at: string): Transiti
   return { ...t, effects: [{ type: 'HandOff' }, ...t.effects] };
 }
 
+/** Why no step may start: Claude is revising a draft in the author session, which a step would resume alongside it. */
+export const REVISING_REFUSAL = 'Claude is revising a Jira draft: wait for it to finish, then try again';
+
 function runStep(job: Job, step: ClaudeStep, session: SessionPlan, message: string | null, at: string): Transition {
+  if (job.jiraWrites.some(revisingOf)) return reject(job, REVISING_REFUSAL);
   const next: Job = {
     // A step starting settles a hold on its stop (claude's or gh's); a twg hold sits on a Jira write, and stays.
     ...moveStage(clearHold(job, 'claude', 'gh'), stageOf(step), at),

@@ -39,6 +39,7 @@ import {
 } from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
+import { type RevisedText, reviseArgs, revisePrompt, reviseReply, reviseSettings } from '../core/revise.js';
 import { plannedState } from '../core/project.js';
 import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
@@ -473,7 +474,7 @@ export class Runner {
       const deploying = job.deploy?.state === 'running';
       const addingPhase = job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding';
       const merging = (job.merging ?? null) !== null;
-      if (job.running || makingRemote || deploying || addingPhase || merging || job.jiraWrites.some((w) => w.state === 'writing')) {
+      if (job.running || makingRemote || deploying || addingPhase || merging || job.jiraWrites.some((w) => w.state === 'writing' || (w.revising ?? false))) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
@@ -594,6 +595,75 @@ export class Runner {
       if (this.halted) return;
       this.dispatch(jobId, hold === null ? { type: 'JiraWriteEnded', id: write.id, ok: false, result } : { type: 'JiraWriteEnded', id: write.id, ok: false, result, signIn: hold });
     }
+  }
+
+  /**
+   * Nick's follow-up on a drafted note or comment: one resumed run of the session that read the ticket, in the job's
+   * worktree, with Read, Grep and Glob only (`reviseArgs`), so it can only answer with text. It is not a step: it never
+   * sets `job.running`, takes no card and touches no live record. The app sends `JiraWriteRevised` from its reply; the
+   * model has no way to send an event, to approve, post or skip, or to run twg. It is recorded as an understand run (the
+   * step whose session drafted the text, on that step's model and effort), so the job's runs and Today's cost count it.
+   */
+  private async reviseJira(jobId: string, e: { id: string; text: string; instruction: string }): Promise<void> {
+    const revised = async (): Promise<RevisedText> => {
+      const job = this.store.getJob(jobId);
+      const write = job?.jiraWrites.find((w) => w.id === e.id);
+      if (!job || !write) return { ok: false, reason: 'the draft is gone from the job' };
+      const claude = this.claude();
+      if (claude === null) return { ok: false, reason: "claude isn't installed: install it from the Setup screen, then ask again" };
+      let refusal: string | null;
+      try {
+        refusal = await checkSubscription(this.exec, claude, this.env);
+      } catch (err) {
+        return { ok: false, reason: `claude can't be started: ${err instanceof Error ? err.message : String(err)}` };
+      }
+      if (refusal !== null) return { ok: false, reason: `${refusal}: sign in again on the Setup screen, then ask again` };
+      const session = job.sessions.author;
+      if (session === null) return { ok: false, reason: "the session that drafted this isn't there to resume: edit the text by hand" };
+      const worktree = this.store.getWorkspace(jobId)?.worktree;
+      if (!worktree || !existsSync(worktree)) return { ok: false, reason: "the job's worktree is gone, so its session can't be resumed: edit the text by hand" };
+      const dir = join(this.opts.dataDir, 'settings');
+      mkdirSync(dir, { recursive: true });
+      const settingsFile = join(dir, `${jobId}-revise.json`);
+      writeFileSync(settingsFile, JSON.stringify(reviseSettings(), null, 2));
+      const model = modelFor('understand', job, this.stepModels());
+      const runId = this.store.startRun(jobId, 'understand', session, this.now());
+      this.store.setRunClaude(runId, claude.file, claude.version ?? null);
+      this.store.setRunModel(runId, model.model, model.effort);
+      let refused: string | null = null;
+      const running = startClaude(claude, reviseArgs({ sessionId: session, model: model.model, effort: model.effort, settingsFile }), {
+        cwd: worktree,
+        env: this.env,
+        prompt: revisePrompt(write, e.text, e.instruction),
+        onInit: (init) => {
+          if (this.halted) return;
+          this.store.setRunApiKeySource(runId, init.apiKeySource);
+          if (init.model !== null) this.store.setRunModelUsed(runId, init.model);
+          if (init.apiKeySource !== 'none') {
+            refused = `the revision ran with apiKeySource "${init.apiKeySource}", not the claude.ai login, so the app ended it`;
+            running.kill();
+          }
+        },
+      });
+      if (running.pid !== undefined) this.store.setRunPid(runId, running.pid);
+      const result = await running.done;
+      if (this.halted) return { ok: false, reason: 'the app is stopping' };
+      const reply = reviseReply(result.result, result.stderrTail);
+      this.store.endRun(runId, this.now(), refused === null && reply.ok ? 'finished' : 'failed', {
+        durationMs: result.result?.durationMs ?? null,
+        numTurns: result.result?.numTurns ?? null,
+        costUsd: result.result?.costUsd ?? null,
+      });
+      return refused !== null ? { ok: false, reason: refused } : reply;
+    };
+    let outcome: RevisedText;
+    try {
+      outcome = await revised();
+    } catch (err) {
+      outcome = { ok: false, reason: err instanceof Error ? err.message : String(err) };
+    }
+    if (this.halted) return;
+    this.dispatch(jobId, { type: 'JiraWriteRevised', id: e.id, ...outcome });
   }
 
   /** A `claude` an interrupted job left running, if it is still the one the app started. */
@@ -870,6 +940,9 @@ export class Runner {
       }
       case 'WriteJira':
         void this.writeJira(after.id, effect.write);
+        return;
+      case 'ReviseJira':
+        void this.reviseJira(after.id, effect);
         return;
       case 'ReadPrMerge':
         void this.readPrMerge(after.id, { force: true });
