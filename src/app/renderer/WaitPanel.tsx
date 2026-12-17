@@ -204,7 +204,7 @@ export function WaitPanel({
       body = <p>The build is ready. It starts once the claim's Jira writes below are made or skipped, so colleagues see the ticket picked up first.</p>;
       break;
     case 'repo-found':
-      body = <RepoFound job={job} repo={item.repo} why={item.why} repos={repos} />;
+      body = <RepoFound job={job} wait={item} repos={repos} />;
       break;
     case 'create-remote': {
       // Only asking or failed reach here: while the app makes the remote, nothing waits on Nick (waitsOnYou).

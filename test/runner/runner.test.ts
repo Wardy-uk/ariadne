@@ -773,6 +773,44 @@ describe('ending a job early', () => {
     await until('the worktree removed', () => removes().length === 1);
     expect(runsOf('build')).toEqual([]);
   });
+
+  it("a ticket job's stop.md that names another repo waits on Start in the repo found?, keeps its worktree and starts nothing", async () => {
+    const twg: Exec = async (file, args, opts) => {
+      if (file !== 'twg') return realExec(file, args, opts);
+      const command = args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ');
+      if (command === 'user get') return { code: 0, stdout: JSON.stringify({ data: { accountId: 'acc-nick', name: 'Nick Ward' } }), stderr: '' };
+      const issue = { key: 'ND-905', status: { name: 'To Do' }, assignee: null, issuelinks: [] };
+      return { code: 0, stdout: JSON.stringify({ data: command.startsWith('jira workitem get') ? [issue] : {} }), stderr: '' };
+    };
+    const stop = 'ND-905 is about the members hub.\n\nRepo: hub\nWhy: the member page lives there\n';
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': stop } }] }, { exec: twg });
+    await runner.add({ id: 'job-1', request: 'Read ND-905, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-905', repoPath: repo, remembered: { product: 'Members Hub', repoPath: repo } });
+    await until('the card', () => jobOf().waiting?.kind === 'repo-found');
+    await runner.settled('job-1');
+    expect(jobOf().waiting).toMatchObject({
+      kind: 'repo-found',
+      repo: 'hub',
+      why: 'the member page lives there',
+      repos: [{ repo: 'hub', why: 'the member page lives there' }],
+      forget: { product: 'Members Hub', repoPath: repo },
+      started: [],
+    });
+    expect(waitsOnYou(jobOf())).toBe(true);
+    expect(jobOf().closed).toBeNull();
+    expect(removes()).toEqual([]);
+    expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'stop.md'))).toBe(true);
+    // Nothing starts on its own: the store holds this one job, and no other step ran.
+    expect((stores[0] as Store).allJobs().map((j) => j.id)).toEqual(['job-1']);
+    expect(runsOf('build')).toEqual([]);
+    expect(runsOf('understand')).toHaveLength(1);
+  });
+
+  it("a ticket job's stop.md with no Repo: line still closes the job, as before", async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/stop.md': 'Needs a decision from a person, not a code change.\n' } }] }, { exec: async (file, args, opts) => (file === 'twg' ? { code: 0, stdout: JSON.stringify({ data: {} }), stderr: '' } : realExec(file, args, opts)) });
+    await runner.add({ id: 'job-1', request: 'Read ND-905, find the problem and fix it', kind: 'ticket', ticketKey: 'ND-905', repoPath: repo });
+    await until('the job to end', () => jobOf().closed !== null);
+    expect(jobOf().closed?.reason).toBe('understand stopped it: Needs a decision from a person, not a code change.');
+  });
 });
 
 describe('friction notes (check 5)', () => {

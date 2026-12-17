@@ -2,7 +2,7 @@
 // builds planning jobs with it, and the window's box (src/app/request.ts) re-exports it, so neither reaches the other.
 
 import { randomBytes } from 'node:crypto';
-import type { JobKind, Planning } from '../core/job.js';
+import type { JobKind, Planning, RememberedProduct } from '../core/job.js';
 import { shortTitle } from '../core/title.js';
 
 export interface JobInput {
@@ -16,6 +16,8 @@ export interface JobInput {
   repoPath: string;
   /** Marked hard: build and fix run on Opus, high. Left out is not hard. */
   hard?: boolean;
+  /** The Remember mapping this job's start added to repos.json, if any: the wrong-repo card offers to forget it. */
+  remembered?: RememberedProduct | null;
 }
 
 /**
