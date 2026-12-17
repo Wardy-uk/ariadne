@@ -32,8 +32,8 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
   way, and ignores everything else. The banner's usage comes only from steps' own streams: no call is made to read it.
 - **Tested** `result` fields used: `subtype` (`success`, or `error_*`), `is_error`, `result` (final text),
   `num_turns`, `duration_ms`, `usage`, `total_cost_usd`, `permission_denials`, `terminal_reason`.
-  `total_cost_usd` is a list-price estimate, not billing (docs: cost tracking). Keep it only as a rough measure of
-  seat usage.
+  `total_cost_usd` is a list-price estimate, not billing (docs: cost tracking): on a seat it is an API-equivalent
+  figure. The token and per-model fields are under "Cost telemetry" below.
 - **Tested:** `--resume <id>` for a session that was never written exits 1 with no init event, a `result` of
   `error_during_execution`, and stderr `No conversation found with session ID: <id>`. The runner then starts the
   step as a new session under the same id (`--session-id`). This happens when the app stops between choosing the id
@@ -61,6 +61,25 @@ claude -p <prompt> --output-format stream-json --verbose --resume <uuid> ...
   $0.006, resumed, reported $0.011. `num_turns` is the run's own. So a step that resumes another's session (plan on
   understand's, and fix on build's before this change) reported both runs' cost. The app shows a run's own share
   (`ownCostsOf`: its figure less the same session's previous figure), on the job screen and in the header's Today.
+
+## Cost telemetry
+
+- **Tested** (2.1.341, 17 Dec 2026: two tiny runs, `--setting-sources ""`, `--tools ""`, `--effort low`, about $0.005 each;
+  the events, ids blanked, are `test/runner/fixtures/result-event.jsonl` and `result-event-resumed.jsonl`): the result
+  event's token counts are `usage.input_tokens`, `usage.output_tokens`, `usage.cache_creation_input_tokens` and
+  `usage.cache_read_input_tokens`. `modelUsage` is an object keyed by model id (e.g. `claude-sonnet-5-5`), each with
+  `inputTokens`, `outputTokens`, `cacheReadInputTokens`, `cacheCreationInputTokens`, `costUSD` (its own cost, list basis;
+  `costBasis: "list"`) and other fields the app ignores. A step that uses two models has two keys. `parseEvent` reads
+  exactly these names; a missing or non-number field is null, never 0.
+- **Tested, resumed session:** top-level `usage` is the **run's own** (the second run reported 2 in, 5 out, 1009 cache
+  created, 1369 cache read), but `modelUsage` and `total_cost_usd` are **session totals** (4 in, 10 out, 2175 created, 2543
+  read; $0.00906, the first run's $0.00484 plus the second's own $0.00423). So `ownCostsOf` and `ownModelCostsOf`
+  (`src/core/cost.ts`) subtract the previous run of the same session from the cost and from each model's cost, and
+  tokens from `usage` are never subtracted (a negative share would be wrong). The result event also carries
+  `model_usage_since_last_result`; the app does not read it. A run with more than one result event (a message sent into
+  a running step) keeps the last one, as before.
+- The cost is Claude's own API-price estimate. Nick's sessions run on a claude.ai seat (`api_key_source: none`), so it is
+  an API-equivalent figure, not a bill; see `docs/cost-telemetry.md`.
 
 ## Context cost per step
 

@@ -653,6 +653,8 @@ export class Runner {
         durationMs: result.result?.durationMs ?? null,
         numTurns: result.result?.numTurns ?? null,
         costUsd: result.result?.costUsd ?? null,
+        usage: result.result?.usage,
+        modelUsage: result.result?.modelUsage ?? null,
       });
       return refused !== null ? { ok: false, reason: refused } : reply;
     };
@@ -1777,7 +1779,7 @@ export class Runner {
     if (this.halted) return;
     if (runId !== null) {
       const r = result?.result;
-      this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd });
+      this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd, usage: r?.usage, modelUsage: r?.modelUsage });
     }
     // A cancelled run is no failure of its step: the job has ended anyway.
     const model = chosen !== null && !live.cancelled ? { model: chosen.model } : {};

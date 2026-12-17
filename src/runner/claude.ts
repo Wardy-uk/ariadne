@@ -4,6 +4,7 @@
 import { execFileSync, spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
 import { summarise } from './approvals.js';
+import type { ModelUsage } from '../core/cost.js';
 import type { Effort } from '../core/models.js';
 import type { Exec } from './exec.js';
 import { killTree } from './processes.js';
@@ -140,6 +141,10 @@ export interface RunResult {
     numTurns: number | null;
     durationMs: number | null;
     costUsd: number | null;
+    /** The run's own token counts (`usage`), each null when the event lacks it: never 0 (docs/claude-cli.md). */
+    usage: { input: number | null; output: number | null; cacheCreation: number | null; cacheRead: number | null };
+    /** `modelUsage` by model id, each with its own reported cost: a session total on a resume. Null when absent. */
+    modelUsage: ModelUsage | null;
   } | null;
   stderrTail: string;
 }
@@ -311,10 +316,39 @@ export function parseEvent(line: string): ParsedEvent | null {
         numTurns: num(e.num_turns),
         durationMs: num(e.duration_ms),
         costUsd: num(e.total_cost_usd),
+        ...usageOf(e),
       },
     };
   }
   return null;
+}
+
+/**
+ * A result event's token counts and per-model usage, by the names a real event carries (2.1.341, 17 Dec 2026,
+ * test/runner/fixtures/result-event.jsonl): `usage.input_tokens`, `output_tokens`, `cache_creation_input_tokens`,
+ * `cache_read_input_tokens`, and `modelUsage[<model id>]` with `inputTokens`, `outputTokens`, `cacheCreationInputTokens`,
+ * `cacheReadInputTokens` and `costUSD`. A missing or non-numeric field is null, never 0.
+ */
+function usageOf(e: Record<string, unknown>): Pick<NonNullable<RunResult['result']>, 'usage' | 'modelUsage'> {
+  const obj = (v: unknown): Record<string, unknown> | null => (v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : null);
+  const num = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null);
+  const u = obj(e.usage) ?? {};
+  const all = obj(e.modelUsage);
+  const modelUsage: ModelUsage | null =
+    all === null
+      ? null
+      : Object.fromEntries(
+          Object.entries(all).flatMap(([model, v]) => {
+            const m = obj(v);
+            return m === null
+              ? []
+              : [[model, { costUsd: num(m.costUSD), input: num(m.inputTokens), output: num(m.outputTokens), cacheCreation: num(m.cacheCreationInputTokens), cacheRead: num(m.cacheReadInputTokens) }]];
+          }),
+        );
+  return {
+    usage: { input: num(u.input_tokens), output: num(u.output_tokens), cacheCreation: num(u.cache_creation_input_tokens), cacheRead: num(u.cache_read_input_tokens) },
+    modelUsage,
+  };
 }
 
 /**

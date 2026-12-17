@@ -8,6 +8,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFil
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
@@ -845,6 +846,11 @@ function handle(): void {
   ipcMain.handle(CHANNELS.chatState, () => chat.view());
   ipcMain.handle(CHANNELS.chatSend, (_e, message: unknown): Promise<string | null> => chat.send(text(message)));
   ipcMain.handle(CHANNELS.chatNew, (): string | null => chat.newChat());
+
+  // The Cost screen: figures worked out from the runs already stored (src/core/cost.ts); nothing asks a session.
+  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) =>
+    costView(store.allJobs().map(costJobOf), store.allRuns(), parsePeriod(text(period)) ?? '7d', Date.now()),
+  );
 
   // Options' Save: every model that changed is asked of claude first; nothing is written on a refusal.
   ipcMain.handle(CHANNELS.saveModels, async (_e, settings: unknown): Promise<string | null> => {

@@ -3,6 +3,7 @@
 
 import type { UpdateView } from '../core/appupdate.js';
 import type { ChatView } from '../core/chat.js';
+import type { CostView } from '../core/cost.js';
 import type { FeedbackInput } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
@@ -309,6 +310,11 @@ export interface WorkLoopApi {
   chatSend?(text: string): Promise<string | null>;
   /** New chat: the conversation is filed away and an empty one starts. Returns why not, or null. */
   chatNew?(): Promise<string | null>;
+  /**
+   * The Cost screen's figures for a period (`today`, `7d`, `30d` or `all`), worked out by src/core/cost.ts from the step
+   * runs the store already keeps. A read only: nothing asks a session for a figure. Optional: other hosts leave it out.
+   */
+  costView?(period: string): Promise<CostView>;
   /** About's Check now: looks for a newer release on the update source, through gh. The desktop app's only. */
   updateCheck?(): Promise<void>;
   /**
@@ -396,4 +402,5 @@ export const CHANNELS = {
   chatState: 'work-loop:chat-state',
   chatSend: 'work-loop:chat-send',
   chatNew: 'work-loop:chat-new',
+  costView: 'work-loop:cost-view',
 } as const;

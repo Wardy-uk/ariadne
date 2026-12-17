@@ -12,6 +12,8 @@ import { About } from './About.js';
 import { Banner } from './Banner.js';
 import { Board } from './Board.js';
 import { Chat } from './Chat.js';
+import { CostScreen } from './CostScreen.js';
+import { usageOf } from '../banner.js';
 import { Dashboard } from './Dashboard.js';
 import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
@@ -28,7 +30,7 @@ import { AccountHoldContext } from './accountHold.js';
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
  * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'chat' | 'setup' | 'options' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'chat' | 'cost' | 'setup' | 'options' | 'about';
 
 declare global {
   interface Window {
@@ -136,6 +138,11 @@ function App() {
         <button type="button" className="nav" aria-current={!job && !project && view === 'chat' ? 'page' : undefined} title="Ask about jobs, projects, repos and findings (read-only)" onClick={() => show('chat')}>
           Chat
         </button>
+        {window.workLoop.costView && (
+          <button type="button" className="nav" aria-current={!job && !project && view === 'cost' ? 'page' : undefined} title="What the runs consumed, as API-equivalent cost (an estimate on a seat, not a bill)" onClick={() => show('cost')}>
+            Cost
+          </button>
+        )}
         <span className="grow" />
         <span>
           {board.running} running · <span className={waiting > 0 ? 'hot' : ''}>{waiting} waiting on you</span>
@@ -208,6 +215,8 @@ function App() {
         <Dashboard jobs={state.jobs} version={version} now={now} open={setJobId} />
       ) : view === 'chat' ? (
         <Chat />
+      ) : view === 'cost' ? (
+        <CostScreen usage={usageOf(state.banner.usage, now)} version={version} />
       ) : view === 'plans' ? (
         <Plans projects={state.projects} open={setJobId} openProject={openProject} {...(state.modelTags ? { tags: state.modelTags } : {})} />
       ) : (

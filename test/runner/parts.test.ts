@@ -110,7 +110,11 @@ describe('claude runs', () => {
       parseEvent('{"type":"result","subtype":"success","is_error":false,"result":"ok","num_turns":3,"duration_ms":10,"total_cost_usd":0.2}'),
     ).toEqual({
       type: 'result',
-      result: { subtype: 'success', isError: false, text: 'ok', numTurns: 3, durationMs: 10, costUsd: 0.2 },
+      // No usage or modelUsage in that event: each is null, never 0 (src/runner/claude.ts, usageOf).
+      result: {
+        subtype: 'success', isError: false, text: 'ok', numTurns: 3, durationMs: 10, costUsd: 0.2,
+        usage: { input: null, output: null, cacheCreation: null, cacheRead: null }, modelUsage: null,
+      },
     });
     expect(parseEvent('{"type":"user","isReplay":true,"message":{"role":"user","content":"x"}}')).toEqual({ type: 'replay' });
     expect(parseEvent('{"type":"user","message":{"role":"user","content":[]}}')).toBeNull();
