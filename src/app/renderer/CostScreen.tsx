@@ -59,7 +59,7 @@ function Row({ r }: { r: CostRow }) {
 export function JobCost({ job, runs }: { job: Job; runs: StepRun[] }) {
   const v = jobCostView(costJobOf(job), runs);
   const c = v.cost;
-  const status = c.delivered === 'merged' ? 'delivered' : c.delivered === 'answered' ? 'answered (no code to deliver)' : 'not delivered (cost so far)';
+  const status = c.delivered === 'merged' ? 'delivered' : c.delivered === 'answered' ? 'no code to deliver (answered or planned)' : 'not delivered (cost so far)';
   return (
     <section aria-labelledby="cost-h" className="panel cost">
       <h2 id="cost-h">Cost</h2>

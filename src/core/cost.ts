@@ -66,7 +66,9 @@ export interface CostJob {
 /** Merged is Done with nothing closed and no outcome; an answered job (a finding, no code) is neither delivered nor not. */
 export function costJobOf(job: Job): CostJob {
   const done = job.stage === 'done';
-  const delivered: Delivered = !done || job.closed !== null ? 'not-delivered' : job.outcome?.kind === 'answer' ? 'answered' : job.outcome ? 'not-delivered' : 'merged';
+  // A planning job ends in Done (not closed) when its phase is added: it opens no PR, so it is no delivered change.
+  const noCode = job.outcome?.kind === 'answer' || job.kind === 'plan-phase';
+  const delivered: Delivered = !done || job.closed !== null ? 'not-delivered' : noCode ? 'answered' : job.outcome ? 'not-delivered' : 'merged';
   return { id: job.id, title: job.title, project: job.project?.project ?? null, delivered, endedAt: done ? job.stageSince : null };
 }
 
@@ -630,6 +632,8 @@ export function reviewComparison(runs: CostRun[], period: Period, now: number): 
     const reviews = mine.filter((r) => r.step === 'review');
     const first = reviews[0];
     if (!first || Date.parse(first.startedAt) < from || Date.parse(first.startedAt) > now) continue;
+    // A review saved before the model was recorded has no model to compare by: leave it out, never count it as one.
+    if (modelLabel(first, ownModel.get(first.id)) === null) continue;
     const after = mine.filter((r) => r.id > first.id);
     const fixes = after.filter((r) => r.step === 'fix');
     rows.push({
@@ -702,7 +706,7 @@ export function jobCostView(job: CostJob, runs: CostRun[]): JobCostView {
 // ---------------------------------------------------------------------------------------------------------- text and CSV
 
 const deliveredWords = (c: JobCost): string =>
-  c.delivered === 'merged' ? 'delivered' : c.delivered === 'answered' ? 'answered (no code to deliver)' : 'not delivered (cost so far)';
+  c.delivered === 'merged' ? 'delivered' : c.delivered === 'answered' ? 'no code to deliver (answered or planned)' : 'not delivered (cost so far)';
 const costWords = (n: number | null, incomplete: boolean): string => `${usd(n)}${incomplete ? ' (incomplete: a run has no cost)' : ''}`;
 const rateWords = (r: Rate | null, tooFew: boolean): string => (r === null ? '-' : tooFew ? TOO_FEW_TEXT : `${pct(r.pct)} (${r.count} of ${r.of})`);
 const statWords = (s: Stat): string =>

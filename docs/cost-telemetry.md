@@ -48,7 +48,7 @@ figures as the screen. `--csv` is one line per run, header first, plain: a missi
    failed. A group under 10 runs says "too few runs to tell" instead of a rate.
 3. **Do Opus reviews pay?** Per job: the review's model and cost, the fix rounds and fix cost after it, any later
    send-back, and the build tokens as a size measure. With reviews on one model only it says so ("no Sonnet reviews to
-   compare") and shows nothing more. Review findings are not stored, so "raised findings" means a fix run followed;
+   compare") and shows nothing more; a review saved before its model was recorded is left out, never counted as a model. Review findings are not stored, so "raised findings" means a fix run followed;
    and jobs differ in size, so a split by review model is observational, not a controlled comparison.
 4. **On API pricing:** the period's cost per day and per week, and a projected 30 days: the last 7 days' average per
    day (over the days since the first run when there are fewer than 7) times 30. It is an estimate, from the cost
@@ -58,7 +58,7 @@ figures as the screen. `--csv` is one line per run, header first, plain: a missi
 
 One number per job: the API-equivalent cost of every run on it, send-back re-runs included, up to the merge. A job that
 never merged shows its cost so far, "not delivered", and its spend is counted as cost with nothing delivered. A job
-answered with a finding (no code) is neither. The screen shows the average and median by project and by period (by
+answered with a finding (no code), or a planning job that added its phase, is neither. The screen shows the average and median by project and by period (by
 the job's end), and the share of all spend that went on jobs never delivered. Jobs with a cost-less run are left out of
 the average and median and counted as incomplete.
 
