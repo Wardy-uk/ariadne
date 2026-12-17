@@ -52,8 +52,10 @@ function saveList(dir: string, key: 'order' | 'confirmed', ids: string[]): strin
   try {
     const exists = existsSync(file);
     const old = exists ? readFileSync(file, 'utf8') : '';
+    // Compare the parsed lists, not the text: an inline `order: [c, a]` is the same order as the block list withList writes.
+    const have = parseIndex(old)[key];
+    if (have.length === ids.length && have.every((id, i) => id === ids[i])) return null;
     const next = withList(old, key, ids);
-    if (exists ? next === old : ids.length === 0) return null;
     mkdirSync(dir, { recursive: true });
     const tmp = join(dir, `.${INDEX_FILE}.${randomBytes(4).toString('hex')}.tmp`);
     writeFileSync(tmp, next);
