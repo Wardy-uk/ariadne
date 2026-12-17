@@ -4,7 +4,7 @@
 // - Restart to install follows A2's rules: restartWhenIdle holds the queue, waits while a step runs (saying how many),
 //   and resolves only once none does.
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from '../helpers/proc.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { delimiter, join, resolve } from 'node:path';

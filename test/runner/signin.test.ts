@@ -2,7 +2,7 @@
 // job shows the sign-in-again card and carries on by itself once the tool reports signed in (checks 7, 8, 9 and 12).
 // twg and gh are faked through Exec; no real tool is run and nothing is signed out.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync, existsSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

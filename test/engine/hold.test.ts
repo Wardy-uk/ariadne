@@ -1,7 +1,7 @@
 // The engine's keep going and a restart's hold: a host given restartApp holds the queue for a restart, and keep going
 // must add nothing meanwhile, as in the desktop app (main.ts passes `held` and `onHoldEnded`), and look again after.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

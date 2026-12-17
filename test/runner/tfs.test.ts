@@ -2,7 +2,7 @@
 // URL, which git reaches as a local bare repo through `url.<path>.insteadOf`. No gh, no az, no API: the branch is
 // pushed with git, the card opens TFS's create-PR page, and conflicts and the merge are read with git alone.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

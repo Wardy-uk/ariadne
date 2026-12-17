@@ -2,7 +2,7 @@
 // engineer's own gh, from the update source setting, checked against the release's manifest before anything is staged,
 // at startup and daily in an installed copy only; and the install helper that runs the installer once the app is gone.
 
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from '../helpers/proc.mjs';
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

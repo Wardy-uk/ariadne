@@ -1,6 +1,6 @@
 // The runner end to end, against a scratch git repo, with a fake `claude` (fake-claude.mjs) in place of the real one.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

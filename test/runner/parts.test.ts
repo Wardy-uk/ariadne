@@ -435,7 +435,7 @@ describe("reading whether a PR can merge", () => {
   });
 
   it('lists only the files both sides changed, in a real repo', async () => {
-    const { execFileSync } = await import('node:child_process');
+    const { execFileSync } = await import('../helpers/proc.mjs');
     const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
     const { tmpdir } = await import('node:os');
     const { join } = await import('node:path');

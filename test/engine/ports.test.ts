@@ -1,7 +1,7 @@
 // The engine's ports, in-process against a scratch repo with the fake claude: the approver decides before a card but
 // never over asking.ts's never-trust list, and the repo list is the host's, with repos.json still the default.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

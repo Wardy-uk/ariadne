@@ -17,7 +17,7 @@
 //   FAKE_KEY_SOURCE apiKeySource in init (default none)
 //   FAKE_NO_PLUGIN  if set, init reports the --plugin-dir plugin as failing to load
 
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../helpers/proc.mjs';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
