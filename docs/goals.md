@@ -180,6 +180,7 @@ targets:
 (`CTL-START` and `ARIADNE-PAGE` are placeholders: use the ids of the real jobs.)
 
 Writing its done-when shows what is missing today. Of "add, start, pause, answer and merge", `ctl` has verbs to add a
-job, answer a card and merge, but **no verb to start a planned job and no pause**, so ARIADNE cannot be fully
-controlled from NEURO yet. This goal can't finish until jobs for those two exist and are targets or dependencies of it;
-until they do, `ctl goals` has nothing to show for them, which is the gap.
+job, start a planned job (`ctl start <project> <item>`, and NEURO's `project` action `start`, both the window's Start
+button's own `Projects.start`), answer a card and merge, but **no pause**, so ARIADNE cannot be fully controlled from
+NEURO yet. This goal can't finish until a job for pause exists and is a target or dependency of it; until it does,
+`ctl goals` has nothing to show for it, which is the gap.

@@ -46,9 +46,19 @@ export function phoneWorld(opts: { file?: string | undefined; onChange?: () => v
       changed();
       return null;
     }),
+    // Stands in for Projects.start: item P1 of Phone starts, anything else is refused with a reason, as the real one does.
+    start: vi.fn(async (name: string, plannedId: string, _anyway: boolean): Promise<string | null> => {
+      if (name !== 'Phone') return `no project called ${name}`;
+      return plannedId === 'P1' ? null : `Phone has no planned job ${plannedId}`;
+    }),
   };
   const actions = windowActions({ runner, projects });
-  const spy = { approve: vi.spyOn(actions, 'approve'), answer: vi.spyOn(actions, 'answer'), keepGoing: vi.spyOn(actions, 'keepGoing') };
+  const spy = {
+    approve: vi.spyOn(actions, 'approve'),
+    answer: vi.spyOn(actions, 'answer'),
+    keepGoing: vi.spyOn(actions, 'keepGoing'),
+    projectStart: vi.spyOn(actions, 'projectStart'),
+  };
   const notes: { jobId: string; text: string }[] = [];
   const deps: PhoneDeps = {
     waits: () => currentWaits(store.allJobs(), (id) => store.runsFor(id).length),
