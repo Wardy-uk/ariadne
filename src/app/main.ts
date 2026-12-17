@@ -19,7 +19,9 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readPauseSettings, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readPauseSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
+import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
@@ -858,6 +860,7 @@ function handle(): void {
       destinations: reporter.status(),
     };
     const rows = setup.rows();
+    const goalsNow = projects.goalsView(jobs);
     return {
       jobs,
       repos: list.repos,
@@ -874,8 +877,22 @@ function handle(): void {
       models: modelsView(),
       todayCostUsd: todayCost(),
       modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
+      goals: goalsPanelOf(goalsNow.view, jobs, goalsNow.dir, join(dataDir, 'goals'), goalsNow.note),
     };
   });
+
+  // The Goals screen. The only goals-folder file any of these writes is _index.md (`rankGoals`, `confirmGoal`); the folder
+  // field writes settings.json only. A rank or a new folder also feeds keep going, so the projects are ticked again.
+  const goalsDone = (why: string | null): string | null => {
+    changed();
+    if (why === null) void projects.tick();
+    return why;
+  };
+  ipcMain.handle(CHANNELS.goalsRank, (_e, ids: unknown): string | null =>
+    goalsDone(Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? rankGoals(goalsDirOf(dataDir).dir, ids as string[]) : 'not a list of goal ids'),
+  );
+  ipcMain.handle(CHANNELS.goalsConfirm, (_e, id: unknown): string | null => goalsDone(confirmGoal(goalsDirOf(dataDir).dir, text(id))));
+  ipcMain.handle(CHANNELS.goalsSetDir, (_e, path: unknown): string | null => goalsDone(saveGoalsDir(dataDir, path)));
 
   // The chat: the saved conversation, Send (one reply at a time) and New chat.
   ipcMain.handle(CHANNELS.chatState, () => chat.view());
