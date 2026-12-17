@@ -78,7 +78,7 @@ describe('the flag in main.ts', () => {
   it('its verdict path only reads state, writes its line to the relaunch log and quits', () => {
     expect(start).toBeGreaterThan(-1);
     expect(watch).toMatch(/relaunchLog\(line\)/);
-    expect(watch).toMatch(/if \(ok\) quit\(\);\s*else app\.exit\(1\);/);
+    expect(watch).toMatch(/if \(ok\) \{\s*relaunchLog\(line\);\s*quit\(\);\s*\} else smokeExit\(line\);/);
     expect(watch).toMatch(/smokeVerdict\(/);
     // No job, Jira, twg, runner, project or answer call.
     for (const forbidden of ['runner.', 'projects.', 'upNext.', 'feedback.', 'reporter.', 'store.', 'setup.', 'dispatch', 'answer', 'twg', 'jira', 'Jira', 'startClaude', 'fetch(']) {

@@ -116,7 +116,21 @@ mkdirSync(dataDir, { recursive: true });
  * quitting has begun a timer or handler that fires anyway does nothing. An uncaught error while quitting goes to the
  * relaunch log, never a dialog: Electron's box kept the old process alive and the relauncher gave up (13 Dec 2026).
  */
-const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => dialog.showErrorBox(title, text) });
+/** Started by the installer's smoke check (smoke.ts): the one place the flag is read. */
+const smoke = isSmokeCheck(process.argv);
+/**
+ * Under --smoke-check an error is a line in the relaunch log, where the check reads it, then exit 1: dialog.showErrorBox
+ * blocks the main process, so the check would see only a timeout with no cause.
+ */
+function smokeFailed(why: string): void {
+  smokeExit(`smoke-check: FAIL ${why.replace(/\s+/g, ' ').trim()}`);
+}
+/** A failed smoke check's one way out: its line in the relaunch log, then exit 1. */
+function smokeExit(line: string): void {
+  relaunchLog(line);
+  app.exit(1);
+}
+const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => (smoke ? smokeFailed(`${title}: ${text}`) : dialog.showErrorBox(title, text)) });
 process.on('uncaughtException', (err) => life.uncaught(err, 'uncaught exception'));
 process.on('unhandledRejection', (reason) => life.uncaught(reason, 'unhandled rejection'));
 
@@ -142,8 +156,6 @@ const lastWaits = new Map<string, string[]>();
  * node, as before, and updates with npm run update.
  */
 const installed = app.isPackaged;
-/** Started by the installer's smoke check (smoke.ts): the one place the flag is read. */
-const smoke = isSmokeCheck(process.argv);
 /** The node for the scripts the app runs: in Electron, process.execPath is the app itself, so a checkout finds node. */
 const nodePath = installed ? process.execPath : findNode();
 const nodeEnv: Record<string, string> | undefined = installed ? { ELECTRON_RUN_AS_NODE: '1' } : undefined;
@@ -721,9 +733,10 @@ function smokeWatch(): (tools: string[], setupOpens: boolean) => void {
   /** The one way out: the line, then a clean quit (exit 0) for ok, or app.exit(1) for a failure. */
   const finish = (line: string, ok: boolean): void => {
     done = true;
-    relaunchLog(line);
-    if (ok) quit();
-    else app.exit(1);
+    if (ok) {
+      relaunchLog(line);
+      quit();
+    } else smokeExit(line);
   };
   life.every(SMOKE_POLL_MS, () => {
     if (done || busy) return;
@@ -1354,7 +1367,9 @@ void app
   .whenReady()
   .then(startUp)
   .catch((err: unknown) => {
-    dialog.showErrorBox(APP_NAME, `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`);
+    const why = `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`;
+    if (smoke) return smokeFailed(why);
+    dialog.showErrorBox(APP_NAME, why);
     quit();
   });
 

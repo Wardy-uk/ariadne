@@ -40,7 +40,7 @@ export function logProblems(text) {
   return text
     .split(/\r?\n/)
     .filter((l) => l.trim() !== '' && !/smoke-check:/.test(l) && !/stalled/i.test(l))
-    .filter((l) => /uncaught|unhandled|error|couldn't|cannot find/i.test(l));
+    .filter((l) => /uncaught|unhandled|error|couldn't|cannot find|didn't load/i.test(l));
 }
 
 /**
