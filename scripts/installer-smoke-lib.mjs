@@ -26,12 +26,30 @@ export const NEVER_INSTALLED = ['resources/app.asar', 'resources/app/repos.json'
 /** The uninstaller electron-builder writes into the install folder. */
 export const UNINSTALLER = 'Uninstall ARIADNE.exe';
 
+/** How long the installed app has to reach Setup and quit on a first run (the app's own watchdog is 90 s). */
+export const SMOKE_LAUNCH_MS = 120_000;
+
+/** The flag the app checks itself with (src/app/smoke.ts's SMOKE_FLAG). */
+export const SMOKE_FLAG = '--smoke-check';
+
+/**
+ * The lines of the app's relaunch log that say it went wrong: an uncaught exception, an unhandled rejection, an error,
+ * a file it couldn't find. The smoke check's own line, and a `stalled` line alone (a slow CI machine), are not problems.
+ */
+export function logProblems(text) {
+  return text
+    .split(/\r?\n/)
+    .filter((l) => l.trim() !== '' && !/smoke-check:/.test(l) && !/stalled/i.test(l))
+    .filter((l) => /uncaught|unhandled|error|couldn't|cannot find/i.test(l));
+}
+
 /**
  * Runs the check. Resolves to 0 when every step held, else 1 (each failure said). `installer` is the built
  * ARIADNE-Setup-<version>.exe.
  *
- * tools: run(file, args, env?) → exit code; exists(path); mkdir(path); write(path, text); read(path) → text;
- * junction(link, target); runKey() → the HKCU Run value "ARIADNE" or null; deleteRunKey(); say(line);
+ * tools: run(file, args, env?) → exit code; launch(file, args, env, timeoutMs) → exit code, or -1 on a timeout (the
+ * process killed); readLog(path) → text, or '' with no file; exists(path); mkdir(path); write(path, text);
+ * read(path) → text; junction(link, target); runKey() → the HKCU Run value "ARIADNE" or null; deleteRunKey(); say(line);
  * join(...parts); ci (process.env.CI === 'true'); tmp (a fresh scratch folder); localAppData; appData.
  */
 export async function runSmoke(installer, tools) {
@@ -66,12 +84,6 @@ export async function runSmoke(installer, tools) {
   const install = (...extra) => t.run(installer, ['/S', ...extra, `/D=${dir}`]);
   const uninstall = (...extra) => t.run(uninstaller, ['/S', ...extra, `_?=${dir}`]);
 
-  // Data made beforehand, as an engineer's would be, in both folders.
-  for (const folder of [data, userData]) {
-    t.mkdir(folder);
-    t.write(t.join(folder, 'smoke-marker.txt'), 'kept\n');
-  }
-
   // 1. A fresh install: the app's files as real files, the Start menu entry, start at login on.
   if (!check((await install()) === 0, `the installer ran silently into ${dir}`)) return 1;
   for (const f of INSTALLED_FILES) check(t.exists(t.join(dir, ...f.split('/'))), `installed ${f}`);
@@ -79,6 +91,32 @@ export async function runSmoke(installer, tools) {
   check(t.exists(startMenu), 'the Start menu entry ARIADNE is there');
   const run = t.runKey();
   check(run !== null && run.toLowerCase().includes(exe.toLowerCase()), `start at login is on after a fresh install (${run ?? 'no Run value'})`);
+
+  // 1b. The installed app starts on a first run: its own exe, LOCALAPPDATA pointing at an empty scratch folder (so no
+  //     settings, repos or jobs), nothing of a checkout beside it. --smoke-check makes it check itself: Setup drawn with
+  //     claude, git, gh and twg, no repos, Add a repo on offer. It writes one line to its relaunch log and quits.
+  const firstRun = t.join(t.tmp, 'first-run');
+  t.mkdir(firstRun);
+  const log = t.join(firstRun, 'work-loop', 'logs', 'relaunch.log');
+  const code = await t.launch(exe, [SMOKE_FLAG], { LOCALAPPDATA: firstRun }, SMOKE_LAUNCH_MS);
+  check(
+    code === 0,
+    code === -1
+      ? `the installed app started on a first run and quit (timed out after ${SMOKE_LAUNCH_MS / 1000} s)`
+      : `the installed app started on a first run and quit (exit ${code})`,
+  );
+  const lines = t.readLog(log).split(/\r?\n/);
+  const failLine = lines.find((l) => l.includes('smoke-check: FAIL'));
+  check(lines.some((l) => l.includes('smoke-check: ok')), `the app reached the Setup screen with its four rows, no repos and Add a repo on offer (smoke-check: ok in ${log})`);
+  if (failLine) check(false, `the app's own check failed: ${failLine.trim()}`);
+  const problems = logProblems(lines.join('\n'));
+  check(problems.length === 0, problems.length === 0 ? "no error in the app's log" : `an error in the app's log: ${problems.join(' | ')}`);
+
+  // Data made beforehand, as an engineer's would be, in both folders: after the launch, so the first run saw none.
+  for (const folder of [data, userData]) {
+    t.mkdir(folder);
+    t.write(t.join(folder, 'smoke-marker.txt'), 'kept\n');
+  }
 
   // 2. The app's own exe runs as node, so an installed copy needs no Node: safe-remove's dry run on a missing folder.
   const asNode = await t.run(exe, [t.join(dir, 'resources', 'app', 'scripts', 'safe-remove', 'safe-remove.cjs'), t.join(t.tmp, 'not-there'), '--dry-run'], {
