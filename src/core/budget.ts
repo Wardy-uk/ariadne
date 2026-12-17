@@ -86,6 +86,21 @@ interface JobFigures {
 
 const isRetry = (step: string): boolean => step === 'fix' || step === 'recheck';
 
+/** A round is one session (fix and recheck each start a fresh one), so a round that ran twice (a question answered) counts once. */
+const roundSessions = (runs: CostRun[]): Set<string> => new Set(runs.filter((r) => isRetry(r.step)).map((r) => r.sessionId));
+
+/** The own cost of each step as one: its runs (a question answered, an interruption) are one session of one step, summed. Null where a run has no cost. */
+function stepCosts(runs: CostRun[], own: Map<number, number | null>): Map<string, number | null> {
+  const by = new Map<string, number | null>();
+  for (const r of runs) {
+    const key = `${r.step}\u0000${r.sessionId}`;
+    const c = own.get(r.id) ?? null;
+    const before = by.get(key);
+    by.set(key, before === undefined ? c : before === null || c === null ? null : before + c);
+  }
+  return by;
+}
+
 function figuresOf(jobId: string, runs: CostRun[], own: Map<number, number | null>): JobFigures {
   const mine = jobRuns(runs).filter((r) => r.jobId === jobId);
   const costs = mine.map((r) => own.get(r.id) ?? null);
@@ -94,9 +109,9 @@ function figuresOf(jobId: string, runs: CostRun[], own: Map<number, number | nul
   return {
     // A job with a cost-less run is left out of the cost medians, never counted as 0.
     cost: complete ? sum(costs) : null,
-    retries: mine.filter((r) => isRetry(r.step)).length,
+    retries: roundSessions(mine).size,
     runMinutes: ms === null ? null : ms / 60_000,
-    stepCost: complete && costs.length > 0 ? Math.max(...(costs as number[])) : null,
+    stepCost: complete && costs.length > 0 ? Math.max(...([...stepCosts(mine, own).values()] as number[])) : null,
   };
 }
 
@@ -205,18 +220,21 @@ export interface BudgetHitInfo {
 /**
  * The first limit the job has reached, in the order cost, retries, running time, one step's cost; null when none is, or none
  * is set. `runs` are the job's own (ended ones count). `nextStep` is the step about to start: the rounds limit only stops a
- * fix or a recheck. Reached means used up: spent at or past the limit.
+ * fix or a recheck, and counts rounds (distinct sessions), not runs; `resumes` is the session the run about to start resumes
+ * (null for a new one): resuming a round already counted is that round carrying on, never a new one, so it isn't held on the
+ * rounds limit. The step's cost is its runs summed (one session of one step). Reached means used up: spent at or past the limit.
  */
-export function budgetHit(runs: CostRun[], e: EffectiveBudget, nextStep: string): BudgetHitInfo | null {
+export function budgetHit(runs: CostRun[], e: EffectiveBudget, nextStep: string, resumes: string | null = null): BudgetHitInfo | null {
   const mine = jobRuns(runs);
   const own = ownCostsOf(mine);
   const ended = mine.filter((r) => r.endedAt !== null);
   const lastEnded = ended.at(-1);
+  const rounds = roundSessions(mine);
   const spent: Record<LimitKey, number | null> = {
     cost: sum(mine.map((r) => own.get(r.id) ?? null)) ?? 0,
-    retries: isRetry(nextStep) ? mine.filter((r) => isRetry(r.step)).length : null,
+    retries: isRetry(nextStep) && !(resumes !== null && rounds.has(resumes)) ? rounds.size : null,
     runMinutes: (sum(ended.map(durationOf)) ?? 0) / 60_000,
-    stepCost: lastEnded ? (own.get(lastEnded.id) ?? null) : null,
+    stepCost: lastEnded ? (stepCosts(mine, own).get(`${lastEnded.step}\u0000${lastEnded.sessionId}`) ?? null) : null,
   };
   for (const key of LIMIT_KEYS) {
     const max = e.limits[key];

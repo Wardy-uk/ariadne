@@ -1991,7 +1991,7 @@ export class Runner {
   /** Holds the run about to start on a budget card when a limit is reached. True when it did: the caller starts nothing. */
   private pauseForBudget(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): boolean {
     const job = this.mustGetJob(jobId);
-    const hit = budgetHit(this.store.runsFor(jobId), this.budgetFor(job), e.step);
+    const hit = budgetHit(this.store.runsFor(jobId), this.budgetFor(job), e.step, e.session.mode === 'resume' ? e.session.sessionId : null);
     if (hit === null) return false;
     const folder = this.store.getWorkspace(jobId)?.worktree ?? null;
     const read = (file: HandoverFile): string | null => {

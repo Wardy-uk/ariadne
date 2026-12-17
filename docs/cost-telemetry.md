@@ -134,7 +134,7 @@ limit, what was spent, and what has been done so far (a short handoff from the j
 | Limit | Key | What it counts | Default raise |
 |---|---|---|---|
 | Job cost | `cost` | API-equivalent cost of the job's runs so far | $2 |
-| Fix and recheck rounds | `retries` | fix and recheck runs so far (a whole number) | 2 |
+| Fix and recheck rounds | `retries` | fix and recheck rounds so far, one per session, so a fix that asked a question and resumed is one round (a whole number) | 2 |
 | Running time | `runMinutes` | the summed duration of the job's ended runs, in minutes | 30 |
 | Cost of one step | `stepCost` | the cost of the job's last ended run | $1 |
 
