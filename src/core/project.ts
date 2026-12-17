@@ -236,7 +236,13 @@ export function offersOf(project: ResolvedProject, jobs: Job[], skipped: Set<str
  * Null if Nick may start the planned job now, or why not. `anyway` is Start anyway: it starts a job whose
  * dependencies haven't merged. An ended job may be started again; a skipped one may be started by hand.
  */
-export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[], anyway: boolean): string | null {
+export function canStart(
+  project: ResolvedProject,
+  plannedId: string,
+  jobs: Job[],
+  anyway: boolean,
+  inFlight: InFlight[] = [],
+): string | null {
   const planned = findPlanned(project, plannedId);
   if (!planned) return `${project.name} has no planned job ${plannedId}`;
   if (planned.done !== undefined) return `${plannedId} was done outside the project: ${planned.done}`;
@@ -250,6 +256,11 @@ export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[
   const job = jobFor(project.name, plannedId, jobs);
   if (job !== null && jobState(job) === 'running') return `${plannedId} is already running as ${job.id}`;
   if (job !== null && jobState(job) === 'merged') return `${plannedId} has already merged (${job.id})`;
+  // Start anyway overrides a dependency wait, never a busy repo: one job at a time on a repo, as keep going keeps it.
+  const busy = busyRepoJob(jobs, planned.repoPath, inFlight);
+  if (busy !== null) {
+    return `${plannedId} can't start: ${planned.repo} already has a job on it (${busy}): start it once that job is done`;
+  }
   const waits = unmergedDeps(project, planned, jobs);
   if (waits.length > 0 && !anyway) {
     return `${plannedId} waits on ${waits.join(', ')} to merge first: choose Start anyway to start it before then`;
@@ -282,6 +293,24 @@ export interface InFlight {
   repoPath: string;
 }
 
+/** A job holds its repo until it is in Done. */
+function holdsRepo(job: Job): boolean {
+  return job.stage !== 'done' && job.repoPath !== '';
+}
+
+/**
+ * The job (or in-flight start, as `<project>/<id>`) that holds a repo, or null when it is free. A repo is busy while any
+ * job on it is not in Done, whoever started it, or while a start on it is in flight. The one rule behind keep going's
+ * `toAutoStart` and `canStart`.
+ */
+export function busyRepoJob(jobs: Job[], repoPath: string, inFlight: InFlight[] = []): string | null {
+  const key = repoKeyOf(repoPath);
+  const job = jobs.find((j) => holdsRepo(j) && repoKeyOf(j.repoPath) === key);
+  if (job) return job.id;
+  const flying = inFlight.find((f) => repoKeyOf(f.repoPath) === key);
+  return flying ? `${flying.project}/${flying.plannedId}, starting` : null;
+}
+
 /**
  * What keep going starts now: the offered jobs of projects with keep going on, in working order (oldest phase first,
  * then Must, Should, Could, then list position; never a Won't), at most one per repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
@@ -299,7 +328,7 @@ export function toAutoStart(
   goalRank?: (project: string, plannedId: string) => number,
 ): { project: ResolvedProject; planned: ResolvedPlanned }[] {
   const busy = new Set([
-    ...jobs.filter((j) => j.stage !== 'done' && j.repoPath !== '').map((j) => repoKeyOf(j.repoPath)),
+    ...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)),
     ...inFlight.map((f) => repoKeyOf(f.repoPath)),
   ]);
   const flying = new Set(inFlight.map((f) => skipKey(f.project, f.plannedId)));

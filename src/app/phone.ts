@@ -108,6 +108,13 @@ async function decideAndApply(action: PhoneAction, deps: PhoneDeps, onJob: (jobI
   }
 
   if (target === 'project') {
+    if (verb === 'start') {
+      // `ref` is the project's name, `answerId` the planned item's id. The same Start as the window's and `ctl start`.
+      const item = typeof action.answerId === 'string' ? action.answerId.trim() : '';
+      if (!item) return refused('start needs the item id');
+      const said = await deps.actions.projectStart(ref, item);
+      return said === null ? done() : refused(said);
+    }
     if (verb !== 'keep-going') return refused(`${verb} isn't allowed from the phone`);
     if (typeof action.on !== 'boolean') return refused('keep going needs on: true or false');
     const said = deps.actions.keepGoing(ref, action.on);

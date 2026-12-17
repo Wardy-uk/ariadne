@@ -8,7 +8,7 @@ import { ANSWERS, type Answer } from './api.js';
 
 export interface WindowActionDeps {
   runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow'>>;
-  projects: Pick<Projects, 'setKeepGoing'>;
+  projects: Pick<Projects, 'setKeepGoing' | 'start'>;
   /**
    * Who Carry on anyway is recorded as: the Jira account confirmed on Setup, else "you". The window's `by` is never
    * taken: the app says who answered.
@@ -23,6 +23,12 @@ export interface WindowActions {
   approve(approvalId: string, allow: boolean): string | null;
   /** A project's keep going switch (`CHANNELS.projectKeepGoing`). */
   keepGoing(name: string, on: boolean): string | null;
+  /**
+   * Start on a project's planned job, from the phone: `Projects.start`, the one implementation the window's button
+   * (`CHANNELS.projectStart`, which also has Start anyway) and `ctl start` reach too. Never Start anyway. Returns why
+   * not, or null once the job is added.
+   */
+  projectStart(name: string, plannedId: string): Promise<string | null>;
   /**
    * Restart now on a held restart, after the window's one question naming each step it stops (`CHANNELS.restartNow`).
    * Returns why not, or null.
@@ -51,6 +57,9 @@ export function windowActions({ runner, projects, who }: WindowActionDeps): Wind
     // Keep going is turned on only by Nick: his switch in the window, or his tap on the phone.
     keepGoing(name, on) {
       return projects.setKeepGoing(name, on);
+    },
+    projectStart(name, plannedId) {
+      return projects.start(name, plannedId, false);
     },
     restartNow(jobId) {
       return runner.restartNow ? runner.restartNow(jobId) : 'Restart now runs only in the app';
