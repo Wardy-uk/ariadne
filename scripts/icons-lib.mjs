@@ -23,6 +23,20 @@ export function pngName(size, waiting) {
 export const WAITING_DOT = { fill: '#f0a030', ring: '#1a1a1a' };
 
 /**
+ * The taskbar overlay's number images (what the app puts over the button's corner while something waits on Nick): one
+ * square PNG per label, `1` to `9` and `9+` (shown for ten or more). Windows draws an overlay at 16 px; 32 keeps it sharp
+ * on a high-DPI screen. The amber is the waiting dot's, with the same dark ring, and the number is the ring's colour.
+ */
+export const BADGE_SIZE = 32;
+export const BADGE_LABELS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '9+'];
+export const BADGE_COLOURS = { ...WAITING_DOT, text: WAITING_DOT.ring };
+
+/** A badge's file name: `ariadne-badge-3.png`, and `ariadne-badge-9plus.png` for `9+`. */
+export function badgeName(label) {
+  return `ariadne-badge-${String(label).replace('+', 'plus')}.png`;
+}
+
+/**
  * The waiting dot, as a circle in the icon's bottom-right quarter (clear of the ball, which is top right, and the
  * strand, which leaves bottom left), for a square `size` pixels across. `ring` is the dark edge's width outside `r`;
  * dot and ring stay inside the square.
