@@ -20,6 +20,7 @@ import type { RepoKind } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
 import type { ModelTag } from './board.js';
+import type { GoalsPanel } from './goals.js';
 import type { OptionsView } from './options.js';
 import type { KnownRepo, TicketAsk } from './request.js';
 
@@ -67,6 +68,8 @@ export interface AppState {
    * job, Done ones too, which the banner's runs leave out. Missing in other hosts: nothing is drawn.
    */
   modelTags?: Record<string, ModelTag>;
+  /** The Goals screens' data (rows, routes, the goals each job serves, the folder in use). Missing in other hosts. */
+  goals?: GoalsPanel;
 }
 
 /** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */
@@ -333,6 +336,12 @@ export interface WorkLoopApi {
   saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   /** Options' "Pause a step after a permission prompt waits": whole minutes, 5 to 120. Returns why not (nothing saved), or null. */
   savePause?(minutes: number): Promise<string | null>;
+  /** The Goals screen's drag: the goal ids best first. Changes only `order:` in the goals folder's _index.md. Returns why not, or null. */
+  goalsRank?(ids: string[]): Promise<string | null>;
+  /** "All merged: confirm?"'s Confirm: adds the goal to `confirmed:` in _index.md. Returns why not, or null. */
+  goalsConfirm?(id: string): Promise<string | null>;
+  /** The goals folder field: an absolute folder that exists, or empty for the default. Returns a one-line why not (nothing saved), or null. */
+  goalsSetDir?(path: string): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -403,4 +412,7 @@ export const CHANNELS = {
   chatSend: 'work-loop:chat-send',
   chatNew: 'work-loop:chat-new',
   costView: 'work-loop:cost-view',
+  goalsRank: 'work-loop:goals-rank',
+  goalsConfirm: 'work-loop:goals-confirm',
+  goalsSetDir: 'work-loop:goals-set-dir',
 } as const;
