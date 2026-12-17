@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { APP_ID, PREVIOUS_APP_ID } from '../../src/app/about.js';
 import {
   type SetupTools,
   SHORTCUT_SCRIPT,
@@ -261,9 +262,22 @@ describe('the launch and the shortcut', () => {
       ARIADNE_ARGS: '"C:\\x\\ariadne"',
       ARIADNE_CWD: 'C:\\x\\ariadne',
       ARIADNE_ICON: 'C:\\x\\ariadne\\build\\icon.ico',
+      ARIADNE_APP_ID: APP_ID,
     });
     expect(SHORTCUT_SCRIPT).not.toMatch(/[A-Z]:\\/);
-    for (const name of ['ARIADNE_LNK', 'ARIADNE_TARGET', 'ARIADNE_ARGS', 'ARIADNE_CWD', 'ARIADNE_ICON']) expect(SHORTCUT_SCRIPT).toContain(`$env:${name}`);
+    for (const name of ['ARIADNE_LNK', 'ARIADNE_TARGET', 'ARIADNE_ARGS', 'ARIADNE_CWD', 'ARIADNE_ICON', 'ARIADNE_APP_ID']) expect(SHORTCUT_SCRIPT).toContain(`$env:${name}`);
+  });
+
+  it("stamps the app id on each saved shortcut, and fails rather than leave one unstamped", () => {
+    // After the one Save, from the environment, never written into the script; the script stops on any error.
+    expect(SHORTCUT_SCRIPT).toContain('$ErrorActionPreference = "Stop"');
+    expect(SHORTCUT_SCRIPT).toMatch(/\$s\.Save\(\); \[AriadneLnk\]::Stamp\(\$place, \$env:ARIADNE_APP_ID\)/);
+    expect(SHORTCUT_SCRIPT).toContain('System.Runtime.InteropServices');
+    expect(SHORTCUT_SCRIPT).toContain('9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3');
+    expect(SHORTCUT_SCRIPT).toContain('Marshal.ThrowExceptionForHR(store.SetValue(');
+    expect(SHORTCUT_SCRIPT).toContain('throw "ARIADNE_APP_ID is not set"');
+    expect(SHORTCUT_SCRIPT).not.toContain(APP_ID);
+    expect(SHORTCUT_SCRIPT).not.toContain(PREVIOUS_APP_ID);
   });
 
   it("carries ARIADNE's own icon, the .ico npm run icons makes, not electron.exe's atom", () => {

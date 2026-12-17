@@ -6,7 +6,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { describe, expect, it } from 'vitest';
-import { ICONS, trayIconFiles } from '../../src/app/about.js';
+import { APP_ID, ICONS, trayIconFiles } from '../../src/app/about.js';
 
 const require = createRequire(import.meta.url);
 interface Config {
@@ -33,7 +33,7 @@ function packaged(path: string): boolean {
 
 describe('the installer settings', () => {
   it('is per-user (no admin prompt), one-click, with a Start menu entry named ARIADNE and an app id', () => {
-    expect(config.appId).toBe('tech.nurtur.ariadne');
+    expect(config.appId).toBe(APP_ID);
     expect(config.productName).toBe('ARIADNE');
     expect(config.win.target.map((t) => t.target)).toEqual(['nsis']);
     expect(config.nsis).toMatchObject({ oneClick: true, perMachine: false, createStartMenuShortcut: true, shortcutName: 'ARIADNE', include: 'build/installer.nsh' });

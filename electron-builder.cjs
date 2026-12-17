@@ -11,7 +11,8 @@
 
 /** @type {import('electron-builder').Configuration} */
 module.exports = {
-  appId: 'tech.nurtur.ariadne',
+  // The one app id constant, scripts/app-id.cjs (also the runtime's and setup's shortcut's).
+  appId: require('./scripts/app-id.cjs').APP_ID,
   productName: 'ARIADNE',
   directories: { output: 'release/installer', buildResources: 'build' },
   asar: false,

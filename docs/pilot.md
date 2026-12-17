@@ -319,6 +319,12 @@ and adds **ARIADNE** to your Start menu and your desktop (the same names the ins
 ends with `ARIADNE is set up.` If it stops, it says why in a sentence: fix that, then run `npm run setup` again. It is
 safe to run any number of times.
 
+The shortcuts carry ARIADNE's Windows app id (`tech.nurtur.ariadne.app`, defined once in `scripts/app-id.cjs`), which is
+what makes the taskbar button show ARIADNE's own icon and name. If your clone is older than this id, **re-run
+`npm run setup`** so the shortcuts carry the new one, then unpin and pin the taskbar button again if it was pinned.
+(Starting ARIADNE from a clone also deletes the registry key of the id it used before, `tech.nurtur.ariadne`; nothing
+else is touched.)
+
 A clone doesn't update itself. To update it:
 
 ```

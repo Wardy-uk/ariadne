@@ -44,8 +44,8 @@ import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_ID, APP_NAME, ICONS, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
-import { registerAppId } from '../runner/appid.js';
+import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
+import { registerAppId, removeAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
@@ -1242,8 +1242,16 @@ async function startUp(): Promise<void> {
     }
   });
   // A checkout's notifications say ARIADNE: Windows finds the name for APP_ID in the registry, as an installed copy's
-  // Start menu shortcut gives it. Not awaited; if reg fails, a notification is headed by the raw id, nothing worse.
-  if (!installed && process.platform === 'win32') void registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
+  // Start menu shortcut gives it. The key of the id ARIADNE used before goes first (that exact key, nothing else). Not
+  // awaited; if reg fails, the why is one line in the relaunch log, and a notification is headed by the raw id at worst.
+  if (!installed && process.platform === 'win32') {
+    void (async () => {
+      const gone = await removeAppId(exec, PREVIOUS_APP_ID);
+      if (gone) relaunchLog(gone);
+      const written = await registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
+      if (written) relaunchLog(written);
+    })().catch(() => undefined);
+  }
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
   // version is said (install-failed), never tried again by itself.
