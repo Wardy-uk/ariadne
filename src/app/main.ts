@@ -4,7 +4,7 @@
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -19,7 +19,9 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readPauseSettings, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readPauseSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
+import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
@@ -30,7 +32,7 @@ import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { loginParts, problemText } from '../core/gitlogin.js';
-import { type RepoCheckFailed, cloneRepo, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
+import { type RepoCheckFailed, cloneRepo, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, repoMirrorRows, reposForProduct, setMirrors, tfsAddedLine, watchRepos } from '../runner/repos.js';
 import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
@@ -46,7 +48,7 @@ import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
 import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
-import { registerAppId, removeAppId } from '../runner/appid.js';
+import { TOAST_SHORTCUT, dropToastShortcut, registerAppId, removeAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
@@ -519,6 +521,7 @@ function waitKey(item: WaitItem): string {
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
+  if (item.kind === 'mirror') return `mirror:${item.issue.remote}:${item.issue.kind}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;
   // The same card after a step is news again; Carry on anyway into a different breach is too.
@@ -585,6 +588,39 @@ function updateTray(): void {
   if (!tray) return;
   tray.setImage(trayIcon(waiting > 0));
   tray.setToolTip(trayTooltip(running, waiting));
+}
+
+/**
+ * A notification makes Electron write Start menu\Programs\Electron.lnk (ARIADNE's id, electron.exe's atom), and the taskbar
+ * button turns into the atom soon after. It is removed once now and whenever it appears, when it is provably ARIADNE's own
+ * (appid.ts's dropToastShortcut). A checkout only: an installed copy's exe is ARIADNE.exe.
+ */
+function watchToastShortcut(): void {
+  const programs = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  const drop = (): void => {
+    dropToastShortcut(programs, process.execPath, APP_ID, {
+      read: (path) => {
+        try {
+          const link = shell.readShortcutLink(path);
+          return { target: link.target ?? '', appUserModelId: link.appUserModelId ?? '' };
+        } catch {
+          return null;
+        }
+      },
+      remove: (path) => unlinkSync(path),
+    });
+  };
+  drop();
+  try {
+    const dropSoon = life.debounced(500, drop);
+    const watcher = watch(programs, (_event, name) => {
+      if (name === TOAST_SHORTCUT) dropSoon();
+    });
+    watcher.on('error', () => undefined);
+    watcher.unref();
+  } catch {
+    // Without the watch the shortcut is removed at each start only.
+  }
 }
 
 /** The window's icon, from the app's own files (`root` is app.getAppPath(), never the working directory), made once. */
@@ -824,6 +860,7 @@ function handle(): void {
       destinations: reporter.status(),
     };
     const rows = setup.rows();
+    const goalsNow = projects.goalsView(jobs);
     return {
       jobs,
       repos: list.repos,
@@ -840,8 +877,22 @@ function handle(): void {
       models: modelsView(),
       todayCostUsd: todayCost(),
       modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
+      goals: goalsPanelOf(goalsNow.view, jobs, goalsNow.dir, join(dataDir, 'goals'), goalsNow.note),
     };
   });
+
+  // The Goals screen. The only goals-folder file any of these writes is _index.md (`rankGoals`, `confirmGoal`); the folder
+  // field writes settings.json only. A rank or a new folder also feeds keep going, so the projects are ticked again.
+  const goalsDone = (why: string | null): string | null => {
+    changed();
+    if (why === null) void projects.tick();
+    return why;
+  };
+  ipcMain.handle(CHANNELS.goalsRank, (_e, ids: unknown): string | null =>
+    goalsDone(Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? rankGoals(goalsDirOf(dataDir).dir, ids as string[]) : 'not a list of goal ids'),
+  );
+  ipcMain.handle(CHANNELS.goalsConfirm, (_e, id: unknown): string | null => goalsDone(confirmGoal(goalsDirOf(dataDir).dir, text(id))));
+  ipcMain.handle(CHANNELS.goalsSetDir, (_e, path: unknown): string | null => goalsDone(saveGoalsDir(dataDir, path)));
 
   // The chat: the saved conversation, Send (one reply at a time) and New chat.
   ipcMain.handle(CHANNELS.chatState, () => chat.view());
@@ -1111,6 +1162,7 @@ function handle(): void {
       return {
         ok: true,
         text: `Added ${repo.name} (${repo.path}) as a ${kind} repo. A terminal tab has opened there: if Claude Code asks about folder trust, accept it, then close the tab.${tfs ? ` ${tfs}` : ''}`,
+        ...(repo.otherRemotes ? { mirrorOffer: { path: repo.path, remotes: repo.otherRemotes } } : {}),
       };
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
@@ -1127,6 +1179,19 @@ function handle(): void {
     tab.on('error', () => {});
     tab.unref();
     return null;
+  });
+
+  // Mirrors (docs/mirrors.md): each repo's list, and the one write, which touches only a repo's `mirrors` key.
+  ipcMain.handle(CHANNELS.repoMirrors, () => repoMirrorRows(exec, dataDir));
+  ipcMain.handle(CHANNELS.setRepoMirrors, async (_e, path: unknown, mirrors: unknown): Promise<string | null> => {
+    if (!Array.isArray(mirrors) || mirrors.some((m) => typeof m !== 'string')) return 'mirrors must be a list of remote names';
+    try {
+      await setMirrors(exec, dataDir, text(path), mirrors as string[]);
+      changed();
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   });
 
   ipcMain.handle(CHANNELS.pickFolder, async (): Promise<string | null> => {
@@ -1258,6 +1323,7 @@ async function startUp(): Promise<void> {
       const written = await registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
       if (written) relaunchLog(written);
     })().catch(() => undefined);
+    watchToastShortcut();
   }
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this

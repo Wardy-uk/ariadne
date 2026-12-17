@@ -70,11 +70,26 @@ function saveList(dir: string, key: 'order' | 'confirmed', ids: string[]): strin
   }
 }
 
-/** Re-ranks: `ids` are the goals, best first. Changes only `order:` in the index. Returns why not, or null. */
+/**
+ * Re-ranks: `ids` are the goals the caller could see, best first. Changes only `order:` in the index. An id already in
+ * `order:` that `ids` leaves out (a note that doesn't read right now, or isn't synced yet) keeps its place, so a drag
+ * moves only what was dragged. Returns why not, or null.
+ */
 export function rankGoals(dir: string, ids: string[]): string | null {
   const bad = ids.find((id) => !plainId(id));
   if (bad !== undefined) return `"${String(bad)}" isn't a goal id`;
-  return saveList(dir, 'order', [...new Set(ids)]);
+  const next = [...new Set(ids)];
+  let text = '';
+  try {
+    text = readFileSync(join(dir, INDEX_FILE), 'utf8');
+  } catch {
+    // No index yet: nothing to keep.
+  }
+  const shown = new Set(next);
+  parseIndex(text).order.forEach((id, at) => {
+    if (!shown.has(id)) next.splice(Math.min(at, next.length), 0, id);
+  });
+  return saveList(dir, 'order', next);
 }
 
 /** Nick's "this goal is achieved": adds it to `confirmed:` in the index, only for a goal that has a note. Returns why not, or null. */

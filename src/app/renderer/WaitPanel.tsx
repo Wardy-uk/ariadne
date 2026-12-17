@@ -3,7 +3,7 @@
 
 import { useState } from 'react';
 import { dataCardOf } from '../../core/datacard.js';
-import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
+import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName, mirrorLine, mirrorRetryable } from '../../core/job.js';
 import type { Answer } from '../api.js';
 import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
@@ -306,6 +306,34 @@ export function WaitPanel({
               )}
             </div>
           </details>
+        </>
+      );
+      break;
+    }
+    case 'mirror': {
+      const issue = item.issue;
+      body = (
+        <>
+          <p className="ask">
+            <strong>{mirrorLine(issue)}</strong>
+          </p>
+          {issue.kind === 'diverged' ? (
+            <p>{issue.why}.</p>
+          ) : (
+            <>
+              <pre className="quote">{issue.why}</pre>
+              <p>
+                <strong>Retry:</strong> pushes {issue.kind === 'push' ? 'the job\'s branch' : 'the merged trunk'} to {issue.remote} again. It is never forced.
+              </p>
+            </>
+          )}
+          <p>
+            <strong>Dismiss:</strong> takes this card away and pushes nothing. The job itself carries on: the PR is what matters.
+          </p>
+          <div className="actions">
+            {mirrorRetryable(issue) && button('Retry', () => answer({ type: 'MirrorRetry', remote: issue.remote, kind: issue.kind }), true)}
+            {button('Dismiss', () => answer({ type: 'MirrorDismiss', remote: issue.remote, kind: issue.kind }))}
+          </div>
         </>
       );
       break;

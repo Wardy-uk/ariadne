@@ -5,6 +5,7 @@ import { useEffect, useState } from 'react';
 import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
+import { servesLine } from '../goals.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
 import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, outcomeLine, overrideLines, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
@@ -34,6 +35,7 @@ export function JobScreen({
   version,
   back,
   others,
+  serves,
 }: {
   job: Job;
   repos: KnownRepo[];
@@ -41,6 +43,8 @@ export function JobScreen({
   back: () => void;
   /** Missing in hosts that don't pass it: a held restart then lists no steps. */
   others?: Others;
+  /** The names of the goals this job's planned job serves (`AppState.goals.serves`), best rank first; none or missing says nothing. */
+  serves?: string[];
 }) {
   const api = useApi();
   const [details, setDetails] = useState<JobDetails | null>(null);
@@ -82,6 +86,7 @@ export function JobScreen({
         <div className="grow">
           <h1>{itemTitle(job)}</h1>
           {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
+          {servesLine(serves) && <p className="muted job-serves">{servesLine(serves)}</p>}
           <JobId id={job.id} />
           <p className="meta">
             {job.kind === 'plan-phase'
