@@ -175,7 +175,10 @@ const takeIn = (text) => {
   log({ step, message: text });
 };
 while (inbox.length > 0) takeIn(inbox.shift());
-const success = { type: 'result', subtype: 'success', is_error: false, result: action.reply === undefined ? 'done' : action.reply.replaceAll('{prompt}', prompt), num_turns: 1, duration_ms: 5, total_cost_usd: action.cost ?? 0.01 };
+const success = { type: 'result', subtype: 'success', is_error: false, result: action.reply === undefined ? 'done' : action.reply.replaceAll('{prompt}', prompt), num_turns: 1, duration_ms: 5, total_cost_usd: action.cost ?? 0.01,
+  // What a real result event carries (docs/claude-cli.md, "Cost telemetry"): the run tokens, and the usage by model.
+  usage: { input_tokens: 3, output_tokens: 4, cache_creation_input_tokens: 5, cache_read_input_tokens: 6 },
+  modelUsage: { "fake-model": { inputTokens: 3, outputTokens: 4, cacheCreationInputTokens: 5, cacheReadInputTokens: 6, costUSD: action.cost ?? 0.01 } } };
 out(success);
 for (let m = await nextMessage(); m !== null; m = await nextMessage()) {
   takeIn(m);

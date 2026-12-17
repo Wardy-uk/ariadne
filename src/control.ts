@@ -2,6 +2,7 @@
 // `npm run ctl -- <command>` (a localhost route that needs the running app's token, from <data>/control.json).
 
 import { randomBytes } from 'node:crypto';
+import { costCsv, costJobOf, costText, costView, jobCostText, jobCostView, parsePeriod } from './core/cost.js';
 import { type Job, holdsOf, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
@@ -154,6 +155,20 @@ export function control(
                 `${r.step} ${r.sessionId} ${r.outcome ?? 'running'} model=${r.model ?? '?'}/${r.effort ?? '?'} ran=${r.modelUsed ?? '?'} apiKeySource=${r.apiKeySource} turns=${r.numTurns} ms=${r.durationMs} ~$${r.costUsd} claude=${r.claudeVersion ?? '?'} ${r.claudePath ?? ''}`,
             )
             .join('\n');
+        case 'cost': {
+          // `cost [<job>] [--period today|7d|30d|all] [--csv]`: what the runs consumed, as API-equivalent cost (Claude's
+          // list-price estimate: on a seat, not a bill). Reads the store's runs only; it never asks a session for a figure.
+          const at = rest.indexOf('--period');
+          const period = at < 0 ? '7d' : (rest[at + 1] ?? '');
+          if (parsePeriod(period) === null) return 'usage: cost [<job>] [--period today|7d|30d|all] [--csv]';
+          const jobId = rest.find((w, i) => !w.startsWith('--') && i !== (at < 0 ? -1 : at + 1));
+          const jobs = store.allJobs().map(costJobOf);
+          const runs = store.allRuns();
+          if (rest.includes('--csv')) return costCsv(jobId === undefined ? runs : runs.filter((r) => r.jobId === jobId), jobs);
+          if (jobId === undefined) return costText(costView(jobs, runs, parsePeriod(period) ?? '7d', Date.now()));
+          const job = jobs.find((j) => j.id === jobId);
+          return job ? jobCostText(jobId, jobCostView(job, runs)) : `no job ${jobId}`;
+        }
         case 'approve':
         case 'deny':
           return runner.answerApproval(arg(0), verb === 'approve') ?? 'ok';

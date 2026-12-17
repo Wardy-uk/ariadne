@@ -9,6 +9,7 @@ import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
 import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, outcomeLine, overrideLines, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
+import { JobCost } from './CostScreen.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
 import { RestartHeld } from './RestartHeld.js';
@@ -144,6 +145,7 @@ export function JobScreen({
               </li>
             ))}
           </ol>
+          {details && details.runs.length > 0 && <JobCost job={job} runs={details.runs} />}
           {job.prUrl && <PrLine job={job} />}
 
           <DeploySection job={job} others={others ?? { jobs: [job], runs: [], now: Date.now() }} />

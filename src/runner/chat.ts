@@ -372,6 +372,8 @@ export class Chat {
       durationMs: result.result?.durationMs ?? null,
       numTurns: result.result?.numTurns ?? null,
       costUsd: result.result?.costUsd ?? null,
+      usage: result.result?.usage,
+      modelUsage: result.result?.modelUsage ?? null,
     });
     return { result, calls };
   }

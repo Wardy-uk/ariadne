@@ -66,6 +66,7 @@ const api: WorkLoopApi = {
   chatState: () => ipcRenderer.invoke(CHANNELS.chatState),
   chatSend: (text) => ipcRenderer.invoke(CHANNELS.chatSend, text),
   chatNew: () => ipcRenderer.invoke(CHANNELS.chatNew),
+  costView: (period) => ipcRenderer.invoke(CHANNELS.costView, period),
   onChanged: (listener) => listen(CHANNELS.changed, listener),
   onShowJob: (listener) => listen(CHANNELS.showJob, listener),
   onShowAbout: (listener) => listen(CHANNELS.showAbout, listener),

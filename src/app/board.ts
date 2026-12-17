@@ -26,6 +26,7 @@ import {
   shortSha,
   waitsOnYou,
 } from '../core/job.js';
+import { ownCostsOf } from '../core/cost.js';
 import { dataWaitLine } from '../core/datacard.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
@@ -717,25 +718,9 @@ const SESSION: Record<StepName, string> = {
   'plan-phase': 'Session A',
 };
 
-/**
- * Each run's own cost, by run id. claude's `total_cost_usd` on a resumed session is the session's running total (a
- * resumed run reports the earlier runs' cost plus its own: tried with claude 2.1.341 on 13 Dec 2026, docs/claude-cli.md),
- * so a run's own share is what it reported less the last figure reported before it in the same session. Null where the
- * run reported none. Sessions belong to one job, so runs of several jobs may be passed together.
- */
-export function ownCostsOf(runs: Pick<StepRun, 'id' | 'sessionId' | 'costUsd'>[]): Map<number, number | null> {
-  const lastBySession = new Map<string, number>();
-  const own = new Map<number, number | null>();
-  for (const r of [...runs].sort((a, b) => a.id - b.id)) {
-    if (r.costUsd === null) {
-      own.set(r.id, null);
-      continue;
-    }
-    own.set(r.id, Math.max(0, r.costUsd - (lastBySession.get(r.sessionId) ?? 0)));
-    lastBySession.set(r.sessionId, r.costUsd);
-  }
-  return own;
-}
+// A run's own cost (claude's `total_cost_usd` on a resumed session is a running total) is src/core/cost.ts's rule,
+// re-exported so this file's callers are unchanged.
+export { ownCostsOf };
 
 /** The job's steps in order, with each one's state, time and cost so far. Optional steps show once reached. */
 export function stepsOf(job: Job, runs: StepRun[]): StepView[] {

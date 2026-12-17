@@ -394,3 +394,11 @@ span.moscow-tag { display: inline-block; }
 .chat-error { color: var(--stop-text); background: var(--stop-bg); border: 1px solid var(--stop-line); border-radius: 6px; padding: 6px 10px; margin: 0; }
 .chat-box { display: flex; gap: 10px; align-items: flex-end; }
 .chat-box textarea { flex: 1; min-width: 0; min-height: 9em; resize: vertical; }
+
+/* Cost (src/app/renderer/CostScreen.tsx): tables of API-equivalent figures. */
+.cost-table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 13px; }
+.cost-table th, .cost-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--line); vertical-align: top; }
+.cost-table .cost-subtotal td { font-style: italic; }
+.cost-table .cost-total td { font-weight: 600; border-top: 2px solid var(--line); }
+.cost-screen .panel { margin: 12px 0; }
+.cost-period { display: flex; gap: 8px; margin: 8px 0; }

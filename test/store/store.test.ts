@@ -103,6 +103,8 @@ describe('the store', () => {
     expect(columns('step_runs')).toEqual([
       'id', 'job_id', 'step', 'session_id', 'pid', 'started_at', 'ended_at', 'api_key_source', 'outcome',
       'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version', 'model', 'effort', 'model_used',
+      // Cost telemetry (17 Dec 2026): tokens and per-model usage from the result event.
+      'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens', 'model_usage',
     ]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
     // project_switches is the projects' keep going switch, accounts Setup's confirmed accounts, and feedback the outbox of

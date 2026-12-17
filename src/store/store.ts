@@ -3,6 +3,7 @@
 
 import { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedAccount } from '../core/account.js';
+import type { ModelUsage } from '../core/cost.js';
 import type { FeedbackItem } from '../core/feedback.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
 import { isSignInTool } from '../core/signin.js';
@@ -44,6 +45,16 @@ export interface StepRun {
   effort: string | null;
   /** The model claude said it ran on (the init event's `model`, e.g. claude-sonnet-5-5), or null. */
   modelUsed: string | null;
+  /**
+   * The run's own token counts from the result event's `usage`, and the per-model figures from `modelUsage` (each with its
+   * own reported cost; a session total on a resume, like `costUsd`). Null where the run has none: a run that ended with no
+   * result event, or one saved before these were kept. Never 0 for "unknown".
+   */
+  inputTokens?: number | null;
+  outputTokens?: number | null;
+  cacheCreationTokens?: number | null;
+  cacheReadTokens?: number | null;
+  modelUsage?: ModelUsage | null;
 }
 
 /** An approval card, kept after it is answered: what asked, and what Nick said. */
@@ -138,6 +149,11 @@ export class Store {
     for (const column of ['model', 'effort', 'model_used']) {
       if (!columns.includes(column)) this.db.exec(`ALTER TABLE step_runs ADD COLUMN ${column} TEXT`);
     }
+    // Cost telemetry (17 Dec 2026): tokens and per-model usage from the result event. Nullable: old rows keep nulls.
+    for (const column of ['input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens']) {
+      if (!columns.includes(column)) this.db.exec(`ALTER TABLE step_runs ADD COLUMN ${column} INTEGER`);
+    }
+    if (!columns.includes('model_usage')) this.db.exec('ALTER TABLE step_runs ADD COLUMN model_usage TEXT');
   }
 
   close(): void {
@@ -346,12 +362,38 @@ export class Store {
     id: number,
     endedAt: string,
     outcome: string,
-    result: { durationMs?: number | null | undefined; numTurns?: number | null | undefined; costUsd?: number | null | undefined } = {},
+    result: {
+      durationMs?: number | null | undefined;
+      numTurns?: number | null | undefined;
+      costUsd?: number | null | undefined;
+      usage?: { input: number | null; output: number | null; cacheCreation: number | null; cacheRead: number | null } | undefined;
+      modelUsage?: ModelUsage | null | undefined;
+    } = {},
   ): void {
     if (this.closed) return;
+    // A run with no result event passes none of these: every one is stored null, never 0.
     this.db
-      .prepare('UPDATE step_runs SET ended_at = ?, outcome = ?, duration_ms = ?, num_turns = ?, cost_usd = ? WHERE id = ?')
-      .run(endedAt, outcome, result.durationMs ?? null, result.numTurns ?? null, result.costUsd ?? null, id);
+      .prepare(
+        'UPDATE step_runs SET ended_at = ?, outcome = ?, duration_ms = ?, num_turns = ?, cost_usd = ?, input_tokens = ?, output_tokens = ?, cache_creation_tokens = ?, cache_read_tokens = ?, model_usage = ? WHERE id = ?',
+      )
+      .run(
+        endedAt,
+        outcome,
+        result.durationMs ?? null,
+        result.numTurns ?? null,
+        result.costUsd ?? null,
+        result.usage?.input ?? null,
+        result.usage?.output ?? null,
+        result.usage?.cacheCreation ?? null,
+        result.usage?.cacheRead ?? null,
+        result.modelUsage ? JSON.stringify(result.modelUsage) : null,
+        id,
+      );
+  }
+
+  /** Every step run of every job, and the chat's, oldest first: the Cost screen's and `ctl cost`'s input. */
+  allRuns(): StepRun[] {
+    return this.runs('');
   }
 
   /** Runs still marked as running: after a crash, these may have left a `claude` process behind. */
@@ -400,7 +442,23 @@ export class Store {
       model: (r.model as string | null) ?? null,
       effort: (r.effort as string | null) ?? null,
       modelUsed: (r.model_used as string | null) ?? null,
+      inputTokens: (r.input_tokens as number | null) ?? null,
+      outputTokens: (r.output_tokens as number | null) ?? null,
+      cacheCreationTokens: (r.cache_creation_tokens as number | null) ?? null,
+      cacheReadTokens: (r.cache_read_tokens as number | null) ?? null,
+      modelUsage: parseModelUsage(r.model_usage),
     }));
+  }
+}
+
+/** A saved `model_usage` column: the parsed object, or null for none or text that doesn't parse as one. */
+function parseModelUsage(text: string | number | null | undefined): ModelUsage | null {
+  if (typeof text !== 'string') return null;
+  try {
+    const v = JSON.parse(text) as unknown;
+    return v !== null && typeof v === 'object' && !Array.isArray(v) ? (v as ModelUsage) : null;
+  } catch {
+    return null;
   }
 }
 
