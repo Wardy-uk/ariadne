@@ -8,6 +8,7 @@ import { useState } from 'react';
 import type { RepoKind } from '../../runner/repos.js';
 import type { AddRepoResult } from '../api.js';
 import { useApi } from './apiContext.js';
+import { MirrorOffer, RepoMirrors } from './RepoMirrors.js';
 
 /**
  * Git has no saved login for the repo's remote, so nothing was added: why, the steps worded for its host, and the two
@@ -147,6 +148,7 @@ export function AddRepo({
         )}
       </div>
       {said && !said.login && <p className={said.ok ? 'muted wide' : 'error wide'}>{said.text}</p>}
+      {said?.ok && said.mirrorOffer && <MirrorOffer key={said.mirrorOffer.path} path={said.mirrorOffer.path} remotes={said.mirrorOffer.remotes} />}
       {said?.login && (
         <LoginSteps
           login={said.login}
@@ -157,6 +159,7 @@ export function AddRepo({
           said={terminalSaid}
         />
       )}
+      {inTab && <RepoMirrors />}
     </div>
   );
 }

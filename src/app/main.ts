@@ -30,7 +30,7 @@ import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { loginParts, problemText } from '../core/gitlogin.js';
-import { type RepoCheckFailed, cloneRepo, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
+import { type RepoCheckFailed, cloneRepo, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, repoMirrorRows, reposForProduct, setMirrors, tfsAddedLine, watchRepos } from '../runner/repos.js';
 import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
@@ -519,6 +519,7 @@ function waitKey(item: WaitItem): string {
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
+  if (item.kind === 'mirror') return `mirror:${item.issue.remote}:${item.issue.kind}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;
   // The same card after a step is news again; Carry on anyway into a different breach is too.
@@ -1144,6 +1145,7 @@ function handle(): void {
       return {
         ok: true,
         text: `Added ${repo.name} (${repo.path}) as a ${kind} repo. A terminal tab has opened there: if Claude Code asks about folder trust, accept it, then close the tab.${tfs ? ` ${tfs}` : ''}`,
+        ...(repo.otherRemotes ? { mirrorOffer: { path: repo.path, remotes: repo.otherRemotes } } : {}),
       };
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
@@ -1160,6 +1162,19 @@ function handle(): void {
     tab.on('error', () => {});
     tab.unref();
     return null;
+  });
+
+  // Mirrors (docs/mirrors.md): each repo's list, and the one write, which touches only a repo's `mirrors` key.
+  ipcMain.handle(CHANNELS.repoMirrors, () => repoMirrorRows(exec, dataDir));
+  ipcMain.handle(CHANNELS.setRepoMirrors, async (_e, path: unknown, mirrors: unknown): Promise<string | null> => {
+    if (!Array.isArray(mirrors) || mirrors.some((m) => typeof m !== 'string')) return 'mirrors must be a list of remote names';
+    try {
+      await setMirrors(exec, dataDir, text(path), mirrors as string[]);
+      changed();
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   });
 
   ipcMain.handle(CHANNELS.pickFolder, async (): Promise<string | null> => {

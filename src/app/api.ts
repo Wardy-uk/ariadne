@@ -16,7 +16,7 @@ import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
 import type { ProjectsView } from '../runner/projects.js';
 import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.js';
-import type { RepoKind } from '../runner/repos.js';
+import type { RepoKind, RepoMirrorsRow } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
 import type { ModelTag } from './board.js';
@@ -118,6 +118,8 @@ export interface AboutInfo {
   claude: { file: string; version: string | null } | null;
 }
 
+export type { RepoMirrorsRow };
+
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
 export const ANSWERS = [
   'QuestionAnswered',
@@ -155,6 +157,9 @@ export const ANSWERS = [
   'DeployAnswered',
   // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
   'Clear',
+  // A mirror card's Retry and Dismiss. MirrorFailed and MirrorDone are the runner's alone: not here.
+  'MirrorRetry',
+  'MirrorDismiss',
 ] as const;
 export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
@@ -167,6 +172,11 @@ export interface AddRepoResult {
   ok: boolean;
   text: string;
   login?: { path: string; lead: string; steps: string[] };
+  /**
+   * The repo was added and its checkout has other git remotes: Add a repo offers "also keep a copy in <remote>" for each,
+   * which sets the repo's `mirrors` (`setRepoMirrors`). Missing with one remote, and for a fresh clone.
+   */
+  mirrorOffer?: { path: string; remotes: string[] };
 }
 
 export interface WorkLoopApi {
@@ -241,6 +251,13 @@ export interface WorkLoopApi {
    * why not, or null. Missing in other hosts, which show no button.
    */
   openRepoTerminal?(path: string): Promise<string | null>;
+  /**
+   * Each repo's mirrors (repos.json `mirrors`): other git remotes that receive what its PR remote receives
+   * (docs/mirrors.md). Missing in other hosts, which show no Mirrors list.
+   */
+  repoMirrors?(): Promise<RepoMirrorsRow[]>;
+  /** Sets a repo's mirrors, changing only its `mirrors` key in repos.json. Returns why not, or null once saved. */
+  setRepoMirrors?(path: string, mirrors: string[]): Promise<string | null>;
   /** Up next: hide the ticket for 24 hours. */
   upNextSkip(key: string): Promise<void>;
   /** Up next: hide the ticket for good. */
@@ -371,6 +388,8 @@ export const CHANNELS = {
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
   openRepoTerminal: 'work-loop:open-repo-terminal',
+  repoMirrors: 'work-loop:repo-mirrors',
+  setRepoMirrors: 'work-loop:set-repo-mirrors',
   projectStart: 'work-loop:project-start',
   projectSkip: 'work-loop:project-skip',
   projectKeepGoing: 'work-loop:project-keep-going',
