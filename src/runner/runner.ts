@@ -546,13 +546,15 @@ export class Runner {
   private async proposeJira(jobId: string, moment: JiraMoment): Promise<void> {
     const job = this.store.getJob(jobId);
     if (!job) return;
+    // The other parts are read before any await: each part's merge is dispatched in turn, so reading here means only the
+    // last one to merge sees every other part merged. After twg's read, two parts merged together would both resolve.
+    const parts = partsPlan(this.opts.ticketParts?.(job) ?? []);
     try {
       this.jiraUser ??= jiraMe(this.exec);
       const facts = await readFacts(this.exec, job, await this.jiraUser);
       const at = new Date(this.now());
       const today = `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')}`;
       const finding = moment === 'finding' ? this.findingText(job) : null;
-      const parts = partsPlan(this.opts.ticketParts?.(job) ?? []);
       this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding, parts) });
     } catch (err) {
       this.jiraUser = null;

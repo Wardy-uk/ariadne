@@ -1853,6 +1853,35 @@ describe('after the merge', () => {
     }
   });
 
+  it('two parts merged in the same watch round resolve the ticket once, not twice', async () => {
+    repoSettings({ deployAfterMerge: 'off' });
+    prs = {};
+    for (const id of ['part-a', 'part-b']) {
+      seedAtPr(id, { kind: 'ticket', ticketKey: 'ND-7', prUrl: `${PR}-${id}` });
+      prs[`${PR}-${id}`] = { state: 'MERGED', sha: SHA };
+    }
+    // twg answers a little slower than gh, as the real one does.
+    const slowTwg: Exec = async (file, args, opts) => {
+      if (file === 'twg') await new Promise((r) => setTimeout(r, 50));
+      return peerReviewTwg(file, args, opts);
+    };
+    const other = (id: string) => (id === 'part-a' ? 'part-b' : 'part-a');
+    const runner = await start({
+      exec: slowTwg,
+      // The other part's state as the project view gives it: Done and not closed is merged.
+      ticketParts: (j) => {
+        const o = job(other(j.id));
+        return [{ plannedId: other(j.id), jobId: o.id, state: o.stage === 'done' && o.closed === null ? 'merged' : 'running' }];
+      },
+    });
+    await runner.watchPrs();
+    await until('every merged read ended', () =>
+      ['part-a', 'part-b'].every((id) => job(id).stage === 'done' && !job(id).jiraWrites.some((w) => w.state === 'writing')),
+    );
+    const resolving = ['part-a', 'part-b'].filter((id) => job(id).jiraWrites.some((w) => w.kind === 'transition'));
+    expect(resolving).toHaveLength(1);
+  });
+
   it('asks again by itself every few minutes (the interval set short here)', async () => {
     repoSettings({ deployAfterMerge: 'off' });
     seedAtPr('job-1');

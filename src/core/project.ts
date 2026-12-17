@@ -810,7 +810,8 @@ export function partsPlan(others: TicketPart[]): { claim: boolean; resolve: bool
  * The OTHER parts of a job's ticket, for the runner's `ticketParts` port: the planned jobs with the same ticket in the
  * job's project, minus its own. Empty for a job with no project link, a planned job with no ticket, or a ticket with no
  * other part (an ordinary ticket job). A part whose job was added later than this one (`createdAt` gives a job's, or
- * null) is given with no job, so when two parts are started together only the earlier claims.
+ * null) is given with no job, so when two parts are started together only the earlier claims (a tie in time goes to
+ * the part earlier in the plan).
  */
 export function otherPartsOf(
   views: ProjectView[],
@@ -828,7 +829,8 @@ export function otherPartsOf(
     .filter((j) => j.id !== mine.id && j.ticket !== undefined && j.ticket.toUpperCase() === key)
     .map((j): TicketPart => {
       const made = j.jobId === null ? null : createdAt(j.jobId);
-      const later = made !== null && made > job.createdAt;
+      // Jobs added in the same millisecond: plan order decides, so exactly one of two parts started together claims.
+      const later = made !== null && (made > job.createdAt || (made === job.createdAt && all.indexOf(j) > all.indexOf(mine)));
       return { plannedId: j.id, jobId: later ? null : j.jobId, state: j.state };
     });
 }

@@ -700,6 +700,17 @@ describe('a ticket as parts', () => {
     for (const j of flat(viewOf(project(), [], none, false))) expect('part' in j).toBe(false);
   });
 
+  it('two parts whose jobs were added in the same millisecond: exactly one of them claims', () => {
+    const api = jobFor('API');
+    const ui = jobFor('UI');
+    expect(ui.createdAt).toBe(api.createdAt);
+    const view = viewOf(split(), [api, ui], none, false);
+    const at = (id: string) => ({ project: { project: 'Test', plannedId: id }, createdAt: api.createdAt });
+    const made = () => api.createdAt;
+    const claims = ['API', 'UI'].filter((id) => partsPlan(otherPartsOf([view], at(id), made)).claim);
+    expect(claims).toHaveLength(1);
+  });
+
   it('a part with dependsOn another part is not offered until that part has merged, and can still be started anyway', () => {
     const p = split();
     expect(plannedState(p, p.phases[0]!.jobs[1]!, [], none)).toBe('waiting');
