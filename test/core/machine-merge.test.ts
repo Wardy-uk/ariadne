@@ -83,7 +83,7 @@ describe('the merge ending (check 7)', () => {
     expect(ours.rejected).toBeNull();
     expect(ours).toEqual(seen);
     expect(ours.job).toMatchObject({ stage: 'done', step: null, prMerge: null, merging: null, mergeWhenReady: null, closed: null });
-    expect(ours.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }]);
+    expect(ours.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }, { type: 'MirrorTrunk' }]);
     // And as the PR watch's merge from a job that never merged itself.
     expect(transition(atPr(), { type: 'PrMerged', sha: SHA }, T1).effects).toEqual(ours.effects);
   });
@@ -230,6 +230,10 @@ describe('only Nick merges (check 9)', () => {
     PhaseAdded: { type: 'PhaseAdded', ok: true },
     SignedIn: { type: 'SignedIn', tool: 'gh' },
     StoppedForRestart: { type: 'StoppedForRestart' },
+    MirrorFailed: { type: 'MirrorFailed', issue: { remote: 'gh', kind: 'push', why: 'x' } },
+    MirrorDone: { type: 'MirrorDone', remote: 'gh' },
+    MirrorRetry: { type: 'MirrorRetry', remote: 'gh' },
+    MirrorDismiss: { type: 'MirrorDismiss', remote: 'gh' },
   };
 
   /** Jobs a merge could start from: ready to merge; armed and waiting on checks; and mid-step at the PR, ready otherwise. */

@@ -1366,11 +1366,11 @@ describe('deploying after the merge', () => {
     const before = drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened).job;
     const seen = transition(before, { type: 'PrMerged', sha: SHA }, T2);
     expect(seen.job).toMatchObject({ stage: 'done', stageSince: T2, closed: null, deploy: null });
-    expect(seen.effects).toEqual([{ type: 'PlanDeploy', sha: SHA }]);
-    expect(transition(before, { type: 'PrMerged' }, T2).effects).toEqual([{ type: 'PlanDeploy', sha: null }]);
+    expect(seen.effects).toEqual([{ type: 'PlanDeploy', sha: SHA }, { type: 'MirrorTrunk' }]);
+    expect(transition(before, { type: 'PrMerged' }, T2).effects).toEqual([{ type: 'PlanDeploy', sha: null }, { type: 'MirrorTrunk' }]);
     // A ticket job's merged Jira read still comes, as before.
     const ticket = drive(newJob(), ...prOpened, { type: 'JiraWritesProposed', moment: 'pr', writes: [] }, { type: 'PrMerged', sha: SHA });
-    expect(ticket.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }]);
+    expect(ticket.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }, { type: 'MirrorTrunk' }]);
   });
 
   it('takes nothing but a sha as the merge commit', () => {

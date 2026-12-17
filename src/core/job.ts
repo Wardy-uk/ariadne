@@ -373,6 +373,39 @@ export interface Job {
   sizeOverrides?: SizeOverride[];
   /** Each data card answered ("I ran this"): a fix card is offered only once a read is here. The result is never kept. Read `?? []`. */
   dataRuns?: DataRun[];
+  /**
+   * A mirror (a repo's `mirrors` in repos.json) the app couldn't push to, or whose trunk has diverged: one card each, by
+   * remote and kind. They count in `waitsOnYou`. Read through `mirrorIssuesOf` (`?? []`).
+   */
+  mirrorIssues?: MirrorIssue[];
+}
+
+/**
+ * Something wrong with a mirror remote. `push`: the job's branch didn't reach it. `trunk`: the merged trunk couldn't be
+ * pushed to it. `diverged`: its trunk isn't behind the PR remote's, so nothing was pushed (never forced). `branch` is the
+ * branch of a failed `push`.
+ */
+export interface MirrorIssue {
+  remote: string;
+  kind: 'push' | 'trunk' | 'diverged';
+  why: string;
+  branch?: string;
+}
+
+/** The job's mirror issues, for a job saved before them. */
+export function mirrorIssuesOf(job: Job): MirrorIssue[] {
+  return job.mirrorIssues ?? [];
+}
+
+/** A mirror card's words: "Mirror to gh failed: <why>", or "Mirror gh's trunk has diverged: nothing was pushed". */
+export function mirrorLine(issue: MirrorIssue): string {
+  if (issue.kind === 'diverged') return `Mirror ${issue.remote}'s trunk has diverged: nothing was pushed`;
+  return `Mirror to ${issue.remote} failed: ${issue.why}`;
+}
+
+/** Retry is offered for a failed push, never for a diverged trunk (that needs Nick to bring it back in line by hand). */
+export function mirrorRetryable(issue: MirrorIssue): boolean {
+  return issue.kind !== 'diverged';
 }
 
 /** What triage decided: a code change small enough for ARIADNE, an answer, or a hand off to proper dev. */
@@ -671,7 +704,8 @@ export function waitsOnYou(job: Job): boolean {
     job.approvals.length > 0 ||
     job.stopped !== null ||
     (write !== null && (write.state === 'proposed' || write.state === 'failed')) ||
-    deployWaits(job)
+    deployWaits(job) ||
+    mirrorIssuesOf(job).length > 0
   );
 }
 

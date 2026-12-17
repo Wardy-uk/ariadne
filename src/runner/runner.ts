@@ -24,6 +24,7 @@ import {
   holdsOf,
   isGitHubPr,
   isSha,
+  mirrorIssuesOf,
   nextJiraWrite,
   restartHeld,
 } from '../core/job.js';
@@ -53,6 +54,7 @@ import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindo
 import { type Exec, exec as realExec } from './exec.js';
 import { copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
+import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
@@ -65,6 +67,7 @@ import {
   deployModeOf,
   guardrailsOf,
   isRepoCommandWithEnv,
+  mirrorsOf,
   prRemoteOf,
   recipeOf,
   remoteUrlOf,
@@ -340,6 +343,10 @@ export class Runner {
   private readonly wakers = new Set<() => void>();
   /** The deploy running or queued last for each checkout (by `repoKey`): the next one waits for it. */
   private readonly deploys = new Map<string, Promise<void>>();
+  /** The mirror trunk follow running or queued last for each checkout (by `repoKey`): the next waits for it, so two fetches never meet. */
+  private readonly mirrorRuns = new Map<string, Promise<void>>();
+  /** Mirror retries in flight (`<job>:<remote>:<kind>`), so a double click pushes once. */
+  private readonly mirrorRetries = new Set<string>();
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
@@ -915,7 +922,12 @@ export class Runner {
         this.track(
           after.id,
           this.appStep(after.id, 'open-pr', async (w, job) => {
+            // The mirrors are read first: a bad setting stops the step before anything is pushed.
+            const mirrors = mirrorsOf(this.repos.config(job.repoPath));
             const { prUrl, fallbackWhy } = await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings, this.prRemote(job));
+            // The PR remote has the branch (a failed push threw above, so no mirror was tried). Now each mirror, each its own
+            // result: a failure is a card on the job, never a failed step.
+            if (effect.pushBranch) await this.pushToMirrors(job.id, w, mirrors);
             // On TFS the app makes the PR itself. Only when it couldn't is the link its create-PR page: the title and
             // description are then kept for Nick to paste there, with why.
             return fallbackWhy !== undefined ? { prUrl, prDraft: { ...prText(w, job, effect.openFindings), why: fallbackWhy } } : { prUrl };
@@ -984,6 +996,12 @@ export class Runner {
         return;
       case 'EndHold':
         this.endHold(after.id);
+        return;
+      case 'MirrorTrunk':
+        this.followMirrors(after);
+        return;
+      case 'RetryMirror':
+        void this.retryMirror(after.id, effect);
         return;
       case 'AddPhase':
         // After this dispatch has saved the job as adding: PhaseAdded comes back as its own dispatch.
@@ -1183,6 +1201,146 @@ export class Runner {
         if (this.deploys.get(key) === tracked) this.deploys.delete(key);
       });
     this.deploys.set(key, tracked);
+  }
+
+  /**
+   * Pushes the job's branch to each mirror and tells the machine of every result: a failure is a mirror card on the job
+   * (never a failed step), a success clears an earlier card for that mirror and notes it. Never throws. With no mirrors it
+   * does nothing, and makes no git call.
+   */
+  private async pushToMirrors(jobId: string, w: Pick<Workspace, 'worktree' | 'branch'>, mirrors: string[]): Promise<void> {
+    if (mirrors.length === 0) return;
+    const results = await mirrorBranch(this.exec, w, mirrors);
+    if (this.halted) return;
+    for (const r of results) this.reportMirrorPush(jobId, w.branch, r);
+  }
+
+  private reportMirrorPush(jobId: string, branch: string, r: MirrorPush): void {
+    if (!r.ok) {
+      this.dispatch(jobId, { type: 'MirrorFailed', issue: { remote: r.remote, kind: 'push', why: r.why ?? 'no reason given', branch } });
+      return;
+    }
+    const job = this.store.getJob(jobId);
+    if (job && mirrorIssuesOf(job).some((i) => i.remote === r.remote && i.kind === 'push')) {
+      this.dispatch(jobId, { type: 'MirrorDone', remote: r.remote, kind: 'push' });
+    } else {
+      this.opts.notify?.(jobId, `mirrored to ${r.remote}`);
+    }
+  }
+
+  /**
+   * The PR merged: each mirror's trunk follows the PR remote's, as a fast-forward only (`followTrunk`). Queued behind any
+   * other follow of the same checkout. A repo with no mirrors makes no git call. A setting that doesn't read is a card.
+   */
+  private followMirrors(job: Job): void {
+    let mirrors: string[];
+    let prRemote: string;
+    try {
+      const config = this.repos.config(job.repoPath);
+      mirrors = mirrorsOf(config);
+      prRemote = prRemoteOf(config);
+    } catch (err) {
+      setImmediate(() => this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote: 'mirrors', kind: 'trunk', why: err instanceof Error ? err.message : String(err) } }));
+      return;
+    }
+    if (mirrors.length === 0) return;
+    this.queueMirrors(job.repoPath, async () => {
+      if (!existsSync(job.repoPath)) {
+        for (const remote of mirrors) this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote, kind: 'trunk', why: `the checkout is gone: ${job.repoPath}` } });
+        return;
+      }
+      const results = await followTrunk(this.exec, job.repoPath, prRemote, job.baseBranch, mirrors);
+      if (this.halted) return;
+      for (const r of results) {
+        if (r.state === 'failed') {
+          this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote: r.remote, kind: 'trunk', why: r.why ?? 'no reason given' } });
+        } else if (r.state === 'diverged') {
+          const why = `${r.remote}'s ${job.baseBranch} has diverged from ${prRemote}'s: nothing was pushed. Bring it back in line by hand`;
+          this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote: r.remote, kind: 'diverged', why } });
+        } else {
+          this.clearMirrorIssues(job.id, r.remote, ['trunk', 'diverged']);
+          if (r.state === 'pushed') this.opts.notify?.(job.id, `mirrored ${job.baseBranch} to ${r.remote}`);
+        }
+      }
+    });
+  }
+
+  /** Runs one mirror task for a checkout once the one before it has ended. */
+  private queueMirrors(repoPath: string, task: () => Promise<void>): Promise<void> {
+    const key = repoKey(repoPath);
+    const before = this.mirrorRuns.get(key) ?? Promise.resolve();
+    const tracked: Promise<void> = before
+      .catch(() => {})
+      .then(() => (this.halted ? undefined : task()))
+      // A task answers for its own failures with a card; one that still throws must never be an unhandled rejection.
+      .catch(() => {})
+      .finally(() => {
+        if (this.mirrorRuns.get(key) === tracked) this.mirrorRuns.delete(key);
+      });
+    this.mirrorRuns.set(key, tracked);
+    return tracked;
+  }
+
+  /** Takes off the job's mirror issues of these kinds for a remote that now has what it should. */
+  private clearMirrorIssues(jobId: string, remote: string, kinds: ('push' | 'trunk' | 'diverged')[]): void {
+    for (const kind of kinds) {
+      const job = this.store.getJob(jobId);
+      if (job && mirrorIssuesOf(job).some((i) => i.remote === remote && i.kind === kind)) this.dispatch(jobId, { type: 'MirrorDone', remote, kind });
+    }
+  }
+
+  /**
+   * Nick's Retry on a mirror's card: that one push again, the job's branch (from its worktree, or the checkout while the
+   * worktree is gone: the branch is in both) or the trunk. The answer is MirrorDone (the card goes) or MirrorFailed (the
+   * card stays, with the new reason). A mirror no longer in the repo's `mirrors` isn't pushed to.
+   */
+  private async retryMirror(jobId: string, e: { remote: string; kind: 'push' | 'trunk'; branch?: string }): Promise<void> {
+    const key = `${jobId}:${e.remote}:${e.kind}`;
+    if (this.mirrorRetries.has(key)) return;
+    this.mirrorRetries.add(key);
+    const failed = (why: string): void => {
+      if (!this.halted) this.dispatch(jobId, { type: 'MirrorFailed', issue: { remote: e.remote, kind: e.kind, why, ...(e.branch === undefined ? {} : { branch: e.branch }) } });
+    };
+    try {
+      const job = this.mustGetJob(jobId);
+      let mirrors: string[];
+      let prRemote: string;
+      try {
+        const config = this.repos.config(job.repoPath);
+        mirrors = mirrorsOf(config);
+        prRemote = prRemoteOf(config);
+      } catch (err) {
+        failed(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (!mirrors.includes(e.remote)) {
+        failed(`${e.remote} is no longer one of this repo's mirrors in repos.json`);
+        return;
+      }
+      if (e.kind === 'push') {
+        const w = this.store.getWorkspace(jobId);
+        const branch = e.branch ?? w?.branch ?? '';
+        const worktree = w && existsSync(w.worktree) ? w.worktree : job.repoPath;
+        const [r] = await mirrorBranch(this.exec, { worktree, branch }, [e.remote]);
+        if (this.halted) return;
+        if (r) this.reportMirrorPush(jobId, branch, r);
+        return;
+      }
+      await this.queueMirrors(job.repoPath, async () => {
+        const [r] = await followTrunk(this.exec, job.repoPath, prRemote, job.baseBranch, [e.remote]);
+        if (this.halted || !r) return;
+        if (r.state === 'failed') failed(r.why ?? 'no reason given');
+        else if (r.state === 'diverged') {
+          this.dispatch(jobId, { type: 'MirrorFailed', issue: { remote: e.remote, kind: 'diverged', why: `${e.remote}'s ${job.baseBranch} has diverged from ${prRemote}'s: nothing was pushed. Bring it back in line by hand` } });
+          this.clearMirrorIssues(jobId, e.remote, ['trunk']);
+        } else {
+          this.clearMirrorIssues(jobId, e.remote, ['trunk', 'diverged']);
+          if (r.state === 'pushed') this.opts.notify?.(jobId, `mirrored ${job.baseBranch} to ${e.remote}`);
+        }
+      });
+    } finally {
+      this.mirrorRetries.delete(key);
+    }
   }
 
   /** Ends restart-self's hold on the queue, if this job's deploy is the one holding it. */
@@ -1760,7 +1918,9 @@ export class Runner {
       if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled && !live.stoppedForRestart) {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
+        const mirrors = mirrorsOf(this.repos.config(job.repoPath));
         await pushJobBranch(this.exec, w, this.prRemote(job));
+        await this.pushToMirrors(jobId, w, mirrors);
         await endUpdate(this.exec, w);
         this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
         outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
