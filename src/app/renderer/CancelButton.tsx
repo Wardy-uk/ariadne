@@ -4,8 +4,11 @@ import { useState } from 'react';
 import type { Job } from '../../core/job.js';
 import { useApi } from './apiContext.js';
 
-/** `done` gets what to show, and whether the job was cancelled or the app refused. */
-export function CancelButton({ job, done }: { job: Job; done: (text: string, cancelled: boolean) => void }) {
+/**
+ * `done` gets what to show, and whether the job was cancelled or the app refused. `before` runs first, once Nick has
+ * said yes (the wrong-repo card's Forget tick takes its guess back before the job closes).
+ */
+export function CancelButton({ job, done, before }: { job: Job; done: (text: string, cancelled: boolean) => void; before?: (() => Promise<unknown>) | undefined }) {
   const api = useApi();
   const [asking, setAsking] = useState(false);
   if (!asking) {
@@ -23,7 +26,9 @@ export function CancelButton({ job, done }: { job: Job; done: (text: string, can
         className="primary"
         onClick={() => {
           setAsking(false);
-          void api.cancel(job.id).then((why) => done(why ?? 'Cancelled. Its worktrees are being removed.', why === null));
+          void (before ? before() : Promise.resolve())
+            .then(() => api.cancel(job.id))
+            .then((why) => done(why ?? 'Cancelled. Its worktrees are being removed.', why === null));
         }}
       >
         Yes, cancel

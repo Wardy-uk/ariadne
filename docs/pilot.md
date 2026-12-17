@@ -151,6 +151,33 @@ Up next doesn't suggest a ticket once any part of it is in a project. Parts are 
 (which Up next's **Add to project** opens); a ticket key typed into the box's **New job** still makes one ordinary
 ticket job.
 
+### When understand finds the wrong repo
+
+Sometimes a ticket was started in the repo Up next suggested, and the first step (understand) finds the change belongs
+somewhere else. It no longer ends the job. If it can name the repo, the job waits under **Waiting on you** with the same
+card an investigation ends on, **Start in the repo found?**:
+
+- **One repo.** "It's in `<repo>`: `<what belongs there>`", a **Start in** list (the repo it named is picked when
+  ARIADNE knows it; if not, **Add a repo** is under it), **Start there** and **Cancel job** (Close). **Start there**
+  starts a job for the same ticket in that repo. Its request is the original one followed by what the first try found
+  (`Found by the first try:` and the reason), so its own understand starts from that. The first job then closes, with a
+  pointer to the new job.
+- **More than one repo.** The card lists each repo with what belongs in it, and each has its own **Start there**. Each
+  job started says it is one part of the ticket (`<KEY>-123, part 1 of 2`, by the repo's place on the card, whatever
+  order you press them in), and a repo you have started shows **Started as `<job>`** and is greyed. The first job keeps
+  waiting until every repo has a job (then it closes, naming them all), or you close it. Outside a project each part is an
+  ordinary job; inside a project, how the parts are held is the project's (**One ticket, two repos** above): this card
+  touches no project file.
+- **Forget the guess.** If the job was started from Up next with **Remember: `<product>` is in this repo** ticked, and
+  that tick actually added the mapping to your repos, the card has one more tick, **Forget that `<product>` is in
+  `<repo>`**, on by default. **Start there** or **Cancel job** with it on takes back only that product from only that
+  repo, so one wrong guess does not stay as a standing rule in `repos.json`. With it off nothing is removed. A job started
+  without Remember ticked, or for a product the repo already had, shows no such tick and nothing of yours is ever removed.
+- **Nothing starts on its own.** The card waits for you: **Start there** is the only thing that starts a job.
+
+A stop for any other reason (the ticket needs a person's decision, it isn't a code change, you told it to stop) ends the
+job as before, with "understand stopped it" and the reason.
+
 ### What ARIADNE does with a ticket
 
 ARIADNE only takes the easier, smaller code changes. Big work and tickets that aren't code go somewhere better, so

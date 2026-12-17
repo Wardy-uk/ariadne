@@ -10,6 +10,7 @@ import {
   type Job,
   type PendingApproval,
   type PrDraft,
+  type RepoFoundWait,
   type SizeLimitWait,
   type Stage,
   type StepName,
@@ -59,7 +60,7 @@ export type WaitItem =
   | { kind: 'findings-remain'; openFindings: number }
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   | { kind: 'claim-first' }
-  | { kind: 'repo-found'; repo: string; why: string }
+  | RepoFoundWait
   | CreateRemoteWait
   | ApprovePhaseWait
   /** The work is past a size limit: Hand off (the default) or Carry on anyway. */

@@ -52,6 +52,13 @@ describe('the method plugin', () => {
     expect(skill('understand')).toContain("**If the request doesn't belong in this repo**");
   });
 
+  it('has understand name the repos a wrong-repo stop belongs in, as Repo:/Why: pairs the app turns into a question', () => {
+    expect(skill('understand')).toContain('**If it belongs in another repo and you can name it**');
+    expect(skill('understand')).toContain('`Repo: <its name from the list, or its clone URL if it isn\'t listed>`');
+    expect(skill('understand')).toContain('`Why: <one line: what belongs in that repo>`');
+    expect(readFileSync(join(METHOD_DIR, 'README.md'), 'utf8')).toContain('`Repo:` / `Why:` pairs');
+  });
+
   it('sizes the brief, done-when.md and the plan to the change', () => {
     expect(skill('understand')).toContain('Size what you write to the change.');
     expect(skill('understand')).toContain('only the edge cases this change could plausibly get wrong');

@@ -14,6 +14,7 @@ import {
   cloneTarget,
   deployModeOf,
   fetchTrunk,
+  forgetProduct,
   isCheckFailed,
   isRepoCommandWithEnv,
   loadRepoConfig,
@@ -102,8 +103,33 @@ describe('repos by product', () => {
 
   it('does not add a repo that is not in repos.json when remembering', () => {
     writeFileSync(join(dir, 'repos.json'), JSON.stringify({ 'C:/r/hub': {} }));
-    rememberProduct(dir, 'C:/r/other', 'Yomdel');
+    expect(rememberProduct(dir, 'C:/r/other', 'Yomdel')).toBe(false);
     expect(Object.keys(reposJson())).toEqual(['C:/r/hub']);
+  });
+
+  it('says it remembered only when it added the product', () => {
+    writeFileSync(join(dir, 'repos.json'), JSON.stringify({ 'C:/r/hub': { products: ['Members Hub'] }, 'C:/r/ndc': {} }));
+    expect(rememberProduct(dir, 'C:/r/hub', 'members hub')).toBe(false);
+    expect(rememberProduct(dir, 'C:/r/ndc', 'Members Hub')).toBe(true);
+    expect(rememberProduct(dir, 'C:/r/ndc', 'Members Hub')).toBe(false);
+  });
+
+  it('forgets only that product, from only that repo', () => {
+    writeFileSync(
+      join(dir, 'repos.json'),
+      JSON.stringify({ 'C:/r/hub': { products: ['Members Hub', 'Yomdel'] }, 'C:/r/ndc': { products: ['Members Hub'] } }),
+    );
+    expect(forgetProduct(dir, 'C:/r/hub', 'members hub')).toBe(true);
+    expect(reposJson()['C:/r/hub']?.products).toEqual(['Yomdel']);
+    expect(reposJson()['C:/r/ndc']?.products).toEqual(['Members Hub']);
+  });
+
+  it('leaves repos.json untouched when there is nothing to forget', () => {
+    const text = '{"C:/r/hub":{"products":["Yomdel"]}}';
+    writeFileSync(join(dir, 'repos.json'), text);
+    expect(forgetProduct(dir, 'C:/r/hub', 'Members Hub')).toBe(false);
+    expect(forgetProduct(dir, 'C:/r/other', 'Yomdel')).toBe(false);
+    expect(readFileSync(join(dir, 'repos.json'), 'utf8')).toBe(text);
   });
 });
 

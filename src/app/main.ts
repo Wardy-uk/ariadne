@@ -30,7 +30,7 @@ import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { loginParts, problemText } from '../core/gitlogin.js';
-import { type RepoCheckFailed, cloneRepo, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
+import { type RepoCheckFailed, cloneRepo, forgetProduct, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
 import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
@@ -59,7 +59,7 @@ import { AppLife } from './quit.js';
 import { currentWaits, reportOf } from './report.js';
 import { DIRECT_SPAWN_OPTIONS, breakawayLauncher } from './restart.js';
 import { STALL_CHECK_MS, StallWatch } from './stall.js';
-import { NO_REPOS_YET, investigationFromBox, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { type JobInput, NO_REPOS_YET, type TicketAsk, handOnOf, investigationFromBox, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
 import { repoTabArgs, resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -1060,12 +1060,15 @@ function handle(): void {
     // With the key passed, the box never asks; the check is for the type.
     if (typeof input === 'string') return input;
     if (isTicketAsk(input)) return input.ask;
+    // Remembered before the job exists, so the job can say it was this start that added the mapping: a wrong-repo stop's
+    // card offers to take back exactly that. A mapping that was already there is not the job's to forget.
+    const product = remember === true ? upNext.productOf(ticket.key) : null;
+    const remembered = product && rememberProduct(dataDir, text(repoPath), product) ? { product, repoPath: text(repoPath) } : null;
     try {
-      await runner.add(input);
-      const product = upNext.productOf(ticket.key);
-      if (remember === true && product) rememberProduct(dataDir, text(repoPath), product);
+      await runner.add(remembered ? { ...input, remembered } : input);
       return null;
     } catch (err) {
+      if (remembered) forgetProduct(dataDir, remembered.repoPath, remembered.product);
       return err instanceof Error ? err.message : String(err);
     }
   });
@@ -1135,15 +1138,22 @@ function handle(): void {
     return picked.canceled ? null : (picked.filePaths[0] ?? null);
   });
 
-  ipcMain.handle(CHANNELS.investigateStart, async (_e, jobId: unknown, repoPath: unknown): Promise<string | null> => {
+  // Start there on a repo-found card: an investigation's, or a ticket job's whose understand stopped on "wrong repo". The
+  // press is the only thing that starts the new job. `listedRepo` is the row pressed on a ticket job's card; `forget`
+  // is its tick, which takes back only the mapping that job's own start remembered.
+  ipcMain.handle(CHANNELS.investigateStart, async (_e, jobId: unknown, repoPath: unknown, listedRepo: unknown, forget: unknown): Promise<string | null> => {
     const job = store.getJob(text(jobId));
-    if (!job || job.kind !== 'investigate' || job.waiting?.kind !== 'repo-found') return 'That investigation is no longer waiting.';
-    // The investigation's ticket and title carry over; its request doesn't start with the key, so the key is passed.
-    const input = jobFromBox(job.request, knownRepos(dataDir), text(repoPath) || null, {
-      ticket: job.ticketKey,
-      title: job.title,
-      summary: job.summary,
-    });
+    const found = job?.waiting?.kind === 'repo-found' ? job.waiting : null;
+    if (!job || !found) return 'That job is no longer waiting on a repo to start in.';
+    const repos = knownRepos(dataDir);
+    const listed = typeof listedRepo === 'string' && listedRepo !== '' ? listedRepo : null;
+    let input: JobInput | TicketAsk | string;
+    if (job.kind === 'investigate') {
+      // The investigation's ticket and title carry over; its request doesn't start with the key, so the key is passed.
+      input = jobFromBox(job.request, repos, text(repoPath) || null, { ticket: job.ticketKey, title: job.title, summary: job.summary });
+    } else {
+      input = handOnOf(job, listed, text(repoPath), repos);
+    }
     if (typeof input === 'string') return input;
     if (isTicketAsk(input)) return input.ask;
     try {
@@ -1151,8 +1161,17 @@ function handle(): void {
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
     }
-    const name = knownRepos(dataDir).find((r) => r.path === input.repoPath)?.name ?? input.repoPath;
-    return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name });
+    if (forget === true && found.forget) forgetProduct(dataDir, found.forget.repoPath, found.forget.product);
+    const name = repos.find((r) => r.path === input.repoPath)?.name ?? input.repoPath;
+    return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name, ...(listed ? { repo: listed } : {}) });
+  });
+
+  // Close on the wrong-repo card with its Forget tick on: the mapping that job's start remembered, and nothing else.
+  ipcMain.handle(CHANNELS.forgetGuess, (_e, jobId: unknown): string | null => {
+    const forget = store.getJob(text(jobId))?.waiting;
+    if (forget?.kind !== 'repo-found' || !forget.forget) return 'There is no guess to forget on that job.';
+    forgetProduct(dataDir, forget.forget.repoPath, forget.forget.product);
+    return null;
   });
 
   // The same calls the phone's answers make (actions.ts), so one path holds every rule.

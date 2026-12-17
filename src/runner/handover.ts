@@ -98,6 +98,33 @@ export function parseFound(found: string): { repo: string; why: string } | null 
 }
 
 /**
+ * A ticket job's stop.md when the change belongs in other repos: a `Repo: <name or clone URL>` line then a `Why: <what
+ * belongs there>` line, one pair per repo, in order. A `Repo:` line starts a pair and the next `Why:` before another
+ * `Repo:` completes it (`why: ''` when it never comes); a `Why:` with no repo before it is dropped. Markdown and
+ * backticks around labels and values are allowed, as `parseFound` does. No `Repo:` line gives `[]`: any other stop.
+ */
+export function parseStopRepos(stop: string): { repo: string; why: string }[] {
+  const out: { repo: string; why: string }[] = [];
+  let open = false;
+  const value = (v: string): string => v.replace(/^[\s*_`]+|[\s*_`]+$/g, '');
+  for (const line of stop.split(/\r?\n/)) {
+    const repo = /^[\s*_>-]*repo[\s*_]*:[\s*_]*(.+?)[\s*_]*$/i.exec(line);
+    if (repo?.[1] && value(repo[1]) !== '') {
+      out.push({ repo: value(repo[1]), why: '' });
+      open = true;
+      continue;
+    }
+    const why = /^[\s*_>-]*why[\s*_]*:[\s*_]*(.+?)[\s*_]*$/i.exec(line);
+    const last = out[out.length - 1];
+    if (open && last && why?.[1]) {
+      last.why = oneLine(value(why[1]));
+      open = false;
+    }
+  }
+  return out;
+}
+
+/**
  * brief.md's `Title: <under 60 characters>` and `Summary: <one line>`, allowing markdown around them. The first such
  * line wins: the skill puts them at the top, and a later line (code quoted in the brief) mustn't replace them. A title
  * is cut under 60 characters at a word, whatever was written; null where a line is missing or empty.
@@ -167,6 +194,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
         size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
         foundRepo: found === null ? null : parseFound(found),
         stopReason: stop === null ? null : stop.trim().replace(/\s+/g, ' ').slice(0, 300) || 'no reason given',
+        stopRepos: stop === null ? [] : parseStopRepos(stop),
         briefExists: brief !== null,
         doneWhenExists: readHandover(w.worktree, 'done-when.md') !== null,
         visibleChange: brief === null ? null : parseVisibleChange(brief),
