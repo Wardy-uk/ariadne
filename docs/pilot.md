@@ -166,6 +166,29 @@ To change the limits for a repo, edit its entry in `repos.json` (in ARIADNE's da
 leading `!` leaves a path out. A value ARIADNE can't read stops the step with the reason: it never quietly uses the
 default instead.
 
+### Ask Claude to change a drafted note or comment
+
+A card that drafted text for a Jira ticket (the finding's comment on an ND ticket, its internal note on a linked NT
+ticket, and the notes ARIADNE writes when a job starts or its PR merges) has a **Follow-up for Claude** box under the
+text. Type what you want changed ("shorter", "say this is a data check", "also look at the billing export") and press
+**Ask Claude**. Claude revises the draft in the same session that read the ticket, so it already has the ticket and its
+finding to hand, and the new text replaces the one in the box. The card then waits for you as before.
+
+- **Your edits are the starting point.** If you have changed the text in the box by hand, Claude starts from your
+  edited text, not from the first draft.
+- **Earlier texts are kept.** Each text a revision replaces stays on the card under **Earlier drafts**, and the job's
+  activity records what you asked.
+- **A failed try keeps the draft.** If Claude can't be reached, is signed out, sends back nothing or the app stops
+  meanwhile, the card says why in red, the text is as it was, and the follow-up box stays open to try again.
+- **It costs like any run.** A follow-up uses the model and effort of the step that wrote the draft, and shows on the
+  job's runs and in Today's cost like any other run.
+
+**What a follow-up cannot do.** It can only read (Read, Grep and Glob) and answer with text. It cannot post, skip or
+approve anything, write to Jira, run a command or change a file, and it cannot answer a card. ARIADNE, not Claude, puts
+its reply into the box. Nothing reaches Jira until you press **Post** (or **Write it**) yourself, and **Post** and **Skip**
+are off while Claude is revising. The other cards are unchanged: a question already takes a typed reply, and the plan,
+approval, deploy, size-limit and data cards are decisions, not drafted text, so they have no follow-up box.
+
 ### Data cards: SQL for you to run
 
 ARIADNE never touches a database: it holds no login, stores no password or connection string and runs no query. When a

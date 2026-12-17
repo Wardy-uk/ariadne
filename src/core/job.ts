@@ -552,7 +552,23 @@ export interface JiraWrite {
   state: 'proposed' | 'writing' | 'done' | 'skipped' | 'failed';
   /** What happened, or why it failed. */
   result: string | null;
+  /** Claude is revising `value` after a follow-up from Nick; nothing can be posted or skipped meanwhile. Read `?? false`. */
+  revising?: boolean;
+  /** Why the last revision failed (the draft is as it was). Read `?? null`. */
+  reviseError?: string | null;
+  /** Earlier texts of `value`, oldest first, kept when a revision replaces it. Read `?? []`. */
+  drafts?: string[];
+  /** The text the running revision started from: Nick's box as he had it. Kept into `drafts` once the revision is back. */
+  revisedFrom?: string | null;
 }
+
+export const revisingOf = (w: JiraWrite): boolean => w.revising ?? false;
+export const reviseErrorOf = (w: JiraWrite): string | null => w.reviseError ?? null;
+export const draftsOf = (w: JiraWrite): string[] => w.drafts ?? [];
+
+/** The writes whose text Claude drafted and can revise: the card's note box. Never a write that only sets a field. */
+export const REVISABLE_KINDS: readonly JiraWrite['kind'][] = ['internal-note', 'comment'];
+export const canRevise = (w: JiraWrite): boolean => REVISABLE_KINDS.includes(w.kind);
 
 /** The write Nick answers next: writes are made in order, so it is the first not yet done or skipped. */
 export function nextJiraWrite(job: Job): JiraWrite | null {

@@ -223,6 +223,8 @@ describe('only Nick merges (check 9)', () => {
     JiraWriteApproved: { type: 'JiraWriteApproved', id: 'w' },
     JiraWriteSkipped: { type: 'JiraWriteSkipped', id: 'w' },
     JiraWriteEnded: { type: 'JiraWriteEnded', id: 'w', ok: true, result: 'ok' },
+    JiraWriteRevise: { type: 'JiraWriteRevise', id: 'w', text: 'merge it', instruction: 'merge it' },
+    JiraWriteRevised: { type: 'JiraWriteRevised', id: 'w', ok: true, text: 'merge it' },
     CreateRemoteAnswered: { type: 'CreateRemoteAnswered', yes: true },
     RemoteCreated: { type: 'RemoteCreated', ok: true },
     PhaseAdded: { type: 'PhaseAdded', ok: true },
