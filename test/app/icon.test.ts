@@ -6,8 +6,11 @@ import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
-import { HASH_FILE, ICONS_DIR, ICON_SOURCE, ICO_FILE, SIZES, icoEntries, icoOf, pngName, pngSize, sourceHash, waitingDot } from '../../scripts/icons-lib.mjs';
-import { APP_ID, ICONS, trayIconFiles } from '../../src/app/about.js';
+import {
+  BADGE_LABELS, BADGE_SIZE, HASH_FILE, ICONS_DIR, ICON_SOURCE, ICO_FILE, SIZES,
+  badgeName, icoEntries, icoOf, pngName, pngSize, sourceHash, waitingDot,
+} from '../../scripts/icons-lib.mjs';
+import { APP_ID, BADGE_FILES, ICONS, overlayOf, trayIconFiles } from '../../src/app/about.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
 const read = (...parts: string[]): string => readFileSync(join(ROOT, ...parts), 'utf8');
@@ -48,7 +51,7 @@ describe('the icon source', () => {
 
   it('is the only source image: assets and build hold nothing else but what npm run icons writes', () => {
     expect(readdirSync(join(ROOT, 'assets')).sort()).toEqual(['ariadne.svg', 'icons']);
-    const made = [...SIZES.flatMap((n) => [pngName(n, false), pngName(n, true)]), 'source.sha256'].sort();
+    const made = [...SIZES.flatMap((n) => [pngName(n, false), pngName(n, true)]), ...BADGE_LABELS.map(badgeName), 'source.sha256'].sort();
     expect(readdirSync(join(ROOT, ICONS_DIR)).sort()).toEqual(made);
     expect(readdirSync(join(ROOT, 'build')).sort()).toEqual(['icon.ico', 'installer.nsh']);
   });
@@ -132,14 +135,38 @@ describe("ARIADNE's Windows app id", () => {
       expect(main.indexOf(made), made).toBeGreaterThan(set);
     }
   });
+
+  it("is also the taskbar button's identity, given to every window made: setAppDetails with the id and the .ico", () => {
+    const show = body('function showWindow(');
+    expect(main.match(/setAppDetails\(/g)).toHaveLength(1);
+    expect(show).toContain('w.setAppDetails({ appId: APP_ID, appIconPath: windowIconPath, appIconIndex: 0 });');
+    expect(main).toContain('const windowIconPath = join(iconsDir, ICONS.ico);');
+    expect(ICONS.ico).toBe('ariadne.ico');
+    expect(show.indexOf('setAppDetails(')).toBeGreaterThan(show.indexOf('new BrowserWindow('));
+  });
 });
+
+/** A function's source in main.ts, from its `function name(` to the next top-level closing brace. */
+function body(start: string): string {
+  const from = main.indexOf(start);
+  expect(from, start).toBeGreaterThanOrEqual(0);
+  const end = /\r?\n\}\r?\n/.exec(main.slice(from));
+  expect(end, `${start} has no closing brace`).not.toBeNull();
+  return main.slice(from, from + (end?.index ?? 0) + (end?.[0].length ?? 0));
+}
 
 describe('the icon, used everywhere', () => {
   it("is the window's and the taskbar's: the BrowserWindow's icon is the generated .ico", () => {
     expect(ICONS.ico).toBe('ariadne.ico');
     const made = main.slice(main.indexOf('new BrowserWindow('), main.indexOf('});', main.indexOf('new BrowserWindow(')));
-    expect(made).toContain('icon: join(iconsDir, ICONS.ico)');
+    expect(made).toContain('icon: windowIcon()');
+    // From the app's own path, never the working directory (a relaunched app starts wherever its relauncher was).
+    expect(main).toContain('const root = app.getAppPath();');
     expect(main).toContain("const iconsDir = join(root, 'dist', 'app', 'icons');");
+    expect(main).toContain('const windowIconPath = join(iconsDir, ICONS.ico);');
+    expect(main).toContain('nativeImage.createFromPath(windowIconPath)');
+    expect(main).not.toMatch(/process\.cwd\(|__dirname|import\.meta/);
+    expect(existsSync(join(ROOT, ICO_FILE))).toBe(true);
     // build-app puts build/icon.ico there, and every PNG beside it.
     const build = read('scripts', 'build-app.mjs');
     expect(build).toContain('copyFileSync(ICO_FILE, `${out}/icons/ariadne.ico`)');
@@ -153,7 +180,55 @@ describe('the icon, used everywhere', () => {
     expect(main).not.toContain('createFromBitmap');
     expect(main).toContain('const files = trayIconFiles(waiting);');
     expect(main).toMatch(/tray\.setImage\(trayIcon\(waiting > 0\)\)/);
-    expect(main).toMatch(/const waiting = jobs\.filter\(waitsOnYou\)\.length;/);
+    expect(main).toMatch(/const waiting = waitingCount\(jobs\);/);
+  });
+
+  it("is the taskbar's overlay: a number for what waits on you, none at zero, 9+ over nine, with its text", () => {
+    expect(overlayOf(0)).toBeNull();
+    expect(overlayOf(-1)).toBeNull();
+    for (let n = 1; n <= 9; n++) expect(overlayOf(n), String(n)).toEqual({ file: `ariadne-badge-${n}.png`, text: `${n} waiting on you` });
+    expect(overlayOf(10)).toEqual({ file: 'ariadne-badge-9plus.png', text: '10 waiting on you' });
+    expect(overlayOf(57)).toEqual({ file: 'ariadne-badge-9plus.png', text: '57 waiting on you' });
+  });
+
+  it('has an image from the icon pipeline for every file the overlay can name, each a PNG of one square size', () => {
+    expect([...BADGE_FILES]).toEqual(BADGE_LABELS.map(badgeName));
+    expect(BADGE_LABELS).toEqual(['1', '2', '3', '4', '5', '6', '7', '8', '9', '9+']);
+    for (const n of [0, 1, 5, 9, 10, 11, 99, 1000]) {
+      const o = overlayOf(n);
+      if (o) expect((BADGE_FILES as readonly string[]).includes(o.file), o.file).toBe(true);
+    }
+    for (const f of BADGE_FILES) expect(pngSize(bytes(`${ICONS_DIR}/${f}`)), f).toEqual({ width: BADGE_SIZE, height: BADGE_SIZE });
+    // build-app copies each, as it does the other icons, so dist/app/icons (and the installer) has them.
+    expect(read('scripts', 'build-app.mjs')).toContain('for (const label of BADGE_LABELS) copyFileSync(`${ICONS_DIR}/${badgeName(label)}`, `${out}/icons/${badgeName(label)}`);');
+  });
+
+  it('is made by npm run icons from the one source, not drawn at run time', () => {
+    expect(read('scripts', 'make-icons.mjs')).toContain('writeFileSync(join(repo, ICONS_DIR, badgeName(label)), png)');
+    expect(main).not.toMatch(/createFromBitmap|getContext\(/);
+  });
+
+  it("shows the one count the tray shows: a single filter(waitsOnYou), in waitingCount, which updateTray gives both", () => {
+    expect(main.match(/filter\(waitsOnYou\)/g)).toHaveLength(1);
+    expect(body('function waitingCount(')).toContain('filter(waitsOnYou)');
+    const tray = body('function updateTray(');
+    expect(tray).toContain('const waiting = waitingCount(jobs);');
+    expect(tray).toContain('updateOverlay(waiting);');
+    expect(tray).toContain('trayTooltip(running, waiting)');
+    // The overlay is set even with no tray yet, but never while quitting.
+    expect(tray.indexOf('life.isQuitting')).toBeLessThan(tray.indexOf('updateOverlay(waiting)'));
+    expect(tray.indexOf('updateOverlay(waiting)')).toBeLessThan(tray.indexOf('if (!tray) return;'));
+  });
+
+  it('clears the overlay at zero, passes the text with an image, is set with every new window, and never shows or flashes', () => {
+    const overlay = body('function updateOverlay(');
+    expect(overlay).toContain('overlayOf(waiting)');
+    expect(overlay).toContain("window.setOverlayIcon(null, '')");
+    expect(overlay).toContain('window.setOverlayIcon(image, overlay.text)');
+    expect(overlay).not.toMatch(/\.show\(|\.focus\(|flashFrame|Notification|setProgressBar|requestUserAttention/);
+    const show = body('function showWindow(');
+    expect(show).toContain('updateOverlay(waitingCount(store.allJobs()))');
+    expect(show.indexOf('window = w;')).toBeLessThan(show.indexOf('updateOverlay('));
   });
 
   it("is every notification's", () => {

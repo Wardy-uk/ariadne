@@ -3,7 +3,7 @@
 
 import { copyFileSync, mkdirSync } from 'node:fs';
 import { build } from 'esbuild';
-import { ICONS_DIR, ICO_FILE, SIZES, pngName } from './icons-lib.mjs';
+import { BADGE_LABELS, ICONS_DIR, ICO_FILE, SIZES, badgeName, pngName } from './icons-lib.mjs';
 
 const out = 'dist/app';
 mkdirSync(out, { recursive: true });
@@ -12,6 +12,7 @@ mkdirSync(out, { recursive: true });
 mkdirSync(`${out}/icons`, { recursive: true });
 copyFileSync(ICO_FILE, `${out}/icons/ariadne.ico`);
 for (const size of SIZES) for (const waiting of [false, true]) copyFileSync(`${ICONS_DIR}/${pngName(size, waiting)}`, `${out}/icons/${pngName(size, waiting)}`);
+for (const label of BADGE_LABELS) copyFileSync(`${ICONS_DIR}/${badgeName(label)}`, `${out}/icons/${badgeName(label)}`);
 const common = { bundle: true, sourcemap: true, logLevel: 'warning' };
 
 await Promise.all([

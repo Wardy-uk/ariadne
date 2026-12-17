@@ -26,6 +26,26 @@ export function trayIconFiles(waiting: boolean): { x1: string; x2: string } {
   return { x1: name(16), x2: name(32) };
 }
 
+/**
+ * The taskbar overlay's number images in dist/app/icons (npm run icons draws them, build-app copies them): 1 to 9, and
+ * one for ten or more. scripts/icons-lib.mjs's `badgeName` names the same files (a test holds the two together).
+ */
+export const BADGE_FILES = [
+  'ariadne-badge-1.png', 'ariadne-badge-2.png', 'ariadne-badge-3.png', 'ariadne-badge-4.png', 'ariadne-badge-5.png',
+  'ariadne-badge-6.png', 'ariadne-badge-7.png', 'ariadne-badge-8.png', 'ariadne-badge-9.png', 'ariadne-badge-9plus.png',
+] as const;
+
+/**
+ * What the taskbar button's overlay shows for `waiting` things waiting on Nick: null (no overlay) at zero or below, else
+ * the number's image and the text a screen reader says, with the real count even where the image says 9+.
+ */
+export function overlayOf(waiting: number): { file: (typeof BADGE_FILES)[number]; text: string } | null {
+  const count = Math.floor(waiting);
+  if (!(count > 0)) return null;
+  const file = count > 9 ? 'ariadne-badge-9plus.png' : (BADGE_FILES[count - 1] ?? 'ariadne-badge-9plus.png');
+  return { file, text: `${count} waiting on you` };
+}
+
 export interface AboutText {
   title: string;
   parts: { name: string; line: string }[];

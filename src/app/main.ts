@@ -44,7 +44,7 @@ import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_ID, APP_NAME, ICONS, trayIconFiles, trayMenu, trayTooltip } from './about.js';
+import { APP_ID, APP_NAME, ICONS, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
 import { registerAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
@@ -99,6 +99,8 @@ const root = app.getAppPath();
 // ARIADNE's icon files (npm run icons makes them from assets/ariadne.svg; build-app copies them here, and dist/app
 // ships in the installer).
 const iconsDir = join(root, 'dist', 'app', 'icons');
+/** The window's and the taskbar button's icon file, from the app's own path. */
+const windowIconPath = join(iconsDir, ICONS.ico);
 /** Every notification's icon. */
 const notifyIcon = join(iconsDir, ICONS.notify);
 // Outside any folder with a CLAUDE.md: a step's session would load one from a parent folder of its worktree.
@@ -545,13 +547,52 @@ function trayIcon(waiting: boolean): Electron.NativeImage {
   return image;
 }
 
+/** How many jobs wait on Nick: the one count the tray's dot and tooltip and the taskbar's overlay all show. */
+function waitingCount(jobs: Job[]): number {
+  return jobs.filter(waitsOnYou).length;
+}
+
+const overlayImages = new Map<string, Electron.NativeImage>();
+
+/**
+ * The taskbar button's overlay: the number of things waiting on Nick (ariadne-badge-<n>.png, 9+ from ten), or none at
+ * zero. It belongs to the window, so a window made later is given it again by showWindow. It never shows, focuses or
+ * flashes anything, and a window that is gone or hidden just holds it.
+ */
+function updateOverlay(waiting: number): void {
+  if (process.platform !== 'win32' || !window || window.isDestroyed()) return;
+  const overlay = overlayOf(waiting);
+  if (!overlay) {
+    window.setOverlayIcon(null, '');
+    return;
+  }
+  let image = overlayImages.get(overlay.file);
+  if (!image) {
+    image = nativeImage.createFromPath(join(iconsDir, overlay.file));
+    overlayImages.set(overlay.file, image);
+  }
+  window.setOverlayIcon(image, overlay.text);
+}
+
 function updateTray(): void {
-  if (!tray || life.isQuitting) return;
+  if (life.isQuitting) return;
   const jobs = store.allJobs();
   const running = jobs.filter((j) => j.running).length;
-  const waiting = jobs.filter(waitsOnYou).length;
+  const waiting = waitingCount(jobs);
+  updateOverlay(waiting);
+  if (!tray) return;
   tray.setImage(trayIcon(waiting > 0));
   tray.setToolTip(trayTooltip(running, waiting));
+}
+
+/** The window's icon, from the app's own files (`root` is app.getAppPath(), never the working directory), made once. */
+let windowIconImage: Electron.NativeImage | null = null;
+function windowIcon(): Electron.NativeImage {
+  if (windowIconImage) return windowIconImage;
+  windowIconImage = nativeImage.createFromPath(windowIconPath);
+  // An icon that doesn't load leaves Electron falling back to electron.exe's atom, silently: say so.
+  if (windowIconImage.isEmpty()) relaunchLog(`the window icon didn't load from ${windowIconPath}: the taskbar will show Electron's`);
+  return windowIconImage;
 }
 
 function showWindow(): BrowserWindow {
@@ -565,12 +606,18 @@ function showWindow(): BrowserWindow {
     width: 1440,
     height: 940,
     title: APP_NAME,
-    // The window's and the taskbar's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
-    icon: join(iconsDir, ICONS.ico),
+    // The window's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
+    icon: windowIcon(),
     backgroundColor: '#0e1217',
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
+  // The taskbar button's own identity, icon and name: the `icon` option above is only the window's, and the button for
+  // an app id reads these too, so without them it can fall back to electron.exe's atom. No relaunchCommand or
+  // relaunchDisplayName: Electron uses those only as a pair, and a pinned button must not relaunch from a checkout.
+  if (process.platform === 'win32') {
+    w.setAppDetails({ appId: APP_ID, appIconPath: windowIconPath, appIconIndex: 0 });
+  }
   w.on('close', (e) => {
     if (life.isQuitting) return;
     e.preventDefault();
@@ -587,6 +634,9 @@ function showWindow(): BrowserWindow {
   w.webContents.on('will-navigate', (e) => e.preventDefault());
   void w.loadFile(join(root, 'dist', 'app', 'index.html'));
   window = w;
+  // The overlay belongs to the window: a restart (startup's updateTray ran before there was one) or a window made again
+  // after a close would have none.
+  updateOverlay(waitingCount(store.allJobs()));
   return w;
 }
 
