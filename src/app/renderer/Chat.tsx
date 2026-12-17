@@ -8,6 +8,25 @@ import { useApi } from './apiContext.js';
 
 const WHO = { user: 'You', assistant: 'ARIADNE', note: 'Note' } as const;
 
+export const CHAT_PLACEHOLDER = 'Ask about a job, a project, a repo or a finding (Enter sends, Ctrl+Enter for a new line)';
+
+/** What a key press in the box does. Enter sends; Ctrl or Cmd+Enter inserts a line break at the caret (a textarea does
+ *  nothing with it by itself); Shift+Enter and everything else is left to the browser; Enter while an input method is
+ *  composing (`isComposing`) confirms the composition and sends nothing. */
+export type BoxKey = { do: 'send' } | { do: 'newline'; text: string; caret: number };
+
+export function boxKeyOf(
+  key: { key: string; shiftKey: boolean; ctrlKey: boolean; metaKey: boolean; altKey: boolean; isComposing: boolean },
+  text: string,
+  selection: { start: number; end: number },
+): BoxKey | null {
+  if (key.key !== 'Enter' || key.isComposing || key.shiftKey || key.altKey) return null;
+  if (key.ctrlKey || key.metaKey) {
+    return { do: 'newline', text: `${text.slice(0, selection.start)}\n${text.slice(selection.end)}`, caret: selection.start + 1 };
+  }
+  return { do: 'send' };
+}
+
 export function Chat({ initial }: { initial?: ChatView }) {
   const api = useApi();
   const [view, setView] = useState<ChatView | null>(initial ?? null);
@@ -99,14 +118,25 @@ export function Chat({ initial }: { initial?: ChatView }) {
       <div className="chat-box">
         <textarea
           value={text}
-          rows={3}
-          placeholder="Ask about a job, a project, a repo or a finding (Ctrl+Enter sends)"
+          rows={6}
+          placeholder={CHAT_PLACEHOLDER}
           onChange={(e) => setText(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
-              e.preventDefault();
+            const box = e.currentTarget;
+            const { key, shiftKey, ctrlKey, metaKey, altKey } = e;
+            const act = boxKeyOf({ key, shiftKey, ctrlKey, metaKey, altKey, isComposing: e.nativeEvent.isComposing }, text, {
+              start: box.selectionStart,
+              end: box.selectionEnd,
+            });
+            if (!act) return;
+            e.preventDefault();
+            if (act.do === 'send') {
               void send();
+              return;
             }
+            setText(act.text);
+            // The value changes on the next render: put the caret after the new line once it has.
+            requestAnimationFrame(() => box.setSelectionRange(act.caret, act.caret));
           }}
         />
         <button type="button" className="primary" onClick={() => void send()} disabled={busy || text.trim() === ''}>
