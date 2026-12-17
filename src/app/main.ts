@@ -609,14 +609,12 @@ function watchToastShortcut(): void {
   };
   drop();
   try {
-    let timer: NodeJS.Timeout | null = null;
-    watch(programs, (_event, name) => {
-      if (name !== TOAST_SHORTCUT || timer) return;
-      timer = setTimeout(() => {
-        timer = null;
-        drop();
-      }, 500);
-    }).on('error', () => undefined);
+    const dropSoon = life.debounced(500, drop);
+    const watcher = watch(programs, (_event, name) => {
+      if (name === TOAST_SHORTCUT) dropSoon();
+    });
+    watcher.on('error', () => undefined);
+    watcher.unref();
   } catch {
     // Without the watch the shortcut is removed at each start only.
   }
