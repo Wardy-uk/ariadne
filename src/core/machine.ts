@@ -393,6 +393,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // model, effort and Hard flag are left as they were.
       if (w.after === 'understand') {
         const t = runStep(carried, 'understand', resumeOrNew(job.sessions.author), carryOnMessage(w.reason), at);
+        if (t.rejected !== null) return t;
         return { ...t, effects: [said, { type: 'DropHandoff' }, ...t.effects] };
       }
       // Back to where the check stopped it: the build, the plan's gate, the review or the re-check.
@@ -404,6 +405,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
             : job.step === 'build'
               ? runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at)
               : runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+      if (next.rejected !== null) return next;
       return { ...next, effects: [said, ...next.effects] };
     }
 
@@ -419,6 +421,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const answered: Job = { ...job, dataRuns: [...(job.dataRuns ?? []), run] };
       // The same step carries on in its own session, told the result is live data. The request file goes first.
       const t = runStep(answered, job.step, resumeOrNew(job.stepSessionId), dataMessage(checked), at);
+      if (t.rejected !== null) return t;
       return { ...t, effects: [notify(job, `${dataWaitLine(w)}: ran by ${by}`), { type: 'DropDataRequest' }, ...t.effects] };
     }
 
@@ -1251,7 +1254,11 @@ function handOff(job: Job, summary: string, limit: string, at: string): Transiti
   return { ...t, effects: [{ type: 'HandOff' }, ...t.effects] };
 }
 
+/** Why no step may start: Claude is revising a draft in the author session, which a step would resume alongside it. */
+export const REVISING_REFUSAL = 'Claude is revising a Jira draft: wait for it to finish, then try again';
+
 function runStep(job: Job, step: ClaudeStep, session: SessionPlan, message: string | null, at: string): Transition {
+  if (job.jiraWrites.some(revisingOf)) return reject(job, REVISING_REFUSAL);
   const next: Job = {
     // A step starting settles a hold on its stop (claude's or gh's); a twg hold sits on a Jira write, and stays.
     ...moveStage(clearHold(job, 'claude', 'gh'), stageOf(step), at),
