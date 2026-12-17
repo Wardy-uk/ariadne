@@ -2,7 +2,8 @@
 // rating and the jobs it really depends on, saved as one planned job with the next free id at its band's end. From
 // Jira: find work items (keys, the saved search Feedback for me, or a JQL), see each with its parent and links, tick
 // the ones to add, read them in full (Read and check), see and edit each request and done when, then Add. A work item
-// already in a project is greyed with where it is. Nothing is saved before Add, and nothing here writes to Jira.
+// already in a project is greyed with where it is, and where that is this project it offers "Add as part N?" (one
+// ticket split across repos). Nothing is saved before Add, and nothing here writes to Jira.
 
 import { useEffect, useState } from 'react';
 import { MOSCOW_LABEL, MOSCOW_ORDER, type Moscow, type ProjectView, keysToTick, moscowFromPriority } from '../../core/project.js';
@@ -21,6 +22,7 @@ import {
   handReady,
   idsFor,
   missingDoneWhen,
+  partOffer,
   phaseName,
   priorityLine,
   queryOf,
@@ -290,7 +292,13 @@ function FromJira({
     if (!checked) return;
     setBusy(true);
     setWhy(null);
-    const drafts = checked.map((c) => ({ ...c.draft, repo, dependsOn: deps }));
+    // A ticked work item the project already holds can only have been ticked as a further part.
+    const drafts = checked.map((c) => ({
+      ...c.draft,
+      repo,
+      dependsOn: deps,
+      ...(partOffer({ key: c.key }, projects, project.name) !== null ? { part: true } : {}),
+    }));
     const said = await window.workLoop.projectAdd(project.name, phaseName(choice), drafts);
     setBusy(false);
     if (said) {
@@ -362,6 +370,8 @@ function FromJira({
         <ul className="work-items wide">
           {rows.map((row) => {
             const home = rowHome(row, projects);
+            // Already a job of THIS project: it can be added again as a further part of the same ticket.
+            const offer = partOffer(row, projects, project.name);
             const parent = parentLine(row);
             const links = linksLine(row);
             const rating = ratings[row.key] ?? moscowFromPriority(row.priority);
@@ -382,6 +392,18 @@ function FromJira({
                   {row.status} · {priorityLine(row, rating)}
                 </span>
                 {home && <span className="badge">{home}</span>}
+                {offer && (
+                  <label className="check small">
+                    <input
+                      type="checkbox"
+                      aria-label={`${offer.label} (the first part is ${offer.firstPart})`}
+                      checked={ticked.includes(row.key)}
+                      disabled={checked !== null}
+                      onChange={(e) => setTicked(e.target.checked ? [...ticked, row.key] : ticked.filter((k) => k !== row.key))}
+                    />{' '}
+                    {offer.label} <span className="muted">The first part is {offer.firstPart}.</span>
+                  </label>
+                )}
                 {parent && <span className="muted small">{parent}</span>}
                 {links && <span className="muted small">{links}</span>}
                 {ticked.includes(row.key) && checked === null && (

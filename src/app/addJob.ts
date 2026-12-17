@@ -13,6 +13,7 @@ import {
   currentPhase,
   nextPlannedId,
   ticketHome,
+  ticketPartIds,
 } from '../core/project.js';
 import { plannedTitle } from '../core/title.js';
 import type { PlannedDraft, WorkItemQuery, WorkItemRow } from '../core/workitem.js';
@@ -100,6 +101,25 @@ export function searchToKeep(mode: FindMode, jql: string, name: string): SavedSe
 export function rowHome(row: Pick<WorkItemRow, 'key'>, projects: TicketHolder[]): string | null {
   const home = ticketHome(projects, row.key);
   return home ? `In ${home.project} as ${home.id}` : null;
+}
+
+/**
+ * What the form offers for a work item that is already a planned job's ticket in THIS project: to add it as a further
+ * part (one ticket split across repos). `n` is the part it would be, `label` the question and `firstPart` the planned id
+ * where the ticket already is. Null when the ticket is in another project or in none (nothing to offer: a ticket in
+ * another project stays refused, and one in none is added as an ordinary first part).
+ */
+export function partOffer(
+  row: Pick<WorkItemRow, 'key'>,
+  projects: TicketHolder[],
+  projectName: string,
+): { n: number; label: string; firstPart: string } | null {
+  const home = ticketHome(projects, row.key);
+  if (!home || home.project.toLowerCase() !== projectName.toLowerCase()) return null;
+  const project = projects.find((p) => p.name === home.project);
+  if (!project) return null;
+  const n = ticketPartIds(project, row.key).length + 1;
+  return { n, label: `Add as part ${n}?`, firstPart: home.id };
 }
 
 /** A row's priority and band to start from: "Major · Should". */

@@ -86,3 +86,18 @@ describe('Up next picks', () => {
     );
   });
 });
+
+describe('a ticket split into parts in a project', () => {
+  const holder = (tickets: (string | undefined)[]) => ({ name: 'Ariadne', phases: [{ jobs: tickets.map((ticket, i) => ({ id: `D${i + 1}`, ticket })) }] });
+
+  it('is not suggested once any part is on a project, whichever part it is, while a ticket in no project still is', () => {
+    const projects = [holder(['ND-1', 'ND-1', undefined])];
+    const busy = busyKeys([], projects);
+    expect([...busy]).toContain('ND-1');
+    const cs = [c('ND-1', { tier: 'mine', order: 0 }), c('ND-2', { tier: 'mine', order: 1 })];
+    expect(pickNext(cs, [], busy, NOW, true).suggestion?.candidate.key).toBe('ND-2');
+    // Even one part makes it busy, and a lower-case key in the file matches Jira's.
+    expect(pickNext([c('ND-1', { tier: 'mine' })], [], busyKeys([], [holder(['nd-1'])]), NOW, true).suggestion).toBeNull();
+    expect(pickNext([c('ND-3', { tier: 'mine' })], [], busyKeys([], projects), NOW, true).suggestion?.candidate.key).toBe('ND-3');
+  });
+});

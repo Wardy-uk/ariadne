@@ -305,8 +305,9 @@ describe('adding the ticked ticket', () => {
     expect(addPlanned(dir, 'Ariadne', 'Now', [plannedDraftOf(item, 'r1')], REPOS)).toEqual({ ids: ['D21'] });
     const before = readFileSync(join(dir, 'projects', 'ariadne.json'), 'utf8');
     const said = addPlanned(dir, 'Ariadne', 'Now', [plannedDraftOf(item, 'r1')], REPOS);
-    expect(said).toBe(ticketHomeLine('ND-7', { project: 'Ariadne', id: 'D21' }));
-    expect(said).toBe('ND-7 is already in Ariadne as D21');
+    // Where it is, and, since that is this same project, the offer to add it as a further part.
+    expect(said).toBe(`${ticketHomeLine('ND-7', { project: 'Ariadne', id: 'D21' })}. Add as part 2?`);
+    expect(said).toBe('ND-7 is already in Ariadne as D21. Add as part 2?');
     expect(readFileSync(join(dir, 'projects', 'ariadne.json'), 'utf8')).toBe(before);
   });
 });

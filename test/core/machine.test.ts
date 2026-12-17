@@ -998,6 +998,35 @@ describe('the claim before the build', () => {
   });
 });
 
+describe('a claim with nothing to write (a later part of a split ticket)', () => {
+  const claimNone = [
+    { type: 'SlotGranted' },
+    { type: 'JiraWritesProposed', moment: 'claim', writes: [] },
+    started('understand', 'A'),
+    finished('understand', { briefExists: true, doneWhenExists: true, visibleChange: false }),
+  ] as JobEvent[];
+
+  it('lets the build start at once: nothing waits, and the claim read is gone', () => {
+    const t = drive(newJob(), ...claimNone);
+    expect(t.job.waiting).toBeNull();
+    expect(t.job.running).toBe(true);
+    expect(t.job.step).toBe('build');
+    expect(t.job.jiraWrites).toEqual([]);
+    expect(t.effects).toContainEqual({ type: 'RunStep', step: 'build', session: { mode: 'new' }, message: null });
+  });
+
+  it('a merged moment with nothing to write leaves the job in Done with nothing waiting', () => {
+    const atPr = { ...newJob(), stage: 'pr' as const, step: null, running: false, prUrl: 'https://x/pr/1', jiraWrites: [] };
+    const merged = drive(atPr, { type: 'PrMerged' }).job;
+    expect(merged.stage).toBe('done');
+    const t = drive(merged, { type: 'JiraWritesProposed', moment: 'merged', writes: [] });
+    expect(t.job.stage).toBe('done');
+    expect(t.job.jiraWrites).toEqual([]);
+    expect(t.job.closed).toBeNull();
+    expect(waitsOnYou(t.job)).toBe(false);
+  });
+});
+
 describe('stageOf', () => {
   it('puts each step in its column: Bring up to date in Building, Leave it as it was at the PR', () => {
     const stages: Record<StepName, string> = {

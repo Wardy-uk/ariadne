@@ -37,8 +37,11 @@ import {
   moscowOf,
   moveOf,
   nextPlannedId,
+  partAsk,
+  partLabel,
   ticketHome,
   ticketHomeLine,
+  ticketPartIds,
   plannedQuestion,
   plannedRequest,
   skipKey,
@@ -446,7 +449,8 @@ export function movePlanned(
  * Add a job (by hand, or ticked work items from Jira): the drafts saved into the project's file, into `phase` (an
  * existing phase by name, or a new one put last). The file and every project are read afresh, and nothing is written
  * unless every draft passes: a request, a repo and a done when; a ticket that is a key, in no project yet (case
- * ignored) and not twice in the batch; then the phase checks every planned job goes through (`parsePhase`), and as the
+ * ignored) and not twice in the batch, except as a further part (`part: true`) of a ticket this project already holds,
+ * which is how one ticket is split across repos (a key already in this project is refused with "Add as part N?"); then the phase checks every planned job goes through (`parsePhase`), and as the
  * project resolves with them, no unknown repo (without an add-repo step) or dependency. Each takes the next free id
  * (`nextPlannedId`) and goes at its band's end in the phase (`bandEndIndex`), in the order given. Every other job and
  * field of the file stays as written; a draft's `ticket` is written only where it has one. Returns the new ids, or why
@@ -467,6 +471,8 @@ export function addPlanned(dataDir: string, project: string, phase: string, draf
 
   const everywhere = readProjects(dataDir, repos).projects;
   const tickets: string[] = [];
+  /** Tickets in this batch added as parts. */
+  const partTickets = new Set<string>();
   const raws: Record<string, unknown>[] = [];
   const taken: string[] = [];
   for (const draft of drafts) {
@@ -475,8 +481,21 @@ export function addPlanned(dataDir: string, project: string, phase: string, draf
     if (ticket !== null) {
       if (!WORK_ITEM_KEY.test(ticket)) return `${draft.ticket} isn't a work item key, like ND-123`;
       const home = ticketHome(everywhere, ticket);
-      if (home) return ticketHomeLine(ticket, home);
-      if (tickets.includes(ticket)) return `${ticket} is ticked twice`;
+      const here = home !== null && home.project.toLowerCase() === parsed.name.toLowerCase();
+      if (draft.part === true) {
+        // A further part: only of a ticket this project already holds (its first part is added without `part`).
+        if (home === null) return `${ticket} isn't in ${parsed.name} yet: add its first part without 'Add as part'`;
+        if (!here) return ticketHomeLine(ticket, home);
+        // Twice in one batch is allowed only as parts, both of them.
+        if (tickets.includes(ticket) && !partTickets.has(ticket)) return `${ticket} is ticked twice`;
+        partTickets.add(ticket);
+      } else {
+        if (home) {
+          const held = everywhere.find((p) => p.name === home.project);
+          return here && held ? partAsk(ticket, home, ticketPartIds(held, ticket).length + 1) : ticketHomeLine(ticket, home);
+        }
+        if (tickets.includes(ticket)) return `${ticket} is ticked twice`;
+      }
       tickets.push(ticket);
     }
     if (typeof draft.request !== 'string' || !draft.request.trim()) return `${label}: write its request`;
@@ -902,13 +921,16 @@ export class Projects {
     // writes (claim, PR, merged) from `ticketKey`, each on its own card. Titled as a box ticket job is.
     const ticket = planned.ticket ?? null;
     const firstLine = planned.request.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
+    // One of a ticket's parts is titled "ND-123, part 1 of 2 · <first line>", so its cards say which part it is.
+    const parts = ticket !== null ? ticketPartIds(project, ticket) : [];
+    const label = ticket !== null && parts.length >= 2 ? partLabel(ticket, { n: parts.indexOf(planned.id) + 1, of: parts.length }) : ticket;
     try {
       await this.opts.add({
         id: this.opts.newId?.() ?? `job-${randomBytes(3).toString('hex')}`,
         request: plannedRequest(planned),
         kind: ticket !== null ? 'ticket' : 'build',
         ticketKey: ticket,
-        ...(ticket !== null ? { title: ticketTitle(ticket, firstLine) } : {}),
+        ...(label !== null ? { title: ticketTitle(label, firstLine) } : {}),
         repoPath: planned.repoPath,
         project: { project: project.name, plannedId: planned.id },
         ...(planned.hard === true ? { hard: true } : {}),

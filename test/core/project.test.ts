@@ -12,7 +12,11 @@ import {
   moscowOf,
   moveOf,
   offersOf,
+  otherPartsOf,
   parseMove,
+  partAsk,
+  partLabel,
+  partsPlan,
   phaseLine,
   plannedQuestion,
   plannedRequest,
@@ -24,6 +28,7 @@ import {
   skipKey,
   skippedKeys,
   stepTarget,
+  ticketPartIds,
   toAutoStart,
   viewOf,
 } from '../../src/core/project.js';
@@ -664,5 +669,114 @@ describe('moving planned jobs', () => {
     for (const bad of [null, 'up', { step: 'left' }, { rate: 'soon' }, { to: { phase: 1, moscow: 'must', before: null } }, { to: { phase: 'One', moscow: 'must' } }]) {
       expect(parseMove(bad), JSON.stringify(bad)).toBeNull();
     }
+  });
+});
+
+// One ticket split across repos: parts of a project (done-when 3-6).
+describe('a ticket as parts', () => {
+  const ticketed = (id: string, repoPath: string, dependsOn: string[] = [], ticket = 'ND-123'): ResolvedPlanned => planned(id, repoPath, dependsOn, { ticket });
+  /** UI (r1) and API (r2) are parts of ND-123; UI depends on API, so the API goes first. Z is another ticket's only job. */
+  function split(): ResolvedProject {
+    return {
+      name: 'Test',
+      goal: 'Split a ticket',
+      file: 'test.json',
+      phases: [{ name: 'One', jobs: [ticketed('API', 'C:/r/r2'), ticketed('UI', 'C:/r/r1', ['API']), ticketed('Z', 'C:/r/r3', [], 'ND-9'), planned('Q', 'C:/r/r1')] }],
+    };
+  }
+  const flat = (v: ReturnType<typeof viewOf>) => v.phases.flatMap((p) => p.jobs);
+
+  it('labels a part "<KEY>, part n of m" by its order in the plan', () => {
+    const jobs = flat(viewOf(split(), [], none, false));
+    expect(jobs.find((j) => j.id === 'API')?.part).toEqual({ n: 1, of: 2 });
+    expect(jobs.find((j) => j.id === 'UI')?.part).toEqual({ n: 2, of: 2 });
+    expect(partLabel('nd-123', { n: 1, of: 2 })).toBe('ND-123, part 1 of 2');
+    expect(describeProject(viewOf(split(), [], none, false))).toMatch(/UI .*ticket ND-123 {2}part 2 of 2/);
+  });
+
+  it('a ticket with one planned job has no part, and a file with no tickets gives the view it always did', () => {
+    const jobs = flat(viewOf(split(), [], none, false));
+    for (const id of ['Z', 'Q']) expect('part' in (jobs.find((j) => j.id === id) ?? {})).toBe(false);
+    for (const j of flat(viewOf(project(), [], none, false))) expect('part' in j).toBe(false);
+  });
+
+  it('two parts whose jobs were added in the same millisecond: exactly one of them claims', () => {
+    const api = jobFor('API');
+    const ui = jobFor('UI');
+    expect(ui.createdAt).toBe(api.createdAt);
+    const view = viewOf(split(), [api, ui], none, false);
+    const at = (id: string) => ({ project: { project: 'Test', plannedId: id }, createdAt: api.createdAt });
+    const made = () => api.createdAt;
+    const claims = ['API', 'UI'].filter((id) => partsPlan(otherPartsOf([view], at(id), made)).claim);
+    expect(claims).toHaveLength(1);
+  });
+
+  it('a part with dependsOn another part is not offered until that part has merged, and can still be started anyway', () => {
+    const p = split();
+    expect(plannedState(p, p.phases[0]!.jobs[1]!, [], none)).toBe('waiting');
+    expect(ids(offersOf(p, [], none))).toEqual(['API', 'Z', 'Q']);
+    expect(canStart(p, 'UI', [], false)).toMatch(/waits on API to merge first/);
+    expect(canStart(p, 'UI', [], true)).toBeNull();
+    // A running API part still holds it; once it has merged the UI part is offered.
+    const api = jobFor('API', { project: { project: 'Test', plannedId: 'API' } });
+    expect(ids(offersOf(p, [api], none))).toEqual(['Z', 'Q']);
+    const done = { ...api, ...merged };
+    expect(ids(offersOf(p, [done], none))).toEqual(['UI', 'Z', 'Q']);
+  });
+
+  it('the claim is the first part started: true while no other part has a job, false once one has', () => {
+    expect(partsPlan([])).toEqual({ claim: true, resolve: true });
+    expect(partsPlan([{ plannedId: 'B', jobId: null, state: 'waiting' }]).claim).toBe(true);
+    expect(partsPlan([{ plannedId: 'B', jobId: 'job-9', state: 'running' }]).claim).toBe(false);
+    expect(partsPlan([{ plannedId: 'B', jobId: 'job-9', state: 'merged' }]).claim).toBe(false);
+  });
+
+  it('the resolve is only when every other part has merged: not planned, offered, waiting, running or ended', () => {
+    for (const state of ['planned', 'offered', 'waiting', 'running', 'ended'] as const) {
+      expect(partsPlan([{ plannedId: 'B', jobId: state === 'planned' || state === 'offered' || state === 'waiting' ? null : 'job-9', state }]).resolve, state).toBe(false);
+    }
+    expect(partsPlan([{ plannedId: 'B', jobId: 'job-9', state: 'merged' }]).resolve).toBe(true);
+    // One unmerged among several is enough to hold it back.
+    expect(
+      partsPlan([
+        { plannedId: 'B', jobId: 'job-9', state: 'merged' },
+        { plannedId: 'C', jobId: null, state: 'planned' },
+      ]).resolve,
+    ).toBe(false);
+  });
+
+  it('a skipped part is "planned", so it holds the resolve', () => {
+    const p = split();
+    const apiJob = { ...jobFor('API', { project: { project: 'Test', plannedId: 'API' } }), ...merged };
+    const after = viewOf(p, [apiJob], new Set([skipKey('Test', 'UI')]), false);
+    expect(flat(after).find((j) => j.id === 'UI')?.state).toBe('planned');
+    const others = otherPartsOf([after], { project: { project: 'Test', plannedId: 'API' }, createdAt: apiJob.createdAt }, () => null);
+    expect(others).toEqual([{ plannedId: 'UI', jobId: null, state: 'planned' }]);
+    expect(partsPlan(others).resolve).toBe(false);
+  });
+
+  it('otherPartsOf gives the other parts of the job\'s ticket, none for an ordinary job, and an earlier part\'s job but not a later one\'s', () => {
+    const api = jobFor('API');
+    const ui = jobFor('UI', { createdAt: '2026-12-12T10:00:00.000Z' });
+    const view = viewOf(split(), [api, ui], none, false);
+    const at = (id: string, createdAt: string) => ({ project: { project: 'Test', plannedId: id }, createdAt });
+    const made = (jobId: string) => (jobId === api.id ? api.createdAt : ui.createdAt);
+    // UI was added after API: UI sees API's job, so it is second; API doesn't see UI's, so it is first.
+    expect(otherPartsOf([view], at('UI', ui.createdAt), made)).toEqual([{ plannedId: 'API', jobId: api.id, state: 'running' }]);
+    expect(otherPartsOf([view], at('API', api.createdAt), made)).toEqual([{ plannedId: 'UI', jobId: null, state: 'running' }]);
+    expect(otherPartsOf([view], at('Z', api.createdAt), made)).toEqual([]);
+    expect(otherPartsOf([view], at('Q', api.createdAt), made)).toEqual([]);
+    expect(otherPartsOf([view], { project: null, createdAt: api.createdAt }, made)).toEqual([]);
+    expect(otherPartsOf([], at('API', api.createdAt), made)).toEqual([]);
+  });
+
+  it('ticketPartIds lists the planned ids of a ticket in plan order, case ignored', () => {
+    expect(ticketPartIds(split(), 'nd-123')).toEqual(['API', 'UI']);
+    expect(ticketPartIds(split(), 'ND-9')).toEqual(['Z']);
+    expect(ticketPartIds(split(), 'ND-1')).toEqual([]);
+  });
+
+  it('partAsk words the refusal', () => {
+    expect(partAsk('nd-12', { project: 'Ariadne', id: 'D22' }, 2)).toBe('ND-12 is already in Ariadne as D22. Add as part 2?');
   });
 });

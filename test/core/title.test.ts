@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { createJob } from '../../src/core/job.js';
-import { TITLE_MAX, cutToLine, displaySummary, displayTitle, shortTitle, ticketTitle } from '../../src/core/title.js';
+import { TITLE_MAX, cutToLine, displaySummary, displayTitle, plannedTitle, shortTitle, ticketTitle } from '../../src/core/title.js';
 import { Store } from '../../src/store/store.js';
 
 const LONG_REQUEST =
@@ -74,5 +74,18 @@ describe('a job stored before titles (check 4)', () => {
 
   it("uses the job's own title once it has one", () => {
     expect(displayTitle({ request: LONG_REQUEST, ticketKey: null, title: 'Short card titles' })).toBe('Short card titles');
+  });
+});
+
+describe('a planned job that is a part of a ticket', () => {
+  it('opens with "<KEY>, part n of m", then the request\'s first line, under 60', () => {
+    const t = plannedTitle({ request: 'Export, UI side\n\nThe button', repo: 'r1', ticket: 'ND-123', part: { n: 1, of: 2 } });
+    expect(t).toBe('ND-123, part 1 of 2 · Export, UI side');
+    expect(plannedTitle({ request: `${'long words '.repeat(20)}`, repo: 'r1', ticket: 'ND-123', part: { n: 2, of: 2 } }).length).toBeLessThan(60);
+  });
+
+  it('is unchanged without a part, or for an Add a repo step', () => {
+    expect(plannedTitle({ request: 'Export\n\nbody', repo: 'r1', ticket: 'ND-123' })).toBe('Export');
+    expect(plannedTitle({ request: 'x', repo: 'r9', kind: 'add-repo', ticket: 'ND-1', part: { n: 1, of: 2 } })).toBe('Add r9');
   });
 });

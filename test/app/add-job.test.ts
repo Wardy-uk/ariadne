@@ -5,6 +5,7 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { WorkLoopApi } from '../../src/app/api.js';
+import { partOffer, rowHome } from '../../src/app/addJob.js';
 import { AddJob, ApiProvider } from '../../src/app/screens.js';
 import type { ProjectView } from '../../src/core/project.js';
 
@@ -72,5 +73,32 @@ describe('Add a job', () => {
     const html = draw({ initialKeys: ['ND-1'], hold: "twg's account isn't confirmed" });
     expect(html).toContain('twg&#x27;s account isn&#x27;t confirmed');
     expect(html).not.toContain('Find');
+  });
+});
+
+describe('Add as part N? (done-when 7)', () => {
+  const job = (id: string, ticket?: string) => ({ id, ticket });
+  const holders = [
+    { name: 'Ariadne', phases: [{ jobs: [job('D21', 'ND-701'), job('D22', 'ND-9')] }] },
+    { name: 'Other', phases: [{ jobs: [job('B2', 'ND-7')] }] },
+  ];
+
+  it('offers it for a key already in the open project, naming the first part', () => {
+    expect(partOffer({ key: 'ND-701' }, holders, 'Ariadne')).toEqual({ n: 2, label: 'Add as part 2?', firstPart: 'D21' });
+    expect(partOffer({ key: 'nd-701' }, holders, 'ariadne')?.label).toBe('Add as part 2?');
+  });
+
+  it('counts the parts the project already has: with two there, the offer is part 3', () => {
+    const three = [{ name: 'Ariadne', phases: [{ jobs: [job('D21', 'ND-701'), job('D22', 'ND-701')] }] }];
+    expect(partOffer({ key: 'ND-701' }, three, 'Ariadne')).toEqual({ n: 3, label: 'Add as part 3?', firstPart: 'D21' });
+  });
+
+  it('gives null for a key in another project, or in none', () => {
+    expect(partOffer({ key: 'ND-7' }, holders, 'Ariadne')).toBeNull();
+    expect(partOffer({ key: 'ND-555' }, holders, 'Ariadne')).toBeNull();
+  });
+
+  it('the row keeps its "In <project> as <id>" badge', () => {
+    expect(rowHome({ key: 'ND-701' }, holders)).toBe('In Ariadne as D21');
   });
 });

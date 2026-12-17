@@ -140,3 +140,15 @@ describe('a ticked item becomes a planned job (check 5)', () => {
     expect(parseDrafts([{ ...ok, dependsOn: [1] }])).toBeNull();
   });
 });
+
+describe('a draft that is a further part', () => {
+  const ok = { request: 'r', repo: 'r1', doneWhen: 'd', moscow: 'could', dependsOn: [], ticket: 'ND-1' };
+
+  it('keeps part only when it is true, drops false, and refuses any other type', () => {
+    expect(parseDrafts([{ ...ok, part: true }])).toEqual([{ ...ok, part: true }]);
+    expect(parseDrafts([ok])).toEqual([ok]);
+    expect(parseDrafts([{ ...ok, part: false }])).toEqual([ok]);
+    expect(parseDrafts([{ ...ok, part: 'yes' }])).toBeNull();
+    expect(parseDrafts([{ ...ok, part: 1 }])).toBeNull();
+  });
+});
