@@ -106,18 +106,25 @@ export function parseFound(found: string): { repo: string; why: string } | null 
 export function parseStopRepos(stop: string): { repo: string; why: string }[] {
   const out: { repo: string; why: string }[] = [];
   let open = false;
+  let current: { repo: string; why: string } | null = null;
   const value = (v: string): string => v.replace(/^[\s*_`]+|[\s*_`]+$/g, '');
   for (const line of stop.split(/\r?\n/)) {
     const repo = /^[\s*_>-]*repo[\s*_]*:[\s*_]*(.+?)[\s*_]*$/i.exec(line);
     if (repo?.[1] && value(repo[1]) !== '') {
-      out.push({ repo: value(repo[1]), why: '' });
+      // Two changes can belong in the same repo: one entry per repo (case ignored), the whys joined.
+      const name = value(repo[1]);
+      current = out.find((e) => e.repo.toLowerCase() === name.toLowerCase()) ?? null;
+      if (!current) {
+        current = { repo: name, why: '' };
+        out.push(current);
+      }
       open = true;
       continue;
     }
     const why = /^[\s*_>-]*why[\s*_]*:[\s*_]*(.+?)[\s*_]*$/i.exec(line);
-    const last = out[out.length - 1];
-    if (open && last && why?.[1]) {
-      last.why = oneLine(value(why[1]));
+    if (open && current && why?.[1]) {
+      const text = oneLine(value(why[1]));
+      current.why = current.why === '' ? text : `${current.why}; ${text}`;
       open = false;
     }
   }
