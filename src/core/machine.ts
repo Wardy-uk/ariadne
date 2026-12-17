@@ -12,6 +12,7 @@ import {
   type JiraMoment,
   type JiraWrite,
   type Job,
+  type SizeLimitWait,
   type SizeOverride,
   type JobOutcome,
   type PendingApproval,
@@ -371,26 +372,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'SizeCarryOn': {
       const w = job.waiting;
       if (w?.kind !== 'size-limit') return reject(job, 'no size limit is waiting');
-      const by = event.by.trim() || 'you';
-      const override: SizeOverride = { at, by, after: w.after, breaches: w.breaches, ...(w.reason ? { reason: w.reason } : {}) };
-      const carried: Job = { ...job, waiting: null, sizeOverrides: [...(job.sizeOverrides ?? []), override] };
-      const said = notify(job, `carried on past ${sizeWhyLine(w.breaches, w.estimated === true, w.reason)}: ${by}`);
-      // Understand's own hand-off: no brief exists yet, so it runs again on its session, told Nick chose to carry on. The
-      // model, effort and Hard flag are left as they were.
-      if (w.after === 'understand') {
-        const t = runStep(carried, 'understand', resumeOrNew(job.sessions.author), carryOnMessage(w.reason), at);
-        return { ...t, effects: [said, { type: 'DropHandoff' }, ...t.effects] };
-      }
-      // Back to where the check stopped it: the build, the plan's gate, the review or the re-check.
-      const next =
-        job.step === 'understand'
-          ? startBuild(carried, at)
-          : job.step === 'plan'
-            ? wait(carried, { kind: 'approve-plan' })
-            : job.step === 'build'
-              ? runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at)
-              : runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
-      return { ...next, effects: [said, ...next.effects] };
+      return carryOn(job, w, event.by.trim() || 'you', at);
     }
 
     case 'DataRan': {
@@ -1058,7 +1040,12 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
       if (check.finding) return answered(job, check.finding.summary, at);
       // A hand-off is a question, never an end: the card asks Nick, and only Hand off ends the job.
-      if (check.handoff) return wait(job, { kind: 'size-limit', after: 'understand', breaches: [], reason: check.handoff });
+      // A bypass project carries on past it once; a second hand-off from the rerun raises the card, so it can't loop.
+      if (check.handoff) {
+        const w: SizeLimitWait = { kind: 'size-limit', after: 'understand', breaches: [], reason: check.handoff };
+        const carriedBefore = (job.sizeOverrides ?? []).some((o) => o.after === 'understand');
+        return job.sizeBypass === true && !carriedBefore ? carryOn(job, w, bypassBy(job), at) : wait(job, w);
+      }
       if (job.kind === 'investigate') {
         if (check.foundRepo) return wait(job, { kind: 'repo-found', ...check.foundRepo });
         return stop(job, 'the investigation ended without found.md, finding.md, handoff.md, stop.md or a question');
@@ -1082,14 +1069,14 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       };
       if (check.visibleChange) return runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at);
       // No plan step: the brief's own file list is held to the limits before the build starts.
-      return sizeCheck(job, check.size, 'plan', true) ?? startBuild(job, at);
+      return sizeCheck(job, check.size, 'plan', true, at) ?? startBuild(job, at);
     }
 
     case 'plan':
       if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
       // The plan's file list is shown on the plan card, and held to the limits before anyone is asked to approve it.
       job = { ...job, planSize: planSizeOf(check.size) ?? job.planSize ?? null };
-      return sizeCheck(job, check.size, 'plan', true) ?? wait(job, { kind: 'approve-plan' });
+      return sizeCheck(job, check.size, 'plan', true, at) ?? wait(job, { kind: 'approve-plan' });
 
     case 'plan-phase':
       if (check.planExists !== true) return stop(job, 'plan-phase ended without writing plan.md');
@@ -1100,10 +1087,10 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
     case 'build':
       if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
       // The tripwire: a diff past a limit stops the job here, before review, whoever the builder is.
-      return sizeCheck(job, check.size, 'build', false) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
+      return sizeCheck(job, check.size, 'build', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
 
     case 'fix':
-      return sizeCheck(job, check.size, 'fix', false) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+      return sizeCheck(job, check.size, 'fix', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
 
     case 'review':
     case 'recheck': {
@@ -1165,11 +1152,44 @@ function planSizeOf(size: StepCheck['size']): PlanSize | null {
  * Holds the work to the size limits, less any Nick carried on past: the size card when it is over, else null. The
  * measure is the runner's (a diff, or a file list), never the agent's word. `estimated`: the measure is a plan's.
  */
-function sizeCheck(job: Job, size: StepCheck['size'], after: 'plan' | 'build' | 'fix', estimated: boolean): Transition | null {
+function sizeCheck(job: Job, size: StepCheck['size'], after: 'plan' | 'build' | 'fix', estimated: boolean, at: string): Transition | null {
   if (!size) return null;
   const breaches: Breach[] = breachesOf(size.measure, size.limits, liftedLimits(job));
   if (breaches.length === 0) return null;
-  return wait(job, { kind: 'size-limit', after, breaches, ...(estimated ? { estimated: true } : {}) });
+  const w: SizeLimitWait = { kind: 'size-limit', after, breaches, ...(estimated ? { estimated: true } : {}) };
+  // A job of a bypass project carries on past it, each breach recorded, as if Nick had pressed Carry on.
+  return job.sizeBypass === true ? carryOn(job, w, bypassBy(job), at) : wait(job, w);
+}
+
+/** Who a bypass is recorded as: the project, never a person. */
+function bypassBy(job: Job): string {
+  return `project ${job.project?.project ?? ''}`.trim();
+}
+
+/**
+ * Carries on past a size-limit card (Nick's Carry on, or a bypass project's flag): records who and what on `sizeOverrides`
+ * (the breaches lift those limits for the job), then runs the step after. The model, effort and Hard flag are left as
+ * they were.
+ */
+function carryOn(job: Job, w: SizeLimitWait, by: string, at: string): Transition {
+  const override: SizeOverride = { at, by, after: w.after, breaches: w.breaches, ...(w.reason ? { reason: w.reason } : {}) };
+  const carried: Job = { ...job, waiting: null, sizeOverrides: [...(job.sizeOverrides ?? []), override] };
+  const said = notify(job, `carried on past ${sizeWhyLine(w.breaches, w.estimated === true, w.reason)}: ${by}`);
+  // Understand's own hand-off: no brief exists yet, so it runs again on its session, told to carry on.
+  if (w.after === 'understand') {
+    const t = runStep(carried, 'understand', resumeOrNew(job.sessions.author), carryOnMessage(w.reason), at);
+    return { ...t, effects: [said, { type: 'DropHandoff' }, ...t.effects] };
+  }
+  // Back to where the check stopped it: the build, the plan's gate, the review or the re-check.
+  const next =
+    job.step === 'understand'
+      ? startBuild(carried, at)
+      : job.step === 'plan'
+        ? wait(carried, { kind: 'approve-plan' })
+        : job.step === 'build'
+          ? runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at)
+          : runStep({ ...carried, reviewPasses: carried.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+  return { ...next, effects: [said, ...next.effects] };
 }
 
 /**

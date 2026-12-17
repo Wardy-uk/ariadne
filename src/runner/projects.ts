@@ -140,9 +140,11 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
   }
   const search = parseSearch(raw.search);
   if (typeof search === 'string') return search;
+  if (raw.bypassHandoff !== undefined && typeof raw.bypassHandoff !== 'boolean') return '"bypassHandoff" is true or false';
   const project: ResolvedProject = { name: raw.name.trim(), goal: raw.goal.trim(), file, phases: resolvePhases(phases, repos) };
   // Only where the file has one, so a file without it reads back exactly as it did.
   if (search !== null) project.search = search;
+  if (raw.bypassHandoff === true) project.bypassHandoff = true;
   return project;
 }
 
@@ -888,6 +890,7 @@ export class Projects {
         repoPath: planned.repoPath,
         project: { project: project.name, plannedId: planned.id },
         ...(planned.hard === true ? { hard: true } : {}),
+        ...(project.bypassHandoff === true ? { sizeBypass: true } : {}),
         ...(question !== null ? { waiting: { kind: 'question' as const, text: question } } : {}),
       });
       this.errors.delete(key);

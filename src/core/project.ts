@@ -113,6 +113,8 @@ export interface ResolvedProject {
   phases: { name: string; jobs: ResolvedPlanned[] }[];
   /** Its kept Jira search, only when the file has one. */
   search?: SavedSearch;
+  /** `"bypassHandoff": true` in the file: its jobs never raise the "Too big for ARIADNE?" card. Only where true. */
+  bypassHandoff?: boolean;
 }
 
 export type { ProjectLink } from './job.js';
