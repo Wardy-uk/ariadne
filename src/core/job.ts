@@ -345,6 +345,11 @@ export interface Job {
    * fix run on Opus, high (src/core/models.ts). Missing in jobs saved before it: read `?? false`.
    */
   hard?: boolean;
+  /**
+   * The job's project says `"bypassHandoff": true`: the `size-limit` card is never raised, the job carries on as if Nick
+   * had pressed Carry on (each pass recorded on `sizeOverrides`). Read `?? false`; the machine never reads a project file.
+   */
+  sizeBypass?: boolean;
   /** The steps Nick chose Retry on Opus for: they run on Opus, high, on this job from then on. Read `?? []`. */
   opusSteps?: ModelStep[];
   /**
@@ -598,6 +603,8 @@ export interface NewJob {
   waiting?: Wait | null;
   /** Build and fix on Opus, high. */
   hard?: boolean;
+  /** The project carries on past the size card for every job (`bypassHandoff`). */
+  sizeBypass?: boolean;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -638,6 +645,7 @@ export function createJob(input: NewJob, at: string): Job {
     mergeError: null,
     signIn: [],
     hard: input.hard ?? false,
+    ...(input.sizeBypass === true ? { sizeBypass: true } : {}),
     opusSteps: [],
     stepFailures: [],
   };
