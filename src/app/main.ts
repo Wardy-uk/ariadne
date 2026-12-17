@@ -4,7 +4,7 @@
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
@@ -46,7 +46,7 @@ import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
 import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
-import { registerAppId, removeAppId } from '../runner/appid.js';
+import { TOAST_SHORTCUT, dropToastShortcut, registerAppId, removeAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
@@ -585,6 +585,41 @@ function updateTray(): void {
   if (!tray) return;
   tray.setImage(trayIcon(waiting > 0));
   tray.setToolTip(trayTooltip(running, waiting));
+}
+
+/**
+ * A notification makes Electron write Start menu\Programs\Electron.lnk (ARIADNE's id, electron.exe's atom), and the taskbar
+ * button turns into the atom soon after. It is removed once now and whenever it appears, when it is provably ARIADNE's own
+ * (appid.ts's dropToastShortcut). A checkout only: an installed copy's exe is ARIADNE.exe.
+ */
+function watchToastShortcut(): void {
+  const programs = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  const drop = (): void => {
+    dropToastShortcut(programs, process.execPath, APP_ID, {
+      read: (path) => {
+        try {
+          const link = shell.readShortcutLink(path);
+          return { target: link.target ?? '', appUserModelId: link.appUserModelId ?? '' };
+        } catch {
+          return null;
+        }
+      },
+      remove: (path) => unlinkSync(path),
+    });
+  };
+  drop();
+  try {
+    let timer: NodeJS.Timeout | null = null;
+    watch(programs, (_event, name) => {
+      if (name !== TOAST_SHORTCUT || timer) return;
+      timer = setTimeout(() => {
+        timer = null;
+        drop();
+      }, 500);
+    }).on('error', () => undefined);
+  } catch {
+    // Without the watch the shortcut is removed at each start only.
+  }
 }
 
 /** The window's icon, from the app's own files (`root` is app.getAppPath(), never the working directory), made once. */
@@ -1258,6 +1293,7 @@ async function startUp(): Promise<void> {
       const written = await registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
       if (written) relaunchLog(written);
     })().catch(() => undefined);
+    watchToastShortcut();
   }
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
