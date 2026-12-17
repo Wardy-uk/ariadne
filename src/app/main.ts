@@ -9,6 +9,7 @@ import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
+import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
@@ -19,7 +20,8 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readPauseSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readPauseSettings, saveBudgetSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
@@ -824,7 +826,9 @@ const acceptedModels = new Set<string>();
 function modelsView(): OptionsView {
   const read = readModelSettings(dataDir);
   const pause = readPauseSettings(dataDir);
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause } : { rows: optionsRowsOf(read), error: null, pause };
+  const saved = readBudgetSettings(dataDir);
+  const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
+  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget } : { rows: optionsRowsOf(read), error: null, pause, budget };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -900,9 +904,14 @@ function handle(): void {
   ipcMain.handle(CHANNELS.chatNew, (): string | null => chat.newChat());
 
   // The Cost screen: figures worked out from the runs already stored (src/core/cost.ts); nothing asks a session.
-  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) =>
-    costView(store.allJobs().map(costJobOf), store.allRuns(), parsePeriod(text(period)) ?? '7d', Date.now()),
-  );
+  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) => {
+    const p = parsePeriod(text(period)) ?? '7d';
+    const jobs = store.allJobs();
+    const runs = store.allRuns();
+    const now = Date.now();
+    // The cost figures, and beside them the guardrail friction scorecard: both read what is already stored.
+    return { ...costView(jobs.map(costJobOf), runs, p, now), friction: frictionView({ jobs, approvals: store.allApprovals(), runs, checks: store.safetyChecks() }, p, now) };
+  });
 
   // Options' Save: every model that changed is asked of claude first; nothing is written on a refusal.
   ipcMain.handle(CHANNELS.saveModels, async (_e, settings: unknown): Promise<string | null> => {
@@ -916,6 +925,13 @@ function handle(): void {
   // Options' pause setting: refused (and nothing written) outside 5 to 120 minutes. Returns why not, or null.
   ipcMain.handle(CHANNELS.savePause, (_e, minutes: unknown): string | null => {
     const why = savePauseMinutes(dataDir, minutes);
+    changed();
+    return why;
+  });
+
+  // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
+  ipcMain.handle(CHANNELS.saveBudget, (_e, budget: unknown): string | null => {
+    const why = saveBudgetSettings(dataDir, budget);
     changed();
     return why;
   });

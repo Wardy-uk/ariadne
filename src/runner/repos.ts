@@ -5,6 +5,7 @@
 
 import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { type Budget, parseBudget } from '../core/budget.js';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
 import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, gitVersionOf, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
@@ -68,6 +69,18 @@ export interface RepoConfig {
    * `!` leaves a path out), added to the defaults (migrations, schema files, `.sql`).
    */
   neverSmall?: string[];
+  /**
+   * This repo's budget limits (src/core/budget.ts): `cost`, `retries`, `runMinutes`, `stepCost`, and `raiseBy`. They sit over
+   * Options' and the history default, under a project's. Read through `budgetOf`, which refuses a bad value.
+   */
+  budget?: Budget;
+}
+
+/** The repo's own budget, or null when it has none; `{ error }` (naming `budget`) for a value that isn't a limit. */
+export function budgetOf(config: RepoConfig, name: string): { budget: Budget | null } | { error: string } {
+  if (config.budget === undefined) return { budget: null };
+  const parsed = parseBudget(config.budget, `repos.json's entry for ${name}`);
+  return 'error' in parsed ? parsed : { budget: parsed.budget };
 }
 
 /** The repo's PR remote: `prRemote`, or `origin`. Throws on a name git could read as an option or a path. */
@@ -114,6 +127,8 @@ export interface RepoMirrorsRow {
   mirrors: string[];
   otherRemotes: string[];
   error: string | null;
+  /** The repo's own budget limits, when repos.json has them (shown read-only: the file is where they are edited). */
+  budget?: Budget;
 }
 
 /** Every repo in repos.json as a `RepoMirrorsRow`. Never throws: a repo whose settings don't read carries its `error`. */
@@ -123,15 +138,19 @@ export async function repoMirrorRows(exec: Exec, dataDir: string): Promise<RepoM
     let prRemote = 'origin';
     let mirrors: string[] = [];
     let error: string | null = null;
+    let budget: Budget | null = null;
     try {
       const config = loadRepoConfig(dataDir, path);
       prRemote = prRemoteOf(config);
       mirrors = mirrorsOf(config);
+      const own = budgetOf(config, name);
+      if ('error' in own) error = own.error;
+      else budget = own.budget;
     } catch (err) {
       error = err instanceof Error ? err.message : String(err);
     }
     const remotes = existsSync(path) ? await remotesOf(exec, path) : [];
-    rows.push({ name, path, prRemote, mirrors, otherRemotes: remotes.filter((r) => r !== prRemote), error });
+    rows.push({ name, path, prRemote, mirrors, otherRemotes: remotes.filter((r) => r !== prRemote), error, ...(budget ? { budget } : {}) });
   }
   return rows;
 }

@@ -6,6 +6,7 @@
 //   no job: offered once every job it depends on has merged (and it isn't skipped), else waiting;
 //   its newest job not in Done: running; in Done through PrMerged (`closed` null): merged; closed: ended.
 
+import type { Budget } from './budget.js';
 import type { Job, Stage } from './job.js';
 import type { Dismissal } from './upnext.js';
 
@@ -115,6 +116,8 @@ export interface ResolvedProject {
   search?: SavedSearch;
   /** `"bypassHandoff": true` in the file: its jobs never raise the "Too big for ARIADNE?" card. Only where true. */
   bypassHandoff?: boolean;
+  /** `"budget": { ... }` in the file: this project's limits (src/core/budget.ts), over the repo's and Options'. Only where given. */
+  budget?: Budget;
 }
 
 export type { ProjectLink } from './job.js';
@@ -367,6 +370,8 @@ export interface ProjectView {
   phases: { name: string; progress: PhaseProgress; jobs: PlannedView[] }[];
   /** Its kept Jira search, only when the file has one. */
   search?: SavedSearch;
+  /** Its own budget limits, only when the file has them: the project screen shows them (the file is where they are edited). */
+  budget?: Budget;
 }
 
 export function viewOf(
@@ -388,6 +393,7 @@ export function viewOf(
     file: project.file,
     keepGoing,
     ...(project.search ? { search: project.search } : {}),
+    ...(project.budget ? { budget: project.budget } : {}),
     phases: project.phases.map((phase, i) => ({
       name: phase.name,
       progress: progress[i] ?? { name: phase.name, planned: 0, running: 0, merged: 0, wont: 0 },

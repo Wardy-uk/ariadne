@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedAccount } from '../core/account.js';
 import type { ModelUsage } from '../core/cost.js';
 import type { FeedbackItem } from '../core/feedback.js';
+import type { SafetyCheck } from '../core/friction.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
 import { isSignInTool } from '../core/signin.js';
 import type { Dismissal } from '../core/upnext.js';
@@ -142,6 +143,11 @@ export class Store {
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, job_id TEXT, json TEXT NOT NULL,
         state TEXT NOT NULL, key TEXT, commented INTEGER NOT NULL DEFAULT 0, error TEXT, tries INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL, sent_at TEXT);
+      CREATE TABLE IF NOT EXISTS safety_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, step TEXT NOT NULL, at TEXT NOT NULL,
+        action_class TEXT NOT NULL, verdict TEXT NOT NULL, saved_card INTEGER NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_creation_tokens INTEGER, cache_read_tokens INTEGER,
+        cost_usd REAL, model_usage TEXT);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -250,16 +256,60 @@ export class Store {
 
   approvalsFor(jobId: string): ApprovalRecord[] {
     if (this.closed) return [];
-    const rows = this.db.prepare('SELECT * FROM approvals WHERE job_id = ? ORDER BY asked_at').all(jobId) as Record<string, string | null>[];
+    return approvalsOf(this.db.prepare('SELECT * FROM approvals WHERE job_id = ? ORDER BY asked_at').all(jobId) as Record<string, string | null>[]);
+  }
+
+  /** Every approval of every job, oldest first: the friction scorecard's input. */
+  allApprovals(): ApprovalRecord[] {
+    if (this.closed) return [];
+    return approvalsOf(this.db.prepare('SELECT * FROM approvals ORDER BY asked_at').all() as Record<string, string | null>[]);
+  }
+
+  /**
+   * One row per safety check (the quick `claude -p` call that judges a prompt): its tokens and cost as the call reported
+   * them (null where it gave none, never 0), the action class, and whether it let the prompt through with no card. Never the
+   * command itself. The only thing the check stores.
+   */
+  recordSafetyCheck(c: Omit<SafetyCheck, 'id'>): void {
+    if (this.closed) return;
+    this.db
+      .prepare(
+        'INSERT INTO safety_checks (job_id, step, at, action_class, verdict, saved_card, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd, model_usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        c.jobId,
+        c.step,
+        c.at,
+        c.actionClass,
+        c.verdict,
+        c.savedCard ? 1 : 0,
+        c.inputTokens,
+        c.outputTokens,
+        c.cacheCreationTokens,
+        c.cacheReadTokens,
+        c.costUsd,
+        c.modelUsage ? JSON.stringify(c.modelUsage) : null,
+      );
+  }
+
+  /** Every safety check, oldest first. */
+  safetyChecks(): SafetyCheck[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT * FROM safety_checks ORDER BY id').all() as Record<string, string | number | null>[];
     return rows.map((r) => ({
-      id: r.id as string,
+      id: r.id as number,
       jobId: r.job_id as string,
       step: r.step as string,
-      tool: r.tool as string,
-      summary: r.summary as string,
-      askedAt: r.asked_at as string,
-      answeredAt: r.answered_at ?? null,
-      answer: r.answer ?? null,
+      at: r.at as string,
+      actionClass: r.action_class as string,
+      verdict: r.verdict === 'allow-local' ? 'allow-local' : 'card',
+      savedCard: r.saved_card === 1,
+      inputTokens: (r.input_tokens as number | null) ?? null,
+      outputTokens: (r.output_tokens as number | null) ?? null,
+      cacheCreationTokens: (r.cache_creation_tokens as number | null) ?? null,
+      cacheReadTokens: (r.cache_read_tokens as number | null) ?? null,
+      costUsd: (r.cost_usd as number | null) ?? null,
+      modelUsage: parseModelUsage(r.model_usage),
     }));
   }
 
@@ -449,6 +499,19 @@ export class Store {
       modelUsage: parseModelUsage(r.model_usage),
     }));
   }
+}
+
+function approvalsOf(rows: Record<string, string | null>[]): ApprovalRecord[] {
+  return rows.map((r) => ({
+    id: r.id as string,
+    jobId: r.job_id as string,
+    step: r.step as string,
+    tool: r.tool as string,
+    summary: r.summary as string,
+    askedAt: r.asked_at as string,
+    answeredAt: r.answered_at ?? null,
+    answer: r.answer ?? null,
+  }));
 }
 
 /** A saved `model_usage` column: the parsed object, or null for none or text that doesn't parse as one. */

@@ -2,6 +2,7 @@
 // and the effects the runner must carry out. No I/O, no clock (callers pass `at`), so every move is
 // unit-tested. This is the part Theseus spread across leads and duties.
 
+import { type LimitKey, budgetLine, limitWords } from './budget.js';
 import { type DataRequest, checkResult, dataMessage, dataWaitLine } from './datacard.js';
 import type { DraftWrite } from './jira.js';
 import { checksPending, mergeBlock, mergeGivesUp } from './merge.js';
@@ -9,6 +10,7 @@ import {
   type DataRun,
   type Deploy,
   type DeployStepRecord,
+  type HeldRun,
   type JiraMoment,
   type JiraWrite,
   type Job,
@@ -227,6 +229,16 @@ export type JobEvent =
   /** Nick's Retry on Opus on a step stopped after two failures on another model: it runs again on Opus, high. */
   | { type: 'RetryOnOpus' }
   /** The size card's Hand off (the default): the job ends as handed off, its branch kept. */
+  /**
+   * The runner's, never the window's: a budget limit was reached as a run was about to start (runner `runStep`), so that run
+   * is held, not started. `held` is the run itself, kept so Continue can start it unchanged. No `stepFailures` entry: a pause
+   * is no failure of the step.
+   */
+  | { type: 'BudgetHit'; limit: LimitKey; spent: number; max: number; raiseBy: number; handoff: string; held: HeldRun }
+  /** Nick's: raises the limit that paused the job by the stated amount and starts the held run (the same session, if it resumes). */
+  | { type: 'BudgetContinue' }
+  /** Nick's: ends the job at its budget, as Cancel does. The record stays and its worktrees go through safe-remove. */
+  | { type: 'BudgetStop' }
   | { type: 'SizeHandOff' }
   /** The size card's Carry on anyway: recorded on the job (`by`: who, as the app knows them), those limits lifted. */
   | { type: 'SizeCarryOn'; by: string }
@@ -391,6 +403,30 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.kind === 'investigate' || job.kind === 'plan-phase') return reject(job, `a ${job.kind} job has no build or fix`);
       if ((job.hard ?? false) === event.hard) return ok(job);
       return ok({ ...job, hard: event.hard }, [notify(job, event.hard ? 'marked hard: build and fix run on Opus, high' : 'no longer hard: build and fix run as Options says')]);
+    }
+
+    case 'BudgetHit': {
+      if (!job.running || job.step === null || job.step !== event.held.step || !isClaudeStep(job.step)) return reject(job, 'no step is about to start');
+      const hits = { ...(job.budgetHits ?? {}) };
+      hits[event.limit] = (hits[event.limit] ?? 0) + 1;
+      const waiting: Wait = { kind: 'budget', limit: event.limit, spent: event.spent, max: event.max, raiseBy: event.raiseBy, handoff: event.handoff, held: event.held };
+      // Nothing ran, so nothing is lost: the held run waits on the card, and the session (if it resumes) is kept as it was.
+      return ok({ ...job, running: false, approvals: [], waiting, stopped: null, budgetHits: hits }, [notify(job, `paused at its budget: ${budgetLine(event)}`)]);
+    }
+
+    case 'BudgetContinue': {
+      const w = job.waiting;
+      if (w?.kind !== 'budget') return reject(job, 'no budget limit is waiting');
+      const extra = { ...(job.budgetExtra ?? {}), [w.limit]: (job.budgetExtra?.[w.limit] ?? 0) + w.raiseBy };
+      const t = runStep({ ...job, waiting: null, budgetExtra: extra }, w.held.step as ClaudeStep, w.held.session, w.held.message, at);
+      if (t.rejected !== null) return t;
+      return { ...t, effects: [notify(job, `carried on past its budget: ${LIMIT_NAME[w.limit]} raised by ${limitWords(w.limit, w.raiseBy)}`), ...t.effects] };
+    }
+
+    case 'BudgetStop': {
+      const w = job.waiting;
+      if (w?.kind !== 'budget') return reject(job, 'no budget limit is waiting');
+      return close(job, `stopped at its budget: ${budgetLine(w)}`, at);
     }
 
     case 'SizeHandOff': {
@@ -1092,6 +1128,8 @@ function phaseInterrupted(job: Job): Job {
 }
 
 /** What goes before Nick's answer to a planned job's questions, at the end of its request. */
+const LIMIT_NAME: Record<LimitKey, string> = { cost: 'the job cost limit', retries: 'the rounds limit', runMinutes: 'the running time limit', stepCost: 'the step cost limit' };
+
 export const ANSWERS_LEAD = "Nick's answers before the start:";
 
 /** What understand is told when Nick carried on past its hand-off: there is still no brief, so it writes one. */
@@ -1458,6 +1496,8 @@ export function describeWait(waiting: Wait): string {
       return `too big for ARIADNE after ${waiting.after}: ${sizeWhyLine(waiting.breaches, waiting.estimated === true, waiting.reason)}: hand off, or carry on?`;
     case 'data-request':
       return `${dataWaitLine(waiting)}, then paste the result`;
+    case 'budget':
+      return `${budgetLine(waiting)}: continue (+${limitWords(waiting.limit, waiting.raiseBy)}), or stop?`;
     case 'approve-phase':
       if (waiting.state === 'adding') return 'adding the phase to the project';
       return waiting.state === 'failed'
