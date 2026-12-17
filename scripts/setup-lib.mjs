@@ -4,7 +4,11 @@
 // Node still parses (no ?., no ??, no top-level await): a Node that is too old gets the sentence saying so, not a
 // syntax error. test/scripts/setup.test.ts holds it to that.
 
+import { createRequire } from 'node:module';
 import { join, posix, win32 } from 'node:path';
+
+// ARIADNE's app id, from the one file that defines it (CommonJS, so an ES module reads it through require).
+const { APP_ID } = createRequire(import.meta.url)('./app-id.cjs');
 
 export const NODE_DOWNLOAD = 'https://nodejs.org';
 export const GIT_DOWNLOAD = 'https://git-scm.com';
@@ -98,14 +102,44 @@ export function shortcutPath(appData) {
 }
 
 /**
- * Makes the shortcut through WScript.Shell, twice: in the Start menu (ARIADNE_LNK) and on the desktop. The desktop is
- * Windows' own Desktop folder (GetFolderPath), so a desktop OneDrive has moved is found. The paths go in as
- * environment variables or come from Windows, never into the script's text, so a folder name with a quote or a $ in
- * it is only ever data.
+ * WScript.Shell has no property store, so a shortcut's System.AppUserModel.ID is set by this small C# helper (through
+ * IPropertyStore, from shell32) after the shortcut is saved. It throws on any failing HRESULT. No single quotes and no
+ * comments in it: it sits in a single-quoted PowerShell string. The id comes in as an argument, never in this text.
+ */
+const STAMP_SOURCE = [
+  'using System; using System.Runtime.InteropServices;',
+  'public static class AriadneLnk {',
+  ' [StructLayout(LayoutKind.Sequential, Pack = 4)] struct PROPERTYKEY { public Guid fmtid; public uint pid; }',
+  ' [StructLayout(LayoutKind.Explicit, Size = 24)] struct PROPVARIANT { [FieldOffset(0)] public ushort vt; [FieldOffset(8)] public IntPtr p; }',
+  ' [ComImport, Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]',
+  ' interface IPropertyStore { int GetCount(out uint c); int GetAt(uint i, out PROPERTYKEY k); int GetValue(ref PROPERTYKEY k, out PROPVARIANT v); int SetValue(ref PROPERTYKEY k, ref PROPVARIANT v); int Commit(); }',
+  ' [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern int SHGetPropertyStoreFromParsingName(string path, IntPtr bc, int flags, ref Guid iid, out IPropertyStore store);',
+  ' [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT pv);',
+  ' public static void Stamp(string path, string id) {',
+  '  Guid iid = new Guid("886D8EEB-8CF2-4446-8D02-CDBA1DBDCF99"); IPropertyStore store;',
+  '  Marshal.ThrowExceptionForHR(SHGetPropertyStoreFromParsingName(path, IntPtr.Zero, 2, ref iid, out store));',
+  '  try {',
+  '   PROPERTYKEY key = new PROPERTYKEY(); key.fmtid = new Guid("9F4C2855-9F79-4B39-A8D0-E1D42DE1D5F3"); key.pid = 5;',
+  '   PROPVARIANT v = new PROPVARIANT(); v.vt = 31; v.p = Marshal.StringToCoTaskMemUni(id);',
+  '   try { Marshal.ThrowExceptionForHR(store.SetValue(ref key, ref v)); Marshal.ThrowExceptionForHR(store.Commit()); } finally { PropVariantClear(ref v); }',
+  '  } finally { Marshal.ReleaseComObject(store); }',
+  ' }',
+  '}',
+].join('\n');
+
+/**
+ * Makes the shortcut through WScript.Shell, twice: in the Start menu (ARIADNE_LNK) and on the desktop, and stamps each
+ * with the app id (ARIADNE_APP_ID, from scripts/app-id.cjs) so Windows groups the taskbar button under ARIADNE's own
+ * identity. A stamp that fails stops the script with its error: an unstamped shortcut is never left as if it worked.
+ * The desktop is Windows' own Desktop folder (GetFolderPath), so a desktop OneDrive has moved is found. The paths and
+ * the id go in as environment variables or come from Windows, never into the script's text, so a folder name with a
+ * quote or a $ in it is only ever data.
  */
 export const SHORTCUT_SCRIPT = [
   '$ErrorActionPreference = "Stop"',
   '$ProgressPreference = "SilentlyContinue"',
+  'if (-not $env:ARIADNE_APP_ID) { throw "ARIADNE_APP_ID is not set" }',
+  "Add-Type -TypeDefinition '" + STAMP_SOURCE + "'",
   '$shell = New-Object -ComObject WScript.Shell',
   "$places = @($env:ARIADNE_LNK, (Join-Path ([Environment]::GetFolderPath('Desktop')) 'ARIADNE.lnk'))",
   'foreach ($place in $places) {' +
@@ -115,13 +149,14 @@ export const SHORTCUT_SCRIPT = [
     ' $s.WorkingDirectory = $env:ARIADNE_CWD;' +
     ' $s.Description = "ARIADNE";' +
     ' $s.IconLocation = $env:ARIADNE_ICON;' +
-    ' $s.Save()' +
+    ' $s.Save();' +
+    ' [AriadneLnk]::Stamp($place, $env:ARIADNE_APP_ID)' +
     ' }',
 ].join('; ');
 
 /**
  * The shortcut's settings, as the environment SHORTCUT_SCRIPT reads. The checkout argument is quoted. Its icon is
- * ARIADNE's own (build/icon.ico, made by npm run icons), not electron.exe's atom.
+ * ARIADNE's own (build/icon.ico, made by npm run icons), not electron.exe's atom, and it carries ARIADNE's app id.
  */
 export function shortcutEnv(checkout, appData) {
   const launch = launchOf(checkout, 'win32');
@@ -131,6 +166,7 @@ export function shortcutEnv(checkout, appData) {
     ARIADNE_ARGS: launch.args.map((a) => `"${a}"`).join(' '),
     ARIADNE_CWD: launch.cwd,
     ARIADNE_ICON: win32.join(checkout, 'build', 'icon.ico'),
+    ARIADNE_APP_ID: APP_ID,
   };
 }
 

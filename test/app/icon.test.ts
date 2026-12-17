@@ -122,9 +122,11 @@ describe('icons-lib', () => {
 describe("ARIADNE's Windows app id", () => {
   const require = createRequire(import.meta.url);
   const config = require('../../electron-builder.cjs') as { appId: string };
+  const constants = require('../../scripts/app-id.cjs') as { APP_ID: string; PREVIOUS_APP_ID: string };
 
   it("is electron-builder's appId, from the one constant", () => {
-    expect(APP_ID).toBe('tech.nurtur.ariadne');
+    expect(APP_ID).toBe(constants.APP_ID);
+    expect(APP_ID).not.toBe(constants.PREVIOUS_APP_ID);
     expect(APP_ID).toBe(config.appId);
   });
 

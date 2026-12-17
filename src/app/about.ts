@@ -5,11 +5,12 @@
 export const APP_NAME = 'ARIADNE';
 
 /**
- * ARIADNE's Windows AppUserModelID, the same as electron-builder.cjs's appId (a test holds them equal): the installed
- * copy's shortcuts carry it, and main.ts sets it before any window, tray or notification, so Windows never groups
- * ARIADNE with another Electron app on the taskbar and heads its notifications ARIADNE, not Electron.
+ * ARIADNE's Windows AppUserModelID, defined once in scripts/app-id.cjs (electron-builder.cjs's appId and setup's
+ * shortcut read the same file): the installed copy's shortcuts carry it, and main.ts sets it before any window, tray or
+ * notification, so Windows never groups ARIADNE with another Electron app on the taskbar and heads its notifications
+ * ARIADNE, not Electron. PREVIOUS_APP_ID is the id it replaced, kept only so a checkout can delete its old registry key.
  */
-export const APP_ID = 'tech.nurtur.ariadne';
+export { APP_ID, PREVIOUS_APP_ID } from '../../scripts/app-id.cjs';
 
 /**
  * The icon files the app reads at run time, in dist/app/icons (scripts/build-app.mjs copies them there from what
