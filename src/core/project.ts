@@ -286,6 +286,8 @@ export interface InFlight {
  * What keep going starts now: the offered jobs of projects with keep going on, in working order (oldest phase first,
  * then Must, Should, Could, then list position; never a Won't), at most one per repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
  * `failed` holds planned jobs whose start failed since the app started: they wait for Nick.
+ * `goalRank` (src/core/goals.ts), when given, puts the offered jobs of every project in goal order first (a stable
+ * sort: within one goal rank the order above stands), so the better-ranked goal's job takes a contested repo.
  */
 export function toAutoStart(
   projects: ResolvedProject[],
@@ -294,6 +296,7 @@ export function toAutoStart(
   keepGoing: (project: string) => boolean,
   inFlight: InFlight[],
   failed: Set<string> = new Set(),
+  goalRank?: (project: string, plannedId: string) => number,
 ): { project: ResolvedProject; planned: ResolvedPlanned }[] {
   const busy = new Set([
     ...jobs.filter((j) => j.stage !== 'done' && j.repoPath !== '').map((j) => repoKeyOf(j.repoPath)),
@@ -301,17 +304,19 @@ export function toAutoStart(
   ]);
   const flying = new Set(inFlight.map((f) => skipKey(f.project, f.plannedId)));
   const picks: { project: ResolvedProject; planned: ResolvedPlanned }[] = [];
-  for (const project of projects) {
-    if (!keepGoing(project.name)) continue;
-    for (const planned of offersOf(project, jobs, skipped)) {
-      const key = skipKey(project.name, planned.id);
-      // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
-      if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
-      const repo = repoKeyOf(planned.repoPath);
-      if (busy.has(repo)) continue;
-      busy.add(repo);
-      picks.push({ project, planned });
-    }
+  let offered = projects.filter((p) => keepGoing(p.name)).flatMap((project) => offersOf(project, jobs, skipped).map((planned) => ({ project, planned })));
+  if (goalRank) {
+    const ranked = offered.map((o) => ({ o, rank: goalRank(o.project.name, o.planned.id) }));
+    offered = ranked.sort((a, b) => a.rank - b.rank).map((r) => r.o);
+  }
+  for (const { project, planned } of offered) {
+    const key = skipKey(project.name, planned.id);
+    // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
+    if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+    const repo = repoKeyOf(planned.repoPath);
+    if (busy.has(repo)) continue;
+    busy.add(repo);
+    picks.push({ project, planned });
   }
   return picks;
 }
