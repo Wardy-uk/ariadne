@@ -50,9 +50,11 @@ import {
   unmovable,
   viewOf,
 } from '../core/project.js';
+import { goalsLines, goalsOf } from '../core/goals.js';
 import { ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
 import type { PlannedDraft } from '../core/workitem.js';
+import { goalsDirOf, readGoals } from './goals.js';
 // Pure: the planning job the box made before projects could be created here, so both build it the same way.
 import { planPhaseJobOf } from './planning.js';
 import type { Store } from '../store/store.js';
@@ -693,6 +695,16 @@ export class Projects {
     };
   }
 
+  /**
+   * `ctl goals`: one line per goal in rank order, from the notes, the projects and the jobs as they are now. It only
+   * reads: it writes nothing and adds no job.
+   */
+  goalsText(): string {
+    const { dir, note } = goalsDirOf(this.opts.dataDir);
+    const view = goalsOf(readGoals(dir), this.read().projects, this.opts.store.allJobs(), this.skipped());
+    return [goalsLines(view, dir), ...(note !== null ? [`note: ${note}`] : [])].join('\n');
+  }
+
   /** One project's view, by its name (case ignored), or null. */
   view(name: string): ProjectView | null {
     const project = this.find(name);
@@ -852,13 +864,23 @@ export class Projects {
       // "No queued job starts meanwhile" holds for keep going too: it starts nothing until after the restart.
       if (this.opts.held?.() === true) return;
       const read = this.read();
+      const jobs = this.opts.store.allJobs();
+      const skipped = this.skipped();
+      // Goal rank first: the goals are read fresh on each pass, and a folder that won't read means no ranking, never a failed pass.
+      let goalRank: ((project: string, plannedId: string) => number) | undefined;
+      try {
+        goalRank = goalsOf(readGoals(goalsDirOf(this.opts.dataDir).dir), read.projects, jobs, skipped).goalRank;
+      } catch {
+        goalRank = undefined;
+      }
       picks = toAutoStart(
         read.projects,
-        this.opts.store.allJobs(),
-        this.skipped(),
+        jobs,
+        skipped,
         (name) => this.opts.store.keepGoing(name),
         this.inFlight,
         new Set(this.errors.keys()),
+        goalRank,
       );
     } catch {
       return; // the store closed under it (quitting): nothing to start

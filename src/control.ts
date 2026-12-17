@@ -99,6 +99,9 @@ export function control(
           const view = projects.view(name);
           return view ? describeProject(view) : `no project called ${name}`;
         }
+        case 'goals':
+          // Each goal's rank, progress, next job and waiting count. It only reads: goals are made and ranked in their notes.
+          return projects ? projects.goalsText() : 'goals are not set up here';
         case 'deploy': {
           // The deploy after a merge: `deploy <job> yes` (also Retry and Deploy now) or `deploy <job> not-now`. The
           // second word tells it from `deploy <repo> <sha>`: a sha is hex, and these words aren't.
