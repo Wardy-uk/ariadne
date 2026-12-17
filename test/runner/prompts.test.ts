@@ -26,7 +26,7 @@ describe('carriedOnLines', () => {
     const lines = carriedOnLines([seen]);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toMatch(CARRIED);
-    expect(lines[0]).toContain("The size limit does not apply to this job's work.");
+    expect(lines[0]).toContain("The files limit and the lines limit no longer apply to this job's work; any other size limit still holds.");
   });
 
   it('says a plan carry-on figure was an estimate', () => {
@@ -89,6 +89,21 @@ describe('the carry-on in each step\'s prompt', () => {
       expect(prompt, step).toContain('Check every file in the diff, including the extra ones');
       expect(prompt, step).not.toContain('no longer stops a justified fix');
     }
+  });
+
+  it('a carry-on past one limit does not tell the step that every size limit no longer applies', () => {
+    // Only these kinds are lifted (liftedLimits): lines, or files, are still held to the limit after the fix.
+    const filesOnly: SizeOverride = { ...seen, breaches: [{ limit: 'files', measure: 7, max: 5, paths: [] }] };
+    const migrationOnly: SizeOverride = { ...seen, after: 'plan', breaches: [{ limit: 'neverSmall', measure: 1, max: null, paths: ['db/migrations/0001.sql'] }] };
+    for (const o of [filesOnly, migrationOnly]) {
+      for (const step of ['build', 'fix'] as ClaudeStep[]) {
+        const prompt = stepPrompt(step, withCarry([o]), null, null);
+        expect(prompt, `${step} ${o.breaches[0]?.limit}`).not.toContain("The size limit does not apply to this job's work.");
+        expect(prompt, `${step} ${o.breaches[0]?.limit}`).toContain('any other size limit still holds');
+      }
+    }
+    expect(stepPrompt('fix', withCarry([filesOnly]), null, null)).toContain("The files limit no longer applies to this job's work");
+    expect(stepPrompt('fix', withCarry([filesOnly]), null, null)).not.toContain('lines limit');
   });
 
   it('the line is part of the context, before any message', () => {

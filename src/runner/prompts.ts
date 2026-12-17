@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SizeOverride } from '../core/job.js';
 import type { ClaudeStep } from '../core/machine.js';
-import { breachesLine } from '../core/size.js';
+import { type Breach, type LimitKind, breachesLine } from '../core/size.js';
 import { GITHUB_ORGS } from './approvals.js';
 import type { RunInit } from './claude.js';
 import { COMMAND_KINDS, type RepoCommands, repoKey } from './repos.js';
@@ -62,8 +62,22 @@ export function carriedOnLines(overrides: readonly SizeOverride[] | undefined | 
     .map(
       (o) =>
         `The engineer carried on past ${breachesLine(o.breaches, o.after === 'plan')} (what the card showed): ${o.by}, ${stampOf(o.at)}. ` +
-        "The size limit does not apply to this job's work.",
+        `${limitNamesOf(o.breaches)} to this job's work; any other size limit still holds.`,
     );
+}
+
+const LIMIT_NAMES: Record<LimitKind, string> = {
+  files: 'the files limit',
+  lines: 'the lines limit',
+  neverSmall: 'the migration and schema paths limit',
+  repos: 'the one-repo limit',
+};
+
+/** "The files limit and the lines limit no longer apply" (capitalised): only the kinds the engineer carried on past, which the app lifts. */
+function limitNamesOf(breaches: readonly Breach[]): string {
+  const names = [...new Set(breaches.map((b) => LIMIT_NAMES[b.limit]))];
+  const joined = names.length > 1 ? `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}` : (names[0] ?? '');
+  return `${joined.charAt(0).toUpperCase()}${joined.slice(1)} no longer ${names.length > 1 ? 'apply' : 'applies'}`;
 }
 
 /** The steps that are told a job carried on: the ones that make or check the change. */
@@ -73,7 +87,7 @@ const CARRIED_ON_STEPS: readonly ClaudeStep[] = ['build', 'fix', 'recheck', 'rev
 function carriedOnGuidance(step: ClaudeStep): string[] {
   if (step === 'fix') {
     return [
-      'So the limit no longer stops a justified fix: fix each open finding, even if that takes the diff past it. ' +
+      'So the limit no longer stops a justified fix: fix each open finding, even if that takes the diff past a limit named above (a limit not named still holds). ' +
         'Fix only the findings and nothing else: no refactoring of adjacent code, and never split the work or leave pieces out to get under any limit. ' +
         'If the diff grows well beyond what the card showed, the app asks the engineer again.',
     ];

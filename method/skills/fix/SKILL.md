@@ -52,7 +52,8 @@ in the files below and the diff. The job's context follows this skill.
    can't be fixed inside them, say so under it in `findings.md`, starting `Builder:`, rather than growing the change.
    **Unless the context says the engineer has carried on past the limit, in which case it does not apply:** fix the
    finding even if that takes the diff past it, and don't write `Builder:` for the size. The app asks the engineer
-   again only if the diff grows well beyond what the card showed. The other rules stay either way: fix the findings
+   again only if the diff grows well beyond what the card showed. Only the limits the context names are lifted; any
+   other limit still holds. The other rules stay either way: fix the findings
    and nothing else, no refactoring of adjacent code, and never split the work or leave pieces out to get under a limit.
 4. Run the repo's commands from the context (test, and lint, typecheck and build where it has them). If the test
    command takes a range of commits (it names the base commit), it tests committed work only: commit first.

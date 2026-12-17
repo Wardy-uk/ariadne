@@ -183,7 +183,7 @@ and goes on to the review. A job marked Hard is held to the same limits.
 
 **What Carry on covers.** Every later step of that job (a build run again, the fix, the recheck and the review) is told
 in its context which limits you carried on past, the figures the card showed, and who and when. The build and fix steps
-then no longer hold themselves to the limit, so a fix that needs more files than the build had is made, not declined with
+then no longer hold themselves to the limits named (a limit you did not carry on past still holds), so a fix that needs more files than the build had is made, not declined with
 a "Builder:" note. They still fix only the findings, refactor no adjacent code, and never split the work or leave pieces
 out to get under a limit; the reviewer still checks every file. After a fix, the files and lines you carried on past stay
 lifted only up to **1.5 times** what the card showed (7 files allows up to 11; 589 lines allows up to 884). A fix that
