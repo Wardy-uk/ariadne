@@ -2,7 +2,7 @@
 // so it works on any machine: it unlinks a link before removing the worktree, leaving the link's target as it was,
 // and refuses the drive root and the home folder.
 
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../helpers/proc.mjs';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';

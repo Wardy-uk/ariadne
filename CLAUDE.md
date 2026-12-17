@@ -124,6 +124,7 @@ npm run ctl -- <command>   # sends a command to the running app or host (`ctl --
 - **One rule for waiting.** Anything that shows "waits on you" calls `waitsOnYou(job)`. Never derive it elsewhere.
 - **A worktree is removed only through the repo's `scripts/safe-remove/safe-remove.cjs --worktree`.** Never `rm -rf`, `git clean` or
   `git worktree remove`: setup leaves links in `node_modules`, and deleting through one has deleted NEURO's main checkout.
+- **Tests start processes through `test/helpers/proc.mjs`, never `node:child_process`.** Steps run with no console, and on Windows a spawn without `windowsHide` then opens a visible window; the helper always sets it, and `test/app/test-spawns.test.ts` fails on a direct import.
 - **No secrets or ticket content in the repo or logs.** Ticket content lives in the job's worktree, which is git-ignored.
 - **Jira is never written without an approval card in that job.** Approval never carries over.
   (Nick's decision, 13 Dec 2026) is feedback (`src/runner/feedback.ts`): creating an `ariadne-feedback` item, commenting

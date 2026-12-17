@@ -3,7 +3,7 @@
 // from a laptop, and no secret is needed on one. The release carries the manifest installed copies check downloads
 // against (scripts/release-manifest.mjs).
 
-import { spawnSync } from 'node:child_process';
+import { spawnSync } from '../helpers/proc.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';

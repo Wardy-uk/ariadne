@@ -1,7 +1,7 @@
 // The release packages NEURO installs (scripts/build-engine.mjs), built fresh into a scratch folder: what they hold,
 // that a CommonJS host can load the engine, and a small host with no Electron and no source running a job end to end.
 
-import { execFileSync, spawnSync } from 'node:child_process';
+import { execFileSync, spawnSync } from '../helpers/proc.mjs';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

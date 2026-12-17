@@ -3,7 +3,7 @@
 // credential helper (a node script counting what git asks of it). The login comes from `git credential fill` for that
 // one call only; when the call can't be made, the card falls back to TFS's create-PR page with the reason.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { type Dirent, appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { type IncomingMessage, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';

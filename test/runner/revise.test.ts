@@ -1,7 +1,7 @@
 // A follow-up on a Jira draft, end to end with the fake claude: it resumes the session that drafted the text, with
 // Read, Grep and Glob only; the reply replaces the draft; the card waits again; nothing is posted; a failure keeps the draft.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';

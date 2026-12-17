@@ -1,7 +1,7 @@
 // Deploys end to end: a scratch git repo with an origin (trunk `live`, as neuro's), a fake ssh and fake shell for the
 // remote and build commands, and local HTTP servers standing in for Netlify's API, the site and the version URL.
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync } from '../helpers/proc.mjs';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { type IncomingHttpHeaders, type Server, type ServerResponse, createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
