@@ -203,6 +203,8 @@ export interface PlannedDraft {
   dependsOn: string[];
   /** The work item it is, for one from Jira. */
   ticket?: string;
+  /** Add it as a further part of a ticket the project already holds (see project.ts `partAsk`). Only where true. */
+  part?: boolean;
 }
 
 /**
@@ -235,6 +237,7 @@ export function parseDrafts(v: unknown): PlannedDraft[] | null {
     const deps = d.dependsOn ?? [];
     if (!Array.isArray(deps) || !deps.every((x) => typeof x === 'string')) return null;
     if (d.ticket !== undefined && typeof d.ticket !== 'string') return null;
+    if (d.part !== undefined && typeof d.part !== 'boolean') return null;
     out.push({
       request: d.request,
       repo: d.repo,
@@ -242,6 +245,7 @@ export function parseDrafts(v: unknown): PlannedDraft[] | null {
       moscow: d.moscow,
       dependsOn: deps as string[],
       ...(typeof d.ticket === 'string' ? { ticket: d.ticket } : {}),
+      ...(d.part === true ? { part: true } : {}),
     });
   }
   return out;

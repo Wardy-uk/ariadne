@@ -12,7 +12,7 @@ import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
-import { parseMove } from '../core/project.js';
+import { otherPartsOf, parseMove } from '../core/project.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
@@ -152,6 +152,7 @@ const runner: Runner = new Runner({
   signInProbe: (tool) => setup.probe(tool),
   // No Jira write until twg's account is confirmed on Setup: approving one says why instead.
   jiraAccountHold: () => jiraHold(),
+  ticketParts: (job) => otherPartsOf(projects.views().projects, job, (id) => store.getJob(id)?.createdAt ?? null),
   // The engine's own assets in this checkout (as assetsIn(root) names them), written out: test/scripts pins safeRemove.
   hookScript: join(root, 'hook', 'permission-request.mjs'),
   methodDir: join(root, 'method'),

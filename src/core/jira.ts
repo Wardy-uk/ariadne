@@ -28,8 +28,21 @@ export const ND_STATUS = { claim: 'In Progress', pr: 'To Peer Review', merged: '
  * (ND has no customer access, so every comment there is internal); on each NT, which is customer-facing, only an
  * internal note (read back as internal by the runner) and Worked on by Labs. Never a public comment on an NT, and
  * nothing here sends the customer anything: the suggested reply stays text in the finding for a person to copy.
+ *
+ * `parts`: for a job that is one part of a ticket split across repos (project.ts `partsPlan`). `claim: false` drafts
+ * nothing for the claim (another part has started, so the ticket is already claimed); `resolve: false` drafts nothing
+ * for the merge (another part hasn't merged, so the ticket isn't done). The PR moment is each part's own. The default
+ * is both, so a ticket that isn't split drafts exactly what it always did.
  */
-export function draftWrites(moment: JiraMoment, facts: JiraFacts, prUrl: string | null, today: string, finding: string | null = null): DraftWrite[] {
+export function draftWrites(
+  moment: JiraMoment,
+  facts: JiraFacts,
+  prUrl: string | null,
+  today: string,
+  finding: string | null = null,
+  parts: { claim: boolean; resolve: boolean } = { claim: true, resolve: true },
+): DraftWrite[] {
+  if ((moment === 'claim' && !parts.claim) || (moment === 'merged' && !parts.resolve)) return [];
   const { me, nd } = facts;
   const out: Omit<DraftWrite, 'id'>[] = [];
   const nt = (note: string, done: string): void => {

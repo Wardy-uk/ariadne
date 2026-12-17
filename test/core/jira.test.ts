@@ -81,3 +81,31 @@ describe('a finding (an Answer): what the app proposes to write', () => {
     expect(ws.every((w) => ['comment', 'internal-note', 'labs'].includes(w.kind))).toBe(true);
   });
 });
+
+describe('a part of a ticket split across repos (done-when 5 and 6)', () => {
+  const nd = (status: string, assigneeId: string | null) => facts({ nd: { key: 'ND-7', status, assigneeId } });
+
+  it('drafts the claim only when claim is true; with claim: false nothing, and the default is as it was', () => {
+    expect(draftWrites('claim', facts(), null, '12/12', null, { claim: false, resolve: true })).toEqual([]);
+    expect(draftWrites('claim', facts(), null, '12/12', null, { claim: true, resolve: false }).map((w) => w.kind)).toEqual(['assign', 'transition', 'internal-note', 'labs']);
+    expect(draftWrites('claim', facts(), null, '12/12', null, { claim: true, resolve: true })).toEqual(draftWrites('claim', facts(), null, '12/12'));
+  });
+
+  it('drafts the merged writes only when resolve is true; with resolve: false nothing', () => {
+    const f = nd('To Peer Review', 'acc-nick');
+    expect(draftWrites('merged', f, 'https://x/pr/1', '12/12', null, { claim: true, resolve: false })).toEqual([]);
+    expect(draftWrites('merged', f, 'https://x/pr/1', '12/12', null, { claim: false, resolve: true }).map((w) => w.kind)).toEqual(['internal-note', 'labs', 'transition']);
+    expect(draftWrites('merged', f, 'https://x/pr/1', '12/12', null, { claim: true, resolve: true })).toEqual(draftWrites('merged', f, 'https://x/pr/1', '12/12'));
+  });
+
+  it('leaves the PR moment, and a finding, each part\'s own, whatever the parts say', () => {
+    const none = { claim: false, resolve: false };
+    const f = nd('In Progress', 'acc-nick');
+    expect(draftWrites('pr', f, 'https://x/pr/1', '12/12', null, none)).toEqual(draftWrites('pr', f, 'https://x/pr/1', '12/12'));
+    expect(draftWrites('finding', f, null, '12/12', 'Found it', none)).toEqual(draftWrites('finding', f, null, '12/12', 'Found it'));
+  });
+
+  it('a later part\'s PR drafts no move, because ND is already in that status', () => {
+    expect(draftWrites('pr', nd('To Peer Review', 'acc-nick'), 'https://x/pr/2', '12/12')).toEqual([]);
+  });
+});

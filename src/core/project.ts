@@ -355,6 +355,8 @@ export interface PlannedView {
   movable: boolean;
   /** Its Jira work item, only when it has one: a file without tickets gives the view it always did. */
   ticket?: string;
+  /** Which part of its ticket it is, only when the project has two or more planned jobs with that ticket. */
+  part?: PartOf;
 }
 
 export interface ProjectView {
@@ -375,6 +377,11 @@ export function viewOf(
   errors: Map<string, string> = new Map(),
 ): ProjectView {
   const progress = progressOf(project, jobs);
+  const partOf = (planned: ResolvedPlanned): PartOf | null => {
+    if (planned.ticket === undefined) return null;
+    const ids = ticketPartIds(project, planned.ticket);
+    return ids.length >= 2 ? { n: ids.indexOf(planned.id) + 1, of: ids.length } : null;
+  };
   return {
     name: project.name,
     goal: project.goal,
@@ -387,6 +394,7 @@ export function viewOf(
       jobs: phase.jobs.map((planned): PlannedView => {
         const job = jobFor(project.name, planned.id, jobs);
         const key = skipKey(project.name, planned.id);
+        const part = partOf(planned);
         return {
           id: planned.id,
           request: planned.request,
@@ -408,6 +416,7 @@ export function viewOf(
           moscow: moscowOf(planned),
           movable: unmovable(project, planned, jobs) === null,
           ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),
+          ...(part !== null ? { part } : {}),
         };
       }),
     })),
@@ -755,6 +764,75 @@ export function ticketHomeLine(key: string, home: { project: string; id: string 
   return `${key.trim().toUpperCase()} is already in ${home.project} as ${home.id}`;
 }
 
+// A ticket split across repos: several planned jobs of one project with the same `ticket`. Each is a "part", ordered by
+// the project's ordinary `dependsOn`; n and m come from list order, so nothing more is stored in the file.
+
+/** Which part of its ticket a planned job is: n of m, where m is the project's planned jobs with that ticket. */
+export interface PartOf {
+  n: number;
+  of: number;
+}
+
+/** The planned ids in the project with this ticket (case ignored), in the order the plan reads. */
+export function ticketPartIds(project: TicketHolder, key: string): string[] {
+  const want = key.trim().toUpperCase();
+  return project.phases.flatMap((ph) => ph.jobs.filter((j) => j.ticket !== undefined && j.ticket.toUpperCase() === want).map((j) => j.id));
+}
+
+/** "ND-123, part 1 of 2". */
+export function partLabel(key: string, part: PartOf): string {
+  return `${key.trim().toUpperCase()}, part ${part.n} of ${part.of}`;
+}
+
+/** "ND-12 is already in Ariadne as D22. Add as part 2?": the refusal's words where the key is in the same project. */
+export function partAsk(key: string, home: { project: string; id: string }, n: number): string {
+  return `${ticketHomeLine(key, home)}. Add as part ${n}?`;
+}
+
+/** The other parts of a job's ticket as the Jira writes see them: its planned id, its newest job (if any) and state. */
+export interface TicketPart {
+  plannedId: string;
+  jobId: string | null;
+  state: PlannedState;
+}
+
+/**
+ * Which Jira moments a part drafts, from the project's OTHER parts of its ticket (none: an ordinary ticket job, both
+ * true). The claim is the first part started's: it is made only while no other part has a job. The resolve is the last
+ * part merged's: only when every other part has merged, so a planned, skipped, offered, waiting, running or ended part
+ * holds it back.
+ */
+export function partsPlan(others: TicketPart[]): { claim: boolean; resolve: boolean } {
+  return { claim: others.every((p) => p.jobId === null), resolve: others.every((p) => p.state === 'merged') };
+}
+
+/**
+ * The OTHER parts of a job's ticket, for the runner's `ticketParts` port: the planned jobs with the same ticket in the
+ * job's project, minus its own. Empty for a job with no project link, a planned job with no ticket, or a ticket with no
+ * other part (an ordinary ticket job). A part whose job was added later than this one (`createdAt` gives a job's, or
+ * null) is given with no job, so when two parts are started together only the earlier claims.
+ */
+export function otherPartsOf(
+  views: ProjectView[],
+  job: { project?: { project: string; plannedId: string } | null; createdAt: string },
+  createdAt: (jobId: string) => string | null,
+): TicketPart[] {
+  if (!job.project) return [];
+  const link = job.project;
+  const view = views.find((v) => v.name === link.project);
+  const all = view ? view.phases.flatMap((ph) => ph.jobs) : [];
+  const mine = all.find((j) => j.id === link.plannedId);
+  if (!mine || mine.ticket === undefined) return [];
+  const key = mine.ticket.toUpperCase();
+  return all
+    .filter((j) => j.id !== mine.id && j.ticket !== undefined && j.ticket.toUpperCase() === key)
+    .map((j): TicketPart => {
+      const made = j.jobId === null ? null : createdAt(j.jobId);
+      const later = made !== null && made > job.createdAt;
+      return { plannedId: j.id, jobId: later ? null : j.jobId, state: j.state };
+    });
+}
+
 /** Every planned job's ticket across the projects, upper case: Up next leaves these out, as it does a ticket a job is on. */
 export function projectTicketKeys(projects: TicketHolder[]): Set<string> {
   const keys = projects.flatMap((p) => p.phases.flatMap((ph) => ph.jobs.flatMap((j) => (j.ticket !== undefined ? [j.ticket.toUpperCase()] : []))));
@@ -816,6 +894,7 @@ export function describeProject(view: ProjectView): string {
         j.repo,
         ...(j.kind === 'add-repo' ? ['add-repo'] : []),
         ...(j.ticket !== undefined ? [`ticket ${j.ticket}`] : []),
+        ...(j.part ? [`part ${j.part.n} of ${j.part.of}`] : []),
         ...(j.done !== null ? [`done: ${j.done}`] : []),
         ...(j.questions.length > 0 ? [`asks first: ${j.questions.length}`] : []),
         ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}`] : []),

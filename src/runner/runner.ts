@@ -40,7 +40,7 @@ import {
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
 import { type RevisedText, reviseArgs, revisePrompt, reviseReply, reviseSettings } from '../core/revise.js';
-import { plannedState } from '../core/project.js';
+import { type TicketPart, partsPlan, plannedState } from '../core/project.js';
 import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
@@ -157,6 +157,15 @@ export interface RunnerOptions {
    * Without it, nothing waits.
    */
   jiraAccountHold?: () => string | null;
+  /**
+   * The other parts of the job's ticket in its project (a ticket split across repos: planned jobs of one project with
+   * the same ticket), each as its planned id, its newest job and its state (project.ts `TicketPart`). With any, the
+   * job's Jira writes follow `partsPlan`: the claim only while no other part has a job (the first part started
+   * claims), the resolve only once every other part has merged. A part whose job was added later than this one is
+   * given with `jobId: null`, so two parts started together are not both told they are second. Default: none, so every
+   * ticket job drafts its claim and resolve as before.
+   */
+  ticketParts?: (job: Job) => TicketPart[];
   /**
    * The model and effort for each Claude step (src/core/models.ts), read fresh for every run. Default: Options'
    * `<data>/models.json` (models.ts `modelSettingsFile`), the defaults while there is none. A hard job's build and fix,
@@ -543,7 +552,8 @@ export class Runner {
       const at = new Date(this.now());
       const today = `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')}`;
       const finding = moment === 'finding' ? this.findingText(job) : null;
-      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding) });
+      const parts = partsPlan(this.opts.ticketParts?.(job) ?? []);
+      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding, parts) });
     } catch (err) {
       this.jiraUser = null;
       const reason = err instanceof Error ? err.message : String(err);

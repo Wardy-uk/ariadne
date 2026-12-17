@@ -185,9 +185,109 @@ describe('Add from Jira (checks 5-7)', () => {
     expect(bytes()).toBe(before);
     // In this project too, and twice in one batch.
     expect(addPlanned(dir, 'Ariadne', 'Now', [fromJira()], REPOS)).toEqual({ ids: ['D21'] });
-    expect(addPlanned(dir, 'Ariadne', 'Now', [fromJira({ ticket: 'ND-701' })], REPOS)).toBe('ND-701 is already in Ariadne as D21');
+    expect(addPlanned(dir, 'Ariadne', 'Now', [fromJira({ ticket: 'ND-701' })], REPOS)).toBe('ND-701 is already in Ariadne as D21. Add as part 2?');
     expect(addPlanned(dir, 'Ariadne', 'Now', [fromJira({ ticket: 'ND-8' }), fromJira({ ticket: 'nd-8' })], REPOS)).toBe('ND-8 is ticked twice');
   });
+});
+
+describe('Add a ticket as a further part (done-when 1-3)', () => {
+  const part = (over: Partial<PlannedDraft> = {}): PlannedDraft =>
+    draft({ request: 'Export, API side\n\nThe endpoint', doneWhen: 'The endpoint answers', ticket: 'ND-701', repo: 'r2', ...over });
+  const first = (): PlannedDraft => draft({ request: 'Export, UI side', doneWhen: 'The button works', ticket: 'ND-701' });
+  const otherProject = (): void =>
+    writeProject('other.json', { name: 'Other', goal: 'g', phases: [{ name: 'P', jobs: [{ id: 'B2', request: 'r', repo: 'r1', doneWhen: 'd', ticket: 'ND-7' }] }] });
+
+  it('asks "Add as part N?" for a key already in this project, naming the first part, and writes nothing', () => {
+    writeProject('ariadne.json', ariadne());
+    expect(addPlanned(dir, 'Ariadne', 'Now', [first()], REPOS)).toEqual({ ids: ['D21'] });
+    const before = bytes();
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part()], REPOS)).toBe('ND-701 is already in Ariadne as D21. Add as part 2?');
+    expect(bytes()).toBe(before);
+    // With a second part there, the next is part 3, and the first part is still the one named.
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ part: true })], REPOS)).toEqual({ ids: ['D22'] });
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ ticket: 'nd-701' })], REPOS)).toBe('ND-701 is already in Ariadne as D21. Add as part 3?');
+  });
+
+  it('a key in a different project is refused as today, with no "Add as part", with or without part', () => {
+    writeProject('ariadne.json', ariadne());
+    otherProject();
+    const before = bytes();
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ ticket: 'nd-7' })], REPOS)).toBe('ND-7 is already in Other as B2');
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ ticket: 'nd-7', part: true })], REPOS)).toBe('ND-7 is already in Other as B2');
+    expect(bytes()).toBe(before);
+  });
+
+  it('accepts part: true for a key this project holds, writing the ticket with its own repo, request and done when', () => {
+    writeProject('ariadne.json', ariadne());
+    expect(addPlanned(dir, 'Ariadne', 'Now', [first()], REPOS)).toEqual({ ids: ['D21'] });
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ part: true, dependsOn: ['D21'] })], REPOS)).toEqual({ ids: ['D22'] });
+    const jobs = (raw().phases as { jobs: Record<string, unknown>[] }[])[1]?.jobs ?? [];
+    expect(jobs.find((j) => j.id === 'D22')).toEqual({
+      id: 'D22',
+      request: 'Export, API side\n\nThe endpoint',
+      repo: 'r2',
+      dependsOn: ['D21'],
+      doneWhen: 'The endpoint answers',
+      moscow: 'should',
+      ticket: 'ND-701',
+    });
+    // `part` is a request to add, never written.
+    expect(bytes()).not.toContain('"part"');
+    expect(jobs.find((j) => j.id === 'D21')).toMatchObject({ repo: 'r1', request: 'Export, UI side' });
+  });
+
+  it('refuses part: true for a key in no project, saying to add the first part without it', () => {
+    writeProject('ariadne.json', ariadne());
+    const before = bytes();
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ part: true })], REPOS)).toBe("ND-701 isn't in Ariadne yet: add its first part without 'Add as part'");
+    expect(bytes()).toBe(before);
+  });
+
+  it('twice in one batch is "ticked twice" unless both are parts of a key the project already holds', () => {
+    writeProject('ariadne.json', ariadne());
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ ticket: 'ND-8' }), part({ ticket: 'nd-8' })], REPOS)).toBe('ND-8 is ticked twice');
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ ticket: 'ND-8', part: true }), part({ ticket: 'ND-8', part: true })], REPOS)).toBe(
+      "ND-8 isn't in Ariadne yet: add its first part without 'Add as part'",
+    );
+    expect(addPlanned(dir, 'Ariadne', 'Now', [first()], REPOS)).toEqual({ ids: ['D21'] });
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ part: true }), part({ part: true, repo: 'r1' })], REPOS)).toEqual({ ids: ['D22', 'D23'] });
+    // One a part and one not is still refused: the plain one is the question.
+    expect(addPlanned(dir, 'Ariadne', 'Now', [part({ part: true }), part()], REPOS)).toBe('ND-701 is already in Ariadne as D21. Add as part 4?');
+  });
+
+  it('the view shows each part as "<KEY>, part n of m", each with its own repo, request and done when', () => {
+    writeProject('ariadne.json', ariadne());
+    addPlanned(dir, 'Ariadne', 'Now', [first()], REPOS);
+    addPlanned(dir, 'Ariadne', 'Now', [part({ part: true })], REPOS);
+    const jobs = projects().view('Ariadne')?.phases[1]?.jobs ?? [];
+    const one = jobs.find((j) => j.id === 'D21');
+    const two = jobs.find((j) => j.id === 'D22');
+    expect(one).toMatchObject({ part: { n: 1, of: 2 }, repo: 'r1', request: 'Export, UI side', doneWhen: 'The button works' });
+    expect(two).toMatchObject({ part: { n: 2, of: 2 }, repo: 'r2', request: 'Export, API side\n\nThe endpoint', doneWhen: 'The endpoint answers' });
+    // A ticket with one planned job has no part.
+    expect('part' in (jobs.find((j) => j.id === 'D18') ?? {})).toBe(false);
+  });
+
+  it('the job started for a part is titled with its label', async () => {
+    writeProject('ariadne.json', ariadne());
+    addPlanned(dir, 'Ariadne', 'Now', [first()], REPOS);
+    addPlanned(dir, 'Ariadne', 'Now', [part({ part: true })], REPOS);
+    const calls: Parameters<AddJob>[0][] = [];
+    const p = projects(async (input) => {
+      calls.push(input);
+      const job = createJob({ ...input, baseBranch: 'main' }, AT);
+      store.saveJob(job);
+      return job;
+    });
+    expect(await p.start('Ariadne', 'D21', false)).toBeNull();
+    expect(await p.start('Ariadne', 'D22', false)).toBeNull();
+    expect(calls[0]).toMatchObject({ kind: 'ticket', ticketKey: 'ND-701', title: 'ND-701, part 1 of 2 · Export, UI side' });
+    expect(calls[1]).toMatchObject({ kind: 'ticket', ticketKey: 'ND-701', title: 'ND-701, part 2 of 2 · Export, API side' });
+  });
+});
+
+describe('Add from Jira: what the file holds', () => {
+
 
   it("refuses a ticket that isn't a work item key when the file loads, with its reason", () => {
     const body = ariadne();

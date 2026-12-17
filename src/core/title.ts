@@ -2,6 +2,7 @@
 // notifications show instead of the whole request. Pure.
 
 import type { Job } from './job.js';
+import { type PartOf, partLabel } from './project.js';
 
 /** A title is always under 60 characters. */
 export const TITLE_MAX = 59;
@@ -64,8 +65,20 @@ export function itemTitle(job: Pick<Job, 'request' | 'ticketKey'> & { title?: st
  * Add a repo step, else its request cut as a job with no title is (`displayTitle`'s rule). The full request stays
  * behind a click.
  */
-export function plannedTitle(planned: { request: string; repo: string; kind?: 'job' | 'add-repo' }): string {
-  return planned.kind === 'add-repo' ? `Add ${planned.repo}` : shortTitle(planned.request);
+export function plannedTitle(planned: {
+  request: string;
+  repo: string;
+  kind?: 'job' | 'add-repo';
+  ticket?: string | undefined;
+  part?: PartOf | undefined;
+}): string {
+  if (planned.kind === 'add-repo') return `Add ${planned.repo}`;
+  // A part of a ticket opens with its label, "ND-123, part 1 of 2 · <the request's first line>".
+  if (planned.ticket !== undefined && planned.part) {
+    const firstLine = planned.request.split(/\r?\n/).find((l) => l.trim() !== '') ?? '';
+    return ticketTitle(partLabel(planned.ticket, planned.part), firstLine);
+  }
+  return shortTitle(planned.request);
 }
 
 /** The job's one-line summary, or null until it has one. */

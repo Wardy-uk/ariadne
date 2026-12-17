@@ -122,7 +122,34 @@ screen on **Add a job**, **From Jira**, with the ticket already found and ticked
 its linked items before you decide. Choose the repo and phase, press **Read and check**, then **Add**: the job is added
 the same way as any other Add a job from Jira (a ticket already in a project is refused, saying where). The job is
 offered in the project and you start it when you choose. Add to project starts no job and writes nothing to Jira, and
-once the ticket is in a project, Up next stops suggesting it.
+once the ticket is in a project, Up next stops suggesting it. A ticket that needs more than one repo is added as parts:
+see **One ticket, two repos** below.
+
+### One ticket, two repos
+
+A job is one repo, and a change over more than one repo is too big for a single job. When one ticket needs a change in
+two repos, split it into **parts** in a project: each part is its own job, with its own repo, request, done when and PR.
+
+1. In the project's **Add a job**, **From Jira**, add the ticket as usual. That is its first part.
+2. Find the same ticket again (by its key) in the same project. The row shows where the first part is
+   (`In <project> as <id>`) and offers **Add as part 2?**, naming the first part. Tick it, choose the second repo, press
+   **Read and check**, write that part's request and done when, then **Add**. Adding the ticket again without ticking
+   that box is refused with the same question. A ticket that is in a different project is still refused, saying where.
+3. The parts read `<KEY>-123, part 1 of 2` and `<KEY>-123, part 2 of 2`, in the plan and on their job cards.
+4. **Order.** Set **Depends on** for the part that needs the other's change to be in first, so the repo whose change the
+   other depends on goes first: the second part is not offered until the first has merged (**Start anyway** still
+   starts it before then). A part with nothing to wait for is offered at once.
+5. **Jira is written once.** Each part keeps its own Jira cards and its own PR. The ticket is claimed (assigned to you,
+   moved to In Progress, the internal notes) when the **first part starts**: the part started later drafts no claim and
+   goes straight to its build. It is resolved (the notes that the fix is merged, and the move to Done) only when the
+   **last part has merged**: the earlier parts to merge draft nothing for it. A part that is still planned, offered,
+   waiting, running, **skipped** or ended without merging holds the resolve back, so if you drop one part, resolve the
+   ticket by hand in Jira. A part's PR moves the ticket to To Peer Review with its link once; a later part's PR finds it
+   already there, so that part's link stays on its own PR card and in the PR itself.
+
+Up next doesn't suggest a ticket once any part of it is in a project. Parts are made through a project's **Add a job**
+(which Up next's **Add to project** opens); a ticket key typed into the box's **New job** still makes one ordinary
+ticket job.
 
 ### What ARIADNE does with a ticket
 

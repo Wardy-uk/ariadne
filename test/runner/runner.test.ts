@@ -452,6 +452,32 @@ describe('Jira writes for a ticket job', () => {
     expect(jobOf().jiraWrites[0]?.result).toBe('assigned, read back');
   });
 
+  /** twg answering reads only, for ND-7 (To Do, one linked NT). */
+  const readOnlyTwg: Exec = async (file, args, opts) => {
+    if (file !== 'twg') return realExec(file, args, opts);
+    const command = args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ');
+    if (command === 'user get') return { code: 0, stdout: JSON.stringify({ data: { accountId: 'acc-nick', name: 'Nick Ward' } }), stderr: '' };
+    const issue = { key: 'ND-7', status: { name: 'To Do' }, assignee: null, issuelinks: [{ inwardIssue: { key: 'NT-9' } }] };
+    return { code: 0, stdout: JSON.stringify({ data: command.startsWith('jira workitem get') ? [issue] : {} }), stderr: '' };
+  };
+
+  it('a part of a split ticket drafts the claim when no other part has a job, and none once another has (done-when 5)', async () => {
+    const first = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec: readOnlyTwg, ticketParts: () => [{ plannedId: 'B', jobId: null, state: 'waiting' }] });
+    await first.add({ id: 'job-1', request: 'Read ND-7, part one', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
+    await until('the claim drafted', () => jobOf().jiraWrites.some((w) => w.id === 'claim-1'));
+    expect(jobOf().jiraWrites.map((w) => w.id)).toEqual(['claim-1', 'claim-2', 'claim-3', 'claim-4']);
+  });
+
+  it('the later part drafts no claim and is not held for one', async () => {
+    const second = await startRunner({ understand: [{ sleepMs: 60_000 }] }, { exec: readOnlyTwg, ticketParts: () => [{ plannedId: 'A', jobId: 'job-0', state: 'running' }] });
+    await second.add({ id: 'job-1', request: 'Read ND-7, part two', kind: 'ticket', ticketKey: 'ND-7', repoPath: repo });
+    // The claim read ends with nothing to write: no card, no claim writes, and nothing waits on Nick.
+    await until('the claim read ended', () => !jobOf().jiraWrites.some((w) => w.state === 'writing') && jobOf().running);
+    expect(jobOf().jiraWrites).toEqual([]);
+    expect(jobOf().waiting).toBeNull();
+    expect(waitsOnYou(jobOf())).toBe(false);
+  });
+
   it("refuses to write while twg's account isn't confirmed, saying why, and writes once it is (done-when 11)", async () => {
     const api: string[] = [];
     const jiraExec: Exec = async (file, args, opts) => {
@@ -1789,6 +1815,42 @@ describe('after the merge', () => {
     // (The queued one is started by the scheduler as usual: it is simply not taken for merged.)
     expect(job('queued').stage).not.toBe('done');
     expect(job('cleared').stage).toBe('pr');
+  });
+
+  /** twg for ND-7 at To Peer Review with one linked NT: reads only. */
+  const peerReviewTwg: Exec = async (file, args, opts) => {
+    if (file !== 'twg') return mergeExec(file, args, opts);
+    const command = args.slice(0, args.findIndex((a) => a.startsWith('-'))).join(' ');
+    if (command === 'user get') return { code: 0, stdout: JSON.stringify({ data: { accountId: 'acc-nick', name: 'Nick Ward' } }), stderr: '' };
+    const issue = { key: 'ND-7', status: { name: 'To Peer Review' }, assignee: { accountId: 'acc-nick' }, issuelinks: [{ inwardIssue: { key: 'NT-9' } }] };
+    return { code: 0, stdout: JSON.stringify({ data: command.startsWith('jira workitem get') ? [issue] : {} }), stderr: '' };
+  };
+
+  it('the last part to merge drafts the resolve; a part merging while another is open, skipped or ended drafts none (done-when 6)', async () => {
+    repoSettings({ deployAfterMerge: 'off' });
+    const others: Record<string, { plannedId: string; jobId: string | null; state: 'planned' | 'running' | 'merged' | 'ended' }> = {
+      last: { plannedId: 'B', jobId: 'job-2', state: 'merged' },
+      open: { plannedId: 'B', jobId: 'job-2', state: 'running' },
+      skipped: { plannedId: 'B', jobId: null, state: 'planned' },
+      ended: { plannedId: 'B', jobId: 'job-2', state: 'ended' },
+    };
+    prs = {};
+    for (const id of Object.keys(others)) {
+      seedAtPr(id, { kind: 'ticket', ticketKey: 'ND-7', prUrl: `${PR}-${id}` });
+      prs[`${PR}-${id}`] = { state: 'MERGED', sha: SHA };
+    }
+    const runner = await start({ exec: peerReviewTwg, ticketParts: (j) => [others[j.id] as (typeof others)[string]] });
+    await runner.watchPrs();
+    await until('every merged read ended', () => Object.keys(others).every((id) => job(id).stage === 'done' && !job(id).jiraWrites.some((w) => w.state === 'writing')));
+    // Only the last part to merge drafts the NT notes and the move to Done.
+    expect(job('last').jiraWrites.map((w) => w.id)).toEqual(['merged-1', 'merged-2', 'merged-3']);
+    expect(job('last').jiraWrites.map((w) => w.kind)).toEqual(['internal-note', 'labs', 'transition']);
+    for (const id of ['open', 'skipped', 'ended']) {
+      expect(job(id).jiraWrites, id).toEqual([]);
+      // It ends in Done with nothing waiting on Nick.
+      expect(job(id)).toMatchObject({ stage: 'done', closed: null });
+      expect(waitsOnYou(job(id)), id).toBe(false);
+    }
   });
 
   it('asks again by itself every few minutes (the interval set short here)', async () => {
