@@ -43,6 +43,7 @@ export function fakeGit(w: World): { exec: Exec; calls: Call[] } {
     if (sub === 'remote' && a === 'get-url') return a && b && w.remotes[b] ? ok(`https://example.test/${b}.git\n`) : fail(`error: No such remote '${b}'`, 2);
     if (sub === 'config') return ok(`https://example.test/${args[2]}\n`);
     if (sub === 'fetch' && b?.startsWith('+refs/heads/')) {
+      if (w.failFetch[a as string]) return fail(w.failFetch[a as string] as string, 128);
       const trunk = b.slice('+refs/heads/'.length).split(':')[0] as string;
       const tip = w.remotes[a as string]?.[trunk];
       if (!tip) return fail(`fatal: couldn't find remote ref refs/heads/${trunk}`, 128);

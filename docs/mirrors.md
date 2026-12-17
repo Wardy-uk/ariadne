@@ -28,7 +28,7 @@ In the window, the foot of the **Add a repo** tab lists each repo that has mirro
 
 **A job's branch.** Wherever ARIADNE pushes a job's branch to the PR remote (opening the PR, and Bring up to date), it then pushes the same branch to each mirror: `git push <mirror> refs/heads/work-loop/<job>:refs/heads/work-loop/<job>`. Each remote's result is its own. The PR remote goes first; if its push fails, the step fails as it always did and no mirror is tried.
 
-**The trunk after a merge.** When ARIADNE sees the job's PR merged on the PR remote (the PR watch, **It is merged**, or ARIADNE's own Merge), it fetches the PR remote's trunk and, for each mirror, the mirror's trunk. If the mirror's trunk is behind the PR remote's (an ancestor of it), it pushes the PR remote's trunk commit onto the mirror's trunk: `git push <mirror> <sha>:refs/heads/<trunk>`. A mirror already at that commit, or beyond it, gets nothing.
+**The trunk after a merge.** When ARIADNE sees the job's PR merged on the PR remote (the PR watch, **It is merged**, or ARIADNE's own Merge), it fetches the PR remote's trunk and, for each mirror, the mirror's trunk (into the checkout's own remote-tracking ref for that mirror, a local copy only, never FETCH_HEAD, which any other fetch in the checkout rewrites). If the mirror's trunk is behind the PR remote's (an ancestor of it), it pushes the PR remote's trunk commit onto the mirror's trunk: `git push <mirror> <sha>:refs/heads/<trunk>`. A mirror already at that commit, or beyond it, gets nothing.
 
 Git's own login is used, with its prompts off, as for every other push. ARIADNE stores no token for a mirror.
 

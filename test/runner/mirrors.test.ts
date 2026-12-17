@@ -246,12 +246,13 @@ describe('followTrunk', () => {
     ]);
     expect(w.remotes.gh?.main).toBe(sha(3));
     expect(w.remotes.bb?.main).toBe(sha(3));
-    // The PR remote's trunk was fetched first, then each mirror's, writing no ref of its own (FETCH_HEAD only).
+    // The PR remote's trunk was fetched first, then each mirror's, each into its own remote-tracking ref (never FETCH_HEAD).
     expect(lines(git.calls).filter((l) => l.includes('fetch'))).toEqual([
       `git fetch azdo +refs/heads/main:refs/remotes/azdo/main`,
-      'git fetch gh refs/heads/main',
-      'git fetch bb refs/heads/main',
+      'git fetch gh +refs/heads/main:refs/remotes/gh/main',
+      'git fetch bb +refs/heads/main:refs/remotes/bb/main',
     ]);
+    expect(lines(git.calls)).not.toContain('git rev-parse FETCH_HEAD');
     for (const c of git.calls.filter((c) => c.args[0] === 'push' || c.args[0] === 'fetch')) expect(c.env).toMatchObject({ GIT_TERMINAL_PROMPT: '0' });
     everyCall.push(...git.calls);
   });

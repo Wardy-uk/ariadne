@@ -98,8 +98,8 @@ export async function mirrorBranch(exec: Exec, w: Pick<Workspace, 'worktree' | '
  * After a merge: fetches the PR remote's trunk, and for each mirror fetches its trunk and compares. A mirror whose trunk
  * is an ancestor of the PR remote's gets that commit pushed onto its trunk (a fast-forward by construction); one already
  * at it or beyond it gets nothing; any other is `diverged` and gets nothing. Results are separate per mirror. With no
- * mirrors it makes no git call at all. A mirror's trunk is read with a fetch that writes no ref (FETCH_HEAD only), so a
- * diverged one is seen, never overwritten.
+ * mirrors it makes no git call at all. A mirror's trunk is fetched into its own remote-tracking ref (local only), so a
+ * diverged one is seen, never overwritten on the mirror, and no other fetch in the checkout can change what is read.
  */
 export async function followTrunk(
   exec: Exec,
@@ -132,10 +132,14 @@ async function followOne(exec: Exec, repoPath: string, remote: string, trunk: st
   } catch (err) {
     return failed(err instanceof Error ? err.message : String(err));
   }
-  const fetched = await git(exec, repoPath, ['fetch', remote, `refs/heads/${trunk}`]);
-  if (fetched instanceof Error || fetched.code !== 0) return failed(whyOf(remote, fetched));
-  const read = await git(exec, repoPath, ['rev-parse', 'FETCH_HEAD']);
-  const mirrorSha = read instanceof Error || read.code !== 0 ? '' : read.stdout.trim();
+  // Read into the mirror's own remote-tracking ref (as the PR remote's is), never FETCH_HEAD: every fetch in this checkout
+  // rewrites FETCH_HEAD, so another job's start or a deploy could land between the fetch and the read.
+  let mirrorSha: string;
+  try {
+    mirrorSha = await fetchTrunk(exec, repoPath, trunk, remote);
+  } catch (err) {
+    return failed(whyOf(remote, err instanceof Error ? err : new Error(String(err))));
+  }
   if (!isSha(mirrorSha)) return failed(`couldn't read ${remote}'s ${trunk}`);
   if (mirrorSha.toLowerCase() === prSha.toLowerCase()) return { remote, state: 'already' };
 

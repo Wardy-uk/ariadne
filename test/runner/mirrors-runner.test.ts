@@ -254,7 +254,7 @@ describe('the trunk after a merge', () => {
     seed(atPr());
     const runner = await start();
     expect(runner.dispatch('job-1', { type: 'PrMerged', sha: sha(3) })).toBeNull();
-    await until('the follow ran', () => gitLines().some((l) => l.includes('merge-base') || l === 'rev-parse FETCH_HEAD'));
+    await until('the follow ran', () => gitLines().some((l) => l.includes('merge-base') || l === 'rev-parse refs/remotes/gh/main'));
     await new Promise((r) => setTimeout(r, 100));
     expect(pushes()).toEqual([]);
     expect(mirrorIssuesOf(job())).toEqual([]);
