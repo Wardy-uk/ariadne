@@ -4,11 +4,12 @@
 // Node still parses (no ?., no ??, no top-level await): a Node that is too old gets the sentence saying so, not a
 // syntax error. test/scripts/setup.test.ts holds it to that.
 
-import { createRequire } from 'node:module';
 import { join, posix, win32 } from 'node:path';
+import appId from './app-id.cjs';
 
-// ARIADNE's app id, from the one file that defines it (CommonJS, so an ES module reads it through require).
-const { APP_ID } = createRequire(import.meta.url)('./app-id.cjs');
+// ARIADNE's app id, from the one file that defines it. A static import, not a runtime require: the app bundles this
+// file into dist/app/main.mjs, and a require would look for ./app-id.cjs beside the bundle, where nothing is.
+const { APP_ID } = appId;
 
 export const NODE_DOWNLOAD = 'https://nodejs.org';
 export const GIT_DOWNLOAD = 'https://git-scm.com';
