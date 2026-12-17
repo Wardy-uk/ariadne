@@ -53,7 +53,7 @@ import {
   unmovable,
   viewOf,
 } from '../core/project.js';
-import { goalsLines, goalsOf } from '../core/goals.js';
+import { type GoalsView, goalsLines, goalsOf } from '../core/goals.js';
 import { ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
 import type { PlannedDraft } from '../core/workitem.js';
@@ -719,9 +719,14 @@ export class Projects {
    * reads: it writes nothing and adds no job.
    */
   goalsText(): string {
-    const { dir, note } = goalsDirOf(this.opts.dataDir);
-    const view = goalsOf(readGoals(dir), this.read().projects, this.opts.store.allJobs(), this.skipped());
+    const { view, dir, note } = this.goalsView();
     return [goalsLines(view, dir), ...(note !== null ? [`note: ${note}`] : [])].join('\n');
+  }
+
+  /** The goals as they stand now (notes read fresh, the projects and jobs as they are), for `ctl goals` and the Goals screens. Reads only. */
+  goalsView(jobs: Job[] = this.opts.store.allJobs()): { view: GoalsView; dir: string; note: string | null } {
+    const { dir, note } = goalsDirOf(this.opts.dataDir);
+    return { view: goalsOf(readGoals(dir), this.read().projects, jobs, this.skipped()), dir, note };
   }
 
   /** One project's view, by its name (case ignored), or null. */

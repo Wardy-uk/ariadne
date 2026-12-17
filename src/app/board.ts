@@ -8,6 +8,7 @@ import {
   type Deploy,
   type JiraWrite,
   type Job,
+  type MirrorIssue,
   type PendingApproval,
   type PrDraft,
   type SizeLimitWait,
@@ -20,6 +21,8 @@ import {
   isAnswered,
   isHandedOff,
   isGitHubPr,
+  mirrorIssuesOf,
+  mirrorLine,
   nextJiraWrite,
   prStillOpen,
   restartHeld,
@@ -72,6 +75,8 @@ export type WaitItem =
   | { kind: 'jira-write'; write: JiraWrite }
   /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
   | { kind: 'deploy'; deploy: Deploy }
+  /** A mirror remote didn't get the job's branch or the merged trunk, or its trunk has diverged: Retry (not for a diverged one) and Dismiss. */
+  | { kind: 'mirror'; issue: MirrorIssue }
   /**
    * A tool's sign-in lapsed (or it isn't installed): "twg is signed out: sign in again", with Sign in. It stands in place
    * of the stop (claude, gh) or the failed Jira write (twg) it explains, which `on` holds for the panel's other answers.
@@ -99,6 +104,7 @@ export function waitItems(job: Job): WaitItem[] {
     items.push(hold !== null ? { kind: 'sign-in', hold, on: item } : item);
   }
   if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
+  for (const issue of mirrorIssuesOf(job)) items.push({ kind: 'mirror', issue });
   return items;
 }
 
@@ -240,6 +246,8 @@ export function waitLabel(item: StripItem): string {
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
     case 'deploy':
       return item.deploy.state === 'failed' ? deployFailedLine(item.deploy) : `Waiting on you: ${deployQuestion(item.deploy)}`;
+    case 'mirror':
+      return mirrorLine(item.issue);
     case 'sign-in':
       return signInLine(item.hold);
   }

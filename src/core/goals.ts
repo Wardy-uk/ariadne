@@ -225,23 +225,40 @@ export interface GoalSummary {
   state: GoalState;
 }
 
-function longestChain(route: RouteNode[]): number {
+/**
+ * The `refKey`s of one longest chain of unmerged jobs along `dependsOn`, from the job that needs the rest down to the
+ * deepest dependency; empty when everything has merged. A tie goes to the first node in route order. The one rule for
+ * "longest chain": the summary's length is its length, and the goal screen marks these.
+ */
+export function longestChainKeys(route: RouteNode[]): string[] {
   const byKey = new Map(route.map((n) => [refKey(n.project, n.id), n]));
-  const memo = new Map<string, number>();
+  const memo = new Map<string, string[]>();
   const onPath = new Set<string>();
-  const depth = (key: string): number => {
+  const chain = (key: string): string[] => {
     const node = byKey.get(key);
-    if (!node || node.state === 'merged' || onPath.has(key)) return 0;
+    if (!node || node.state === 'merged' || onPath.has(key)) return [];
     const known = memo.get(key);
     if (known !== undefined) return known;
     onPath.add(key);
-    const length = 1 + Math.max(0, ...node.deps.map(depth));
+    let best: string[] = [];
+    for (const d of node.deps) {
+      const c = chain(d);
+      if (c.length > best.length) best = c;
+    }
     onPath.delete(key);
-    memo.set(key, length);
-    return length;
+    const out = [key, ...best];
+    memo.set(key, out);
+    return out;
   };
-  return Math.max(0, ...route.map((n) => depth(refKey(n.project, n.id))));
+  let best: string[] = [];
+  for (const n of route) {
+    const c = chain(refKey(n.project, n.id));
+    if (c.length > best.length) best = c;
+  }
+  return best;
 }
+
+const longestChain = (route: RouteNode[]): number => longestChainKeys(route).length;
 
 export function goalSummary(route: RouteNode[], projects: ResolvedProject[], jobs: Job[], confirmed: boolean): GoalSummary {
   const merged = route.filter((n) => n.state === 'merged').length;

@@ -15,6 +15,7 @@ import {
   type SizeLimitWait,
   type SizeOverride,
   type JobOutcome,
+  type MirrorIssue,
   type PendingApproval,
   type PlanSize,
   type PrChecks,
@@ -38,6 +39,9 @@ import {
   isSha,
   hostName,
   liftedLimits,
+  mirrorIssuesOf,
+  mirrorLine,
+  mirrorRetryable,
   nextJiraWrite,
   prStillOpen,
   restartHeld,
@@ -144,6 +148,13 @@ export type Effect =
   | { type: 'DropHandoff' }
   /** The data card was answered (or refused): remove data-request.md, so the resumed run isn't read as asking again. */
   | { type: 'DropDataRequest' }
+  /**
+   * The PR merged: follow the trunk onto each of the repo's mirrors (repos.json `mirrors`), as a fast-forward only. Does
+   * nothing for a repo with no mirrors. Ends with MirrorFailed for a failed push or a diverged mirror, else nothing.
+   */
+  | { type: 'MirrorTrunk' }
+  /** Nick's Retry on a mirror card: push to that one mirror again (its branch, or its trunk). Ends with MirrorDone or MirrorFailed. */
+  | { type: 'RetryMirror'; remote: string; kind: 'push' | 'trunk'; branch?: string }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -316,7 +327,15 @@ export type JobEvent =
   /** The app made the new repo's remote and pushed (ok), or couldn't (the card stays, with why). */
   | { type: 'RemoteCreated'; ok: boolean; error?: string }
   /** The app added an approved phase to the project's file (ok), or couldn't (the gate stays, with why). */
-  | { type: 'PhaseAdded'; ok: boolean; error?: string };
+  | { type: 'PhaseAdded'; ok: boolean; error?: string }
+  /** The runner's, never the window's: a mirror push failed, or its trunk has diverged. Adds or replaces the issue by remote and kind. */
+  | { type: 'MirrorFailed'; issue: MirrorIssue }
+  /** The runner's: a retry reached the mirror. Takes off its issue (`kind` missing: every issue of that remote). */
+  | { type: 'MirrorDone'; remote: string; kind?: MirrorIssue['kind'] }
+  /** Nick's Retry on a mirror's card (`kind` missing: every issue of that remote that can be retried). Never for a diverged trunk. */
+  | { type: 'MirrorRetry'; remote: string; kind?: MirrorIssue['kind'] }
+  /** Nick takes a mirror's card away without pushing (`kind` missing: every issue of that remote). */
+  | { type: 'MirrorDismiss'; remote: string; kind?: MirrorIssue['kind'] };
 
 export interface Transition {
   job: Job;
@@ -723,9 +742,43 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return clear(job, false, at);
     }
 
+    case 'MirrorFailed': {
+      if (job.cleared !== null) return reject(job, 'the job is cleared');
+      const issue = event.issue;
+      const same = (i: MirrorIssue): boolean => i.remote === issue.remote && i.kind === issue.kind;
+      const have = mirrorIssuesOf(job);
+      const issues = have.some(same) ? have.map((i) => (same(i) ? issue : i)) : [...have, issue];
+      return ok({ ...job, mirrorIssues: issues }, [notify(job, mirrorLine(issue))]);
+    }
+
+    case 'MirrorDone': {
+      const left = mirrorIssuesOf(job).filter((i) => !mirrorMatches(i, event));
+      if (left.length === mirrorIssuesOf(job).length) return reject(job, `no mirror issue for ${event.remote}`);
+      return ok({ ...job, mirrorIssues: left }, [notify(job, `mirrored to ${event.remote}`)]);
+    }
+
+    case 'MirrorRetry': {
+      const matching = mirrorIssuesOf(job).filter((i) => mirrorMatches(i, event));
+      if (matching.length === 0) return reject(job, `no mirror issue for ${event.remote}`);
+      const retry = matching.filter(mirrorRetryable);
+      if (retry.length === 0) return reject(job, `${event.remote}'s trunk has diverged: bring it back in line by hand, then dismiss the card`);
+      return ok(
+        job,
+        retry.map((i): Effect => ({ type: 'RetryMirror', remote: i.remote, kind: i.kind as 'push' | 'trunk', ...(i.branch === undefined ? {} : { branch: i.branch }) })),
+      );
+    }
+
+    case 'MirrorDismiss': {
+      const left = mirrorIssuesOf(job).filter((i) => !mirrorMatches(i, event));
+      if (left.length === mirrorIssuesOf(job).length) return reject(job, `no mirror issue for ${event.remote}`);
+      return ok({ ...job, mirrorIssues: left }, [notify(job, `dismissed the mirror card for ${event.remote}`)]);
+    }
+
     case 'AutoClear': {
       const refusal = clearRefusal(job);
       if (refusal !== null) return reject(job, refusal);
+      // A diverged mirror never disappears with the board's tidy-up: Nick sees it, or clears the job himself.
+      if (mirrorIssuesOf(job).length > 0) return reject(job, 'a mirror needs you: only Nick clears it');
       if (prStillOpen(job)) return reject(job, 'its PR is still open: only Nick clears it');
       // The hand off is the product: handoff.md lives only in the worktree, so no one but Nick clears it.
       if (isHandedOff(job)) return reject(job, 'it was handed off: only Nick clears it');
@@ -975,7 +1028,12 @@ function deployInterrupted(job: Job): Job {
 function merged(job: Job, sha: string | null, at: string): Transition {
   const done: Job = { ...moveStage(job, 'done', at), step: null, waiting: null, prMerge: null, merging: null, mergeWhenReady: null, mergeError: null };
   const t = withJira(ok(done), 'merged');
-  return { ...t, effects: [...t.effects, { type: 'PlanDeploy', sha }] };
+  return { ...t, effects: [...t.effects, { type: 'PlanDeploy', sha }, { type: 'MirrorTrunk' }] };
+}
+
+/** Whether a mirror issue is the one an event names: the remote, and the kind when it names one. */
+function mirrorMatches(issue: MirrorIssue, event: { remote: string; kind?: MirrorIssue['kind'] }): boolean {
+  return issue.remote === event.remote && (event.kind === undefined || issue.kind === event.kind);
 }
 
 /** The app merges the PR: Nick's Merge, or his Merge when checks pass once they have. The only way to the MergePr effect. */
@@ -1358,7 +1416,8 @@ function clearRefusal(job: Job): string | null {
 
 /** Clears a done job from the board. Its stage, PR link, Jira writes and the rest of its record stay as they are. */
 function clear(job: Job, auto: boolean, at: string): Transition {
-  return ok({ ...job, cleared: { at, auto } }, [
+  // Clearing by hand drops a mirror's card with the rest: the job is off the board.
+  return ok({ ...job, cleared: { at, auto }, ...(mirrorIssuesOf(job).length > 0 ? { mirrorIssues: [] } : {}) }, [
     { type: 'RemoveWorktrees' },
     notify(job, auto ? 'cleared from the board after 7 days in Done' : 'cleared from the board'),
   ]);

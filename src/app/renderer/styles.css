@@ -402,3 +402,35 @@ span.moscow-tag { display: inline-block; }
 .cost-table .cost-total td { font-weight: 600; border-top: 2px solid var(--line); }
 .cost-screen .panel { margin: 12px 0; }
 .cost-period { display: flex; gap: 8px; margin: 8px 0; }
+
+/* Goals (src/app/renderer/Goals.tsx, GoalScreen.tsx): ranked rows, a route drawn as columns, the folder field. */
+.card-serves { font-size: 12px; color: var(--muted); }
+.job-serves { margin: 0 0 4px; }
+.goal-list { list-style: none; margin: 12px 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.goal-row { display: flex; gap: 10px; align-items: flex-start; background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 10px 14px; cursor: grab; }
+.goal-row.drop-over { border-color: var(--accent); box-shadow: 0 0 0 2px var(--accent); }
+.goal-row.all-merged { border-color: var(--wait-line); background: var(--wait-bg); }
+.goal-row.confirmed { opacity: 0.8; }
+.goal-handle { flex: none; color: var(--muted); font-size: 18px; line-height: 1.2; user-select: none; }
+.goal-title { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; }
+.goal-name { font-weight: 700; font-size: 15px; }
+.goal-progress { display: flex; align-items: center; gap: 10px; margin: 0 0 4px; }
+.goal-bar { width: 220px; max-width: 50%; height: 10px; accent-color: var(--accent); }
+.goal-facts { margin: 0 0 4px; }
+.goal-confirm { display: flex; align-items: center; gap: 10px; margin: 6px 0 0; color: var(--wait-text); }
+.goals-empty { margin: 12px 0; }
+.goals-dir { margin-top: 24px; }
+.goals-dir .actions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.goals-dir-input { flex: 1; min-width: 240px; }
+.route { display: flex; gap: 16px; align-items: flex-start; overflow-x: auto; padding-bottom: 8px; }
+.route-col { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; min-width: 200px; max-width: 260px; }
+.route-box { --edge: var(--line); background: var(--panel); border: 1px solid var(--line); border-left: 4px solid var(--edge); border-radius: 8px; }
+.route-box.merged { --edge: #2e8b57; opacity: 0.7; }
+.route-box.chain { --edge: var(--wait-line); }
+.route-box.missing { border-style: dashed; border-left-style: dashed; --edge: var(--stop-line); }
+.route-box.blocked { background: var(--wait-bg); }
+.route-open, .route-static { display: flex; flex-direction: column; gap: 2px; width: 100%; box-sizing: border-box; padding: 8px 10px; text-align: left; border: 0; background: none; min-height: 0; }
+.route-open { cursor: pointer; color: inherit; }
+.route-id { font-weight: 700; }
+.route-line { font-size: 13px; overflow-wrap: anywhere; }
+.chain-badge, .blocker-badge { align-self: flex-start; padding: 0 6px; border: 1px solid var(--wait-line); border-radius: 8px; color: var(--wait-text); font-size: 11px; font-weight: 600; line-height: 1.5; }
