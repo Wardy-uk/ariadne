@@ -799,6 +799,37 @@ describe('MoSCoW ratings and moves, saved to the project file', () => {
   });
 });
 
+describe('a project that bypasses the hand-off card (bypassHandoff)', () => {
+  it('"bypassHandoff": true resolves with the flag; missing or false resolves with no such field', () => {
+    writeProject('test.json', { ...testProject(), bypassHandoff: true });
+    expect(readProjects(dir, REPOS).projects[0]!.bypassHandoff).toBe(true);
+    writeProject('test.json', { ...testProject(), bypassHandoff: false });
+    expect('bypassHandoff' in readProjects(dir, REPOS).projects[0]!).toBe(false);
+    writeProject('test.json', testProject());
+    expect('bypassHandoff' in readProjects(dir, REPOS).projects[0]!).toBe(false);
+  });
+
+  it('refuses a "bypassHandoff" that is not true or false, naming it', () => {
+    writeProject('test.json', { ...testProject(), bypassHandoff: 'yes' });
+    const { projects: list, errors } = readProjects(dir, REPOS);
+    expect(list).toEqual([]);
+    expect(errors[0]?.reason).toContain('bypassHandoff');
+  });
+
+  it('its planned jobs start with sizeBypass; another project\'s carry none', async () => {
+    writeProject('test.json', { ...testProject(), bypassHandoff: true });
+    const { add, calls } = fakeAdd();
+    expect(await projects(add).start('Test', 'A', false)).toBeNull();
+    expect(calls[0]!.sizeBypass).toBe(true);
+    expect(jobOf('A').sizeBypass).toBe(true);
+    writeProject('test.json', testProject());
+    const other = fakeAdd();
+    expect(await projects(other.add).start('Test', 'C', false)).toBeNull();
+    expect('sizeBypass' in other.calls[0]!).toBe(false);
+    expect(jobOf('C').sizeBypass ?? false).toBe(false);
+  });
+});
+
 describe('a hard planned job (check 10)', () => {
   it('"hard": true starts a hard job; one without it starts a job that is not', async () => {
     const body = testProject();

@@ -406,3 +406,85 @@ describe('old saved jobs (check 13)', () => {
     expect(outcomeLine(old as Job)).toBeNull();
   });
 });
+
+describe("a bypass project's job never raises the size card (bypassHandoff)", () => {
+  const bypassJob = (overrides: Partial<Parameters<typeof createJob>[0]> = {}): Job =>
+    newJob({ sizeBypass: true, project: { project: 'Big Bang', plannedId: 'D1' }, ...overrides });
+  const overList = parseFileList('## Files\n' + Array.from({ length: 7 }, (_, i) => `- src/f${i}.ts`).join('\n')) ?? [];
+  const over = { measure: measureList(overList, limits), limits };
+  const handoff = { summary: 'A new billing module', limit: 'more than one repo' };
+  const handoffEvents = (job: Job): { job: Job; effects: Effect[] } =>
+    drive(job, { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { handoff }));
+
+  it('a plan over the limit goes on to the plan gate, recording the breaches against the project', () => {
+    const { job } = drive(bypassJob(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { ...brief, visibleChange: true }), started('plan', 'A'), finished('plan', { planExists: true, size: over }));
+    expect(job.waiting).toEqual({ kind: 'approve-plan' });
+    expect(job.sizeOverrides).toHaveLength(1);
+    expect(job.sizeOverrides?.[0]).toMatchObject({ by: 'project Big Bang', at: T1, after: 'plan' });
+    expect(job.sizeOverrides?.[0]?.breaches.map((b) => b.limit)).toEqual(['files']);
+  });
+
+  it('with no plan step, a brief over the limit goes on to the build', () => {
+    const { job, effects } = drive(bypassJob(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { ...brief, size: over }));
+    expect(job.waiting).toBeNull();
+    expect(effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'build' });
+    expect(job.sizeOverrides?.[0]?.after).toBe('plan');
+  });
+
+  it('a build over the limit goes on to review, and the override is recorded', () => {
+    const { job, effects } = drive(bypassJob(), ...built({ size: sizeOf(files(9, 50)) }));
+    expect(job.waiting).toBeNull();
+    expect(job.reviewPasses).toBe(1);
+    expect(effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'review' });
+    expect(job.sizeOverrides).toHaveLength(1);
+    expect(job.sizeOverrides?.[0]).toMatchObject({ by: 'project Big Bang', after: 'build' });
+    expect(job.sizeOverrides?.[0]?.breaches.map((b) => b.limit)).toEqual(['files', 'lines']);
+  });
+
+  it('a fix over the limit goes on to the re-check', () => {
+    const reviewed = drive(bypassJob(), ...built({ size: sizeOf(files(3)) }), started('review', 'C'), finished('review', { findingsExists: true, openFindings: 2 }), started('fix', 'F')).job;
+    const { job, effects } = drive(reviewed, finished('fix', { hasChanges: true, size: sizeOf(files(9, 50)) }));
+    expect(job.waiting).toBeNull();
+    expect(effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'recheck' });
+    expect(job.sizeOverrides?.[0]).toMatchObject({ after: 'fix' });
+  });
+
+  it("understand's hand-off runs understand again on its author session, told to carry on, and drops handoff.md", () => {
+    const { job, effects } = handoffEvents(bypassJob());
+    expect(job.waiting).toBeNull();
+    expect(job.stage).toBe('understanding');
+    expect(job.running).toBe(true);
+    expect(job.sizeOverrides).toEqual([{ at: T1, by: 'project Big Bang', after: 'understand', breaches: [], reason: handoff }]);
+    const run = effects.find((e) => e.type === 'RunStep');
+    expect(run).toMatchObject({ step: 'understand', session: { mode: 'resume', sessionId: 'A' } });
+    expect((run as { message: string }).message).toContain('carry on past your hand-off (more than one repo)');
+    expect(types(effects)).toContain('DropHandoff');
+    expect(types(effects)).not.toContain('HandOff');
+  });
+
+  it('a second hand-off from the rerun raises the card as normal: no endless loop', () => {
+    const carried = handoffEvents(bypassJob()).job;
+    const again = drive(carried, finished('understand', { handoff: { summary: 'Still too big', limit: 'a schema change' } }));
+    expect(again.job.waiting).toMatchObject({ kind: 'size-limit', after: 'understand', reason: { limit: 'a schema change' } });
+    expect(again.job.sizeOverrides).toHaveLength(1);
+    expect(types(again.effects)).not.toContain('RunStep');
+  });
+
+  it('a job without the flag still raises the card at each point, and Hand off and Carry on still work', () => {
+    const plain = (): Job => newJob({ project: { project: 'Big Bang', plannedId: 'D1' } });
+    expect(handoffEvents(plain()).job.waiting).toMatchObject({ kind: 'size-limit', after: 'understand' });
+    const planned = drive(plain(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { ...brief, visibleChange: true }), started('plan', 'A'), finished('plan', { planExists: true, size: over })).job;
+    expect(planned.waiting).toMatchObject({ kind: 'size-limit', after: 'plan' });
+    expect(planned.sizeOverrides ?? []).toEqual([]);
+    const tripped = drive(plain(), ...built({ size: sizeOf(files(9, 50)) })).job;
+    expect(tripped.waiting).toMatchObject({ kind: 'size-limit', after: 'build' });
+    expect(drive(tripped, { type: 'SizeCarryOn', by: 'Nick' }).effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'review' });
+    expect(drive(tripped, { type: 'SizeHandOff' }).job.outcome).toMatchObject({ kind: 'handoff' });
+  });
+
+  it('a job within the limits is unchanged, with no override recorded', () => {
+    const { job, effects } = drive(bypassJob(), ...built({ size: sizeOf(files(5, 40)) }));
+    expect(job.sizeOverrides ?? []).toEqual([]);
+    expect(effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'review' });
+  });
+});
