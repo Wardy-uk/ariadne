@@ -96,9 +96,10 @@ export interface NewRelease {
 
 /**
  * The release gh found, if it is one to download: not a draft, not a prerelease, a version newer than the running
- * one, carrying the installer and the manifest. Else why not, in words (`newest` is set when it is simply not newer).
+ * one, carrying the installer and the manifest. Else why not, in words (`newest` is set when it is simply not newer;
+ * `missing` when it is newer but lacks an asset, which the updater reports as a failure).
  */
-export function pickRelease(release: GhRelease, current: string): NewRelease | { none: string; newest?: string } {
+export function pickRelease(release: GhRelease, current: string): NewRelease | { none: string; newest?: string; missing?: true } {
   const tag = typeof release.tagName === 'string' ? release.tagName : '';
   const version = versionOfTag(tag);
   if (!tag || !parseVersion(version)) return { none: `the newest release's tag "${tag}" isn't a version` };
@@ -110,7 +111,8 @@ export function pickRelease(release: GhRelease, current: string): NewRelease | {
     : [];
   const installer = installerName(version);
   for (const needed of [installer, MANIFEST_NAME]) {
-    if (!names.includes(needed)) return { none: `${tag} has no ${needed}` };
+    // A newer release you can't install is a failure to say, never "up to date" (`missing`).
+    if (!names.includes(needed)) return { none: `${tag} has no ${needed}`, missing: true };
   }
   return { tag, version, installer, manifest: MANIFEST_NAME };
 }

@@ -323,6 +323,9 @@ When the update repo moves (for example to the company's GitHub Enterprise), you
 (`%LOCALAPPDATA%\work-loop`); the next check uses it, with no restart. For an Enterprise host, sign gh in to it first:
 `gh auth login --hostname <host>`.
 
+[`docs/updates.md`](updates.md) has the detail: what each About line means, how to see the running version and a
+waiting update, how to go back to the previous release, and what changes if the repo is public or moves.
+
 ## Uninstalling
 
 Uninstall **ARIADNE** from Settings, Apps. It asks whether to delete your ARIADNE data too (your jobs, the repos it

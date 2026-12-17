@@ -256,7 +256,11 @@ export class AppUpdater {
       return this.set({ kind: 'failed', why: `gh's answer about ${source.text} wasn't JSON` });
     }
     const picked = pickRelease(typeof release === 'object' && release !== null ? release : {}, than);
-    if ('none' in picked) return this.set({ kind: 'current', newest: picked.newest ?? null, why: picked.none });
+    if ('none' in picked) {
+      // A newer release with no installer (or one for another version) can't be installed: that is a failure to show.
+      if (picked.missing) return this.set({ kind: 'failed', why: picked.none });
+      return this.set({ kind: 'current', newest: picked.newest ?? null, why: picked.none });
+    }
 
     // Already downloaded and checked (an earlier check, or this one after a restart): nothing to fetch again.
     const staged = this.staged();
@@ -329,6 +333,56 @@ export class AppUpdater {
     this.opts.onChange?.();
     return state;
   }
+}
+
+/** What Restart to install needs of the runner: its hold (A2's rule, as restart-self's), which the Runner fits. */
+export interface InstallHold {
+  /** Holds the queue and resolves once no step runs, calling `waiting` with how many still do. */
+  restartWhenIdle(holder: string, waiting: (running: number) => void): Promise<void>;
+  releaseHold(holder: string): void;
+}
+
+export interface RestartToInstallDeps {
+  /** Null in a checkout, which never installs. */
+  updater: AppUpdater | null;
+  hold: InstallHold;
+  /** Starts the install helper for the staged update: why not, or null once it has started. */
+  startInstaller(staged: StagedUpdate): Promise<string | null>;
+  quit(): void;
+  isQuitting(): boolean;
+  /** Says why the install couldn't start (a desktop notification). */
+  notify(why: string): void;
+  /** Whether Restart to install has begun, so a second press while it waits does nothing. */
+  state: { restarting: boolean };
+}
+
+/**
+ * Restart to install, and Try again after a failed install (A2's rules, as restart-self): the queue is held, so no
+ * queued job starts; while any step runs it waits, saying how many; once none runs, the installer starts and the app
+ * quits. Never mid-step. Returns why not, or null once it has begun.
+ */
+export function restartToInstall(d: RestartToInstallDeps): string | null {
+  const { updater, hold, state } = d;
+  if (!updater) return 'ARIADNE updates itself only as an installed copy.';
+  if (state.restarting) return null;
+  if (updater.view().state.kind === 'install-failed') updater.forgetAttempt();
+  const staged = updater.staged();
+  if (!staged) return 'No update is ready: Check now looks for one.';
+  state.restarting = true;
+  const giveUp = (why: string): void => {
+    // Quit meanwhile (the tray's Quit): nothing installs now; the staged update installs at the next start.
+    if (d.isQuitting()) return;
+    state.restarting = false;
+    hold.releaseHold('update');
+    updater.ready(staged.version);
+    d.notify(why);
+  };
+  void hold
+    .restartWhenIdle('update', (running) => updater.waiting(staged.version, running))
+    .then(() => d.startInstaller(staged))
+    .then((why) => (why === null ? d.quit() : giveUp(why)))
+    .catch((err: unknown) => giveUp(err instanceof Error ? err.message : String(err)));
+  return null;
 }
 
 /**

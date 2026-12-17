@@ -100,6 +100,40 @@ describe('docs/pilot.md', () => {
   });
 });
 
+describe('docs/updates.md', () => {
+  const page = join(ROOT, 'docs', 'updates.md');
+  const text = existsSync(page) ? readFileSync(page, 'utf8') : '';
+
+  it('has a section for each thing an update owner needs, with the words that matter in it', () => {
+    const wanted: [RegExp, string[]][] = [
+      [/^## What an update does$/m, ['GitHub release', 'your own gh sign-in', 'checksum']],
+      [/^## When it installs/m, ['never while a step runs', 'Restart to install', 'waiting for 2 running steps', 'next start']],
+      [/^## Which version is running/m, ['About', 'banner', 'npm run ctl -- upgrade']],
+      [/^## When an update can't be found or fetched$/m, ['has no `ARIADNE-Setup-<version>.exe`', 'download', "didn't install"]],
+      [/^## Rolling back$/m, ['gh release download <tag> --repo <OWNER/REPO> --pattern "ARIADNE-Setup-*.exe"', 'prerelease', 'update.json']],
+      [/^## What a pilot needs$/m, ['gh auth login', 'read access', 'nothing else']],
+      [/^## Proving the first update by hand$/m, ['0.1.0', '0.1.1', 'second Windows user', 'push the tag', 'update-from-previous']],
+      [/^## If the update repo is public$/m, ['anyone, without signing in']],
+      [/^## If the repo moves to GitHub Enterprise$/m, ['<HOST>/<OWNER>/<REPO>', 'update.json', 'ctl -- upgrade source']],
+    ];
+    expect(text).not.toBe('');
+    for (const [heading, words] of wanted) {
+      expect(text, String(heading)).toMatch(heading);
+      const start = text.search(heading);
+      const body = text.slice(start + 1).split(/\n## /)[0] ?? '';
+      for (const word of words) expect(body, `${heading}: ${word}`).toContain(word);
+    }
+  });
+
+  it('is linked from the pilot page and the README, and uses placeholders only', () => {
+    expect(readFileSync(join(ROOT, 'docs', 'pilot.md'), 'utf8')).toContain('(updates.md)');
+    expect(readFileSync(join(ROOT, 'README.md'), 'utf8')).toContain('(docs/updates.md)');
+    expect(text).not.toMatch(/nickw|Nick\b|Nicks knowledge base|Wardy-uk|PropertyTechnology/i);
+    expect(text).not.toMatch(/\b[A-Z]{2,}-\d+\b/);
+    expect(text).not.toMatch(/\b(gh[pous]_|sk-|xox[bp]-)[A-Za-z0-9]/);
+  });
+});
+
 describe('docs/pilot.md: data cards', () => {
   const page = join(ROOT, 'docs', 'pilot.md');
   const text = existsSync(page) ? readFileSync(page, 'utf8') : '';

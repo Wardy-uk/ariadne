@@ -41,7 +41,7 @@ import { UpNext } from '../runner/upnext.js';
 import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../runner/workitems.js';
 import { parseDrafts, parseQuery } from '../core/workitem.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
-import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, updateLogFile } from '../runner/appupdate.js';
+import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, restartToInstall as restartToInstallWith, updateLogFile } from '../runner/appupdate.js';
 import { LoginItem } from '../runner/loginitem.js';
 import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
@@ -371,7 +371,7 @@ const loginItem: LoginItem | null = installed ? new LoginItem(exec, process.exec
 /** The switch as last read (reg query is a process, so the window's state reads this). */
 let loginOn: boolean | null = null;
 /** Restart to install has begun: it waits for running steps, then quits for the installer. */
-let restarting = false;
+const restartState = { restarting: false };
 /** `ctl upgrade`: the same calls the window's About and banner make. */
 const upgrade: UpgradeControl | undefined = updater
   ? { view: () => updater.view(), check: () => updater.check(), setSource: (t) => updater.setSource(t), restart: () => restartToInstall() }
@@ -412,31 +412,21 @@ function startInstaller(staged: StagedUpdate): Promise<string | null> {
 }
 
 /**
- * Restart to install, and Try again after a failed install (A2's rules, as restart-self): the queue is held, so no
- * queued job starts; while any step runs it waits, saying how many; once none runs, it quits for the installer. Never
- * mid-step. Returns why not, or null once it has begun.
+ * Restart to install, and Try again after a failed install: src/runner/appupdate.ts's restartToInstall (the runner's
+ * hold, so no step is running when the installer starts), given this app's pieces.
  */
 function restartToInstall(): string | null {
-  if (!updater) return 'ARIADNE updates itself only as an installed copy.';
-  if (restarting) return null;
-  if (updater.view().state.kind === 'install-failed') updater.forgetAttempt();
-  const staged = updater.staged();
-  if (!staged) return 'No update is ready: Check now looks for one.';
-  restarting = true;
-  const giveUp = (why: string): void => {
-    // Quit meanwhile (the tray's Quit): nothing installs now; the staged update installs at the next start.
-    if (life.isQuitting) return;
-    restarting = false;
-    runner.releaseHold('update');
-    updater.ready(staged.version);
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why, icon: notifyIcon }).show();
-  };
-  void runner
-    .restartWhenIdle('update', (running) => updater.waiting(staged.version, running))
-    .then(() => startInstaller(staged))
-    .then((why) => (why === null ? quit() : giveUp(why)))
-    .catch((err: unknown) => giveUp(err instanceof Error ? err.message : String(err)));
-  return null;
+  return restartToInstallWith({
+    updater,
+    hold: runner,
+    startInstaller: (staged) => startInstaller(staged),
+    quit: () => quit(),
+    isQuitting: () => life.isQuitting,
+    notify: (why) => {
+      if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why, icon: notifyIcon }).show();
+    },
+    state: restartState,
+  });
 }
 
 /** The checkout's HEAD commit as the app starts (what it runs), or null when it can't be read. */
