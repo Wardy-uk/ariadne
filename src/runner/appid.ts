@@ -48,3 +48,37 @@ export async function registerAppId(exec: Exec, id: string, name: string, iconPa
   }
   return null;
 }
+
+/** The name Electron gives the Start menu shortcut it makes when a notification is first shown (the exe's name). */
+export const TOAST_SHORTCUT = 'Electron.lnk';
+
+/** What a shortcut file says, as Electron's shell.readShortcutLink gives it (null when it can't be read). */
+export interface ShortcutRead {
+  target: string;
+  appUserModelId: string;
+}
+
+export interface ToastShortcutTools {
+  read(path: string): ShortcutRead | null;
+  remove(path: string): void;
+}
+
+const same = (a: string, b: string): boolean => a.replace(/\//g, '\\').toLowerCase() === b.replace(/\//g, '\\').toLowerCase();
+
+/**
+ * Showing a notification makes Electron write Start menu\Programs\Electron.lnk carrying the app's id and no icon of its
+ * own. Windows then takes the taskbar button's icon from it, a little after the start (17 Dec 2026: the thread ball
+ * turned back into the atom about 30 seconds in). It is removed here, and only when the file's target is this very
+ * electron.exe and its id is ARIADNE's: another Electron app's shortcut is never touched. Returns whether it removed one.
+ */
+export function dropToastShortcut(programsDir: string, exePath: string, appId: string, tools: ToastShortcutTools): boolean {
+  const path = `${programsDir.replace(/[\\/]+$/, '')}\\${TOAST_SHORTCUT}`;
+  const read = tools.read(path);
+  if (!read || read.appUserModelId !== appId || !same(read.target, exePath)) return false;
+  try {
+    tools.remove(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
