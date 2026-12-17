@@ -221,6 +221,21 @@ describe('it refuses an unsafe machine', () => {
   });
 });
 
+describe('the previous release is older than the tag just published', () => {
+  it('never picks a release newer than this tag (a patch released after a later version)', async () => {
+    const w = world([{ tagName: 'v0.1.1' }, { tagName: 'v0.2.0' }, { tagName: 'v0.1.0' }]);
+    await runUpdateE2e('v0.1.1', NEW, w.tools);
+    expect(w.ran.find((r) => r.args[1] === 'download')?.args[2]).toBe('v0.1.0');
+  });
+
+  it('says there is no previous release when every other release is newer', async () => {
+    const w = world([{ tagName: 'v0.1.0' }, { tagName: 'v0.2.0' }]);
+    expect(await runUpdateE2e('v0.1.0', NEW, w.tools)).toBe(0);
+    expect(w.said.join('\n')).toContain('no previous release: nothing to update from');
+    expect(w.ran.find((r) => r.args[1] === 'download')).toBeUndefined();
+  });
+});
+
 describe('the workflow and scripts name no token', () => {
   it("neither script reads one, and the real script only passes the workflow's environment on", () => {
     for (const file of ['scripts/update-e2e-lib.mjs', 'scripts/update-e2e.mjs', 'src/app/update-cli.ts']) {

@@ -58,7 +58,7 @@ export async function runUpdateE2e(tag, repo, tools) {
     return 1;
   }
 
-  // 1. The previous published release: the newest one that isn't this tag (drafts and prereleases are left out by gh).
+  // 1. The previous published release: the newest one older than this tag (drafts and prereleases are left out by gh).
   const listed = await t.run('gh', ['release', 'list', '--repo', repo, '--exclude-drafts', '--exclude-pre-releases', '--json', 'tagName', '--limit', '20']);
   if (listed.code !== 0) return fail(`gh couldn't list ${repo}'s releases (exit code ${listed.code})`);
   let tags;
@@ -67,7 +67,17 @@ export async function runUpdateE2e(tag, repo, tools) {
   } catch {
     return fail("gh's list of releases wasn't JSON");
   }
-  const previous = tags.find((name) => typeof name === 'string' && name !== tag && TAG.test(name));
+  // The newest release older than this tag: a patch cut after a later version must not pick that later version.
+  const numbers = (name) => name.slice(1).split('.').map(Number);
+  const olderThan = (a, b) => {
+    const x = numbers(a);
+    const y = numbers(b);
+    for (let i = 0; i < 3; i++) if (x[i] !== y[i]) return x[i] < y[i];
+    return false;
+  };
+  const previous = tags
+    .filter((name) => typeof name === 'string' && TAG.test(name) && olderThan(name, tag))
+    .sort((a, b) => (olderThan(a, b) ? 1 : -1))[0];
   if (!previous) {
     t.say('no previous release: nothing to update from');
     return 0;
