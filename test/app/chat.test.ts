@@ -12,7 +12,7 @@ import type { WorkLoopApi } from '../../src/app/api.js';
 import { CHANNELS } from '../../src/app/api.js';
 import { optionsRowsOf } from '../../src/app/options.js';
 import { applyAction } from '../../src/app/phone.js';
-import { Chat } from '../../src/app/renderer/Chat.js';
+import { Chat, boxKeyOf } from '../../src/app/renderer/Chat.js';
 import { ApiProvider } from '../../src/app/renderer/apiContext.js';
 import { reportOf } from '../../src/app/report.js';
 import type { ChatView } from '../../src/core/chat.js';
@@ -92,6 +92,53 @@ describe('the Chat screen (done-when 1)', () => {
     const html = renderToStaticMarkup(createElement(ApiProvider, { api }, createElement(Chat)));
     expect(html).toContain('The chat isn&#x27;t available in this window.');
     expect(html).not.toContain('<textarea');
+  });
+
+  it('has a box of six rows or more, whose placeholder says Enter sends and Ctrl+Enter adds a line', () => {
+    const { html } = draw(undefined);
+    expect(Number(/<textarea[^>]*\srows="(\d+)"/.exec(html)?.[1])).toBeGreaterThanOrEqual(6);
+    expect(html).not.toContain('Ctrl+Enter sends');
+    expect(html).toContain('Enter sends, Ctrl+Enter for a new line');
+  });
+
+  describe('the box\'s keys', () => {
+    const plain = { key: 'Enter', shiftKey: false, ctrlKey: false, metaKey: false, altKey: false, isComposing: false };
+    const at = (n: number) => ({ start: n, end: n });
+
+    it('sends on Enter', () => {
+      expect(boxKeyOf(plain, 'hello', at(5))).toEqual({ do: 'send' });
+    });
+
+    it('adds a line break at the caret on Ctrl+Enter and Cmd+Enter, and does not send', () => {
+      for (const mod of [{ ctrlKey: true }, { metaKey: true }]) {
+        expect(boxKeyOf({ ...plain, ...mod }, 'ab', at(1))).toEqual({ do: 'newline', text: 'a\nb', caret: 2 });
+      }
+    });
+
+    it('replaces a selection with the line break', () => {
+      expect(boxKeyOf({ ...plain, ctrlKey: true }, 'abcd', { start: 1, end: 3 })).toEqual({ do: 'newline', text: 'a\nd', caret: 2 });
+    });
+
+    it('leaves Shift+Enter, Alt+Enter, other keys and a composing Enter to the browser', () => {
+      expect(boxKeyOf({ ...plain, shiftKey: true }, 'ab', at(1))).toBeNull();
+      expect(boxKeyOf({ ...plain, altKey: true }, 'ab', at(1))).toBeNull();
+      expect(boxKeyOf({ ...plain, key: 'a' }, 'ab', at(1))).toBeNull();
+      expect(boxKeyOf({ ...plain, isComposing: true }, 'ab', at(1))).toBeNull();
+      expect(boxKeyOf({ ...plain, ctrlKey: true, isComposing: true }, 'ab', at(1))).toBeNull();
+    });
+
+    it('is wired to the box, and send refuses blank text and a busy chat', () => {
+      const source = read('src', 'app', 'renderer', 'Chat.tsx');
+      expect(source).toContain('boxKeyOf(');
+      expect(source).toContain("if (message === '' || busy) return;");
+    });
+  });
+
+  it('wraps a long unbroken string inside its bubble, and the box is no narrower than the transcript', () => {
+    const css = read('src', 'app', 'renderer', 'styles.css');
+    expect(css).toMatch(/\.chat-msg \{[^}]*min-width: 0/);
+    expect(css).toMatch(/\.chat-text \{[^}]*overflow-wrap: anywhere/);
+    expect(css).not.toMatch(/\.chat-box \{[^}]*max-width/);
   });
 
   it('takes its API from the provider, never the window global', () => {
