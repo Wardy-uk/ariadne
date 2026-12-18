@@ -11,7 +11,7 @@ const ci = stripped('.github/workflows/ci.yml');
 const release = stripped('.github/workflows/release.yml');
 
 /** CI's test line: one shard of three, with setup hooks given 60 s. */
-const SHARDED_TEST = 'npm test -- --shard=${{ matrix.shard }}/3 --hookTimeout=60000';
+const SHARDED_TEST = 'npm test -- --shard=${{ matrix.shard }}/3 --testTimeout=30000 --hookTimeout=60000';
 
 /** The `run:` lines of a workflow, in order. */
 const runs = (text: string): string[] => [...text.matchAll(/^\s+run: (.+)$/gm)].map((m) => (m[1] ?? '').trim());
