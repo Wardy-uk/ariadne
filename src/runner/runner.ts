@@ -53,7 +53,7 @@ import { checkReason, whyAsk } from './asking.js';
 import { cardReason, readOnlyWhy } from './readonly.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { readBudgetSettings } from './settings.js';
+import { projectSizeLimits, readBudgetSettings } from './settings.js';
 import { type HandoverFile, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
@@ -1832,7 +1832,8 @@ export class Runner {
       const repo = plain ? {} : this.repos.config(job.repoPath);
       // The size limits, read fresh like every repo setting: a bad value stops the step, never silently the default.
       const sized = ['understand', 'plan', 'build', 'fix'].includes(e.step) && !plain;
-      const limits = sized ? limitsOf(repo) : null;
+      // A project job's own limits (Options) go over the repo's; a settings.json that doesn't read gives the repo's alone.
+      const limits = sized ? limitsOf(repo, job.project ? projectSizeLimits(this.opts.dataDir, job.project.project) : null) : null;
       if (limits !== null && 'error' in limits) {
         throw new Error(`repos.json's size limits for ${repoNameOf(job.repoPath, repo)}: ${limits.error}. Fix it, then Resume`);
       }
@@ -1853,6 +1854,7 @@ export class Runner {
           planning,
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
           carriedOn: carriedOnLines(job.sizeOverrides),
+          limits: limits !== null && !('error' in limits) ? limits : null,
         },
         e.message,
         answering ? question : null,

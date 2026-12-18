@@ -6,11 +6,13 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { isAbsolute, join } from 'node:path';
 import { type Budget, parseBudget } from '../core/budget.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck, pauseOf } from '../core/pause.js';
+import { type ProjectSizeLimits, parseProjectLimits } from '../core/size.js';
 
 export const SETTINGS_FILE = 'settings.json';
 const KEY = 'pauseAfterMinutes';
 const GOALS_KEY = 'goalsDir';
 const BUDGET_KEY = 'budget';
+const SIZE_KEY = 'sizeLimits';
 const THEME_KEY = 'theme';
 
 export function settingsPath(dataDir: string): string {
@@ -137,6 +139,58 @@ export function saveBudgetSettings(dataDir: string, value: unknown): string | nu
   const parsed = parseBudget(value, 'the budget');
   if ('error' in parsed) return parsed.error;
   writeSetting(dataDir, BUDGET_KEY, parsed.budget);
+  return null;
+}
+
+/**
+ * The per-project size limits Options saves (`sizeLimits` in settings.json: `{ "<project>": { files, lines, repos } }`, a
+ * field missing inherits, null is no limit). Never throws: no file, no key or a file that doesn't read is no limits; an entry
+ * that isn't valid is dropped whole with a note naming the project (never half-applied), and the others still apply.
+ */
+export function readSizeLimits(dataDir: string): { limits: Record<string, ProjectSizeLimits>; notes: string[] } {
+  const none = { limits: {}, notes: [] };
+  try {
+    const raw = JSON.parse(readFileSync(settingsPath(dataDir), 'utf8')) as unknown;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return none;
+    const value = (raw as Record<string, unknown>)[SIZE_KEY];
+    if (value === undefined) return none;
+    if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+      return { limits: {}, notes: [`settings.json's ${SIZE_KEY} should be a list of projects: no project limits from it`] };
+    }
+    const limits: Record<string, ProjectSizeLimits> = {};
+    const notes: string[] = [];
+    for (const [project, entry] of Object.entries(value as Record<string, unknown>)) {
+      const parsed = parseProjectLimits(entry);
+      if ('error' in parsed) notes.push(`${project}: ${parsed.error}: its size limits are ignored`);
+      else limits[project] = parsed.limits;
+    }
+    return { limits, notes };
+  } catch {
+    return none; // no file, or one that doesn't read: the pause reader says so
+  }
+}
+
+/** A project's own size limits, its name matched without regard to case; null when it has none. Read fresh, never throws. */
+export function projectSizeLimits(dataDir: string, project: string): ProjectSizeLimits | null {
+  const wanted = project.trim().toLowerCase();
+  const found = Object.entries(readSizeLimits(dataDir).limits).find(([name]) => name.trim().toLowerCase() === wanted);
+  return found ? found[1] : null;
+}
+
+/**
+ * Saves the per-project size limits (Options' Size limits). Every entry is checked first: a field is a whole number above 0
+ * or null, and the one-line why not (naming the project) comes back with nothing written. A project with nothing set is
+ * left out, and an empty map removes the key. Other keys are kept. It writes exactly the map it is given.
+ */
+export function saveSizeLimits(dataDir: string, value: unknown): string | null {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) return 'not a list of projects';
+  const out: Record<string, ProjectSizeLimits> = {};
+  for (const [project, entry] of Object.entries(value as Record<string, unknown>)) {
+    const parsed = parseProjectLimits(entry);
+    if ('error' in parsed) return `${project}: ${parsed.error}`;
+    if (Object.values(parsed.limits).some((v) => v !== undefined)) out[project] = parsed.limits;
+  }
+  writeSetting(dataDir, SIZE_KEY, Object.keys(out).length === 0 ? undefined : out);
   return null;
 }
 

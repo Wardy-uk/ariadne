@@ -20,7 +20,7 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readBudgetSettings, readPauseSettings, readThemeSetting, saveBudgetSettings, saveGoalsDir, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
@@ -904,8 +904,12 @@ function modelsView(): OptionsView {
   const pause = readPauseSettings(dataDir);
   const saved = readBudgetSettings(dataDir);
   const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
+  const sizes = readSizeLimits(dataDir);
+  const sizeLimits = { projects: projects.views().projects.map((p) => p.name), saved: sizes.limits, notes: sizes.notes };
   const theme = readThemeSetting(dataDir);
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget, theme } : { rows: optionsRowsOf(read), error: null, pause, budget, theme };
+  return 'error' in read
+    ? { rows: optionsRowsOf(null), error: read.error, pause, budget, sizeLimits, theme }
+    : { rows: optionsRowsOf(read), error: null, pause, budget, sizeLimits, theme };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -1018,6 +1022,16 @@ function handle(): void {
   // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
   ipcMain.handle(CHANNELS.saveBudget, (_e, budget: unknown): string | null => {
     const why = saveBudgetSettings(dataDir, budget);
+    changed();
+    return why;
+  });
+
+  // Options' Size limits: each project's own max files, lines and repos (null is no limit). Refused in one line (nothing
+  // written) for a value that isn't a limit. A project with no file isn't shown, so its saved entry is kept as it was.
+  ipcMain.handle(CHANNELS.saveSizeLimits, (_e, limits: unknown): string | null => {
+    const shown = new Set(projects.views().projects.map((p) => p.name.trim().toLowerCase()));
+    const kept = Object.fromEntries(Object.entries(readSizeLimits(dataDir).limits).filter(([name]) => !shown.has(name.trim().toLowerCase())));
+    const why = saveSizeLimits(dataDir, typeof limits === 'object' && limits !== null && !Array.isArray(limits) ? { ...kept, ...limits } : limits);
     changed();
     return why;
   });

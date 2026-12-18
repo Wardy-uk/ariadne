@@ -3,6 +3,8 @@ import {
   DEFAULT_LIMITS,
   type FileChange,
   type SizeLimits,
+  type SizeMeasure,
+  parseProjectLimits,
   breachLine,
   breachesLine,
   breachesOf,
@@ -186,5 +188,72 @@ describe("repos.json's small and neverSmall (check 10)", () => {
       expect('error' in l, JSON.stringify(bad)).toBe(true);
     }
     expect((limitsOf({ small: { files: 0 } }) as { error: string }).error).toContain('small.files');
+  });
+});
+
+describe('a project`s own limits (Options): project, then repo, then default', () => {
+  const asLimits = (v: ReturnType<typeof limitsOf>): SizeLimits => v as SizeLimits;
+  const other = (...repos: string[]): SizeMeasure => measureList(parseFileList(`## Files\n- src/a.ts\n${repos.map((r) => `- ${r}:src/x.ts`).join('\n')}\n`) ?? [], limits);
+
+  it('no project gives 5, 200 and 1, and the repo`s small still applies (check 1)', () => {
+    expect(limitsOf({})).toMatchObject({ files: 5, lines: 200, repos: 1 });
+    expect(limitsOf({ small: { files: 8 } })).toMatchObject({ files: 8, lines: 200, repos: 1 });
+    expect(limitsOf({ small: { files: 8 } }, null)).toMatchObject({ files: 8, lines: 200 });
+  });
+
+  it('the project wins per field, and a missing field inherits (check 2)', () => {
+    expect(limitsOf({ small: { files: 8, lines: 300 } }, { files: 12 })).toMatchObject({ files: 12, lines: 300, repos: 1 });
+    expect(limitsOf({}, { lines: 900, repos: 3 })).toMatchObject({ files: 5, lines: 900, repos: 3 });
+  });
+
+  it('null is no limit: 500 files and 100000 lines breach nothing, and the line says so (check 3)', () => {
+    const l = asLimits(limitsOf({}, { files: null, lines: null }));
+    const m = measureDiff(many(500, 200), l);
+    expect(m.lines).toBe(100000);
+    expect(breachesOf(m, l)).toEqual([]);
+    expect(measureLine(m, l)).toBe('500 files (no limit) · 100000 lines (no limit)');
+    expect(measureLine({ ...m, lines: 120, estimated: true }, { files: 3, lines: null })).toBe('500 files (limit 3) · 120 lines estimated (no limit)');
+  });
+
+  it('repos: 1 keeps the old wording, 2 allows one other repo but not two, null allows any (check 4)', () => {
+    const one = asLimits(limitsOf({}));
+    const b = breachesOf(other('billing'), one);
+    expect(b).toEqual([{ limit: 'repos', measure: 2, max: 1, paths: ['billing:src/x.ts'] }]);
+    expect(breachLine(b[0]!)).toBe('touches more than one repo: billing:src/x.ts');
+
+    const two = asLimits(limitsOf({}, { repos: 2 }));
+    expect(breachesOf(other('billing'), two)).toEqual([]);
+    const over = breachesOf(other('billing', 'auth'), two);
+    expect(over.map((x) => x.limit)).toEqual(['repos']);
+    expect(breachLine(over[0]!)).toBe('touches 3 repos (limit 2): billing:src/x.ts, auth:src/x.ts');
+
+    const none = asLimits(limitsOf({}, { repos: null }));
+    expect(breachesOf(other('billing', 'auth', 'web', 'api'), none)).toEqual([]);
+  });
+
+  it('two files in the same other repo are still two repos, not three', () => {
+    const m = measureList(parseFileList('## Files\n- src/a.ts\n- billing:src/x.ts\n- billing:src/y.ts\n') ?? [], limits);
+    expect(breachesOf(m, asLimits(limitsOf({}, { repos: 2 })))).toEqual([]);
+  });
+
+  it('a breach saved before the repos limit (no max) reads as it did', () => {
+    expect(breachLine({ limit: 'repos', measure: 1, max: null, paths: ['billing:src/x.ts'] })).toBe('touches more than one repo: billing:src/x.ts');
+  });
+
+  it('a migration or schema file breaches whatever the project sets, no limit included (check 5)', () => {
+    const l = asLimits(limitsOf({}, { files: null, lines: null, repos: null }));
+    const b = breachesOf(measureDiff([change('db/migrations/0042_add_x.sql')], l), l);
+    expect(b.map((x) => x.limit)).toEqual(['neverSmall']);
+    const repoOnly = asLimits(limitsOf({ neverSmall: ['config/prod/*'] }, { files: 99 }));
+    expect(breachesOf(measureDiff([change('config/prod/db.json')], repoOnly), repoOnly).map((x) => x.limit)).toEqual(['neverSmall']);
+  });
+
+  it('parseProjectLimits takes whole numbers above 0 and null, known fields only', () => {
+    expect(parseProjectLimits({ files: 3, lines: null })).toEqual({ limits: { files: 3, lines: null } });
+    expect(parseProjectLimits({})).toEqual({ limits: {} });
+    for (const bad of [{ files: 0 }, { files: -3 }, { lines: 2.5 }, { repos: '5' }, { rows: 3 }, 5, null, []]) {
+      expect('error' in parseProjectLimits(bad), JSON.stringify(bad)).toBe(true);
+    }
+    expect((parseProjectLimits({ lines: 2.5 }) as { error: string }).error).toContain('"lines"');
   });
 });

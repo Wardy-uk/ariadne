@@ -5,8 +5,31 @@ import { useEffect, useState } from 'react';
 import { MODEL_DEFAULTS } from '../../core/models.js';
 import { PAUSE_MAX, PAUSE_MIN, PAUSE_SETTING } from '../../core/pause.js';
 import { API_EQUIVALENT } from '../../core/cost.js';
-import { EFFORTS, MODEL_SUGGESTIONS, THEME_CHOICES, type BudgetRow, type OptionsRow, type OptionsView, type ThemeChoice, budgetInputOf, budgetRowsOf, optionsRowsOf, pauseInputOf, settingsOfRows, themeOf } from '../options.js';
+import { PROJECT_LIMIT_FIELDS as SIZE_FIELDS } from '../../core/size.js';
+import {
+  EFFORTS,
+  MODEL_SUGGESTIONS,
+  SIZE_DEFAULTS,
+  SIZE_LABEL,
+  THEME_CHOICES,
+  type BudgetRow,
+  type OptionsRow,
+  type OptionsView,
+  type SizeCell,
+  type SizeRow,
+  type ThemeChoice,
+  budgetInputOf,
+  budgetRowsOf,
+  optionsRowsOf,
+  pauseInputOf,
+  settingsOfRows,
+  sizeInputOf,
+  sizeRowsOf,
+  themeOf,
+} from '../options.js';
 import { useApi } from './apiContext.js';
+
+type SizeField = (typeof SIZE_FIELDS)[number];
 
 export function Options({ view, back }: { view: OptionsView; back: () => void }) {
   const api = useApi();
@@ -26,6 +49,11 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
   // A save of the budget (or a hand edit of settings.json) redraws the boxes from what is saved.
   const savedBudget = JSON.stringify(view.budget?.saved ?? null);
   useEffect(() => setBudgetRows(view.budget ? budgetRowsOf(view.budget) : []), [savedBudget]);
+  const [sizeRows, setSizeRows] = useState<SizeRow[]>(view.sizeLimits ? sizeRowsOf(view.sizeLimits) : []);
+  const [sizeSaid, setSizeSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  // A save of the size limits (or a hand edit of settings.json, or a new project) redraws the boxes from what is saved.
+  const savedSizes = JSON.stringify([view.sizeLimits?.projects ?? [], view.sizeLimits?.saved ?? {}]);
+  useEffect(() => setSizeRows(view.sizeLimits ? sizeRowsOf(view.sizeLimits) : []), [savedSizes]);
   // A save of the pause (or a hand edit of settings.json) redraws the box from what is in force.
   useEffect(() => setPause(String(view.pause.minutes)), [view.pause.minutes]);
   // A save (or a change to models.json) redraws the rows from what is saved.
@@ -93,6 +121,22 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
     }
     const why = await api.saveBudget(input.budget).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
     setBudgetSaid(why === null ? { ok: true, text: reset || input.budget === null ? 'Removed: only a project’s, a repo’s or the history default apply.' : 'Saved: the next step to start is held to these.' } : { ok: false, text: why });
+  };
+
+  const editSize = (project: string, key: SizeField, change: Partial<SizeCell>): void => {
+    setSizeSaid(null);
+    setSizeRows((all) => all.map((r) => (r.project === project ? { ...r, [key]: { ...r[key], ...change } } : r)));
+  };
+  // Refused here, before anything is sent, for a value that isn't a whole number above 0: nothing is saved.
+  const saveSize = async (reset: boolean): Promise<void> => {
+    if (!api.saveSizeLimits) return;
+    const input = reset ? { limits: {} } : sizeInputOf(sizeRows);
+    if ('error' in input) {
+      setSizeSaid({ ok: false, text: input.error });
+      return;
+    }
+    const why = await api.saveSizeLimits(input.limits).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    setSizeSaid(why === null ? { ok: true, text: reset ? 'Removed: every project uses its repo’s limits, or the defaults.' : 'Saved: the next step of those projects’ jobs is held to these.' } : { ok: false, text: why });
   };
 
   return (
@@ -275,6 +319,71 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
           </div>
           {view.budget.note && <p className="error">{view.budget.note}</p>}
           {budgetSaid && <p className={budgetSaid.ok ? 'muted' : 'error'}>{budgetSaid.text}</p>}
+        </section>
+      )}
+      {view.sizeLimits && (
+        <section aria-labelledby="size-limits-h" className="size-limits">
+          <h2 id="size-limits-h">Size limits</h2>
+          <p className="muted">
+            ARIADNE stops a job that is past these and asks you (Too big for ARIADNE?). A box left empty uses the repo’s own <code>small</code> in
+            repos.json, else the number shown; No limit never stops a job for that. A migration or schema file always asks, whatever is set here.
+          </p>
+          {sizeRows.length === 0 ? (
+            <p className="muted">No projects yet.</p>
+          ) : (
+            <table className="options-table">
+              <thead>
+                <tr>
+                  <th>Project</th>
+                  {SIZE_FIELDS.map((f) => (
+                    <th key={f}>{SIZE_LABEL[f]}</th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {sizeRows.map((r) => (
+                  <tr key={r.project}>
+                    <td>{r.project}</td>
+                    {SIZE_FIELDS.map((f) => (
+                      <td key={f}>
+                        <input
+                          aria-label={`${r.project} ${SIZE_LABEL[f]}`}
+                          inputMode="numeric"
+                          placeholder={String(SIZE_DEFAULTS[f])}
+                          value={r[f].none ? '' : r[f].text}
+                          disabled={r[f].none}
+                          onChange={(e) => editSize(r.project, f, { text: e.target.value })}
+                        />{' '}
+                        <label className="muted">
+                          <input
+                            type="checkbox"
+                            aria-label={`${r.project} ${SIZE_LABEL[f]}: no limit`}
+                            checked={r[f].none}
+                            onChange={(e) => editSize(r.project, f, { none: e.target.checked })}
+                          />{' '}
+                          No limit
+                        </label>
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+          <div className="actions">
+            <button type="button" className="primary" disabled={!api.saveSizeLimits || sizeRows.length === 0} onClick={() => void saveSize(false)}>
+              Save size limits
+            </button>
+            <button type="button" disabled={!api.saveSizeLimits || sizeRows.length === 0} onClick={() => void saveSize(true)}>
+              Reset
+            </button>
+          </div>
+          {view.sizeLimits.notes.map((n) => (
+            <p key={n} className="error">
+              {n}
+            </p>
+          ))}
+          {sizeSaid && <p className={sizeSaid.ok ? 'muted' : 'error'}>{sizeSaid.text}</p>}
         </section>
       )}
     </main>

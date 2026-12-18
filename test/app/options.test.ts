@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { MODEL_DEFAULTS } from '../../src/core/models.js';
 import { PAUSE_SETTING } from '../../src/core/pause.js';
-import { THEME_CHOICES, themeOf, dollars, optionsRowsOf, pauseInputOf, settingsOfRows, todayCostOf, todayLine } from '../../src/app/options.js';
+import { SIZE_DEFAULTS, SIZE_LABEL, THEME_CHOICES, themeOf, dollars, optionsRowsOf, pauseInputOf, settingsOfRows, sizeInputOf, sizeRowsOf, todayCostOf, todayLine } from '../../src/app/options.js';
 import { readPauseSettings, savePauseMinutes } from '../../src/runner/settings.js';
 
 describe('the Options screen (check 6)', () => {
@@ -107,6 +107,51 @@ describe('the Options screen: pause a step after a permission prompt waits', () 
     expect(readFileSync('src/app/main.ts', 'utf8')).toContain('savePauseMinutes(dataDir, minutes)');
     expect(readFileSync('src/app/main.ts', 'utf8')).toContain('approvalTimeoutMs: () => pauseTimeoutMs(dataDir)');
     expect(PAUSE_SETTING).toBe('Pause a step after a permission prompt waits');
+  });
+});
+
+describe('the Options screen: Size limits per project (check 8)', () => {
+  const view = { projects: ['Alpha', 'Beta', 'Gamma'], saved: { alpha: { files: 12, lines: null }, Beta: { repos: 2 } }, notes: [] };
+
+  it('lists a row per project: a number as text, null as No limit, a missing field as an empty box', () => {
+    const rows = sizeRowsOf(view);
+    expect(rows.map((r) => r.project)).toEqual(['Alpha', 'Beta', 'Gamma']);
+    expect(rows[0]).toEqual({ project: 'Alpha', files: { text: '12', none: false }, lines: { text: '', none: true }, repos: { text: '', none: false } });
+    expect(rows[1]?.repos).toEqual({ text: '2', none: false });
+    expect(rows[2]).toEqual({ project: 'Gamma', files: { text: '', none: false }, lines: { text: '', none: false }, repos: { text: '', none: false } });
+    expect(sizeRowsOf({ projects: [], saved: {}, notes: [] })).toEqual([]);
+  });
+
+  it('shows the built-in value as the placeholder for each field', () => {
+    expect(SIZE_DEFAULTS).toEqual({ files: 5, lines: 200, repos: 1 });
+    expect(SIZE_LABEL).toEqual({ files: 'Max files', lines: 'Max lines', repos: 'Max repos' });
+  });
+
+  it('turns the boxes into the map Save sends: empty is absent, a tick is null, a number is that number', () => {
+    expect(sizeInputOf(sizeRowsOf(view))).toEqual({ limits: { Alpha: { files: 12, lines: null }, Beta: { repos: 2 } } });
+    const rows = sizeRowsOf(view);
+    rows[2] = { ...rows[2]!, files: { text: ' 7 ', none: false }, repos: { text: '99', none: true } };
+    expect(sizeInputOf(rows)).toEqual({ limits: { Alpha: { files: 12, lines: null }, Beta: { repos: 2 }, Gamma: { files: 7, repos: null } } });
+    expect(sizeInputOf(sizeRowsOf({ projects: ['A'], saved: {}, notes: [] }))).toEqual({ limits: {} });
+  });
+
+  it('refuses a non-number or a value below 1, naming the project and field, and sends nothing', () => {
+    for (const text of ['abc', '0', '-2', '2.5', '1e2']) {
+      const rows = sizeRowsOf(view);
+      rows[1] = { ...rows[1]!, lines: { text, none: false } };
+      const input = sizeInputOf(rows);
+      expect(input, text).toEqual({ error: expect.stringContaining('Beta') });
+      expect((input as { error: string }).error, text).toContain('"lines"');
+    }
+  });
+
+  it('is on the screen with Save and Reset, and the main process builds the view and saves through saveSizeLimits', () => {
+    const screen = readFileSync('src/app/renderer/Options.tsx', 'utf8');
+    expect(screen).toContain('api.saveSizeLimits(input.limits)');
+    expect(screen).toContain('No limit');
+    const main = readFileSync('src/app/main.ts', 'utf8');
+    expect(main).toContain('readSizeLimits(dataDir)');
+    expect(main).toContain('CHANNELS.saveSizeLimits');
   });
 });
 

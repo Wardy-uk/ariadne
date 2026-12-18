@@ -5,6 +5,7 @@ import type { UpdateView } from '../core/appupdate.js';
 import type { ChatView } from '../core/chat.js';
 import type { CostView } from '../core/cost.js';
 import type { Budget } from '../core/budget.js';
+import type { ProjectSizeLimits } from '../core/size.js';
 import type { FrictionView } from '../core/friction.js';
 import type { FeedbackInput, ReviewItem } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
@@ -377,6 +378,11 @@ export interface WorkLoopApi {
    * kept; null removes them. A bad value is refused in one line and nothing is written. Returns why not, or null.
    */
   saveBudget?(budget: Budget | null): Promise<string | null>;
+  /**
+   * Options' Size limits: each project's own `files`, `lines` and `repos` (a field left out inherits, null is no limit) into
+   * settings.json's `sizeLimits`, other keys kept. A bad value is refused in one line, naming the project, and nothing is written.
+   */
+  saveSizeLimits?(limits: Record<string, ProjectSizeLimits>): Promise<string | null>;
   /** The Goals screen's drag: the goal ids best first. Changes only `order:` in the goals folder's _index.md. Returns why not, or null. */
   goalsRank?(ids: string[]): Promise<string | null>;
   /** "All merged: confirm?"'s Confirm: adds the goal to `confirmed:` in _index.md. Returns why not, or null. */
@@ -456,6 +462,7 @@ export const CHANNELS = {
   savePause: 'work-loop:save-pause',
   saveTheme: 'work-loop:save-theme',
   saveBudget: 'work-loop:save-budget',
+  saveSizeLimits: 'work-loop:save-size-limits',
   chatState: 'work-loop:chat-state',
   chatSend: 'work-loop:chat-send',
   chatNew: 'work-loop:chat-new',

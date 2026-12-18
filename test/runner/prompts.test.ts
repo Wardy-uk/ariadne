@@ -112,3 +112,16 @@ describe('the carry-on in each step\'s prompt', () => {
     expect(prompt.indexOf('The engineer carried on')).toBeGreaterThan(prompt.indexOf('The base commit'));
   });
 });
+
+describe("the size limits in understand's prompt", () => {
+  const limits = { files: null, lines: 400, repos: 2, neverSmall: [] };
+  it('names the job\'s limits, "no limit" for a null, to understand only', () => {
+    const prompt = stepPrompt('understand', { ...base, limits }, null, null);
+    expect(prompt).toContain('The size limits for this job');
+    expect(prompt).toContain('files: no limit; lines: 400; repos: 2');
+    expect(stepPrompt('build', { ...base, limits }, null, null)).not.toContain('The size limits for this job');
+  });
+  it('says nothing without limits', () => {
+    expect(stepPrompt('understand', base, null, null)).not.toContain('The size limits for this job');
+  });
+});

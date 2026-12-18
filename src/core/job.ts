@@ -441,8 +441,8 @@ export interface Triage {
 /** The plan card's measure of the plan's file list, with the limits it was held to. */
 export interface PlanSize {
   measure: SizeMeasure;
-  /** The limits it was held to (the repo's `small`, or the defaults). */
-  limits: { files: number; lines: number };
+  /** The limits it was held to (the project's Options setting, the repo's `small`, or the defaults); null is no limit. A job saved before holds numbers only. */
+  limits: { files: number | null; lines: number | null };
 }
 
 /**
