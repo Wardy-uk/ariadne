@@ -333,6 +333,20 @@ describe('the tripwire after build and after fix (checks 11 and 13)', () => {
     expect(effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'review' });
   });
 
+  it('a project with no limit on files and lines raises no card for 9 files and 400 lines, after plan or build (check 9)', () => {
+    const free = { ...DEFAULT_LIMITS, files: null, lines: null };
+    const nine = Array.from({ length: 9 }, (_, i) => `- src/f${i}.ts (~45 lines)`).join('\n');
+    const freeBuild = { measure: measureDiff(files(9, 45), free), limits: free };
+    const freePlan = { measure: measureList(parseFileList(`## Files\n${nine}\n`) ?? [], free), limits: free };
+    expect(drive(newJob(), ...built({ size: freeBuild })).effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'review' });
+    const planned = drive(newJob(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { ...brief, visibleChange: true }), started('plan', 'A'), finished('plan', { planExists: true, size: freePlan })).job;
+    expect(planned.waiting).toEqual({ kind: 'approve-plan' });
+    // The plan card says no limit; a job saved before (numbers only) still reads as it did.
+    expect(planCardLines(planned).at(-1)).toBe('Plan touches 9 files (no limit) · 405 lines estimated (no limit)');
+    // The same work held to the numbers still stops.
+    expect(drive(newJob(), ...built({ size: sizeOf(files(9, 45)) })).job.waiting).toMatchObject({ kind: 'size-limit', after: 'build' });
+  });
+
   it('Carry on anyway records who, when and the breaches, and goes on to review', () => {
     const tripped = drive(newJob(), ...built({ size: sizeOf(files(9, 50)) })).job;
     const { job, effects } = drive(tripped, { type: 'SizeCarryOn', by: 'A. Pilot' });

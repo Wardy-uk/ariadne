@@ -4,6 +4,7 @@
 import { type Budget, type BudgetDefaults, DEFAULT_RAISE, LIMIT_KEYS, LIMIT_LABEL, type LimitKey, parseBudget } from '../core/budget.js';
 import { EFFORTS, MODEL_DEFAULTS, MODEL_STEPS, MODEL_SUGGESTIONS, type ModelSettings, type ModelStep, type StepModel } from '../core/models.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck } from '../core/pause.js';
+import { DEFAULT_FILES, DEFAULT_LINES, DEFAULT_REPOS, PROJECT_LIMIT_FIELDS, type ProjectSizeLimits, parseProjectLimits } from '../core/size.js';
 import type { StepRun } from '../store/store.js';
 import { STEP_NAMES, ownCostsOf } from './board.js';
 
@@ -25,6 +26,8 @@ export interface OptionsView {
   pause: { minutes: number; note: string | null };
   /** The Budgets section: the saved limits, and the history defaults with the numbers they came from. Missing in a host with no budgets. */
   budget?: BudgetOptions;
+  /** The Size limits section: each project's own limits. Missing in a host with no size limits. */
+  sizeLimits?: SizeLimitsOptions;
 }
 
 /** What Options' Budgets section shows: settings.json's `budget` (null when none), a note when it didn't read, and the history defaults. */
@@ -78,6 +81,65 @@ export function budgetInputOf(rows: Pick<BudgetRow, 'key' | 'limit' | 'raiseBy'>
   if (Object.keys(limits).length === 0 && Object.keys(raise).length === 0) return { budget: null };
   const parsed = parseBudget({ ...limits, ...(Object.keys(raise).length > 0 ? { raiseBy: raise } : {}) }, 'the budget');
   return 'error' in parsed ? { error: parsed.error } : { budget: parsed.budget };
+}
+
+/** What Options' Size limits section shows: the projects, each one's saved limits, and notes on entries that didn't read. Missing in a host with no settings. */
+export interface SizeLimitsOptions {
+  projects: string[];
+  saved: Record<string, ProjectSizeLimits>;
+  notes: string[];
+}
+
+/** The boxes of one limit: the number typed (empty inherits) and the "No limit" tick (which wins over the number). */
+export interface SizeCell {
+  text: string;
+  none: boolean;
+}
+
+export interface SizeRow {
+  project: string;
+  files: SizeCell;
+  lines: SizeCell;
+  repos: SizeCell;
+}
+
+/** The built-in value each box shows as its placeholder: a repo's own `small` in repos.json may replace it for files and lines. */
+export const SIZE_DEFAULTS: Record<(typeof PROJECT_LIMIT_FIELDS)[number], number> = { files: DEFAULT_FILES, lines: DEFAULT_LINES, repos: DEFAULT_REPOS };
+export const SIZE_LABEL: Record<(typeof PROJECT_LIMIT_FIELDS)[number], string> = { files: 'Max files', lines: 'Max lines', repos: 'Max repos' };
+
+/** One row per project, from what is saved: a number shows as text, null as the ticked No limit, a missing field as an empty box. Names match without regard to case. */
+export function sizeRowsOf(view: SizeLimitsOptions): SizeRow[] {
+  const cell = (limits: ProjectSizeLimits | undefined, key: keyof ProjectSizeLimits): SizeCell => {
+    const v = limits?.[key];
+    return { text: typeof v === 'number' ? String(v) : '', none: v === null };
+  };
+  return view.projects.map((project) => {
+    const saved = Object.entries(view.saved).find(([name]) => name.trim().toLowerCase() === project.trim().toLowerCase())?.[1];
+    return { project, files: cell(saved, 'files'), lines: cell(saved, 'lines'), repos: cell(saved, 'repos') };
+  });
+}
+
+/**
+ * The boxes as Save would send them: `{ <project>: { files?, lines?, repos? } }`. An empty box is absent (inherit), a ticked
+ * No limit is null, a number is that number; a non-number or a value below 1 is the one-line why not, naming the project and
+ * field, and nothing is sent.
+ */
+export function sizeInputOf(rows: SizeRow[]): { limits: Record<string, ProjectSizeLimits> } | { error: string } {
+  const limits: Record<string, ProjectSizeLimits> = {};
+  for (const r of rows) {
+    const entry: Record<string, number | null> = {};
+    for (const key of PROJECT_LIMIT_FIELDS) {
+      const cell = r[key];
+      const t = cell.text.trim();
+      if (cell.none) entry[key] = null;
+      else if (t !== '' && !/^\d+$/.test(t)) return { error: `${r.project}: "${key}" is ${JSON.stringify(t)}: a whole number above 0, or no limit` };
+      else if (t !== '') entry[key] = Number(t);
+    }
+    const parsed = parseProjectLimits(entry);
+    if ('error' in parsed) return { error: `${r.project}: ${parsed.error}` };
+    if (Object.keys(parsed.limits).length > 0) limits[r.project] = parsed.limits;
+  }
+  return { limits };
 }
 
 /** The pause when nothing has been read (a host with no settings). */

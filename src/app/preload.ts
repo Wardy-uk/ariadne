@@ -66,6 +66,7 @@ const api: WorkLoopApi = {
   saveModels: (settings) => ipcRenderer.invoke(CHANNELS.saveModels, settings),
   savePause: (minutes) => ipcRenderer.invoke(CHANNELS.savePause, minutes),
   saveBudget: (budget) => ipcRenderer.invoke(CHANNELS.saveBudget, budget),
+  saveSizeLimits: (limits) => ipcRenderer.invoke(CHANNELS.saveSizeLimits, limits),
   chatState: () => ipcRenderer.invoke(CHANNELS.chatState),
   chatSend: (text) => ipcRenderer.invoke(CHANNELS.chatSend, text),
   chatNew: () => ipcRenderer.invoke(CHANNELS.chatNew),

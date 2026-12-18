@@ -2631,6 +2631,45 @@ describe('triage: an answer, a small change or a hand off', () => {
     await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
   });
 
+  describe("a project's own limits (Options' Size limits, settings.json) go over the repo's", () => {
+    const projectSettings = (text: string): void => {
+      mkdirSync(join(root, 'data'), { recursive: true });
+      writeFileSync(join(root, 'data', 'settings.json'), text);
+    };
+    const projectJob = (r: Runner) => r.add({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo, project: { project: 'Alpha', plannedId: 'A1' } });
+
+    it('a job of that project is held to them, its name matched without regard to case (check 9)', async () => {
+      projectSettings(JSON.stringify({ sizeLimits: { alpha: { files: 8 } } }));
+      const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: sevenFiles }], review: [{ write: findings(0) }] });
+      await projectJob(runner);
+      await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    });
+
+    it('no limit on files lets a 7-file build through; a job with no project is still held to the repo (check 9)', async () => {
+      projectSettings(JSON.stringify({ sizeLimits: { Alpha: { files: null } } }));
+      const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: sevenFiles }], review: [{ write: findings(0) }] });
+      await addJob(runner);
+      await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+      expect(jobOf().waiting).toMatchObject({ after: 'build', breaches: [{ limit: 'files', measure: 7, max: 5 }] });
+    });
+
+    it('a project`s tighter limit stops it, and a settings.json that does not read gives the repo`s limits, never an error', async () => {
+      projectSettings(JSON.stringify({ sizeLimits: { Alpha: { files: 3 } } }));
+      const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'src/a.txt': 'x\n', 'src/b.txt': 'x\n', 'src/c.txt': 'x\n', 'src/d.txt': 'x\n' } }] });
+      await projectJob(runner);
+      await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+      expect(jobOf().waiting).toMatchObject({ after: 'build', breaches: [{ limit: 'files', measure: 4, max: 3 }] });
+    });
+
+    it('garbage in settings.json is the repo`s limits', async () => {
+      projectSettings('garbage');
+      const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: sevenFiles }] });
+      await projectJob(runner);
+      await until('the size card', () => jobOf().waiting?.kind === 'size-limit');
+      expect(jobOf().waiting).toMatchObject({ breaches: [{ limit: 'files', measure: 7, max: 5 }] });
+    });
+  });
+
   it('a neverSmall pattern in repos.json trips on a file the defaults would let through', async () => {
     repoSettings({ neverSmall: ['config/prod/*'] });
     const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'config/prod/app.json': '{}\n' } }] });
