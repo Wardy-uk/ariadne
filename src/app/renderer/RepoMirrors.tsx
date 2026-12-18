@@ -5,6 +5,7 @@
 // `mirrors` key and nothing else. The views are plain functions with no hooks, so a test can draw them and press their buttons.
 
 import { useEffect, useState } from 'react';
+import { budgetWords } from '../../core/budget.js';
 import type { RepoMirrorsRow } from '../api.js';
 import { useApi } from './apiContext.js';
 
@@ -15,7 +16,7 @@ export function addableOf(row: Pick<RepoMirrorsRow, 'mirrors' | 'otherRemotes'>)
 
 /** A repo with nothing to set (no mirrors, and no other remote to choose) is left out of the list. */
 export function hasMirrorSettings(row: RepoMirrorsRow): boolean {
-  return row.mirrors.length > 0 || row.otherRemotes.length > 0 || row.error !== null;
+  return row.mirrors.length > 0 || row.otherRemotes.length > 0 || row.error !== null || row.budget !== undefined;
 }
 
 /** One repo's Mirrors block. `chosen` is the select's remote (the first addable one when blank). */
@@ -42,6 +43,11 @@ export function MirrorRow({
         <strong>{row.name}</strong> <span className="muted small">PRs and branches go to {row.prRemote}</span>
       </p>
       {row.error && <p className="error">{row.error}</p>}
+      {row.budget && (
+        <p className="muted small">
+          Budget (set in repos.json): {budgetWords(row.budget)}
+        </p>
+      )}
       {row.mirrors.length === 0 ? (
         <p className="muted small">No mirrors: nothing is copied to another remote.</p>
       ) : (

@@ -39,6 +39,7 @@ import {
   transition,
 } from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
+import { type EffectiveBudget, budgetDefaults, budgetHandoff, budgetHit, effectiveBudget } from '../core/budget.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
 import { type RevisedText, reviseArgs, revisePrompt, reviseReply, reviseSettings } from '../core/revise.js';
 import { type TicketPart, partsPlan, plannedState } from '../core/project.js';
@@ -52,7 +53,8 @@ import { checkReason, whyAsk } from './asking.js';
 import { cardReason, readOnlyWhy } from './readonly.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
+import { readBudgetSettings } from './settings.js';
+import { type HandoverFile, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
@@ -67,6 +69,7 @@ import {
   deployModeOf,
   guardrailsOf,
   isRepoCommandWithEnv,
+  budgetOf,
   mirrorsOf,
   prRemoteOf,
   recipeOf,
@@ -80,7 +83,8 @@ import {
 import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, tfsMergeOf } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
-import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
+import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
+import { actionClassOf } from '../core/friction.js';
 import {
   HANDOVER_DIR,
   type WorktreeTools,
@@ -916,7 +920,8 @@ export class Runner {
         this.server.answer(effect.id, effect.allow);
         return;
       case 'RunStep':
-        this.track(after.id, this.runStep(after.id, effect, before.waiting?.kind === 'question'));
+        // A run held on a budget card was an answer to a question too, if it was: Continue gives it the same prompt.
+        this.track(after.id, this.runStep(after.id, effect, before.waiting?.kind === 'question' || (before.waiting?.kind === 'budget' && before.waiting.held.answering)));
         return;
       case 'OpenPr':
         this.track(
@@ -1759,6 +1764,10 @@ export class Runner {
         await hold.released;
         if (this.halted) return;
       }
+      // A budget limit reached holds this run on a card instead of starting it (never mid-run: nothing is killed). Checked
+      // here, as a run is about to start, so every way a step starts (the machine's next step, an answer, Resume, a restart)
+      // meets it. No model call: the check reads what is stored.
+      if (this.pauseForBudget(jobId, e, answering)) return;
       const claude = this.claude();
       if (claude === null) {
         throw new SignInError({ tool: 'claude', missing: true }, "claude isn't installed: install it from the Setup screen, and the step carries on");
@@ -1959,6 +1968,46 @@ export class Runner {
     this.dispatch(jobId, { type: 'StepEnded', step: e.step, outcome, ...(friction === null ? {} : { friction }), ...model });
   }
 
+  /**
+   * The budget (src/core/budget.ts) for the job, per limit: its project's, else its repo's, else Options', else the history
+   * default; plus what Continue has added. A repo's budget that doesn't read throws (the step stops: fix it, then Resume).
+   */
+  private budgetFor(job: Job): EffectiveBudget {
+    const plain = job.kind === 'investigate' || job.kind === 'plan-phase';
+    const repos = this.repos.list();
+    const config = plain ? {} : this.repos.config(job.repoPath);
+    const repo = budgetOf(config, repoNameOf(job.repoPath, config));
+    if ('error' in repo) throw new Error(`${repo.error}. Fix it, then Resume`);
+    const projectName = job.project?.project ?? job.planning?.project ?? null;
+    const project = projectName === null ? null : (readProjects(this.opts.dataDir, repos).projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase())?.budget ?? null);
+    return effectiveBudget({
+      defaults: budgetDefaults(this.store.allJobs(), this.store.allRuns()),
+      settings: readBudgetSettings(this.opts.dataDir).budget,
+      repo: repo.budget,
+      project,
+      extra: job.budgetExtra ?? null,
+    });
+  }
+
+  /** Holds the run about to start on a budget card when a limit is reached. True when it did: the caller starts nothing. */
+  private pauseForBudget(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): boolean {
+    const job = this.mustGetJob(jobId);
+    const hit = budgetHit(this.store.runsFor(jobId), this.budgetFor(job), e.step, e.session.mode === 'resume' ? e.session.sessionId : null);
+    if (hit === null) return false;
+    const folder = this.store.getWorkspace(jobId)?.worktree ?? null;
+    const read = (file: HandoverFile): string | null => {
+      try {
+        return folder === null ? null : readHandover(folder, file);
+      } catch {
+        return null;
+      }
+    };
+    const steps = [...new Set(this.store.runsFor(jobId).map((r) => r.step as string))];
+    const handoff = budgetHandoff(steps, { summary: read('summary.md'), doneWhen: read('done-when.md'), plan: read('plan.md'), findings: read('findings.md') });
+    this.dispatch(jobId, { type: 'BudgetHit', ...hit, handoff, held: { step: e.step, session: e.session, message: e.message, answering } });
+    return true;
+  }
+
   /** The settings for the next run: the host's port, else models.json. */
   private stepModels(): ModelSettings {
     return (this.opts.stepModels ?? modelSettingsFile(this.opts.dataDir))();
@@ -2141,7 +2190,7 @@ export class Runner {
     if (!this.opts.assessApprovals || claude === null) return { ...approval, reason: must ?? hostWhy ?? "this step's rules don't let it through on their own" };
     const git = async (args: string[]): Promise<string> =>
       (await this.exec('git', ['-C', live.folder ?? '', ...args]).catch(() => null))?.stdout ?? '';
-    const verdict = await assess(this.exec, claude, this.env, this.opts.dataDir, {
+    const assessed = await assess(this.exec, claude, this.env, this.opts.dataDir, {
       step: job.step ?? 'unknown',
       folder: live.folder,
       request: job.request,
@@ -2150,10 +2199,32 @@ export class Runner {
       recent: [...live.recent],
       changes: `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`,
     });
-    if (must === null && hostWhy === null && verdict.call === 'allow' && verdict.local) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
+    const { verdict } = assessed;
+    const letThrough = must === null && hostWhy === null && verdict.call === 'allow' && verdict.local;
+    // One row per check, with what the call consumed: the scorecard's measure of whether the checks pay their way. The
+    // command itself is never kept, only its class. No other claude call is made here.
+    this.recordCheck(jobId, job, approval, assessed, letThrough);
+    if (letThrough) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
     // The why must agree with what the command does: a command that only reads is never put down as an install or change.
     const why = cardReason(must, verdict.call === 'allow' && verdict.local, command ?? '');
     return { ...approval, reason: why ?? hostWhy ?? checkReason(verdict), verdict };
+  }
+
+  private recordCheck(jobId: string, job: Job, approval: PendingApproval, a: Assessed, letThrough: boolean): void {
+    this.store.recordSafetyCheck({
+      jobId,
+      step: job.step ?? 'unknown',
+      at: this.now(),
+      actionClass: actionClassOf(approval.tool, approval.summary),
+      verdict: letThrough ? 'allow-local' : 'card',
+      savedCard: letThrough,
+      inputTokens: a.usage?.input ?? null,
+      outputTokens: a.usage?.output ?? null,
+      cacheCreationTokens: a.usage?.cacheCreation ?? null,
+      cacheReadTokens: a.usage?.cacheRead ?? null,
+      costUsd: a.costUsd,
+      modelUsage: a.modelUsage,
+    });
   }
 
   /** The host's approver's answer; one that throws or answers something else is taken as ask, so a card shows. */

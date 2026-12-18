@@ -2,6 +2,8 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
+import { budgetLine, continueLabel, limitWords } from '../../core/budget.js';
+import { API_EQUIVALENT } from '../../core/cost.js';
 import { dataCardOf } from '../../core/datacard.js';
 import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName, mirrorLine, mirrorRetryable } from '../../core/job.js';
 import type { Answer } from '../api.js';
@@ -138,6 +140,35 @@ export function WaitPanel({
           <div className="actions">
             {button('Hand off to proper dev', () => answer({ type: 'SizeHandOff' }), true)}
             {button('Carry on', () => answer({ type: 'SizeCarryOn', by: '' }))}
+          </div>
+        </>
+      );
+      break;
+    }
+    case 'budget': {
+      // A budget limit paused the job before its next step: nothing was killed and nothing is lost. Continue raises exactly
+      // that limit by the stated amount and starts the held step as it would have started; Stop ends the job as Cancel does.
+      const money = item.limit === 'cost' || item.limit === 'stepCost';
+      const resumes = item.held.session.mode === 'resume' ? 'resumes its own session' : 'starts as it would have';
+      body = (
+        <>
+          <p className="ask">
+            <strong>{budgetLine(item)}.</strong> The next step ({item.held.step}) has not started, and nothing is lost.
+          </p>
+          {money && <p className="muted small">{API_EQUIVALENT}.</p>}
+          <p>
+            <strong>Done so far:</strong>
+          </p>
+          <pre className="quote budget-handoff">{item.handoff}</pre>
+          <p>
+            <strong>Continue:</strong> raises this limit by {limitWords(item.limit, item.raiseBy)}, and {item.held.step} {resumes}.
+          </p>
+          <p>
+            <strong>Stop:</strong> ends the job. Its record stays, and its worktree is removed.
+          </p>
+          <div className="actions">
+            {button(continueLabel(item), () => answer({ type: 'BudgetContinue' }), true)}
+            {button('Stop', () => answer({ type: 'BudgetStop' }))}
           </div>
         </>
       );

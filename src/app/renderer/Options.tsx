@@ -4,7 +4,8 @@
 import { useEffect, useState } from 'react';
 import { MODEL_DEFAULTS } from '../../core/models.js';
 import { PAUSE_MAX, PAUSE_MIN, PAUSE_SETTING } from '../../core/pause.js';
-import { EFFORTS, MODEL_SUGGESTIONS, type OptionsRow, type OptionsView, optionsRowsOf, pauseInputOf, settingsOfRows } from '../options.js';
+import { API_EQUIVALENT } from '../../core/cost.js';
+import { EFFORTS, MODEL_SUGGESTIONS, type BudgetRow, type OptionsRow, type OptionsView, budgetInputOf, budgetRowsOf, optionsRowsOf, pauseInputOf, settingsOfRows } from '../options.js';
 import { useApi } from './apiContext.js';
 
 export function Options({ view, back }: { view: OptionsView; back: () => void }) {
@@ -15,6 +16,11 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
   const [refused, setRefused] = useState<string | null>(null);
   const [pause, setPause] = useState(String(view.pause.minutes));
   const [pauseSaid, setPauseSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const [budgetRows, setBudgetRows] = useState<BudgetRow[]>(view.budget ? budgetRowsOf(view.budget) : []);
+  const [budgetSaid, setBudgetSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  // A save of the budget (or a hand edit of settings.json) redraws the boxes from what is saved.
+  const savedBudget = JSON.stringify(view.budget?.saved ?? null);
+  useEffect(() => setBudgetRows(view.budget ? budgetRowsOf(view.budget) : []), [savedBudget]);
   // A save of the pause (or a hand edit of settings.json) redraws the box from what is in force.
   useEffect(() => setPause(String(view.pause.minutes)), [view.pause.minutes]);
   // A save (or a change to models.json) redraws the rows from what is saved.
@@ -51,6 +57,22 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
     }
     const why = await api.savePause(input.minutes).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
     setPauseSaid(why === null ? { ok: true, text: `Saved: the next prompt waits ${input.minutes} min.` } : { ok: false, text: why });
+  };
+
+  const editBudget = (key: BudgetRow['key'], change: Partial<Pick<BudgetRow, 'limit' | 'raiseBy'>>): void => {
+    setBudgetSaid(null);
+    setBudgetRows((all) => all.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  };
+  // Refused here, before anything is sent, for a value that isn't a limit (a number above 0, rounds whole): nothing is saved.
+  const saveBudget = async (reset: boolean): Promise<void> => {
+    if (!api.saveBudget) return;
+    const input = reset ? { budget: null } : budgetInputOf(budgetRows);
+    if ('error' in input) {
+      setBudgetSaid({ ok: false, text: input.error });
+      return;
+    }
+    const why = await api.saveBudget(input.budget).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    setBudgetSaid(why === null ? { ok: true, text: reset || input.budget === null ? 'Removed: only a project’s, a repo’s or the history default apply.' : 'Saved: the next step to start is held to these.' } : { ok: false, text: why });
   };
 
   return (
@@ -156,6 +178,67 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
       </div>
       {view.pause.note && <p className="error">{view.pause.note}</p>}
       {pauseSaid && <p className={pauseSaid.ok ? 'muted' : 'error'}>{pauseSaid.text}</p>}
+      {view.budget && (
+        <section aria-labelledby="budgets-h" className="budgets">
+          <h2 id="budgets-h">Budgets</h2>
+          <p className="muted">
+            A job that reaches a limit pauses before its next step and asks you: Continue raises that limit by the amount below, and the held step
+            starts as it would have; Stop ends the job. A run is never cut short, so a limit passed during a step pauses the one after it. A project
+            or a repo can set its own (in its file), which wins over these. {API_EQUIVALENT}.
+          </p>
+          <table className="options-table">
+            <thead>
+              <tr>
+                <th>Limit</th>
+                <th>Yours</th>
+                <th>Continue raises it by</th>
+                <th>History default</th>
+              </tr>
+            </thead>
+            <tbody>
+              {budgetRows.map((r) => (
+                <tr key={r.key}>
+                  <td>{r.label}</td>
+                  <td>
+                    <input
+                      aria-label={`${r.label} limit`}
+                      inputMode="decimal"
+                      placeholder="no limit"
+                      value={r.limit}
+                      onChange={(e) => editBudget(r.key, { limit: e.target.value })}
+                    />{' '}
+                    <span className="muted">{r.unit}</span>
+                  </td>
+                  <td>
+                    <input
+                      aria-label={`${r.label} raise by`}
+                      inputMode="decimal"
+                      placeholder={String(r.builtInRaise)}
+                      value={r.raiseBy}
+                      onChange={(e) => editBudget(r.key, { raiseBy: e.target.value })}
+                    />
+                  </td>
+                  <td className="muted">{r.defaultLine}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+          <p className="muted">
+            A history default is three times the median of your merged jobs, and only applies from {view.budget.defaults.needs} of them (you have{' '}
+            {view.budget.defaults.merged}). Empty boxes use the default, or none.
+          </p>
+          <div className="actions">
+            <button type="button" className="primary" disabled={!api.saveBudget} onClick={() => void saveBudget(false)}>
+              Save budgets
+            </button>
+            <button type="button" disabled={!api.saveBudget} onClick={() => void saveBudget(true)}>
+              Reset
+            </button>
+          </div>
+          {view.budget.note && <p className="error">{view.budget.note}</p>}
+          {budgetSaid && <p className={budgetSaid.ok ? 'muted' : 'error'}>{budgetSaid.text}</p>}
+        </section>
+      )}
     </main>
   );
 }

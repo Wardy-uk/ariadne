@@ -315,12 +315,20 @@ export function parseEvent(line: string): ParsedEvent | null {
         text: typeof e.result === 'string' ? e.result : '',
         numTurns: num(e.num_turns),
         durationMs: num(e.duration_ms),
-        costUsd: num(e.total_cost_usd),
-        ...usageOf(e),
+        ...resultUsageOf(e),
       },
     };
   }
   return null;
+}
+
+/**
+ * The cost, token counts and per-model usage of a result object: the one reading of CT1's figures, used for a step's
+ * result event and for the safety check's `--output-format json` result alike. A missing or non-numeric field is null,
+ * never 0.
+ */
+export function resultUsageOf(e: Record<string, unknown>): Pick<NonNullable<RunResult['result']>, 'costUsd' | 'usage' | 'modelUsage'> {
+  return { costUsd: typeof e.total_cost_usd === 'number' && Number.isFinite(e.total_cost_usd) ? e.total_cost_usd : null, ...usageOf(e) };
 }
 
 /**

@@ -1,6 +1,7 @@
 // The Options screen's view, pure: one row per Claude step with the model and effort it runs on (src/core/models.ts),
 // and the header's spend today. Saving is main.ts's (src/runner/models.ts `saveModelSettings`).
 
+import { type Budget, type BudgetDefaults, DEFAULT_RAISE, LIMIT_KEYS, LIMIT_LABEL, type LimitKey, parseBudget } from '../core/budget.js';
 import { EFFORTS, MODEL_DEFAULTS, MODEL_STEPS, MODEL_SUGGESTIONS, type ModelSettings, type ModelStep, type StepModel } from '../core/models.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck } from '../core/pause.js';
 import type { StepRun } from '../store/store.js';
@@ -22,6 +23,61 @@ export interface OptionsView {
   error: string | null;
   /** "Pause a step after a permission prompt waits": the minutes in force, and a note when settings.json was out of range or unreadable. */
   pause: { minutes: number; note: string | null };
+  /** The Budgets section: the saved limits, and the history defaults with the numbers they came from. Missing in a host with no budgets. */
+  budget?: BudgetOptions;
+}
+
+/** What Options' Budgets section shows: settings.json's `budget` (null when none), a note when it didn't read, and the history defaults. */
+export interface BudgetOptions {
+  saved: Budget | null;
+  note: string | null;
+  defaults: BudgetDefaults;
+}
+
+/** One limit's row in Budgets: what its two boxes hold, and where its default came from. */
+export interface BudgetRow {
+  key: LimitKey;
+  label: string;
+  /** The unit beside the box: "$", "rounds", "minutes". */
+  unit: string;
+  /** The saved limit as text, empty for none (a project's or repo's file, or the history default, may still apply). */
+  limit: string;
+  /** What Continue raises it by, as text, empty for the built-in amount. */
+  raiseBy: string;
+  builtInRaise: number;
+  /** "3 x median $5.50 from 12 merged jobs = $16.50", or "no default: needs 10 merged jobs, have 6". */
+  defaultLine: string;
+}
+
+const UNIT: Record<LimitKey, string> = { cost: '$ (API-equivalent)', retries: 'rounds', runMinutes: 'minutes', stepCost: '$ (API-equivalent)' };
+
+/** One row per limit, from what is saved. */
+export function budgetRowsOf(b: BudgetOptions): BudgetRow[] {
+  return LIMIT_KEYS.map((key) => ({
+    key,
+    label: LIMIT_LABEL[key],
+    unit: UNIT[key],
+    limit: b.saved?.[key] === undefined ? '' : String(b.saved[key]),
+    raiseBy: b.saved?.raiseBy?.[key] === undefined ? '' : String(b.saved.raiseBy[key]),
+    builtInRaise: DEFAULT_RAISE[key],
+    defaultLine: b.defaults.lines[key],
+  }));
+}
+
+/**
+ * The boxes as Save would send them: a budget, null when every box is empty (that removes the setting), or the one-line why
+ * not (a negative, zero or non-number value, or a retries limit that isn't whole), checked here before anything is sent.
+ */
+export function budgetInputOf(rows: Pick<BudgetRow, 'key' | 'limit' | 'raiseBy'>[]): { budget: Budget | null } | { error: string } {
+  const limits: Record<string, number> = {};
+  const raise: Record<string, number> = {};
+  for (const r of rows) {
+    if (r.limit.trim() !== '') limits[r.key] = Number(r.limit.trim());
+    if (r.raiseBy.trim() !== '') raise[r.key] = Number(r.raiseBy.trim());
+  }
+  if (Object.keys(limits).length === 0 && Object.keys(raise).length === 0) return { budget: null };
+  const parsed = parseBudget({ ...limits, ...(Object.keys(raise).length > 0 ? { raiseBy: raise } : {}) }, 'the budget');
+  return 'error' in parsed ? { error: parsed.error } : { budget: parsed.budget };
 }
 
 /** The pause when nothing has been read (a host with no settings). */

@@ -109,7 +109,12 @@ describe('the store', () => {
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
     // project_switches is the projects' keep going switch, accounts Setup's confirmed accounts, and feedback the outbox of
     // items to Jira (what a person or a job's notes said, already meant to leave): none is a step's activity.
-    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    // safety_checks (17 Dec 2026) is one row per safety check, for the guardrail scorecard: its tokens and cost, the action
+    // class and the verdict, never the command (asserted below).
+    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    expect(columns('safety_checks')).toEqual([
+      'id', 'job_id', 'step', 'at', 'action_class', 'verdict', 'saved_card', 'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens', 'cost_usd', 'model_usage',
+    ]);
     expect(columns('feedback')).toEqual(['id', 'source', 'job_id', 'json', 'state', 'key', 'commented', 'error', 'tries', 'created_at', 'sent_at']);
     // The accounts table holds only the account: no token, no other field a tool reports.
     expect(columns('accounts')).toEqual(['tool', 'account_id', 'name', 'login', 'at']);
@@ -218,5 +223,50 @@ describe('the store after close (13 Dec 2026: a timer read it as the app quit, a
       const call = (store as unknown as Record<string, (...a: unknown[]) => unknown>)[m];
       expect(() => call?.apply(store, anything), m).not.toThrow();
     }
+  });
+});
+
+describe('the safety check rows (17 Dec 2026)', () => {
+  const row = {
+    jobId: 'j',
+    step: 'build',
+    at: '2026-12-17T10:00:00.000Z',
+    actionClass: 'git push',
+    verdict: 'allow-local' as const,
+    savedCard: true,
+    inputTokens: 100,
+    outputTokens: 20,
+    cacheCreationTokens: null,
+    cacheReadTokens: 5,
+    costUsd: 0.004,
+    modelUsage: { 'claude-sonnet-5-5': { costUsd: 0.004, input: 100, output: 20, cacheCreation: null, cacheRead: 5 } },
+  };
+
+  it('stores one row per check: tokens, cost, action class and verdict; a missing figure stays null, never 0', () => {
+    const store = new Store(':memory:');
+    store.recordSafetyCheck(row);
+    store.recordSafetyCheck({ ...row, verdict: 'card', savedCard: false, inputTokens: null, outputTokens: null, cacheReadTokens: null, costUsd: null, modelUsage: null });
+    const [a, b] = store.safetyChecks();
+    expect(store.safetyChecks()).toHaveLength(2);
+    expect(a).toMatchObject({ jobId: 'j', step: 'build', actionClass: 'git push', verdict: 'allow-local', savedCard: true, inputTokens: 100, outputTokens: 20, cacheCreationTokens: null, cacheReadTokens: 5, costUsd: 0.004 });
+    expect(a?.modelUsage?.['claude-sonnet-5-5']?.costUsd).toBe(0.004);
+    expect(b).toMatchObject({ verdict: 'card', savedCard: false, inputTokens: null, outputTokens: null, costUsd: null, modelUsage: null });
+  });
+
+  it('recording and reading are quiet no-ops after close, as are the approvals read for the scorecard', () => {
+    const store = new Store(':memory:');
+    store.recordSafetyCheck(row);
+    store.close();
+    expect(() => store.recordSafetyCheck(row)).not.toThrow();
+    expect(store.safetyChecks()).toEqual([]);
+    expect(store.allApprovals()).toEqual([]);
+  });
+
+  it('reads every approval of every job', () => {
+    const store = new Store(':memory:');
+    store.approvalAsked({ id: 'a1', jobId: 'j1', step: 'build', tool: 'Bash', summary: 'Bash: npm test', askedAt: '2026-12-17T10:00:00.000Z' });
+    store.approvalAsked({ id: 'a2', jobId: 'j2', step: 'fix', tool: 'Bash', summary: 'Bash: git push', askedAt: '2026-12-17T10:01:00.000Z' });
+    store.approvalAnswered('a1', '2026-12-17T10:00:30.000Z', 'allowed');
+    expect(store.allApprovals().map((a) => [a.id, a.jobId, a.answer])).toEqual([['a1', 'j1', 'allowed'], ['a2', 'j2', null]]);
   });
 });

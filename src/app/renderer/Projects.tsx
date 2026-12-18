@@ -6,6 +6,7 @@
 // Start / Skip, as Up next offers a ticket; one still waiting on others has Start anyway; a Won't has Start only. Keep
 // going only starts jobs: every gate after that stays on the job's own card.
 
+import { budgetWords } from '../../core/budget.js';
 import { type DragEvent, useState } from 'react';
 import type { Moscow, PlanShape, PlannedView, ProjectMove, ProjectView } from '../../core/project.js';
 import { MOSCOW_LABEL, MOSCOW_ORDER, doneCount, hideDone, phaseLine, progressLine, stepMove, stepTarget } from '../../core/project.js';
@@ -148,6 +149,11 @@ export function ProjectBlock({ project, open, tags }: { project: ProjectView; op
           <h1>{project.name}</h1>
           <p className="muted">{project.goal}</p>
           <p>{phaseLine(project)}</p>
+          {project.budget && (
+            <p className="muted small">
+              Budget (set in {project.file}): {budgetWords(project.budget)}
+            </p>
+          )}
         </div>
         <label className="check" title={KEEP_GOING_WHY}>
           <input

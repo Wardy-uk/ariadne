@@ -4,6 +4,8 @@
 import type { UpdateView } from '../core/appupdate.js';
 import type { ChatView } from '../core/chat.js';
 import type { CostView } from '../core/cost.js';
+import type { Budget } from '../core/budget.js';
+import type { FrictionView } from '../core/friction.js';
 import type { FeedbackInput } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
@@ -123,6 +125,9 @@ export interface AboutInfo {
 
 export type { RepoMirrorsRow };
 
+/** The Cost screen's data: the cost figures and, beside them, the guardrail friction scorecard (src/core/friction.ts). */
+export type CostScreenView = CostView & { friction?: FrictionView };
+
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
 export const ANSWERS = [
   'QuestionAnswered',
@@ -133,6 +138,10 @@ export const ANSWERS = [
   'SizeCarryOn',
   // A data card's "I ran this": the pasted result goes to the step, the app says who ran it.
   'DataRan',
+  // The budget card: Continue raises the limit that paused the job by the stated amount and starts the held run; Stop
+  // ends the job. BudgetHit, which pauses it, is the runner's alone: not here.
+  'BudgetContinue',
+  'BudgetStop',
   'OpenPrApproved',
   'FindingsDecision',
   'PrFoundDecision',
@@ -334,7 +343,7 @@ export interface WorkLoopApi {
    * The Cost screen's figures for a period (`today`, `7d`, `30d` or `all`), worked out by src/core/cost.ts from the step
    * runs the store already keeps. A read only: nothing asks a session for a figure. Optional: other hosts leave it out.
    */
-  costView?(period: string): Promise<CostView>;
+  costView?(period: string): Promise<CostScreenView>;
   /** About's Check now: looks for a newer release on the update source, through gh. The desktop app's only. */
   updateCheck?(): Promise<void>;
   /**
@@ -353,6 +362,11 @@ export interface WorkLoopApi {
   saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   /** Options' "Pause a step after a permission prompt waits": whole minutes, 5 to 120. Returns why not (nothing saved), or null. */
   savePause?(minutes: number): Promise<string | null>;
+  /**
+   * Options' Budgets: the global limits (`cost`, `retries`, `runMinutes`, `stepCost`, `raiseBy`) into settings.json, other keys
+   * kept; null removes them. A bad value is refused in one line and nothing is written. Returns why not, or null.
+   */
+  saveBudget?(budget: Budget | null): Promise<string | null>;
   /** The Goals screen's drag: the goal ids best first. Changes only `order:` in the goals folder's _index.md. Returns why not, or null. */
   goalsRank?(ids: string[]): Promise<string | null>;
   /** "All merged: confirm?"'s Confirm: adds the goal to `confirmed:` in _index.md. Returns why not, or null. */
@@ -427,6 +441,7 @@ export const CHANNELS = {
   setLoginItem: 'work-loop:set-login-item',
   saveModels: 'work-loop:save-models',
   savePause: 'work-loop:save-pause',
+  saveBudget: 'work-loop:save-budget',
   chatState: 'work-loop:chat-state',
   chatSend: 'work-loop:chat-send',
   chatNew: 'work-loop:chat-new',
