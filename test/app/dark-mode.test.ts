@@ -124,3 +124,28 @@ describe('dark mode', () => {
     expect(mainTs).not.toMatch(/backgroundColor:\s*'#/);
   });
 });
+
+describe('the saved theme choice', () => {
+  const startUp = mainTs.slice(mainTs.indexOf('async function startUp()'));
+  const handler = mainTs.slice(mainTs.indexOf('ipcMain.handle(CHANNELS.saveTheme'));
+
+  it('sets nativeTheme.themeSource from the saved setting before the window is made', () => {
+    const set = startUp.indexOf('nativeTheme.themeSource = readThemeSetting(dataDir)');
+    expect(set).toBeGreaterThan(-1);
+    expect(set).toBeLessThan(startUp.indexOf('showWindow();'));
+  });
+
+  it('sets it again only when a save succeeds, and Options carries the saved theme', () => {
+    const body = handler.slice(0, handler.indexOf('});'));
+    expect(body).toContain('saveThemeSetting(dataDir, theme)');
+    expect(body).toMatch(/if \(why === null\) nativeTheme\.themeSource = readThemeSetting\(dataDir\);/);
+    expect((body.match(/themeSource/g) ?? []).length).toBe(1);
+    const view = mainTs.slice(mainTs.indexOf('function modelsView()'));
+    expect(view.slice(0, view.search(/\n\}\n/))).toContain('theme');
+  });
+
+  it('repaints the open window\'s background when the theme changes', () => {
+    expect(mainTs).toContain("nativeTheme.on('updated'");
+    expect(mainTs).toContain('window?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors))');
+  });
+});

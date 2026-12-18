@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterAll, afterEach, describe, expect, it } from 'vitest';
 import { MODEL_DEFAULTS } from '../../src/core/models.js';
 import { PAUSE_SETTING } from '../../src/core/pause.js';
-import { dollars, optionsRowsOf, pauseInputOf, settingsOfRows, todayCostOf, todayLine } from '../../src/app/options.js';
+import { THEME_CHOICES, themeOf, dollars, optionsRowsOf, pauseInputOf, settingsOfRows, todayCostOf, todayLine } from '../../src/app/options.js';
 import { readPauseSettings, savePauseMinutes } from '../../src/runner/settings.js';
 
 describe('the Options screen (check 6)', () => {
@@ -107,5 +107,28 @@ describe('the Options screen: pause a step after a permission prompt waits', () 
     expect(readFileSync('src/app/main.ts', 'utf8')).toContain('savePauseMinutes(dataDir, minutes)');
     expect(readFileSync('src/app/main.ts', 'utf8')).toContain('approvalTimeoutMs: () => pauseTimeoutMs(dataDir)');
     expect(PAUSE_SETTING).toBe('Pause a step after a permission prompt waits');
+  });
+});
+
+describe('the Options theme choice', () => {
+  it('offers Light, Dark and System in that order, System when the view has none', () => {
+    expect(THEME_CHOICES).toEqual([
+      { value: 'light', label: 'Light' },
+      { value: 'dark', label: 'Dark' },
+      { value: 'system', label: 'System' },
+    ]);
+    expect(themeOf({})).toBe('system');
+    expect(themeOf({ theme: 'dark' })).toBe('dark');
+    expect(themeOf({ theme: 'light' })).toBe('light');
+  });
+
+  it('is three radios that save through api.saveTheme, disabled without it, showing a refusal', () => {
+    const tsx = readFileSync('src/app/renderer/Options.tsx', 'utf8');
+    expect(tsx).toContain('type="radio"');
+    expect(tsx).toContain('THEME_CHOICES.map');
+    expect(tsx).toContain('api.saveTheme(value)');
+    expect(tsx).toContain('disabled={!api.saveTheme');
+    expect(tsx).toMatch(/\{themeError && <p className="error">\{themeError\}<\/p>\}/);
+    expect(readFileSync('src/app/preload.ts', 'utf8')).toContain('CHANNELS.saveTheme');
   });
 });

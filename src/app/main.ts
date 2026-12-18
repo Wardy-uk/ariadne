@@ -20,7 +20,7 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readBudgetSettings, readPauseSettings, saveBudgetSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readPauseSettings, readThemeSetting, saveBudgetSettings, saveGoalsDir, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
@@ -890,7 +890,8 @@ function modelsView(): OptionsView {
   const pause = readPauseSettings(dataDir);
   const saved = readBudgetSettings(dataDir);
   const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget } : { rows: optionsRowsOf(read), error: null, pause, budget };
+  const theme = readThemeSetting(dataDir);
+  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget, theme } : { rows: optionsRowsOf(read), error: null, pause, budget, theme };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -987,6 +988,14 @@ function handle(): void {
   // Options' pause setting: refused (and nothing written) outside 5 to 120 minutes. Returns why not, or null.
   ipcMain.handle(CHANNELS.savePause, (_e, minutes: unknown): string | null => {
     const why = savePauseMinutes(dataDir, minutes);
+    changed();
+    return why;
+  });
+
+  // Options' Theme: light, dark or system. Applied through nativeTheme only once saved; a refusal changes nothing.
+  ipcMain.handle(CHANNELS.saveTheme, (_e, theme: unknown): string | null => {
+    const why = saveThemeSetting(dataDir, theme);
+    if (why === null) nativeTheme.themeSource = readThemeSetting(dataDir);
     changed();
     return why;
   });
@@ -1448,6 +1457,14 @@ async function startUp(): Promise<void> {
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());
   updateTray();
+  // The saved Light / Dark / System choice decides what prefers-color-scheme reports to the page and what
+  // shouldUseDarkColors reads, so it is set before the window is made. The edge behind the page follows a switch
+  // (and Windows changing its own theme while on System).
+  nativeTheme.themeSource = readThemeSetting(dataDir);
+  nativeTheme.on('updated', () => {
+    if (life.isQuitting) return;
+    window?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors));
+  });
   showWindow();
   // Every tool checked now (and daily after): any of claude, git, gh or twg not ticked opens the window on Setup, which
   // on a first run is always. Decided from this check, never a stored flag.

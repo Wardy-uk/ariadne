@@ -26,7 +26,7 @@
   color: var(--text);
   background: var(--bg);
 }
-/* Dark mode follows the Windows app theme; there is no toggle. */
+/* Dark mode follows Options' Theme (System: the Windows app theme), through nativeTheme.themeSource. */
 @media (prefers-color-scheme: dark) {
   :root {
     --bg: #0e1217;
