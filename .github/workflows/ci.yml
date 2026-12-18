@@ -6,6 +6,9 @@
 # together meet for the first time. A newer push to a pull request cancels that pull request's older run; a run on main
 # is never cancelled for a pull request.
 #
+# Setup hooks get 60 s here, not vitest's 10: on this runner a test's git-heavy beforeEach sometimes took over 10 s under
+# load, and a red run on main for that is noise (08:35 and 07:59 on 18 Dec). A file that sets its own timeout keeps it.
+#
 # A release (release.yml, on a v* tag) runs these two steps again as its guard, whole: tag a commit whose CI is green.
 #
 # No secret is used and nothing is written: the workflow can only read the repo (contents: read), and it holds no token
@@ -52,4 +55,4 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm test -- --shard=${{ matrix.shard }}/3
+        run: npm test -- --shard=${{ matrix.shard }}/3 --hookTimeout=60000
