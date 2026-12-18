@@ -360,7 +360,8 @@ const actions = windowActions({ runner, projects, who: () => store.confirmedAcco
  */
 const reporter = new Reporter({
   settings: () => readDestinations(dataDir),
-  report: (copy) => reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects }),
+  report: (copy) =>
+    reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects, repos: repos().repos.map((r) => r.name) }),
   waiting: () => store.allJobs().some(waitsOnYou),
   apply: (action) =>
     applyAction(action, {
