@@ -353,7 +353,9 @@ export function toAutoStart(
   for (const { project, planned } of offered) {
     const key = skipKey(project.name, planned.id);
     // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
-    if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+    // A job planned from NEURO (the phone's add-job) is Nick's to start on the laptop: keep going never starts it, even
+    // where the phone has switched keep going on.
+    if (isAddRepo(planned) || planned.neuroTask !== undefined || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
     const repo = repoKeyOf(planned.repoPath);
     if (busy.has(repo)) continue;
     busy.add(repo);

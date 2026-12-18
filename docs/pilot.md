@@ -349,9 +349,8 @@ letters, digits or `_ . : -`; its title is cut to 120 characters and anything th
 
 **It only plans.** The new job appears on the project as *offered* (the NEURO task is kept on it in the project file), and you
 start it on the laptop when you choose. The action can add one planned job to a project and nothing else: it cannot
-start, change, skip, move or delete any job, and every existing job in the file is left exactly as written. (If you have
-switched **Keep going** on for that project, its usual pass after any change to the project may start the new job, as
-it does after any edit you make yourself: the switch is yours, and the phone cannot turn it on for an add-job.)
+start, change, skip, move or delete any job, and every existing job in the file is left exactly as written. (Keep going never starts a job planned from NEURO, even where it is on for the project and even if the phone switched it on:
+a job that carries a NEURO task is yours to start on the laptop.)
 
 **Refused, with the reason, and nothing written** (NEURO gets the reason back as the action's result, 300 characters at
 most):
@@ -363,7 +362,7 @@ most):
 - a NEURO task already added, in this project or any other, ignoring case: "NEURO task 41 is already in Phone as D4".
 
 The activity line is "added from NEURO: <title>" or "refused from NEURO (add-job): <reason>" (a planned job has no job
-of its own yet, so it is noted under its project's key).
+of its own yet, so it is noted under its project's key, and shows in the activity of the job you later start from it; a refusal has no job and goes back to NEURO as the result).
 
 **What the picker gets.** The state ARIADNE already reports to NEURO also lists, for each **open** project, the repo
 names its jobs use (`repos`, `[]` for a closed one), and, on the report itself, every repo name ARIADNE knows (`repos`,
