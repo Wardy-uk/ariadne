@@ -79,6 +79,12 @@ describe('nothing publishes from a laptop', () => {
     expect(pkg.scripts['dist']).toContain('--publish never');
   });
 
+  it('the smoke check, which starts the installed app, can fail the run: nothing softens it', () => {
+    const smoke = steps.slice(steps.indexOf('- name: Installer smoke check'), steps.indexOf('- name: Publish the release'));
+    expect(smoke).toContain('node scripts/installer-smoke.mjs');
+    expect(steps).not.toMatch(/continue-on-error|\|\| true/);
+  });
+
   it('only the workflow creates a release', () => {
     for (const file of [
       'scripts/release-manifest.mjs',

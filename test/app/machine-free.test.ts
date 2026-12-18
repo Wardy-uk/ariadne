@@ -84,6 +84,14 @@ describe('docs/pilot.md', () => {
     }
   });
 
+  it('says what a pilot should see on a first install: unsigned, SmartScreen, the icon, Setup with four rows, Add a repo, uninstall keeps data', () => {
+    expect(text).toMatch(/^#{2,3} What you should see$/m);
+    const seen = text.slice(text.search(/^#{2,3} What you should see$/m), text.indexOf('## 3. Open ARIADNE'));
+    for (const word of ['unsigned', 'SmartScreen', 'More info', 'Run anyway', 'icon', 'Start menu', 'taskbar', 'Setup opens first', 'claude, git, gh and twg', 'Add a repo', 'keeps your data', '**Yes**']) {
+      expect(seen, word).toContain(word);
+    }
+  });
+
   it('has a Repos on TFS section with the steps, and says Setup does not need it for GitHub-only work', () => {
     expect(text).toMatch(/^#{2,3} Repos on TFS$/m);
     const section = text.slice(text.search(/^#{2,3} Repos on TFS$/m)).split(/\n#{1,3} /)[0] ?? '';

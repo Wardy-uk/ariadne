@@ -3,7 +3,7 @@ import { cardState, nowLine, outcomeLine, overrideLines, planCardLines, waitItem
 import { type Job, createJob, isAnswered, isHandedOff, waitsOnYou } from '../../src/core/job.js';
 import { type Effect, type JobEvent, type StepCheck, describeWait, transition } from '../../src/core/machine.js';
 import { MODEL_DEFAULTS, modelFor } from '../../src/core/models.js';
-import { DEFAULT_LIMITS, type FileChange, measureDiff, measureList, parseFileList } from '../../src/core/size.js';
+import { DEFAULT_LIMITS, type FileChange, GROWTH_MARGIN, ceilingOf, measureDiff, measureList, parseFileList } from '../../src/core/size.js';
 
 const T0 = '2026-12-14T09:00:00.000Z';
 const T1 = '2026-12-14T09:05:00.000Z';
@@ -388,6 +388,92 @@ describe('the tripwire after build and after fix (checks 11 and 13)', () => {
   it('the size answers are refused when no size card is waiting', () => {
     expect(transition(newJob(), { type: 'SizeHandOff' }, T1).rejected).not.toBeNull();
     expect(transition(newJob(), { type: 'SizeCarryOn', by: 'x' }, T1).rejected).not.toBeNull();
+  });
+});
+
+describe('a fix after a carry-on may grow the diff to 1.5 times what the card showed, then asks again', () => {
+  // A job the engineer carried on past at `seen`, then reviewed (one open finding) and now in its fix.
+  const atFix = (seen: FileChange[]): Job => {
+    const tripped = drive(newJob(), ...built({ size: sizeOf(seen) })).job;
+    return drive(tripped, { type: 'SizeCarryOn', by: 'Nick' }, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 1 }), started('fix', 'F')).job;
+  };
+  const fixEnds = (job: Job, changes: FileChange[]): Job => drive(job, finished('fix', { hasChanges: true, size: sizeOf(changes) })).job;
+  const goesToRecheck = (job: Job): boolean => job.waiting === null && job.step === 'recheck';
+  const askedFor = (job: Job): [string, number, number | null][] =>
+    job.waiting?.kind === 'size-limit' ? job.waiting.breaches.map((b) => [b.limit, b.measure, b.max]) : [];
+
+  it('the margin is 1.5, rounded up', () => {
+    expect(GROWTH_MARGIN).toBe(1.5);
+    expect(ceilingOf(7)).toBe(11);
+    expect(ceilingOf(589)).toBe(884);
+    expect(ceilingOf(10)).toBe(15);
+  });
+
+  it('files: carried on at 7, a fix finishing at 7 or 11 goes on to the re-check; 12 raises the card after fix', () => {
+    const job = atFix(files(7));
+    expect(goesToRecheck(fixEnds(job, files(7)))).toBe(true);
+    expect(goesToRecheck(fixEnds(job, files(11)))).toBe(true);
+    const asked = fixEnds(job, files(12));
+    expect(asked.waiting).toMatchObject({ kind: 'size-limit', after: 'fix' });
+    expect(askedFor(asked)).toEqual([['files', 12, 5]]);
+    expect(waitsOnYou(asked)).toBe(true);
+  });
+
+  it('lines: carried on at 589, a fix ending at 883 or 884 goes on; 885 stops with the lines breach', () => {
+    const job = atFix(files(1, 589));
+    expect(goesToRecheck(fixEnds(job, files(1, 589)))).toBe(true);
+    expect(goesToRecheck(fixEnds(job, files(1, 883)))).toBe(true);
+    expect(goesToRecheck(fixEnds(job, files(1, 884)))).toBe(true);
+    const asked = fixEnds(job, files(1, 885));
+    expect(asked.waiting).toMatchObject({ kind: 'size-limit', after: 'fix' });
+    expect(askedFor(asked)).toEqual([['lines', 885, 200]]);
+  });
+
+  it('carrying on at that second card raises the ceiling from the new figure', () => {
+    const asked = fixEnds(atFix(files(7)), files(12));
+    const carried = drive(asked, { type: 'SizeCarryOn', by: 'Nick' });
+    expect(carried.effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'recheck' });
+    expect(carried.job.sizeOverrides).toHaveLength(2);
+    // A later fix, after a second review: 18 is 12 x 1.5, so it goes on; 19 asks again.
+    const again = (changes: FileChange[]): Job =>
+      fixEnds(
+        drive(carried.job, started('recheck', 'R'), finished('recheck', { findingsExists: true, openFindings: 1 }), { type: 'FindingsDecision', choice: 'fix-again' }, started('fix', 'G')).job,
+        changes,
+      );
+    expect(goesToRecheck(again(files(18)))).toBe(true);
+    expect(askedFor(again(files(19)))).toEqual([['files', 19, 5]]);
+  });
+
+  it('a job that never carried on still stops at the limit after a fix', () => {
+    const reviewed = drive(newJob(), ...built({ size: sizeOf(files(5)) }), started('review', 'C'), finished('review', { findingsExists: true, openFindings: 1 }), started('fix', 'F')).job;
+    expect(goesToRecheck(fixEnds(reviewed, files(5)))).toBe(true);
+    const asked = fixEnds(reviewed, files(6));
+    expect(asked.waiting).toMatchObject({ kind: 'size-limit', after: 'fix' });
+    expect(askedFor(asked)).toEqual([['files', 6, 5]]);
+  });
+
+  it('a limit kind not carried on past still trips as before, even inside the margin', () => {
+    const job = atFix(files(7));
+    const asked = fixEnds(job, [...files(7), change('db/migrations/0001.sql')]);
+    expect(askedFor(asked).map(([limit]) => limit)).toEqual(['neverSmall']);
+    // Lines were never carried on past, so they trip at the plain limit: 7 files, 250 lines.
+    expect(askedFor(fixEnds(job, files(7, 36))).map(([limit]) => limit)).toEqual(['lines']);
+  });
+
+  it('a limit carried on past for files does not lift lines, and the other way round', () => {
+    expect(askedFor(fixEnds(atFix(files(1, 589)), files(7))).map(([limit]) => limit)).toEqual(['files']);
+  });
+
+  it("a margin never lifts a plan's or build's check: a re-run build is not stopped by it", () => {
+    // Carried on past 7 files; the build is run again and measures 20, which the post-build check lets through as before.
+    const building = drive(newJob(), ...understoodInvisible, started('build', 'B')).job;
+    const carried: Job = {
+      ...building,
+      sizeOverrides: [{ at: T1, by: 'Nick', after: 'build', breaches: [{ limit: 'files', measure: 7, max: 5, paths: [] }] }],
+    };
+    const { job, effects } = drive(carried, finished('build', { hasChanges: true, size: sizeOf(files(20)) }));
+    expect(job.waiting).toBeNull();
+    expect(effects.find((e) => e.type === 'RunStep')).toMatchObject({ step: 'review' });
   });
 });
 

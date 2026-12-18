@@ -198,6 +198,18 @@ export function breachesOf(measure: SizeMeasure, limits: SizeLimits, lifted: rea
   return out.filter((b) => !lifted.includes(b.limit));
 }
 
+/**
+ * How far past what the engineer saw on the card a fix may take the diff before it asks again (Nick's call, 17 Dec 2026:
+ * 1.5, so 50% over): a justified fix is small beside the change, and a diff that has grown well past what he carried on
+ * past needs his eye again.
+ */
+export const GROWTH_MARGIN = 1.5;
+
+/** The most a files or lines measure may reach after a fix, once the engineer carried on past `seen`. */
+export function ceilingOf(seen: number): number {
+  return Math.ceil(seen * GROWTH_MARGIN);
+}
+
 const SHOWN_PATHS = 3;
 
 function pathsLine(paths: string[]): string {

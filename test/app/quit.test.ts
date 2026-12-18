@@ -371,8 +371,9 @@ describe('main.ts quits through it', () => {
     expect(quitFn).toMatch(/appQuit: \(\) => app\.quit\(\)/);
     expect(quitFn).toMatch(/forceExit: \(\) => app\.exit\(0\)/);
     expect(quitFn.indexOf('appQuit:')).toBeLessThan(quitFn.indexOf('forceExit:'));
-    // Nothing else in main.ts ends the process by itself, apart from the second instance giving way at startup.
-    expect(code.match(/\bapp\.exit\(/g)).toHaveLength(1);
+    // Nothing else in main.ts ends the process by itself, apart from a failed --smoke-check (smokeWatch's one `finish`,
+    // which writes its line first: test/app/smoke.test.ts).
+    expect(code.match(/\bapp\.exit\(/g)).toHaveLength(2);
   });
 
   it("the tray's Quit, ctl quit and restart-self's quit are the one quit(), and there is no other way to quit", () => {

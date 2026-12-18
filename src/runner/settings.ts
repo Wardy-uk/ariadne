@@ -4,11 +4,13 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
+import { type Budget, parseBudget } from '../core/budget.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck, pauseOf } from '../core/pause.js';
 
 export const SETTINGS_FILE = 'settings.json';
 const KEY = 'pauseAfterMinutes';
 const GOALS_KEY = 'goalsDir';
+const BUDGET_KEY = 'budget';
 
 export function settingsPath(dataDir: string): string {
   return join(dataDir, SETTINGS_FILE);
@@ -103,4 +105,36 @@ export function saveGoalsDir(dataDir: string, value: unknown): string | null {
 /** The runner's `approvalTimeoutMs` for the desktop app: the saved pause, read fresh at each card and each step. */
 export function pauseTimeoutMs(dataDir: string): number {
   return readPauseSettings(dataDir).minutes * 60_000;
+}
+
+/**
+ * The global budget limits Options saves (`budget` in settings.json, src/core/budget.ts): null when none is set; a value
+ * that isn't a valid budget is ignored with a note (never half-applied). Never throws.
+ */
+export function readBudgetSettings(dataDir: string): { budget: Budget | null; note: string | null } {
+  try {
+    const raw = JSON.parse(readFileSync(settingsPath(dataDir), 'utf8')) as unknown;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return { budget: null, note: null };
+    const value = (raw as Record<string, unknown>)[BUDGET_KEY];
+    if (value === undefined) return { budget: null, note: null };
+    const parsed = parseBudget(value, 'settings.json');
+    return 'error' in parsed ? { budget: null, note: `${parsed.error}: no limit from it` } : { budget: parsed.budget, note: null };
+  } catch {
+    return { budget: null, note: null }; // no file, or one that doesn't read: the pause reader says so
+  }
+}
+
+/**
+ * Saves the global budget. `null` (Reset) removes the key. Otherwise the value is checked first (`parseBudget`: a limit is
+ * a number above 0, retries a whole one) and the one-line why not returned with nothing written. Other keys are kept.
+ */
+export function saveBudgetSettings(dataDir: string, value: unknown): string | null {
+  if (value === null || (typeof value === 'object' && value !== null && !Array.isArray(value) && Object.keys(value).length === 0)) {
+    writeSetting(dataDir, BUDGET_KEY, undefined);
+    return null;
+  }
+  const parsed = parseBudget(value, 'the budget');
+  if ('error' in parsed) return parsed.error;
+  writeSetting(dataDir, BUDGET_KEY, parsed.budget);
+  return null;
 }

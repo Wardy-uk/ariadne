@@ -74,7 +74,7 @@ export function costJobOf(job: Job): CostJob {
 
 // ---------------------------------------------------------------------------------------------------------- numbers
 
-const sum = (xs: (number | null | undefined)[]): number | null => {
+export const sum = (xs: (number | null | undefined)[]): number | null => {
   const known = xs.filter((x): x is number => typeof x === 'number');
   return known.length === 0 ? null : known.reduce((a, b) => a + b, 0);
 };
@@ -147,12 +147,12 @@ function modelLabel(r: CostRun, ownModel: Record<string, number> | null | undefi
   return r.modelUsed ?? r.model ?? null;
 }
 const effortOf = (r: CostRun): string | null => r.effort ?? null;
-const durationOf = (r: CostRun): number | null =>
+export const durationOf = (r: CostRun): number | null =>
   r.durationMs ?? (r.endedAt !== null ? Math.max(0, Date.parse(r.endedAt) - Date.parse(r.startedAt)) : null);
 
 /** The runs that cost something, in order: claude stages only. */
-const stageRuns = (runs: CostRun[]): CostRun[] => byId(runs).filter((r) => isStage(r.step));
-const jobRuns = (runs: CostRun[]): CostRun[] => stageRuns(runs).filter((r) => r.jobId !== 'chat');
+export const stageRuns = (runs: CostRun[]): CostRun[] => byId(runs).filter((r) => isStage(r.step));
+export const jobRuns = (runs: CostRun[]): CostRun[] => stageRuns(runs).filter((r) => r.jobId !== 'chat');
 
 // ---------------------------------------------------------------------------------------------------------- formatting
 
@@ -256,7 +256,7 @@ function isRerun(r: CostRun, all: CostRun[]): boolean {
   return all.some((p) => p.id < r.id && p.step === r.step && p.outcome === 'finished');
 }
 /** Send-backs: plan or build run again after one finished. */
-const sendBacksOf = (runs: CostRun[]): number => runs.filter((r) => (r.step === 'plan' || r.step === 'build') && isRerun(r, runs)).length;
+export const sendBacksOf = (runs: CostRun[]): number => runs.filter((r) => (r.step === 'plan' || r.step === 'build') && isRerun(r, runs)).length;
 
 export interface JobRework {
   jobId: string;

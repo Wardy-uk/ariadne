@@ -3,6 +3,7 @@
 
 import { randomBytes } from 'node:crypto';
 import { costCsv, costJobOf, costText, costView, jobCostText, jobCostView, parsePeriod } from './core/cost.js';
+import { frictionCsv, frictionText, frictionView } from './core/friction.js';
 import { type Job, holdsOf, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { describeProject, progressLine } from './core/project.js';
@@ -179,6 +180,19 @@ export function control(
           if (jobId === undefined) return costText(costView(jobs, runs, parsePeriod(period) ?? '7d', Date.now()));
           const job = jobs.find((j) => j.id === jobId);
           return job ? jobCostText(jobId, jobCostView(job, runs)) : `no job ${jobId}`;
+        }
+        case 'friction': {
+          // `friction [<job>] [--period today|7d|30d|all] [--csv]`: whether each guardrail pays its way (src/core/friction.ts),
+          // read from what the store already keeps. It only reports and suggests: no rule, repos.json or setting is changed.
+          const at = rest.indexOf('--period');
+          const period = at < 0 ? '7d' : (rest[at + 1] ?? '');
+          const parsed = parsePeriod(period);
+          if (parsed === null) return 'usage: friction [<job>] [--period today|7d|30d|all] [--csv]';
+          const jobId = rest.find((w, i) => !w.startsWith('--') && i !== (at < 0 ? -1 : at + 1));
+          const jobs = store.allJobs();
+          if (jobId !== undefined && !jobs.some((j) => j.id === jobId)) return `no job ${jobId}`;
+          const view = frictionView({ jobs, approvals: store.allApprovals(), runs: store.allRuns(), checks: store.safetyChecks() }, parsed, Date.now(), jobId ?? null);
+          return rest.includes('--csv') ? frictionCsv(view) : frictionText(view);
         }
         case 'approve':
         case 'deny':

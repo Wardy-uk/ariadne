@@ -3,6 +3,7 @@
 
 import {
   type ApprovePhaseWait,
+  type BudgetWait,
   type CreateRemoteWait,
   type DataRequestWait,
   type Deploy,
@@ -29,6 +30,7 @@ import {
   shortSha,
   waitsOnYou,
 } from '../core/job.js';
+import { budgetShort } from '../core/budget.js';
 import { ownCostsOf } from '../core/cost.js';
 import { dataWaitLine } from '../core/datacard.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
@@ -69,6 +71,8 @@ export type WaitItem =
   | SizeLimitWait
   /** A step needs live data: SQL for a person to run, the result pasted back. A fix card has `request: 'fix'` (its own colour). */
   | DataRequestWait
+  /** A budget limit paused the job: the card names it, what was spent and what is done; Continue (raises it) or Stop. */
+  | BudgetWait
   /** `retryOnOpus`: the step failed twice on another model, so Retry on Opus is offered beside Resume. */
   | { kind: 'stopped'; reason: string; retryOnOpus?: boolean }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
@@ -237,6 +241,8 @@ export function waitLabel(item: StripItem): string {
       return 'Waiting on you: too big for ARIADNE?';
     case 'data-request':
       return `Waiting on you: ${dataWaitLine(item)}`;
+    case 'budget':
+      return `Waiting on you: budget reached (${budgetShort(item)})`;
     case 'approve-phase':
       if (item.state === 'adding') return 'Adding the phase…';
       return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { parseVerdict, verdictArgs, verdictPrompt } from '../../src/runner/verdict.js';
+import type { ExecResult } from '../../src/runner/exec.js';
+import { assess, parseVerdict, verdictArgs, verdictPrompt } from '../../src/runner/verdict.js';
 
 describe('the safety check on a command', () => {
   it('reads the verdict, whether it stays in the folder, and the plain question for the card', () => {
@@ -56,5 +57,35 @@ describe('the safety check on a command', () => {
     }
     expect(args).toEqual(expect.arrayContaining(['--strict-mcp-config', '--no-session-persistence', '--disable-slash-commands', '--system-prompt']));
     expect(args).not.toContain('--bare');
+  });
+});
+
+describe('what a safety check costs (17 Dec 2026)', () => {
+  const input = { step: 'build', folder: 'C:/w/job-1', request: 'r', summary: 'Bash: git push', recent: [], changes: '' };
+  const cmd = { file: 'claude', args: [] as string[] };
+  const result = (over: Record<string, unknown>): ExecResult => ({ code: 0, stdout: JSON.stringify({ type: 'result', is_error: false, result: 'VERDICT: SAFE_LOCAL\nWHY: local.', ...over }), stderr: '' });
+
+  it("returns the check's own tokens and cost beside its verdict", async () => {
+    const out = await assess(async () => result({ total_cost_usd: 0.004, usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 7, cache_read_input_tokens: 9 } }), cmd, {}, 'C:/w', input);
+    expect(out.verdict).toMatchObject({ call: 'allow', local: true });
+    expect(out.costUsd).toBe(0.004);
+    expect(out.usage).toEqual({ input: 100, output: 20, cacheCreation: 7, cacheRead: 9 });
+  });
+
+  it('gives null, never 0, when the result carries no figures', async () => {
+    const out = await assess(async () => result({}), cmd, {}, 'C:/w', input);
+    expect(out.verdict).toMatchObject({ call: 'allow' });
+    expect(out.costUsd).toBeNull();
+    expect(out.usage).toBeNull();
+    expect(out.modelUsage).toBeNull();
+  });
+
+  it('answers none with no figures, and never throws, when the call fails, is not JSON or throws', async () => {
+    const failed = await assess(async () => ({ code: 1, stdout: '', stderr: 'boom' }), cmd, {}, 'C:/w', input);
+    expect(failed).toMatchObject({ verdict: { call: 'none' }, usage: null, costUsd: null, modelUsage: null });
+    const notJson = await assess(async () => ({ code: 0, stdout: 'not json', stderr: '' }), cmd, {}, 'C:/w', input);
+    expect(notJson).toMatchObject({ verdict: { call: 'none' }, usage: null, costUsd: null });
+    const threw = await assess(async () => { throw new Error('no claude'); }, cmd, {}, 'C:/w', input);
+    expect(threw).toMatchObject({ verdict: { call: 'none' }, usage: null, costUsd: null });
   });
 });

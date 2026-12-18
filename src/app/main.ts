@@ -9,6 +9,7 @@ import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
+import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
@@ -19,7 +20,8 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readPauseSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readPauseSettings, saveBudgetSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
@@ -54,6 +56,8 @@ import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type Dashb
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
 import { INVESTIGATE, type WaitItem, modelTagsOf, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
+import { openingMode } from './box.js';
+import { SMOKE_LIMIT_MS, SMOKE_TIMEOUT_LINE, isSmokeCheck, smokeLine, smokeVerdict } from './smoke.js';
 import { localMidnight } from './dashboard.js';
 import { type OptionsView, optionsRowsOf, todayCostOf } from './options.js';
 import { applyAction } from './phone.js';
@@ -114,7 +118,21 @@ mkdirSync(dataDir, { recursive: true });
  * quitting has begun a timer or handler that fires anyway does nothing. An uncaught error while quitting goes to the
  * relaunch log, never a dialog: Electron's box kept the old process alive and the relauncher gave up (13 Dec 2026).
  */
-const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => dialog.showErrorBox(title, text) });
+/** Started by the installer's smoke check (smoke.ts): the one place the flag is read. */
+const smoke = isSmokeCheck(process.argv);
+/**
+ * Under --smoke-check an error is a line in the relaunch log, where the check reads it, then exit 1: dialog.showErrorBox
+ * blocks the main process, so the check would see only a timeout with no cause.
+ */
+function smokeFailed(why: string): void {
+  smokeExit(`smoke-check: FAIL ${why.replace(/\s+/g, ' ').trim()}`);
+}
+/** A failed smoke check's one way out: its line in the relaunch log, then exit 1. */
+function smokeExit(line: string): void {
+  relaunchLog(line);
+  app.exit(1);
+}
+const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => (smoke ? smokeFailed(`${title}: ${text}`) : dialog.showErrorBox(title, text)) });
 process.on('uncaughtException', (err) => life.uncaught(err, 'uncaught exception'));
 process.on('unhandledRejection', (reason) => life.uncaught(reason, 'unhandled rejection'));
 
@@ -688,6 +706,62 @@ function showSetup(): void {
   showAndSend(CHANNELS.showSetup);
 }
 
+/** How often the smoke check looks at the window, and how long it gives the window to draw once Setup's rows are known. */
+const SMOKE_POLL_MS = 500;
+const SMOKE_DRAW_MS = 10_000;
+
+/**
+ * --smoke-check (the installer's smoke check, scripts/installer-smoke-lib.mjs): the check of an installed copy on a first
+ * run. Returns what Setup's first check calls with the tools it lists and whether the window opens on Setup. Once the
+ * window has drawn Setup's rows (or SMOKE_DRAW_MS after, drawn or not), it asks smokeVerdict, writes its one line to the
+ * relaunch log and quits: 0 for ok, 1 (app.exit) after a failure. A watchdog writes the timeout line and exits 1 if Setup
+ * is never reached. It reads state and writes that one line; it starts no job and sends nothing.
+ */
+function smokeWatch(): (tools: string[], setupOpens: boolean) => void {
+  const began = Date.now();
+  let seen: { tools: string[]; setupOpens: boolean; at: number } | null = null;
+  let busy = false;
+  let done = false;
+  /** The one way out: the line, then a clean quit (exit 0) for ok, or app.exit(1) for a failure. */
+  const finish = (line: string, ok: boolean): void => {
+    done = true;
+    if (ok) {
+      relaunchLog(line);
+      quit();
+    } else smokeExit(line);
+  };
+  life.every(SMOKE_POLL_MS, () => {
+    if (done || busy) return;
+    if (Date.now() - began > SMOKE_LIMIT_MS) return finish(SMOKE_TIMEOUT_LINE, false);
+    if (!seen || !window || window.webContents.isLoading()) return;
+    const found = seen;
+    busy = true;
+    window.webContents
+      .executeJavaScript("document.querySelectorAll('.setup-row').length")
+      .then((count: unknown) => {
+        const drawn = typeof count === 'number' ? count : 0;
+        if (drawn === 0 && Date.now() - found.at < SMOKE_DRAW_MS) return;
+        const list = repos();
+        const verdict = smokeVerdict({
+          tools: found.tools,
+          repoCount: list.repos.length,
+          reposError: list.error,
+          setupOpens: found.setupOpens,
+          boxMode: openingMode('new-job', list.repos.length, list.error),
+          setupRows: drawn,
+        });
+        finish(smokeLine(verdict), verdict.ok);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        busy = false;
+      });
+  });
+  return (tools, setupOpens) => {
+    seen = { tools, setupOpens, at: Date.now() };
+  };
+}
+
 /**
  * Quits, and only quits: it never starts the installer, so quitting mid-step can't install anything. A staged update
  * installs at the next start, before any step starts or resumes. Only the first call does anything. Every timer is
@@ -814,7 +888,9 @@ const acceptedModels = new Set<string>();
 function modelsView(): OptionsView {
   const read = readModelSettings(dataDir);
   const pause = readPauseSettings(dataDir);
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause } : { rows: optionsRowsOf(read), error: null, pause };
+  const saved = readBudgetSettings(dataDir);
+  const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
+  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget } : { rows: optionsRowsOf(read), error: null, pause, budget };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -890,9 +966,14 @@ function handle(): void {
   ipcMain.handle(CHANNELS.chatNew, (): string | null => chat.newChat());
 
   // The Cost screen: figures worked out from the runs already stored (src/core/cost.ts); nothing asks a session.
-  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) =>
-    costView(store.allJobs().map(costJobOf), store.allRuns(), parsePeriod(text(period)) ?? '7d', Date.now()),
-  );
+  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) => {
+    const p = parsePeriod(text(period)) ?? '7d';
+    const jobs = store.allJobs();
+    const runs = store.allRuns();
+    const now = Date.now();
+    // The cost figures, and beside them the guardrail friction scorecard: both read what is already stored.
+    return { ...costView(jobs.map(costJobOf), runs, p, now), friction: frictionView({ jobs, approvals: store.allApprovals(), runs, checks: store.safetyChecks() }, p, now) };
+  });
 
   // Options' Save: every model that changed is asked of claude first; nothing is written on a refusal.
   ipcMain.handle(CHANNELS.saveModels, async (_e, settings: unknown): Promise<string | null> => {
@@ -906,6 +987,13 @@ function handle(): void {
   // Options' pause setting: refused (and nothing written) outside 5 to 120 minutes. Returns why not, or null.
   ipcMain.handle(CHANNELS.savePause, (_e, minutes: unknown): string | null => {
     const why = savePauseMinutes(dataDir, minutes);
+    changed();
+    return why;
+  });
+
+  // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
+  ipcMain.handle(CHANNELS.saveBudget, (_e, budget: unknown): string | null => {
+    const why = saveBudgetSettings(dataDir, budget);
     changed();
     return why;
   });
@@ -1285,7 +1373,9 @@ void app
   .whenReady()
   .then(startUp)
   .catch((err: unknown) => {
-    dialog.showErrorBox(APP_NAME, `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`);
+    const why = `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`;
+    if (smoke) return smokeFailed(why);
+    dialog.showErrorBox(APP_NAME, why);
     quit();
   });
 
@@ -1361,17 +1451,22 @@ async function startUp(): Promise<void> {
   showWindow();
   // Every tool checked now (and daily after): any of claude, git, gh or twg not ticked opens the window on Setup, which
   // on a first run is always. Decided from this check, never a stored flag.
+  const smokeSetup = smoke ? smokeWatch() : null;
   void setup.start().then((rows) => {
     if (opensOnSetup(rows)) showSetup();
+    smokeSetup?.(rows.map((r) => r.tool), opensOnSetup(rows));
   });
-  void upNext.refresh();
-  life.every(UP_NEXT_EVERY_MS, () => void upNext.refresh());
-  // Each project's kept search: now, and as often as Up next reads.
-  void savedSearches.refresh();
-  life.every(UP_NEXT_EVERY_MS, () => void savedSearches.refresh());
-  // An installed copy: look for a newer release now and daily (through gh, from the update source), and read the
-  // start at login switch.
-  updater?.start();
+  // The installer's smoke check (--smoke-check) makes no Jira or GitHub call: a CI machine has no sign-ins to make one with.
+  if (!smoke) {
+    void upNext.refresh();
+    life.every(UP_NEXT_EVERY_MS, () => void upNext.refresh());
+    // Each project's kept search: now, and as often as Up next reads.
+    void savedSearches.refresh();
+    life.every(UP_NEXT_EVERY_MS, () => void savedSearches.refresh());
+    // An installed copy: look for a newer release now and daily (through gh, from the update source).
+    updater?.start();
+  }
+  // The start at login switch.
   if (loginItem) {
     void loginItem.get().then((on) => {
       loginOn = on;

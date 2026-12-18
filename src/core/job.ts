@@ -1,6 +1,7 @@
 // The job model. A job is one card: one request, one worktree, several short sessions.
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
+import type { LimitKey, Limits } from './budget.js';
 import type { ModelStep } from './models.js';
 import type { SignInHold } from './signin.js';
 import type { Breach, LimitKind, SizeMeasure } from './size.js';
@@ -113,7 +114,25 @@ export type Wait =
   | CreateRemoteWait
   | ApprovePhaseWait
   | SizeLimitWait
-  | DataRequestWait;
+  | DataRequestWait
+  | BudgetWait;
+
+/** The run a budget pause held back: exactly what the machine was about to start, so Continue starts it unchanged. */
+export interface HeldRun {
+  step: StepName;
+  session: { mode: 'new' } | { mode: 'resume'; sessionId: string };
+  message: string | null;
+  /** The run answers a question (the runner reads question.md for it): kept so Continue gives it the same prompt. */
+  answering: boolean;
+}
+
+/**
+ * A budget limit was reached (src/core/budget.ts), so the run that was about to start is held, not killed: nothing is lost,
+ * and a held resume keeps its session. `spent` and `max` are in the limit's own unit (dollars, rounds, minutes), `raiseBy`
+ * is what Continue adds to that limit, and `handoff` is what has been done so far, from the job's work files. Continue
+ * starts the held run; Stop ends the job as Cancel does.
+ */
+export type BudgetWait = { kind: 'budget'; limit: LimitKey; spent: number; max: number; raiseBy: number; handoff: string; held: HeldRun };
 
 /** A data card's kind: a read (SELECT only) or a fix (a checked UPDATE or DELETE). Both are SQL for a person to run. */
 export type DataKind = 'read' | 'fix';
@@ -378,6 +397,10 @@ export interface Job {
    * remote and kind. They count in `waitsOnYou`. Read through `mirrorIssuesOf` (`?? []`).
    */
   mirrorIssues?: MirrorIssue[];
+  /** What Continue has added to each budget limit on this job (see `budget.ts`). Read `?? {}`. */
+  budgetExtra?: Limits;
+  /** How many times each budget limit has paused this job: the scorecard's budget hits. Read `?? {}`. */
+  budgetHits?: Partial<Record<LimitKey, number>>;
 }
 
 /**
