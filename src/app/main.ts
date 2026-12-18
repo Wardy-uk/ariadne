@@ -29,7 +29,7 @@ import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
-import { checkInput, sentLineOf } from '../core/feedback.js';
+import { type ReviewItem, checkInput, sentLineOf } from '../core/feedback.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
@@ -192,7 +192,7 @@ const runner: Runner = new Runner({
   // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).
   onHoldEnded: () => void projects.tick(),
   notify: (jobId, text) => noteActivity(jobId, text),
-  // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
+  // A job entered Done: its friction notes other than none are kept as one feedback item, held until Nick reviews it.
   onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
   onChange: (job) => {
     // A step killed by quit still ends: nothing to notify, redraw or start then.
@@ -232,7 +232,8 @@ const upNext = new UpNext({
 });
 /**
  * Feedback to Jira, from the header's form and from jobs' friction notes: sent through twg with no card (Nick's
- * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent.
+ * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent. A person's
+ * form goes at once; an agent's friction note waits for Nick's review (Review friction notes) before it is sent.
  */
 const feedback: Feedback = new Feedback({
   store,
@@ -951,6 +952,7 @@ function handle(): void {
       jiraHold: jiraHoldOf(rows),
       savedSearches: savedSearches.view(),
       feedback: feedback.status().line,
+      feedbackToReview: feedback.reviewList().length,
       update: updateView(),
       loginItem: loginOn,
       models: modelsView(),
@@ -1038,6 +1040,22 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
+  });
+  // Review friction notes: the list, then Nick's Send (approve, then the normal send) or Discard on one note by its id.
+  ipcMain.handle(CHANNELS.feedbackReview, (): ReviewItem[] => feedback.reviewList());
+  ipcMain.handle(CHANNELS.feedbackApprove, async (_e, id: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    try {
+      const r = await feedback.approve(id);
+      return 'refused' in r ? { ok: false, text: `Not sent: ${r.refused}` } : { ok: !('kept' in r), text: sentLineOf(r) };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle(CHANNELS.feedbackDiscard, (_e, id: unknown): { ok: boolean; text: string } => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    const r = feedback.discard(id);
+    return 'refused' in r ? { ok: false, text: `Not discarded: ${r.refused}` } : { ok: true, text: 'Discarded' };
   });
 
   // ARIADNE's own updates (an installed copy's): Check now, Restart to install (or Try again), the update's log.
