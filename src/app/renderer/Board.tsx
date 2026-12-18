@@ -11,6 +11,7 @@ import type { KnownRepo, TicketAsk } from '../request.js';
 import { type AccountWait, accountWaits } from '../setup.js';
 import { AddRepo } from './AddRepo.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
+import { FeedbackReviewButton } from './Feedback.js';
 import { JobId } from './JobId.js';
 import { MergeControl } from './MergeControl.js';
 import { ModelTagLine } from './ModelTagLine.js';
@@ -57,6 +58,7 @@ export function Board({
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
       {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
+      <FeedbackReviewButton count={state.feedbackToReview} />
 
       <WaitingOnYou
         waiting={board.waiting}

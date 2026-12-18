@@ -17,6 +17,7 @@ import {
   isNone,
   issueTypeOf,
   maskContacts,
+  needsReview,
   notMovedNote,
   parseFeedbackSettings,
   sentLineOf,
@@ -252,11 +253,20 @@ describe('the cap and the lines (checks 9 and 10)', () => {
   });
 
   it("says what is kept and why, and what waits for tomorrow, or nothing", () => {
-    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 0, sentToday: 3 })).toBeNull();
-    expect(feedbackLineOf({ kept: 2, why: 'twg is signed out: sign in on the Setup screen', waitingForTomorrow: 0, sentToday: 0 })).toBe(
+    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 0, sentToday: 3, toReview: 0 })).toBeNull();
+    expect(feedbackLineOf({ kept: 2, why: 'twg is signed out: sign in on the Setup screen', waitingForTomorrow: 0, sentToday: 0, toReview: 0 })).toBe(
       '2 feedback items kept: twg is signed out: sign in on the Setup screen. ARIADNE will send them when it can',
     );
-    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 1, sentToday: 10 })).toBe('1 friction note waits for tomorrow (10 sent today, 10 a day at most)');
+    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 1, sentToday: 10, toReview: 0 })).toBe('1 friction note waits for tomorrow (10 sent today, 10 a day at most)');
+    // Notes to review are said apart from those the cap holds.
+    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 0, sentToday: 0, toReview: 3 })).toBe('3 friction notes to review');
+    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 0, sentToday: 0, toReview: 1 })).toBe('1 friction note to review');
+    expect(feedbackLineOf({ kept: 0, why: null, waitingForTomorrow: 2, sentToday: 10, toReview: 3 })).toBe(
+      '3 friction notes to review · 2 friction notes wait for tomorrow (10 sent today, 10 a day at most)',
+    );
+    expect(needsReview(item({ source: 'agent' }))).toBe(true);
+    expect(needsReview(item({ source: 'agent', reviewed: true }))).toBe(false);
+    expect(needsReview(item({ source: 'person' }))).toBe(false);
     expect(frictionLineOf({ key: 'ND-12', why: null })).toBe('Friction note: ND-12');
     expect(frictionLineOf({ key: null, why: 'twg is signed out' })).toBe('Friction note kept: twg is signed out');
     expect(sentLineOf({ key: 'ND-1', commented: false })).toBe('Sent as ND-1');
