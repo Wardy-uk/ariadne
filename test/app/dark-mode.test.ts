@@ -74,6 +74,19 @@ describe('dark mode', () => {
     expect(contrast(dark['--muted']!, dark['--wont-bg']!)).toBeGreaterThanOrEqual(4.5);
   });
 
+  it('keeps the primary button text readable on its accent background (4.5:1), in both modes', () => {
+    const body = ruleBody('button.primary');
+    const resolveIn = (value: string, vars: Record<string, string>): string => {
+      const m = /^var\((--[a-z-]+)\)$/.exec(value.trim());
+      return m ? vars[m[1]!]! : value.trim();
+    };
+    const bg = /background:\s*([^;]+);/.exec(body)![1]!;
+    const fg = /(?:^|;)\s*color:\s*([^;]+);/.exec(body)![1]!;
+    const darkAll = { ...light, ...dark };
+    expect(contrast(resolveIn(fg, light), resolveIn(bg, light)), 'light').toBeGreaterThanOrEqual(4.5);
+    expect(contrast(resolveIn(fg, darkAll), resolveIn(bg, darkAll)), 'dark').toBeGreaterThanOrEqual(4.5);
+  });
+
   it('draws MoSCoW tags, quotes and verdicts from variables, with no hard-coded light colour', () => {
     for (const selector of ['.moscow-tag.must', '.moscow-tag.should', '.moscow-tag.could', '.moscow-tag.wont', '.quote', '.verdict']) {
       const body = ruleBody(selector);
