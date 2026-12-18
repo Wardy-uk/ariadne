@@ -10,6 +10,9 @@ const stripped = (file: string): string => readFileSync(file, 'utf8').replace(/^
 const ci = stripped('.github/workflows/ci.yml');
 const release = stripped('.github/workflows/release.yml');
 
+/** CI's test line: one shard of three. */
+const SHARDED_TEST = 'npm test -- --shard=${{ matrix.shard }}/3';
+
 /** The `run:` lines of a workflow, in order. */
 const runs = (text: string): string[] => [...text.matchAll(/^\s+run: (.+)$/gm)].map((m) => (m[1] ?? '').trim());
 
@@ -25,12 +28,22 @@ describe('the CI workflow', () => {
   });
 
   it("installs, fetches Electron's files, typechecks and tests, in that order", () => {
-    expect(runs(ci)).toEqual(['npm ci', 'node node_modules/electron/install.js', 'npm run typecheck', 'npm test']);
+    expect(runs(ci)).toEqual(['npm ci', 'node node_modules/electron/install.js', 'npm run typecheck', SHARDED_TEST]);
   });
 
-  it("is the release's first half: the release runs the same four commands before it builds", () => {
+  it("is the release's first half: the release runs the same four commands before it builds, the tests whole", () => {
     const before = runs(release).slice(0, runs(release).indexOf('npm run dist'));
-    expect(before.filter((r) => runs(ci).includes(r))).toEqual(runs(ci));
+    const whole = runs(ci).map((r) => (r === SHARDED_TEST ? 'npm test' : r));
+    expect(before.filter((r) => whole.includes(r))).toEqual(whole);
+  });
+
+  it('splits the tests in three shards that together are the whole suite, and lets one shard fail without hiding the others', () => {
+    expect(ci).toMatch(/matrix:\s+shard: \[1, 2, 3\]/);
+    expect(ci).toMatch(/fail-fast: false/);
+  });
+
+  it("cancels a pull request's older run when it is pushed again, and never a run on main", () => {
+    expect(ci).toMatch(/concurrency:\s+group: ci-\$\{\{ github.ref \}\}\s+cancel-in-progress: \$\{\{ github.event_name == 'pull_request' \}\}/);
   });
 
   it('uses no secret and can only read the repo: no token, no write permission', () => {

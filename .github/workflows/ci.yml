@@ -1,7 +1,12 @@
 # ARIADNE's CI: typecheck and the whole test suite on every pull request and every push to main, on the same kind of
 # machine the release runs on (windows-latest), so a failure shows on the PR and not when a release is cut.
 #
-# A release (release.yml, on a v* tag) runs these two steps again as its guard: tag a commit whose CI is green.
+# The suite runs in three shards at once (vitest --shard), the same tests split by file, because one run took ten
+# minutes and every merge pays for it twice: on its pull request and again on main, where two jobs merged close
+# together meet for the first time. A newer push to a pull request cancels that pull request's older run; a run on main
+# is never cancelled for a pull request.
+#
+# A release (release.yml, on a v* tag) runs these two steps again as its guard, whole: tag a commit whose CI is green.
 #
 # No secret is used and nothing is written: the workflow can only read the repo (contents: read), and it holds no token
 # beyond the one GitHub gives every run. test/scripts/ci.test.ts holds this file to all of that.
@@ -16,9 +21,17 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   test:
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     env:
       CI: 'true'
     steps:
@@ -39,4 +52,4 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm test
+        run: npm test -- --shard=${{ matrix.shard }}/3
