@@ -370,6 +370,8 @@ export interface WorkLoopApi {
   saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   /** Options' "Pause a step after a permission prompt waits": whole minutes, 5 to 120. Returns why not (nothing saved), or null. */
   savePause?(minutes: number): Promise<string | null>;
+  /** Options' Theme: `light`, `dark` or `system`, saved at once and applied to the window. Returns why not (nothing saved), or null. */
+  saveTheme?(theme: string): Promise<string | null>;
   /**
    * Options' Budgets: the global limits (`cost`, `retries`, `runMinutes`, `stepCost`, `raiseBy`) into settings.json, other keys
    * kept; null removes them. A bad value is refused in one line and nothing is written. Returns why not, or null.
@@ -452,6 +454,7 @@ export const CHANNELS = {
   setLoginItem: 'work-loop:set-login-item',
   saveModels: 'work-loop:save-models',
   savePause: 'work-loop:save-pause',
+  saveTheme: 'work-loop:save-theme',
   saveBudget: 'work-loop:save-budget',
   chatState: 'work-loop:chat-state',
   chatSend: 'work-loop:chat-send',
