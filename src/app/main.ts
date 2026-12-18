@@ -7,13 +7,14 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
 import { otherPartsOf, parseMove, skipKey } from '../core/project.js';
+import { SAMPLE_MS, type Showing, type Span, attendedJobs, nextAttended } from '../core/time.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
@@ -579,6 +580,48 @@ function waitingCount(jobs: Job[]): number {
   return jobs.filter(waitsOnYou).length;
 }
 
+/**
+ * What the window last said it is showing (the `showing` call), in memory only. The attended clock reads it every
+ * `SAMPLE_MS`; the stretch of each job being attended is the last one written for it, extended while samples run on.
+ */
+let showing: Showing | null = null;
+const attendedOpen = new Map<string, Span & { id: number }>();
+
+/**
+ * One sample of the attended clock (src/core/time.ts): the window in front, what it shows, and the machine's idle time
+ * are gathered here, and `attendedJobs` decides. Each attended job's stretch is written as an interval that ends at
+ * this sample, so a crash never leaves one open. Also the heartbeat the gap check reads at the next start.
+ */
+function sampleAttended(): void {
+  const at = Date.now();
+  runner.heartbeat();
+  const w = window;
+  const focused = w !== null && !w.isDestroyed() && w.isVisible() && !w.isMinimized() && w.isFocused();
+  const jobs = store.allJobs().filter((j) => j.cleared === null);
+  const now = attendedJobs({
+    focused,
+    showing,
+    idleSeconds: powerMonitor.getSystemIdleTime(),
+    jobIds: jobs.map((j) => j.id),
+    waitingJobIds: jobs.flatMap((j) => (waitsOnYou(j) ? [j.id] : [])),
+  });
+  for (const id of [...attendedOpen.keys()]) if (!now.includes(id)) attendedOpen.delete(id);
+  for (const jobId of now) {
+    const job = jobs.find((j) => j.id === jobId);
+    const r = nextAttended(attendedOpen.get(jobId) ?? null, { at, on: true }, SAMPLE_MS);
+    if (r.span === null || job === undefined) continue;
+    const end = new Date(at).toISOString();
+    const open = attendedOpen.get(jobId);
+    if (r.extend && open !== undefined) {
+      store.closeInterval(open.id, end);
+      attendedOpen.set(jobId, { ...r.span, id: open.id });
+    } else {
+      const id = store.addInterval({ jobId, step: job.step, stage: job.stage, clock: 'attended', start: new Date(r.span.start).toISOString(), end, kind: showing?.view ?? null, ref: null });
+      attendedOpen.set(jobId, { ...r.span, id });
+    }
+  }
+}
+
 const overlayImages = new Map<string, Electron.NativeImage>();
 
 /**
@@ -1036,6 +1079,11 @@ function handle(): void {
     return why;
   });
 
+  // What the window shows, for the attended clock: the last value only, never stored.
+  ipcMain.handle(CHANNELS.showing, (_e, view: unknown, jobId: unknown): void => {
+    showing = typeof view === 'string' && view !== '' ? { view, jobId: typeof jobId === 'string' ? jobId : null } : null;
+  });
+
   // The Feedback button: the window as it is now, before the form draws over it. Deleted once sent, or when the form
   // closes without it (any left by a crash go at the next start); only an id and a preview go back to the window.
   ipcMain.handle(CHANNELS.feedbackScreenshot, async (): Promise<FeedbackShot | null> => {
@@ -1491,6 +1539,8 @@ async function startUp(): Promise<void> {
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
+  // The attended clock and the heartbeat: sampled every 30 s through life, so quitting clears the timer.
+  life.every(SAMPLE_MS, sampleAttended);
   void projects.tick();
   // Reports to NEURO from now on (a report at once, then each change and each minute); never from the dev host.
   reporter.start();

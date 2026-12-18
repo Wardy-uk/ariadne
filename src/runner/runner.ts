@@ -47,6 +47,7 @@ import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
 import { itemTitle } from '../core/title.js';
+import { approvalIntervals, closeAtOf, gapOf, machineIntervals, waitCardOf } from '../core/time.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
@@ -482,13 +483,21 @@ export class Runner {
       return job !== null && guardrailsOf(this.repos.config(job.repoPath)).askOnStartup;
     };
     const claudeFile = this.claude()?.file ?? null;
+    // Time (18 Dec 2026): what the last run of the app left open ends where its last heartbeat was, and the stretch
+    // since is a gap when it is long enough to be the app being off.
+    const lastBeat = this.store.lastHeartbeat();
+    for (const open of this.store.openIntervals()) this.store.closeInterval(open.id, closeAtOf(open.start, lastBeat));
+    const gap = gapOf(lastBeat, this.now());
+    if (gap !== null) this.store.addInterval(gap);
+    this.store.setHeartbeat(this.now());
     for (const run of this.store.unfinishedRuns()) {
       // With no claude found, a left-behind process can't be told from another program: it is left alone.
       if (run.pid !== null && claudeFile !== null) {
         if (!asks(run.jobId)) killIfStill(run.pid, claudeFile);
         else this.noteLeftover(run.jobId, run.pid, claudeFile);
       }
-      this.store.endRun(run.id, this.now(), 'interrupted');
+      // Its machine time stops where the app last said it was running, not at this start.
+      this.endRun(run.id, 'interrupted', {}, { machineEnd: closeAtOf(run.startedAt, lastBeat) });
     }
     for (const job of this.store.allJobs()) {
       // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
@@ -500,6 +509,8 @@ export class Runner {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
+    // A card still waiting on Nick starts a new waiting interval now: the old one ended where the app did.
+    for (const job of this.store.allJobs()) this.syncWait(job);
     this.schedule();
     // Done jobs older than 7 days clear themselves: now, and every hour while the app is up.
     this.autoClear();
@@ -674,13 +685,19 @@ export class Runner {
       const result = await running.done;
       if (this.halted) return { ok: false, reason: 'the app is stopping' };
       const reply = reviseReply(result.result, result.stderrTail);
-      this.store.endRun(runId, this.now(), refused === null && reply.ok ? 'finished' : 'failed', {
-        durationMs: result.result?.durationMs ?? null,
-        numTurns: result.result?.numTurns ?? null,
-        costUsd: result.result?.costUsd ?? null,
-        usage: result.result?.usage,
-        modelUsage: result.result?.modelUsage ?? null,
-      });
+      // The card it revises is Nick's to answer meanwhile, but the revision itself is the machine working: no wait is taken out.
+      this.endRun(
+        runId,
+        refused === null && reply.ok ? 'finished' : 'failed',
+        {
+          durationMs: result.result?.durationMs ?? null,
+          numTurns: result.result?.numTurns ?? null,
+          costUsd: result.result?.costUsd ?? null,
+          usage: result.result?.usage,
+          modelUsage: result.result?.modelUsage ?? null,
+        },
+        { ignoreWaits: true },
+      );
       return refused !== null ? { ok: false, reason: refused } : reply;
     };
     let outcome: RevisedText;
@@ -709,6 +726,13 @@ export class Runner {
 
   /** Quits: ends running steps. They carry on from their sessions when the app starts again. */
   stop(): void {
+    // Time: quitting closes what is open at this moment, and is the last heartbeat. A card still waiting opens a new
+    // interval when the app starts again; the stretch between is a gap.
+    if (!this.halted) {
+      const at = this.now();
+      for (const open of this.store.openIntervals()) this.store.closeInterval(open.id, closeAtOf(open.start, at));
+      this.store.setHeartbeat(at);
+    }
     this.halted = true;
     this.stopClearTimer();
     for (const live of this.live.values()) live.claude?.kill();
@@ -744,6 +768,8 @@ export class Runner {
     const baseBranch = input.baseBranch ?? (config === null ? '' : await resolveTrunk(this.exec, input.repoPath, config, prRemoteOf(config)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
+    // A job that starts with a card (a new repo's, a planned job's questions) waits from now.
+    this.syncWait(job);
     if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
     this.opts.onChange?.(job);
     this.schedule();
@@ -779,6 +805,7 @@ export class Runner {
     const t = transition(before, event, this.now());
     if (t.rejected !== null) return t.rejected;
     this.store.saveJob(t.job);
+    this.syncWait(t.job);
     this.opts.onChange?.(t.job);
     if (before.stage !== 'done' && t.job.stage === 'done') {
       try {
@@ -879,6 +906,48 @@ export class Runner {
       all[jobId] = { lastEventAt: live.activity.lastEventAt, calls: live.activity.calls.map((c) => ({ ...c })) };
     }
     return all;
+  }
+
+  /**
+   * Keeps the job's waiting interval true to the card it waits on (src/core/time.ts): one row opens when a card is raised
+   * and closes when it ends, a card of another kind (or another write) closes the first and opens the second. Tool
+   * approvals are not here: the approvals record holds their times. ARIADNE's own clock only; nothing is asked of a session.
+   */
+  private syncWait(job: Job): void {
+    const card = waitCardOf(job);
+    const open = this.store.openIntervals().find((i) => i.clock === 'waiting' && i.jobId === job.id);
+    if (open !== undefined && card !== null && open.kind === card.kind && open.ref === card.ref) return;
+    const at = this.now();
+    if (open !== undefined) this.store.closeInterval(open.id, closeAtOf(open.start, at));
+    if (card !== null) {
+      this.store.addInterval({ jobId: job.id, step: job.step, stage: job.stage, clock: 'waiting', start: at, end: null, kind: card.kind, ref: card.ref });
+    }
+  }
+
+  /** The app is running: the main process writes this every 30 s, and quitting writes the last one. */
+  heartbeat(): void {
+    if (!this.halted) this.store.setHeartbeat(this.now());
+  }
+
+  /**
+   * Ends a step run and writes what ARIADNE knows of its time: the usage reading as it stands (null when none came in
+   * yet) and the machine intervals, the run's span minus the waiting intervals of the job that overlap it (tool approvals
+   * from the approvals record, every other card from the waiting rows). `machineEnd` ends the span early (a run the app
+   * left behind); `ignoreWaits` keeps the whole span (a revision that runs beside a card). No session is ever asked.
+   */
+  private endRun(id: number, outcome: string, result: Parameters<Store['endRun']>[3] = {}, opts: { machineEnd?: string; ignoreWaits?: boolean } = {}): void {
+    const endedAt = this.now();
+    this.store.endRun(id, endedAt, outcome, result);
+    const run = this.store.runOf(id);
+    if (run === null) return;
+    const usage = this.usage();
+    this.store.setRunUsage(id, usage === null ? null : JSON.stringify(usage));
+    if (run.jobId === 'chat') return;
+    const waits = opts.ignoreWaits
+      ? []
+      : [...this.store.intervalsFor(run.jobId).filter((i) => i.clock === 'waiting'), ...approvalIntervals(this.store.approvalsFor(run.jobId))];
+    const span = { id, jobId: run.jobId, step: run.step, startedAt: run.startedAt, endedAt: opts.machineEnd ?? endedAt };
+    for (const interval of machineIntervals(span, waits)) this.store.addInterval(interval);
   }
 
   /** The latest usage reading a step's stream gave, a copy; null when none has since the app started. */
@@ -1466,7 +1535,7 @@ export class Runner {
         this.server.answer(id, false);
         this.store.approvalAnswered(id, this.now(), "denied: stopped for ARIADNE's restart");
       }
-      for (const run of this.store.unfinishedRuns()) if (run.jobId === j.id) this.store.endRun(run.id, this.now(), 'stopped');
+      for (const run of this.store.unfinishedRuns()) if (run.jobId === j.id) this.endRun(run.id, 'stopped');
       const live = this.live.get(j.id);
       if (live) {
         live.stoppedForRestart = true;
@@ -1924,7 +1993,7 @@ export class Runner {
       if (this.halted) return;
       if (resume && !live.cancelled && !live.stoppedForRestart && result.init === null && /no conversation found/i.test(result.stderrTail)) {
         // The app stopped before the session was first written. Start it under the same id.
-        this.store.endRun(attempt.id, this.now(), 'no-session');
+        this.endRun(attempt.id, 'no-session');
         resume = false;
         attempt = runOnce();
         runId = attempt.id;
@@ -1978,7 +2047,7 @@ export class Runner {
     if (this.halted) return;
     if (runId !== null) {
       const r = result?.result;
-      this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd, usage: r?.usage, modelUsage: r?.modelUsage });
+      this.endRun(runId, live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd, usage: r?.usage, modelUsage: r?.modelUsage });
     }
     // A cancelled run is no failure of its step: the job has ended anyway.
     const model = chosen !== null && !live.cancelled ? { model: chosen.model } : {};
