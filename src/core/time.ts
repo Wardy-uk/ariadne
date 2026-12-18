@@ -68,6 +68,15 @@ export function waitCardOf(job: Job): WaitCard | null {
   return null;
 }
 
+/**
+ * Whether a waiting interval of this kind holds a running step still. An approval, a question, a gate or a stop is the
+ * step's own: it can't go on until Nick answers, so that time is taken out of machine. A Jira write, a deploy and a mirror
+ * issue stand beside a step that carries on working, so they stay on the waiting clock and machine keeps its time.
+ */
+export function blocksStep(kind: string | null): boolean {
+  return !(kind !== null && (kind.startsWith('jira:') || kind === 'deploy' || kind === 'mirror'));
+}
+
 /** The label of the card the job waits on, or null. */
 export function waitKindOf(job: Job): string | null {
   return waitCardOf(job)?.kind ?? null;
@@ -185,13 +194,15 @@ export interface Span {
 
 /**
  * One sample taken `at` (ms). A true one covers the `periodMs` before it, so it never claims time that hasn't passed. It
- * extends `open` (the job's last attended stretch) when that reaches back to where this one starts, else it starts a
+ * extends `open` (the job's last attended stretch) when that reaches back to where this one starts (give or take half a
+ * period: a timer is never exact), else it starts a
  * new one; a false one gives none, so the next true sample starts a new stretch.
  */
 export function nextAttended(open: Span | null, sample: { at: number; on: boolean }, periodMs: number): { span: Span | null; extend: boolean } {
   if (!sample.on) return { span: null, extend: false };
   const start = sample.at - periodMs;
-  if (open !== null && start <= open.end) return { span: { start: open.start, end: sample.at }, extend: true };
+  // A timer tick lands a few ms after its period, so a sample reaching back to within half a period of the open stretch's end joins it.
+  if (open !== null && start <= open.end + periodMs / 2) return { span: { start: open.start, end: sample.at }, extend: true };
   return { span: { start, end: sample.at }, extend: false };
 }
 

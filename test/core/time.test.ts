@@ -228,3 +228,18 @@ describe('the clocks are intervals, never summed together, and no session is ask
     expect(source).not.toMatch(/new Date\(\)|Date\.now\(\)/);
   });
 });
+
+describe('samples from a real 30 s timer', () => {
+  it('joins samples that land a few ms late into one stretch, as a setInterval tick always does', () => {
+    // A timer armed every SAMPLE_MS never fires exactly on time: each tick comes a few ms after the last plus 30 s.
+    const samples = [30_000, 60_004, 90_009, 120_015].map((t) => ({ at: t, on: true }));
+    expect(mergeSamples(samples, SAMPLE_MS)).toEqual([{ start: 0, end: 120_015 }]);
+  });
+});
+
+describe('what holds a running step', () => {
+  it('takes an approval, a question, a gate or a stop out of machine, never a Jira write, a deploy or a mirror issue', () => {
+    for (const kind of ['approval', 'waiting:question', 'waiting:approve-plan', 'stopped']) expect(time.blocksStep(kind)).toBe(true);
+    for (const kind of ['jira:internal-note', 'jira:comment', 'deploy', 'mirror']) expect(time.blocksStep(kind)).toBe(false);
+  });
+});

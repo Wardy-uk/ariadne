@@ -284,3 +284,58 @@ describe('no session is asked for a duration', () => {
     expect(main).not.toMatch(/\bsetInterval\(|\bsetTimeout\(/);
   });
 });
+
+describe('a Jira card that stands beside a running step', () => {
+  it('does not take the step’s working time out of machine: the step is not blocked on it', async () => {
+    const runner = makeRunner({
+      understand: [{ sleepMs: 3000, write: BRIEF_NO }],
+      build: [{ write: { 'greet.txt': 'hello' } }],
+      review: [{ write: findings(0) }],
+    });
+    await runner.start();
+    await runner.add({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo });
+    await until('understand to be running', () => store().runsFor('job-1').some((r) => r.step === 'understand'));
+    // The claim's Jira card is drafted at 10:00 while understand works, as a ticket job's is; Nick leaves it unanswered.
+    const note: JiraWrite = { id: 'w1', ticket: 'ND-1', kind: 'internal-note', value: 'v', comment: null, title: 'note', state: 'proposed', result: null };
+    expect(runner.dispatch('job-1', { type: 'JiraWritesProposed', moment: 'claim', writes: [note] })).toBeNull();
+    setClock('11:00');
+    await until('understand to end', () => store().runsFor('job-1').find((r) => r.step === 'understand')?.endedAt != null);
+    const understand = store().runsFor('job-1').find((r) => r.step === 'understand');
+    expect(understand).toMatchObject({ startedAt: iso('10:00'), endedAt: iso('11:00') });
+    // understand never waited on the card: it ran for the whole hour, so its machine time is the hour.
+    const machine = store().intervalsFor('job-1').filter((i) => i.clock === 'machine' && i.ref === String(understand?.id));
+    expect(machine.map((i) => [i.start, i.end])).toEqual([[iso('10:00'), iso('11:00')]]);
+  });
+});
+
+describe('an approval card left up when the app quit', () => {
+  it('does not take the job’s later runs out of machine after a restart', async () => {
+    const script = {
+      understand: [{ write: BRIEF_NO }],
+      build: [
+        { permission: { tool: 'Bash', input: { command: 'npm test' } }, write: { 'greet.txt': 'hello' } },
+        { sleepMs: 2000, write: { 'greet.txt': 'hello' } },
+      ],
+      review: [{ write: findings(0) }],
+    };
+    const first = makeRunner(script);
+    await first.start();
+    await first.add({ id: 'job-1', request: 'Add a greeting', kind: 'build', repoPath: repo });
+    await until('the approval card', () => jobOf().approvals.length === 1);
+    // Nick quits at 10:05 with the card still up, and starts ARIADNE again at 12:00.
+    setClock('10:05');
+    first.stop();
+    setClock('12:00');
+    const second = makeRunner(script, {}, new Store(join(root, 'jobs.sqlite')));
+    await second.start();
+    if (jobOf().stopped !== null) expect(second.dispatch('job-1', { type: 'Resume' })).toBeNull();
+    await until('the second build run', () => store().runsFor('job-1').filter((r) => r.step === 'build').length === 2);
+    setClock('13:00');
+    await until('the second build run to end', () => store().runsFor('job-1').filter((r) => r.step === 'build')[1]?.endedAt != null);
+    const again = store().runsFor('job-1').filter((r) => r.step === 'build')[1];
+    expect(again).toMatchObject({ startedAt: iso('12:00'), endedAt: iso('13:00') });
+    // No card was up during this run: the hour is machine time.
+    const machine = store().intervalsFor('job-1').filter((i) => i.clock === 'machine' && i.ref === String(again?.id));
+    expect(machine.map((i) => [i.start, i.end])).toEqual([[iso('12:00'), iso('13:00')]]);
+  });
+});

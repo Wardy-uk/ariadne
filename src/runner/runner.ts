@@ -47,7 +47,7 @@ import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
 import { itemTitle } from '../core/title.js';
-import { approvalIntervals, closeAtOf, gapOf, machineIntervals, waitCardOf } from '../core/time.js';
+import { approvalIntervals, blocksStep, closeAtOf, gapOf, machineIntervals, waitCardOf } from '../core/time.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
@@ -490,6 +490,11 @@ export class Runner {
     const gap = gapOf(lastBeat, this.now());
     if (gap !== null) this.store.addInterval(gap);
     this.store.setHeartbeat(this.now());
+    // A tool card still up when the app stopped can't be answered now (its hook is gone): it ends where the app did, so it
+    // neither reads as waiting for ever nor takes every later run's machine time out.
+    for (const a of this.store.allApprovals()) {
+      if (a.answeredAt === null) this.store.approvalAnswered(a.id, closeAtOf(a.askedAt, lastBeat), 'denied: the app stopped');
+    }
     for (const run of this.store.unfinishedRuns()) {
       // With no claude found, a left-behind process can't be told from another program: it is left alone.
       if (run.pid !== null && claudeFile !== null) {
@@ -932,7 +937,8 @@ export class Runner {
   /**
    * Ends a step run and writes what ARIADNE knows of its time: the usage reading as it stands (null when none came in
    * yet) and the machine intervals, the run's span minus the waiting intervals of the job that overlap it (tool approvals
-   * from the approvals record, every other card from the waiting rows). `machineEnd` ends the span early (a run the app
+   * from the approvals record, every other card that holds a step from the waiting rows: a Jira write, a deploy or a mirror
+   * issue stands beside a step that carries on, so it takes nothing out). `machineEnd` ends the span early (a run the app
    * left behind); `ignoreWaits` keeps the whole span (a revision that runs beside a card). No session is ever asked.
    */
   private endRun(id: number, outcome: string, result: Parameters<Store['endRun']>[3] = {}, opts: { machineEnd?: string; ignoreWaits?: boolean } = {}): void {
@@ -945,7 +951,7 @@ export class Runner {
     if (run.jobId === 'chat') return;
     const waits = opts.ignoreWaits
       ? []
-      : [...this.store.intervalsFor(run.jobId).filter((i) => i.clock === 'waiting'), ...approvalIntervals(this.store.approvalsFor(run.jobId))];
+      : [...this.store.intervalsFor(run.jobId).filter((i) => i.clock === 'waiting' && blocksStep(i.kind)), ...approvalIntervals(this.store.approvalsFor(run.jobId))];
     const span = { id, jobId: run.jobId, step: run.step, startedAt: run.startedAt, endedAt: opts.machineEnd ?? endedAt };
     for (const interval of machineIntervals(span, waits)) this.store.addInterval(interval);
   }
