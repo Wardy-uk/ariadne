@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import type { FeedbackItem } from '../../src/core/feedback.js';
 import { createJob, waitsOnYou } from '../../src/core/job.js';
 import { transition } from '../../src/core/machine.js';
 import { Store } from '../../src/store/store.js';
@@ -268,5 +269,56 @@ describe('the safety check rows (17 Dec 2026)', () => {
     store.approvalAsked({ id: 'a2', jobId: 'j2', step: 'fix', tool: 'Bash', summary: 'Bash: git push', askedAt: '2026-12-17T10:01:00.000Z' });
     store.approvalAnswered('a1', '2026-12-17T10:00:30.000Z', 'allowed');
     expect(store.allApprovals().map((a) => [a.id, a.jobId, a.answer])).toEqual([['a1', 'j1', 'allowed'], ['a2', 'j2', null]]);
+  });
+});
+
+describe('reviewing feedback notes (18 Dec 2026)', () => {
+  const item = (over: Partial<FeedbackItem> = {}): FeedbackItem => ({
+    source: 'agent',
+    type: 'friction',
+    text: 'build: a card kept coming back',
+    version: '1.0.0',
+    screen: 'job',
+    jobId: 'job-1',
+    jobTitle: 'A job',
+    copy: 'laptop-1',
+    screenshot: null,
+    ...over,
+  });
+
+  it('feedbackApprove sets only the reviewed flag in the stored item, and nothing on a sent item', () => {
+    const store = new Store(':memory:');
+    const a = item();
+    const id = store.saveFeedback(a, 'T0');
+    expect(store.feedbackApprove(id)).toBe(true);
+    expect(store.feedback(id)?.item).toEqual({ ...a, reviewed: true });
+    expect(store.feedback(id)).toMatchObject({ state: 'queued', error: null, tries: 0 });
+    store.feedbackSent(id, 'ND-1', false, 'T1');
+    const sent = store.saveFeedback(item({ jobId: 'job-2' }), 'T0');
+    store.feedbackSent(sent, 'ND-2', false, 'T1');
+    expect(store.feedbackApprove(sent)).toBe(false);
+    expect(store.feedback(sent)?.item).toEqual(item({ jobId: 'job-2' }));
+    expect(store.feedbackApprove(999)).toBe(false);
+  });
+
+  it('feedbackDiscard hides the item from queuedFeedback while agentFeedbackFor still finds it, and does nothing on a sent item', () => {
+    const store = new Store(':memory:');
+    const id = store.saveFeedback(item(), 'T0');
+    expect(store.feedbackDiscard(id)).toBe(true);
+    expect(store.queuedFeedback()).toEqual([]);
+    expect(store.agentFeedbackFor('job-1')).toMatchObject({ id, state: 'discarded' });
+    expect(store.feedbackDiscard(id)).toBe(false);
+    const sent = store.saveFeedback(item({ jobId: 'job-2' }), 'T0');
+    store.feedbackSent(sent, 'ND-2', false, 'T1');
+    expect(store.feedbackDiscard(sent)).toBe(false);
+    expect(store.feedback(sent)).toMatchObject({ state: 'sent', key: 'ND-2' });
+  });
+
+  it('both are quiet after close', () => {
+    const store = new Store(':memory:');
+    const id = store.saveFeedback(item(), 'T0');
+    store.close();
+    expect(store.feedbackApprove(id)).toBe(false);
+    expect(store.feedbackDiscard(id)).toBe(false);
   });
 });

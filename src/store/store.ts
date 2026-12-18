@@ -75,7 +75,7 @@ export interface ApprovalRecord {
 export interface FeedbackRecord {
   id: number;
   item: FeedbackItem;
-  state: 'queued' | 'sent';
+  state: 'queued' | 'sent' | 'discarded';
   key: string | null;
   /** Sent as a comment on a similar open item (`key`), not a new one. */
   commented: boolean;
@@ -103,7 +103,7 @@ function feedbackOf(r: FeedbackRow): FeedbackRecord {
   return {
     id: Number(r.id),
     item: JSON.parse(r.json) as FeedbackItem,
-    state: r.state === 'sent' ? 'sent' : 'queued',
+    state: r.state === 'sent' ? 'sent' : r.state === 'discarded' ? 'discarded' : 'queued',
     key: r.key,
     commented: Number(r.commented) === 1,
     error: r.error,
@@ -392,6 +392,21 @@ export class Store {
   feedbackKept(id: number, why: string, tried: boolean): void {
     if (this.closed) return;
     this.db.prepare(`UPDATE feedback SET error = ?, tries = tries + ? WHERE id = ? AND state = 'queued'`).run(why, tried ? 1 : 0, id);
+  }
+
+  /** A queued item marked reviewed in its stored JSON; every other field is left as it was. False when nothing changed. */
+  feedbackApprove(id: number): boolean {
+    if (this.closed) return false;
+    const row = this.db.prepare("SELECT json FROM feedback WHERE id = ? AND state = 'queued'").get(id) as { json: string } | undefined;
+    if (!row) return false;
+    const json = JSON.stringify({ ...(JSON.parse(row.json) as FeedbackItem), reviewed: true });
+    return Number(this.db.prepare("UPDATE feedback SET json = ? WHERE id = ? AND state = 'queued'").run(json, id).changes) > 0;
+  }
+
+  /** A queued item set aside, never sent: `queuedFeedback` drops it, `agentFeedbackFor` still finds it. False when nothing changed. */
+  feedbackDiscard(id: number): boolean {
+    if (this.closed) return false;
+    return Number(this.db.prepare("UPDATE feedback SET state = 'discarded' WHERE id = ? AND state = 'queued'").run(id).changes) > 0;
   }
 
   /** Agent items sent since a time (an ISO string): the daily cap counts these. */

@@ -25,6 +25,23 @@ export interface OptionsView {
   pause: { minutes: number; note: string | null };
   /** The Budgets section: the saved limits, and the history defaults with the numbers they came from. Missing in a host with no budgets. */
   budget?: BudgetOptions;
+  /** The saved Light / Dark / System choice; missing in a host with no settings, which reads as System. */
+  theme?: ThemeChoice;
+}
+
+/** The window's theme choice (src/runner/settings.ts `THEMES`; redeclared so this file stays bundleable for the window). */
+export type ThemeChoice = 'light' | 'dark' | 'system';
+
+/** Options' Theme radio buttons, in order. */
+export const THEME_CHOICES: { value: ThemeChoice; label: string }[] = [
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+  { value: 'system', label: 'System' },
+];
+
+/** The checked choice: the view's, or System when the host gave none. */
+export function themeOf(view: Pick<OptionsView, 'theme'>): ThemeChoice {
+  return view.theme ?? 'system';
 }
 
 /** What Options' Budgets section shows: settings.json's `budget` (null when none), a note when it didn't read, and the history defaults. */

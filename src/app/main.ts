@@ -20,7 +20,7 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readBudgetSettings, readPauseSettings, saveBudgetSettings, saveGoalsDir, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readPauseSettings, readThemeSetting, saveBudgetSettings, saveGoalsDir, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
@@ -29,7 +29,7 @@ import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
-import { checkInput, sentLineOf } from '../core/feedback.js';
+import { type ReviewItem, checkInput, sentLineOf } from '../core/feedback.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
@@ -192,7 +192,7 @@ const runner: Runner = new Runner({
   // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).
   onHoldEnded: () => void projects.tick(),
   notify: (jobId, text) => noteActivity(jobId, text),
-  // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
+  // A job entered Done: its friction notes other than none are kept as one feedback item, held until Nick reviews it.
   onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
   onChange: (job) => {
     // A step killed by quit still ends: nothing to notify, redraw or start then.
@@ -232,7 +232,8 @@ const upNext = new UpNext({
 });
 /**
  * Feedback to Jira, from the header's form and from jobs' friction notes: sent through twg with no card (Nick's
- * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent.
+ * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent. A person's
+ * form goes at once; an agent's friction note waits for Nick's review (Review friction notes) before it is sent.
  */
 const feedback: Feedback = new Feedback({
   store,
@@ -903,7 +904,8 @@ function modelsView(): OptionsView {
   const pause = readPauseSettings(dataDir);
   const saved = readBudgetSettings(dataDir);
   const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget } : { rows: optionsRowsOf(read), error: null, pause, budget };
+  const theme = readThemeSetting(dataDir);
+  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause, budget, theme } : { rows: optionsRowsOf(read), error: null, pause, budget, theme };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -951,6 +953,7 @@ function handle(): void {
       jiraHold: jiraHoldOf(rows),
       savedSearches: savedSearches.view(),
       feedback: feedback.status().line,
+      feedbackToReview: feedback.reviewList().length,
       update: updateView(),
       loginItem: loginOn,
       models: modelsView(),
@@ -1004,6 +1007,14 @@ function handle(): void {
     return why;
   });
 
+  // Options' Theme: light, dark or system. Applied through nativeTheme only once saved; a refusal changes nothing.
+  ipcMain.handle(CHANNELS.saveTheme, (_e, theme: unknown): string | null => {
+    const why = saveThemeSetting(dataDir, theme);
+    if (why === null) nativeTheme.themeSource = readThemeSetting(dataDir);
+    changed();
+    return why;
+  });
+
   // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
   ipcMain.handle(CHANNELS.saveBudget, (_e, budget: unknown): string | null => {
     const why = saveBudgetSettings(dataDir, budget);
@@ -1038,6 +1049,22 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
+  });
+  // Review friction notes: the list, then Nick's Send (approve, then the normal send) or Discard on one note by its id.
+  ipcMain.handle(CHANNELS.feedbackReview, (): ReviewItem[] => feedback.reviewList());
+  ipcMain.handle(CHANNELS.feedbackApprove, async (_e, id: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    try {
+      const r = await feedback.approve(id);
+      return 'refused' in r ? { ok: false, text: `Not sent: ${r.refused}` } : { ok: !('kept' in r), text: sentLineOf(r) };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle(CHANNELS.feedbackDiscard, (_e, id: unknown): { ok: boolean; text: string } => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    const r = feedback.discard(id);
+    return 'refused' in r ? { ok: false, text: `Not discarded: ${r.refused}` } : { ok: true, text: 'Discarded' };
   });
 
   // ARIADNE's own updates (an installed copy's): Check now, Restart to install (or Try again), the update's log.
@@ -1461,6 +1488,14 @@ async function startUp(): Promise<void> {
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());
   updateTray();
+  // The saved Light / Dark / System choice decides what prefers-color-scheme reports to the page and what
+  // shouldUseDarkColors reads, so it is set before the window is made. The edge behind the page follows a switch
+  // (and Windows changing its own theme while on System).
+  nativeTheme.themeSource = readThemeSetting(dataDir);
+  nativeTheme.on('updated', () => {
+    if (life.isQuitting) return;
+    window?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors));
+  });
   showWindow();
   // Every tool checked now (and daily after): any of claude, git, gh or twg not ticked opens the window on Setup, which
   // on a first run is always. Decided from this check, never a stored flag.
