@@ -13,6 +13,7 @@ const KEY = 'pauseAfterMinutes';
 const GOALS_KEY = 'goalsDir';
 const BUDGET_KEY = 'budget';
 const SIZE_KEY = 'sizeLimits';
+const THEME_KEY = 'theme';
 
 export function settingsPath(dataDir: string): string {
   return join(dataDir, SETTINGS_FILE);
@@ -190,5 +191,32 @@ export function saveSizeLimits(dataDir: string, value: unknown): string | null {
     if (Object.values(parsed.limits).some((v) => v !== undefined)) out[project] = parsed.limits;
   }
   writeSetting(dataDir, SIZE_KEY, Object.keys(out).length === 0 ? undefined : out);
+  return null;
+}
+
+/** The window's theme choices: `system` follows the Windows app theme. Electron's `nativeTheme.themeSource` takes exactly these. */
+export const THEMES = ['light', 'dark', 'system'] as const;
+export type Theme = (typeof THEMES)[number];
+
+export function isTheme(value: unknown): value is Theme {
+  return typeof value === 'string' && (THEMES as readonly string[]).includes(value);
+}
+
+/** The saved theme (`theme` in settings.json): `system` for no file, a file that doesn't read, no key or any other value. Never throws. */
+export function readThemeSetting(dataDir: string): Theme {
+  try {
+    const raw = JSON.parse(readFileSync(settingsPath(dataDir), 'utf8')) as unknown;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return 'system';
+    const value = (raw as Record<string, unknown>)[THEME_KEY];
+    return isTheme(value) ? value : 'system';
+  } catch {
+    return 'system';
+  }
+}
+
+/** Saves the theme. Returns a one-line why not (nothing written) for anything but light, dark or system, else null. Other keys are kept. */
+export function saveThemeSetting(dataDir: string, value: unknown): string | null {
+  if (!isTheme(value)) return 'not a theme: use light, dark or system';
+  writeSetting(dataDir, THEME_KEY, value);
   return null;
 }

@@ -9,6 +9,7 @@ import type { PhoneDeps } from '../../src/app/phone.js';
 import { currentWaits } from '../../src/app/report.js';
 import { type Job, createJob } from '../../src/core/job.js';
 import { type JobEvent, transition } from '../../src/core/machine.js';
+import type { ProjectView } from '../../src/core/project.js';
 import { Store } from '../../src/store/store.js';
 
 export const NOW = '2026-12-13T10:00:00.000Z';
@@ -51,6 +52,9 @@ export function phoneWorld(opts: { file?: string | undefined; onChange?: () => v
       if (name !== 'Phone') return `no project called ${name}`;
       return plannedId === 'P1' ? null : `Phone has no planned job ${plannedId}`;
     }),
+    // add-job is tested against the real Projects (phone-add-job.test.ts): here it adds nothing.
+    add: vi.fn((_name: string, _phase: string, _drafts: unknown[], _onAdded?: (ids: string[]) => void): string | null => 'add is not stood in for here'),
+    views: vi.fn(() => ({ projects: [] as ProjectView[], errors: [] as { file: string; reason: string }[] })),
   };
   const actions = windowActions({ runner, projects });
   const spy = {

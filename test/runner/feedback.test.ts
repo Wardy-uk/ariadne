@@ -8,6 +8,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_FEEDBACK_SETTINGS,
   FEEDBACK_LABEL,
+  HELD_FOR_REVIEW,
   WAITS_FOR_TOMORROW,
   defaultFeedbackSettings,
   parseFeedbackSettings,
@@ -103,6 +104,13 @@ function feedback(exec: Exec, over: Partial<FeedbackOptions> = {}): Feedback {
   return new Feedback({ store, dataDir: dir, copy: 'laptop-1', version: '9.9.9', exec, now: () => clock, ...over });
 }
 
+/** A job's friction note raised (it is held, nothing sent), then approved as Nick's Send does: what approve sends. */
+async function raiseAndApprove(f: Feedback, job: Job) {
+  expect(await f.raiseFriction(job)).toEqual({ kept: HELD_FOR_REVIEW });
+  const rec = store.agentFeedbackFor(job.id);
+  return f.approve((rec as NonNullable<typeof rec>).id);
+}
+
 const person = { type: 'bug' as const, text: 'The Merge button stayed grey.\nI expected it to merge.', version: '1.2.3', screen: 'job' as const, jobId: 'job-abc123', screenshotId: null, screenshot: null };
 
 function jobWith(id: string, friction: FrictionNote[] | undefined, title: string | null = 'Fix the thing'): Job {
@@ -169,8 +177,8 @@ describe('the built-in default (checks 1 to 6, 9 and 10 of the built-in settings
     expect(store.queuedFeedback()).toEqual([]);
     expect(f.status().line).toBeNull();
 
-    // An agent's friction item takes the same road.
-    const g = await f.raiseFriction(jobWith('job-dflt', [{ step: 'build', note: 'a card for the build step kept coming back' }]));
+    // An agent's friction item takes the same road, once reviewed.
+    const g = await raiseAndApprove(f, jobWith('job-dflt', [{ step: 'build', note: 'a card for the build step kept coming back' }]));
     expect(g).toEqual({ key: 'ND-902', commented: false });
     const second = twg.calls.filter((x) => x.route === 'workitem create')[1] as Call;
     expect(second.flag('--space')).toBe('ND');
@@ -288,7 +296,12 @@ describe("a job's friction notes (checks 3 and 4)", () => {
       { step: 'build', note: 'kept hitting a card for npm run build' },
       { step: 'review', note: 'none' },
     ]);
-    expect(await f.raiseFriction(job)).toEqual({ key: 'XY-101', commented: false });
+    // Raised: saved and held, no twg call (check 1).
+    expect(await f.raiseFriction(job)).toEqual({ kept: HELD_FOR_REVIEW });
+    expect(twg.calls).toEqual([]);
+    expect(store.queuedFeedback()).toHaveLength(1);
+    expect(f.jobLine('job-f1')).toBe(`Friction note kept: ${HELD_FOR_REVIEW}`);
+    expect(await f.approve((store.agentFeedbackFor('job-f1') as { id: number }).id)).toEqual({ key: 'XY-101', commented: false });
     const creates = twg.calls.filter((c) => c.route === 'workitem create');
     expect(creates).toHaveLength(1);
     expect(creates[0]?.file).toContain('build: kept hitting a card for npm run build');
@@ -353,7 +366,7 @@ describe('secrets (checks 7 and 8)', () => {
   it("send an agent note's code as [code removed], keeping its file names", async () => {
     const twg = fakeTwg();
     const note = 'The card for src/runner/runner.ts kept coming back:\n```ts\nconst x = readFileSync(y);\n```\nnothing else.';
-    await feedback(twg.exec).raiseFriction(jobWith('job-c1', [{ step: 'build', note }]));
+    await raiseAndApprove(feedback(twg.exec), jobWith('job-c1', [{ step: 'build', note }]));
     const file = twg.calls.find((x) => x.route === 'workitem create')?.file ?? '';
     expect(file).toContain('[code removed]');
     expect(file).toContain('src/runner/runner.ts');
@@ -366,10 +379,10 @@ describe('the daily cap (check 9)', () => {
     const twg = fakeTwg();
     const f = feedback(twg.exec);
     for (let i = 0; i < 10; i++) {
-      expect(await f.raiseFriction(jobWith(`job-d${i}`, [{ step: 'build', note: `different trouble number ${i} with ${'abcdefghij'[i]}x step` }]))).toHaveProperty('key');
+      expect(await raiseAndApprove(f, jobWith(`job-d${i}`, [{ step: 'build', note: `different trouble number ${i} with ${'abcdefghij'[i]}x step` }]))).toHaveProperty('key');
     }
     const before = twg.calls.length;
-    const r = await f.raiseFriction(jobWith('job-d10', [{ step: 'fix', note: 'an eleventh note, quite unlike the others' }]));
+    const r = await raiseAndApprove(f, jobWith('job-d10', [{ step: 'fix', note: 'an eleventh note, quite unlike the others' }]));
     expect(r).toEqual({ kept: WAITS_FOR_TOMORROW });
     expect(twg.calls.length).toBe(before);
     expect(f.status().line).toBe('1 friction note waits for tomorrow (10 sent today, 10 a day at most)');
@@ -549,7 +562,7 @@ describe("ND's board rules for feedback (type, fields by id, transition)", () =>
     await f.submit(person);
     await f.submit({ ...person, type: 'confusing', text: 'Why is this grey?' });
     await f.submit({ ...person, type: 'idea', text: 'Dark mode please' });
-    await f.raiseFriction(jobWith('job-t1', [{ step: 'build', note: 'a card kept coming back for the build step' }]));
+    await raiseAndApprove(f, jobWith('job-t1', [{ step: 'build', note: 'a card kept coming back for the build step' }]));
     const types = twg.calls.filter((c) => c.route === 'workitem create').map((c) => c.flag('--type'));
     expect(types).toEqual(['Bug', 'Task', 'Task', 'Task']);
   });
@@ -757,5 +770,123 @@ describe('screenshots nothing will send are deleted (finding 2)', () => {
     expect(() => f.start()).not.toThrow();
     await f.retry();
     f.stop();
+  });
+});
+
+describe('agent friction notes are reviewed before any is sent (18 Dec 2026)', () => {
+  const note = (text: string, over: Partial<Parameters<Store['saveFeedback']>[0]> = {}) =>
+    store.saveFeedback(
+      { source: 'agent', type: 'friction', text, version: '1.0.0', screen: 'job', jobId: `job-${text.length}-${text.slice(0, 4)}`, jobTitle: 'A job', copy: 'laptop-1', screenshot: null, ...over },
+      clock.toISOString(),
+    );
+
+  it('(2) a queued agent note saved before review existed is never sent by retry, whatever the day count', async () => {
+    const id = note('build: a card kept coming back');
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    await f.retry();
+    await f.retry();
+    expect(twg.calls).toEqual([]);
+    expect(store.feedback(id)).toMatchObject({ state: 'queued' });
+    expect(f.status().line).toBe('1 friction note to review');
+  });
+
+  it('(3) reviewList has only the unreviewed queued agent notes, as the masked text that would be posted', async () => {
+    const gh = `ghp_${'a1B2'.repeat(9)}`;
+    const shown = note(`build: ring me on ann@example.test with ${gh}`, { jobTitle: 'Fix the thing', jobId: 'job-show' });
+    note('build: already reviewed', { reviewed: true, jobId: 'job-rev' });
+    const sent = note('build: already sent', { jobId: 'job-sent' });
+    store.feedbackApprove(sent);
+    store.feedbackSent(sent, 'XY-1', false, clock.toISOString());
+    const dropped = note('build: discarded', { jobId: 'job-drop' });
+    store.feedbackDiscard(dropped);
+    store.saveFeedback({ source: 'person', type: 'bug', text: 'mine', version: '1', screen: 'job', jobId: null, jobTitle: null, copy: 'c', screenshot: null }, clock.toISOString());
+    const list = feedback(fakeTwg().exec).reviewList();
+    expect(list.map((r) => r.id)).toEqual([shown]);
+    const r = list[0] as (typeof list)[number];
+    expect(r).toMatchObject({ jobId: 'job-show', jobTitle: 'Fix the thing' });
+    expect(r.summary).toContain('[Friction]');
+    expect(r.description).toContain('[email]');
+    expect(r.description).not.toContain('ann@example.test');
+    expect(r.description).not.toContain(gh);
+    expect(r.description).toContain('[removed]');
+  });
+
+  it('(4) approve sends by the normal path; with 10 sent today it stays queued as waits for tomorrow and the next day sends it', async () => {
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    const first = note('build: first note about cards', { jobId: 'job-a' });
+    expect(await f.approve(first)).toEqual({ key: 'XY-101', commented: false });
+    expect(store.feedback(first)).toMatchObject({ state: 'sent', key: 'XY-101' });
+
+    for (let i = 0; i < 9; i++) expect(await raiseAndApprove(f, jobWith(`job-c${i}`, [{ step: 'build', note: `different trouble ${i} with ${'abcdefghi'[i]}x step` }]))).toHaveProperty('key');
+    const calls = twg.calls.length;
+    const late = note('fix: an eleventh note, unlike the others', { jobId: 'job-late' });
+    expect(await f.approve(late)).toEqual({ kept: WAITS_FOR_TOMORROW });
+    expect(twg.calls.length).toBe(calls);
+    expect(f.reviewList()).toEqual([]);
+    expect(f.status().line).toBe('1 friction note waits for tomorrow (10 sent today, 10 a day at most)');
+    await f.retry();
+    expect(store.queuedFeedback()).toHaveLength(1);
+    clock = new Date(2026, 11, 14, 0, 5, 0);
+    await f.retry();
+    expect(store.queuedFeedback()).toEqual([]);
+    expect(store.feedback(late)).toMatchObject({ state: 'sent' });
+  });
+
+  it('(5) discard sends nothing, leaves the queue and the list, and the job raises no second note', async () => {
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    const job = jobWith('job-x', [{ step: 'build', note: 'a card kept coming back' }]);
+    expect(await f.raiseFriction(job)).toEqual({ kept: HELD_FOR_REVIEW });
+    const id = (store.agentFeedbackFor('job-x') as { id: number }).id;
+    expect(f.discard(id)).toEqual({ ok: true });
+    expect(f.reviewList()).toEqual([]);
+    expect(store.queuedFeedback()).toEqual([]);
+    expect(await f.raiseFriction(job)).toBeNull();
+    await f.retry();
+    expect(twg.calls).toEqual([]);
+    expect(f.status().line).toBeNull();
+    expect(f.jobLine('job-x')).toBe('Friction note discarded');
+  });
+
+  it("(6) approve and discard refuse a missing id, a person's item, and one already sent or discarded or reviewed, changing nothing", async () => {
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    const mine = store.saveFeedback({ source: 'person', type: 'bug', text: 'mine', version: '1', screen: 'job', jobId: null, jobTitle: null, copy: 'c', screenshot: null }, clock.toISOString());
+    const sent = note('build: sent already', { jobId: 'job-s' });
+    expect(await f.approve(sent)).toHaveProperty('key');
+    const gone = note('build: discarded already', { jobId: 'job-g' });
+    f.discard(gone);
+    const reviewed = note('build: reviewed already', { jobId: 'job-r', reviewed: true });
+    const before = twg.calls.length;
+    for (const id of [9999, mine, sent, gone, reviewed]) {
+      expect(await f.approve(id), `approve ${id}`).toHaveProperty('refused');
+      expect(f.discard(id), `discard ${id}`).toHaveProperty('refused');
+    }
+    expect(twg.calls.length).toBe(before);
+    expect(store.feedback(mine)).toMatchObject({ state: 'queued' });
+    expect(store.feedback(sent)).toMatchObject({ state: 'sent' });
+    expect(store.feedback(gone)).toMatchObject({ state: 'discarded' });
+    expect(store.feedback(reviewed)).toMatchObject({ state: 'queued' });
+  });
+
+  it("(7) a person's Send is still sent at once, with unreviewed notes waiting", async () => {
+    note('build: waiting', { jobId: 'job-w' });
+    const twg = fakeTwg();
+    const f = feedback(twg.exec);
+    expect(await f.submit(person)).toEqual({ key: 'XY-101', commented: false });
+    expect(f.reviewList()).toHaveLength(1);
+    expect(twg.calls.filter((c) => c.route === 'workitem create')).toHaveLength(1);
+  });
+
+  it('notes to review are counted apart from those waiting for tomorrow', async () => {
+    const f = feedback(fakeTwg().exec);
+    note('build: one', { jobId: 'job-1' });
+    note('build: two', { jobId: 'job-2' });
+    note('build: three', { jobId: 'job-3', reviewed: true });
+    const id = store.queuedFeedback()[2]?.id as number;
+    store.feedbackKept(id, WAITS_FOR_TOMORROW, false);
+    expect(f.status().line).toBe('2 friction notes to review · 1 friction note waits for tomorrow (0 sent today, 10 a day at most)');
   });
 });

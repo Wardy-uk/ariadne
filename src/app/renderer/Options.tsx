@@ -11,11 +11,13 @@ import {
   MODEL_SUGGESTIONS,
   SIZE_DEFAULTS,
   SIZE_LABEL,
+  THEME_CHOICES,
   type BudgetRow,
   type OptionsRow,
   type OptionsView,
   type SizeCell,
   type SizeRow,
+  type ThemeChoice,
   budgetInputOf,
   budgetRowsOf,
   optionsRowsOf,
@@ -23,6 +25,7 @@ import {
   settingsOfRows,
   sizeInputOf,
   sizeRowsOf,
+  themeOf,
 } from '../options.js';
 import { useApi } from './apiContext.js';
 
@@ -36,6 +39,11 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
   const [refused, setRefused] = useState<string | null>(null);
   const [pause, setPause] = useState(String(view.pause.minutes));
   const [pauseSaid, setPauseSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const [theme, setTheme] = useState<ThemeChoice>(themeOf(view));
+  const [themeBusy, setThemeBusy] = useState(false);
+  const [themeError, setThemeError] = useState<string | null>(null);
+  // A save of the theme (or a hand edit of settings.json) redraws the choice from what is saved.
+  useEffect(() => setTheme(themeOf(view)), [view.theme]);
   const [budgetRows, setBudgetRows] = useState<BudgetRow[]>(view.budget ? budgetRowsOf(view.budget) : []);
   const [budgetSaid, setBudgetSaid] = useState<{ ok: boolean; text: string } | null>(null);
   // A save of the budget (or a hand edit of settings.json) redraws the boxes from what is saved.
@@ -82,6 +90,21 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
     }
     const why = await api.savePause(input.minutes).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
     setPauseSaid(why === null ? { ok: true, text: `Saved: the next prompt waits ${input.minutes} min.` } : { ok: false, text: why });
+  };
+
+  // Saves at once, no Save button; a refusal puts the choice back and says why.
+  const chooseTheme = async (value: ThemeChoice): Promise<void> => {
+    if (!api.saveTheme) return;
+    const before = theme;
+    setTheme(value);
+    setThemeError(null);
+    setThemeBusy(true);
+    const why = await api.saveTheme(value).catch((err: unknown) => (err instanceof Error ? err.message : String(err)));
+    setThemeBusy(false);
+    if (why !== null) {
+      setTheme(before);
+      setThemeError(why);
+    }
   };
 
   const editBudget = (key: BudgetRow['key'], change: Partial<Pick<BudgetRow, 'limit' | 'raiseBy'>>): void => {
@@ -219,6 +242,24 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
       </div>
       {view.pause.note && <p className="error">{view.pause.note}</p>}
       {pauseSaid && <p className={pauseSaid.ok ? 'muted' : 'error'}>{pauseSaid.text}</p>}
+      <h2>Theme</h2>
+      <p className="muted">Light or dark for the window, or System to follow the Windows app theme. It applies as soon as you choose.</p>
+      <div className="actions" role="radiogroup" aria-label="Theme">
+        {THEME_CHOICES.map((c) => (
+          <label key={c.value}>
+            <input
+              type="radio"
+              name="theme"
+              value={c.value}
+              checked={theme === c.value}
+              disabled={!api.saveTheme || themeBusy}
+              onChange={() => void chooseTheme(c.value)}
+            />{' '}
+            {c.label}
+          </label>
+        ))}
+      </div>
+      {themeError && <p className="error">{themeError}</p>}
       {view.budget && (
         <section aria-labelledby="budgets-h" className="budgets">
           <h2 id="budgets-h">Budgets</h2>

@@ -8,6 +8,7 @@
 
 import type { Budget } from './budget.js';
 import type { Job, Stage } from './job.js';
+import { maskSecrets } from './secrets.js';
 import type { Dismissal } from './upnext.js';
 
 /**
@@ -44,6 +45,14 @@ export interface PlannedJob {
   ticket?: string;
   /** `"hard": true`: its job runs build and fix on Opus, high (src/core/models.ts). Kept only where true. */
   hard?: boolean;
+  /** The NEURO task it was added from (the phone's add-job): kept only where given, so a file without it reads as it did. */
+  neuroTask?: NeuroTask;
+}
+
+/** A NEURO task a planned job came from: its id (`neuroTaskOf`'s rule) and its title, cut and scrubbed. */
+export interface NeuroTask {
+  id: string;
+  title: string;
 }
 
 /**
@@ -350,7 +359,8 @@ export function toAutoStart(
     for (const { project, planned } of list) {
       const key = skipKey(project.name, planned.id);
       // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
-      if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+      // A job planned from NEURO (the phone's add-job) is Nick's to start on the laptop: keep going never starts it.
+      if (isAddRepo(planned) || planned.neuroTask !== undefined || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
       const repo = repoKeyOf(planned.repoPath);
       if (busy.has(repo)) continue;
       busy.add(repo);
@@ -363,7 +373,7 @@ export function toAutoStart(
   const phaseOf = (o: Offer): number => o.project.phases.findIndex((ph) => ph.jobs.some((j) => j.id === o.planned.id));
   const couldStart = (o: Offer): boolean => {
     const key = skipKey(o.project.name, o.planned.id);
-    return !isAddRepo(o.planned) && o.planned.repoPath !== null && !flying.has(key) && !failed.has(key);
+    return !isAddRepo(o.planned) && o.planned.neuroTask === undefined && o.planned.repoPath !== null && !flying.has(key) && !failed.has(key);
   };
   let candidates = offered;
   for (;;) {
@@ -821,6 +831,49 @@ export function ticketHome(projects: TicketHolder[], key: string): { project: st
 /** "ND-1234 is already in Ariadne as D22". */
 export function ticketHomeLine(key: string, home: { project: string; id: string }): string {
   return `${key.trim().toUpperCase()} is already in ${home.project} as ${home.id}`;
+}
+
+/** A NEURO task id: 1 to 60 plain characters (letters, digits, `_ . : -`). */
+export const NEURO_TASK_ID = /^[\w.:-]{1,60}$/;
+export const NEURO_TITLE_MAX = 120;
+
+/**
+ * A NEURO task as the phone's add-job or a project file gives it (`{ id, title }`), checked and cleaned: the id must
+ * match `NEURO_TASK_ID`; the title is one line, scrubbed of anything that looks like a secret and cut to
+ * `NEURO_TITLE_MAX` (`NEURO task <id>` when none is given). Returns the task, or why not, naming the field.
+ */
+export function neuroTaskOf(raw: unknown): NeuroTask | string {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'neuroTask should be { "id": …, "title": … }';
+  const { id, title } = raw as Record<string, unknown>;
+  if (typeof id !== 'string' || !NEURO_TASK_ID.test(id.trim())) return 'neuroTask.id should be 1 to 60 letters, digits or _ . : -';
+  if (title !== undefined && title !== null && typeof title !== 'string') return 'neuroTask.title should be text';
+  const whole = maskSecrets(typeof title === 'string' ? title : '', '[hidden]').text.replace(/\s+/g, ' ').trim();
+  // Cut at a word where there is one (title.ts does the same, but imports this file).
+  const room = whole.slice(0, NEURO_TITLE_MAX - 1);
+  const line = whole.length <= NEURO_TITLE_MAX ? whole : `${room.includes(' ') ? room.slice(0, room.lastIndexOf(' ')) : room}…`;
+  return { id: id.trim(), title: line || `NEURO task ${id.trim()}` };
+}
+
+/** What `neuroTaskHome` reads of a project: a resolved project or a view both fit. */
+export interface NeuroHolder {
+  name: string;
+  phases: { jobs: { id: string; neuroTask?: { id: string } | undefined }[] }[];
+}
+
+/** Where a NEURO task already is: the project and planned id whose `neuroTask` it is (case ignored), or null. */
+export function neuroTaskHome(projects: NeuroHolder[], id: string): { project: string; id: string } | null {
+  const want = id.trim().toLowerCase();
+  for (const p of projects) {
+    for (const j of p.phases.flatMap((ph) => ph.jobs)) {
+      if (j.neuroTask !== undefined && j.neuroTask.id.toLowerCase() === want) return { project: p.name, id: j.id };
+    }
+  }
+  return null;
+}
+
+/** "NEURO task 41 is already in Ariadne as D22". */
+export function neuroTaskLine(id: string, home: { project: string; id: string }): string {
+  return `NEURO task ${id.trim()} is already in ${home.project} as ${home.id}`;
 }
 
 // A ticket split across repos: several planned jobs of one project with the same `ticket`. Each is a "part", ordered by

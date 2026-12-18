@@ -104,14 +104,14 @@ describe('the report holds only titles, states, waits and links', () => {
   });
 
   it('has exactly N1\'s keys at every level, every one present, null where empty', () => {
-    expect(Object.keys(r)).toEqual(['copy', 'jobs', 'waits', 'projects']);
+    expect(Object.keys(r)).toEqual(['copy', 'jobs', 'waits', 'projects', 'repos']);
     expect(Object.keys(r.copy)).toEqual(['id', 'name']);
     for (const j of r.jobs) expect(Object.keys(j)).toEqual(['id', 'title', 'stage', 'step', 'stepSince', 'prUrl', 'paused']);
     for (const w of r.waits) {
       expect(Object.keys(w)).toEqual(['id', 'jobId', 'kind', 'question', 'answers']);
       for (const a of w.answers) expect(Object.keys(a)).toEqual(['id', 'label', 'note']);
     }
-    for (const p of r.projects) expect(Object.keys(p)).toEqual(['name', 'phase', 'merged', 'total', 'nextOffered', 'keepGoing']);
+    for (const p of r.projects) expect(Object.keys(p)).toEqual(['name', 'phase', 'merged', 'total', 'nextOffered', 'keepGoing', 'repos']);
     const queued = r.jobs.find((j) => j.id === 'job-aaa004');
     expect(queued).toEqual({ id: 'job-aaa004', title: 'New job in demo (no title yet)', stage: 'Queued', step: null, stepSince: NOW, prUrl: null, paused: false });
     expect(checkReport(r)).toBeNull();
@@ -120,7 +120,7 @@ describe('the report holds only titles, states, waits and links', () => {
   it('gives each job its title, stage, step, since when, and PR link', () => {
     expect(r.jobs.find((j) => j.id === 'job-aaa001')).toMatchObject({ title: 'Title of job-aaa001', stage: 'Building', step: 'Build', stepSince: '2026-12-13T09:50:00.000Z' });
     expect(r.jobs.find((j) => j.id === 'job-aaa005')).toMatchObject({ stage: 'PR', prUrl: 'https://github.com/o/r/pull/7' });
-    expect(r.projects).toEqual([{ name: 'Phone', phase: 'Phase 1', merged: 2, total: 3, nextOffered: 'Planned A3: do the thing', keepGoing: true }]);
+    expect(r.projects).toEqual([{ name: 'Phone', phase: 'Phase 1', merged: 2, total: 3, nextOffered: 'Planned A3: do the thing', keepGoing: true, repos: ['demo'] }]);
   });
 
   it('leaves out cleared jobs', () => {
@@ -198,7 +198,7 @@ describe("the report fits N1's limits, so NEURO never refuses it whole", () => {
     const r = report([], [], [project('x'.repeat(61)), project('Phone'), project('Phone')]);
     expect(r.projects.map((p) => p.name)).toEqual(['Phone']);
     expect(report([], [], [project('Empty', { phases: [] })]).projects).toEqual([
-      { name: 'Empty', phase: null, merged: 0, total: 0, nextOffered: null, keepGoing: true },
+      { name: 'Empty', phase: null, merged: 0, total: 0, nextOffered: null, keepGoing: true, repos: [] },
     ]);
   });
 });
@@ -347,5 +347,65 @@ describe('an Answer or a Hand off in the report', () => {
     const r = report([tripped]);
     expect(r.waits).toEqual([]);
     expect(r.jobs[0]?.step).toBe('too big for ARIADNE?: on the laptop');
+  });
+});
+
+describe("the repo names the add-job picker needs (check 10)", () => {
+  const phased = (name: string, repos: string[], state: PlannedView['state'] = 'offered'): ProjectView =>
+    project(name, {
+      phases: [
+        {
+          name: 'P',
+          progress: { name: 'P', planned: state === 'merged' ? 0 : repos.length, running: 0, merged: state === 'merged' ? repos.length : 0, wont: 0 },
+          jobs: repos.map((repo, i) => planned(`J${i + 1}`, { repo, state })),
+        },
+      ],
+    });
+  const withRepos = (projects: ProjectView[], repos: string[]): Report =>
+    reportOf({ copy: COPY, jobs: [], runsOf: () => [], projects, repos });
+
+  it('gives each open project the distinct repo names its jobs use, and [] for a closed one', () => {
+    const r = withRepos([phased('Open', ['zeta', 'alpha', 'Alpha', 'zeta']), phased('Closed', ['alpha'], 'merged'), project('Empty', { phases: [] })], []);
+    expect(Object.fromEntries(r.projects.map((p) => [p.name, p.repos]))).toEqual({ Open: ['alpha', 'zeta'], Closed: [], Empty: [] });
+  });
+
+  it('gives the report every known repo name, sorted and unique, and no path or other repo field', () => {
+    const known = [
+      { name: 'zeta', path: 'C:\\x\\secret\\zeta', trunk: 'main', setup: 'SETUP-MARKER' },
+      { name: 'alpha', path: 'C:\\x\\secret\\alpha' },
+      { name: 'zeta', path: 'C:\\y\\zeta' },
+    ];
+    const r = withRepos([phased('Open', ['alpha'])], known.map((k) => k.name));
+    expect(r.repos).toEqual(['alpha', 'zeta']);
+    const body = JSON.stringify(r);
+    for (const marker of ['secret', 'C:\\\\', 'SETUP-MARKER', 'main']) expect(body, marker).not.toContain(marker);
+    expect(checkReport(r)).toBeNull();
+  });
+
+  it("has no repos when the caller gives none, and leaves out a name N1 would refuse rather than send a cut one", () => {
+    expect(report([]).repos).toEqual([]);
+    const r = withRepos([phased('Open', ['x'.repeat(61), 'ghp_abcdefghijklmnopqrstuvwxyz0123456789', 'ok'])], ['y'.repeat(61), 'fine']);
+    expect(r.repos).toEqual(['fine']);
+    expect(r.projects[0]?.repos).toEqual(['ok']);
+    expect(checkReport(r)).toBeNull();
+  });
+
+  it('checkReport takes the new shape and refuses either repos missing, not a list of non-empty strings, or over 60 characters', () => {
+    const good = withRepos([phased('Open', ['alpha'])], ['alpha']);
+    expect(checkReport(good)).toBeNull();
+    const bad = (mutate: (r: Record<string, unknown>) => void): string | null => {
+      const copy = JSON.parse(JSON.stringify(good)) as Record<string, unknown>;
+      mutate(copy);
+      return checkReport(copy);
+    };
+    const proj = (r: Record<string, unknown>): Record<string, unknown> => (r.projects as Record<string, unknown>[])[0] as Record<string, unknown>;
+    expect(bad((r) => delete r.repos)).toMatch(/missing repos/);
+    expect(bad((r) => delete proj(r).repos)).toMatch(/projects\[0\] is missing repos/);
+    expect(bad((r) => (r.repos = 'alpha'))).toMatch(/repos must be an array/);
+    expect(bad((r) => (r.repos = ['']))).toMatch(/repos\[0\] must be a non-empty string/);
+    expect(bad((r) => (r.repos = [4]))).toMatch(/repos\[0\] must be a non-empty string/);
+    expect(bad((r) => (r.repos = ['x'.repeat(61)]))).toMatch(/longer than 60/);
+    expect(bad((r) => (proj(r).repos = [null]))).toMatch(/projects\[0\]\.repos\[0\]/);
+    expect(bad((r) => (proj(r).repos = ['x'.repeat(61)]))).toMatch(/longer than 60/);
   });
 });

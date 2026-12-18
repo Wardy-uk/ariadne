@@ -119,9 +119,6 @@ export function waitItems(job: Job): WaitItem[] {
  */
 export type AtWorkItem = { kind: 'opening-pr' } | { kind: 'pr-opened'; prUrl: string } | { kind: 'restart-held'; held: HeldRestart };
 
-/** After this long held, Waiting on you offers Restart now too (the job's Deploy section offers it at once). */
-export const RESTART_NOW_AFTER_MS = 15 * 60_000;
-
 /** One running step a held restart waits on: its job (title and id, to open it), the step, and how long its run has run. */
 export interface HeldStep {
   jobId: string;
@@ -136,9 +133,7 @@ export interface HeldRestart {
   waitedMs: number;
   /** Every running step but the deploy's own job's, oldest job first. Live: a step that ends drops out. */
   steps: HeldStep[];
-  /** Waiting on you offers Restart now: held 15 minutes or more. */
-  offerNow: boolean;
-  /** Why Restart now can't go now (a PR being opened), or null. */
+  /** Why Force restart now can't go now (a PR being opened), or null. */
   blocked: string | null;
 }
 
@@ -160,15 +155,25 @@ export function heldRestartOf(job: Job, jobs: Job[], runs: StepRun[], now: numbe
     sha7: d.sha === null ? 'the merge' : shortSha(d.sha),
     waitedMs,
     steps,
-    offerNow: waitedMs >= RESTART_NOW_AFTER_MS,
     blocked: running.some((j) => j.step === 'open-pr') ? OPENING_PR_REFUSAL : null,
   };
 }
 
-/** "Restart now (stops 2 running steps)". */
+/** The button's name on every card that restarts ARIADNE. */
+export const FORCE_RESTART_LABEL = 'Force restart now';
+
+/** "Force restart now (stops 2 running steps)". */
 export function restartNowLabel(count: number): string {
-  return `Restart now (stops ${count} running step${count === 1 ? '' : 's'})`;
+  return `${FORCE_RESTART_LABEL} (stops ${count} running step${count === 1 ? '' : 's'})`;
 }
+
+/** The deploy card's Force restart now question: who will be running at restart isn't known yet, so no step is named. */
+export const forceRestartQuestion =
+  'Force restart now? The deploy runs, then ARIADNE stops any step still running (each comes back stopped with Resume, its work kept) and restarts.';
+
+/** Restart to install's Force restart now question. */
+export const forceInstallQuestion =
+  'Force restart now? This stops the running steps (each comes back stopped with Resume, its work kept), then installs the update.';
 
 /** Restart now's one question, naming every step it stops. */
 export function restartNowQuestion(steps: HeldStep[]): string {

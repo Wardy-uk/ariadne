@@ -7,20 +7,20 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
-import { otherPartsOf, parseMove } from '../core/project.js';
+import { otherPartsOf, parseMove, skipKey } from '../core/project.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readBudgetSettings, readPauseSettings, readSizeLimits, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
@@ -29,7 +29,7 @@ import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
-import { checkInput, sentLineOf } from '../core/feedback.js';
+import { type ReviewItem, checkInput, sentLineOf } from '../core/feedback.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
@@ -49,7 +49,7 @@ import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
+import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip, windowBackground } from './about.js';
 import { TOAST_SHORTCUT, dropToastShortcut, registerAppId, removeAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
@@ -192,7 +192,7 @@ const runner: Runner = new Runner({
   // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).
   onHoldEnded: () => void projects.tick(),
   notify: (jobId, text) => noteActivity(jobId, text),
-  // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
+  // A job entered Done: its friction notes other than none are kept as one feedback item, held until Nick reviews it.
   onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
   onChange: (job) => {
     // A step killed by quit still ends: nothing to notify, redraw or start then.
@@ -232,7 +232,8 @@ const upNext = new UpNext({
 });
 /**
  * Feedback to Jira, from the header's form and from jobs' friction notes: sent through twg with no card (Nick's
- * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent.
+ * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent. A person's
+ * form goes at once; an agent's friction note waits for Nick's review (Review friction notes) before it is sent.
  */
 const feedback: Feedback = new Feedback({
   store,
@@ -360,7 +361,8 @@ const actions = windowActions({ runner, projects, who: () => store.confirmedAcco
  */
 const reporter = new Reporter({
   settings: () => readDestinations(dataDir),
-  report: (copy) => reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects }),
+  report: (copy) =>
+    reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects, repos: repos().repos.map((r) => r.name) }),
   waiting: () => store.allJobs().some(waitsOnYou),
   apply: (action) =>
     applyAction(action, {
@@ -464,6 +466,18 @@ function findNode(): string {
   } catch {
     return 'node';
   }
+}
+
+/**
+ * The job's activity for its screen: its own lines, and those noted under the planned job it was started from (a job
+ * planned from NEURO has no job id until Nick starts it, so "added from NEURO" is noted under its project's key), by time.
+ */
+function activityOf(jobId: string): { at: string; text: string }[] {
+  const own = activity.get(jobId) ?? [];
+  const link = store.getJob(jobId)?.project;
+  if (!link) return own;
+  const planned = activity.get(skipKey(link.project, link.plannedId)) ?? [];
+  return planned.length ? [...planned, ...own].sort((a, b) => a.at.localeCompare(b.at)) : own;
 }
 
 /** A line in the job's activity (the job screen's), from the runner or from an answer that came from the phone. */
@@ -654,7 +668,7 @@ function showWindow(): BrowserWindow {
     title: APP_NAME,
     // The window's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
     icon: windowIcon(),
-    backgroundColor: '#0e1217',
+    backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -892,9 +906,10 @@ function modelsView(): OptionsView {
   const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
   const sizes = readSizeLimits(dataDir);
   const sizeLimits = { projects: projects.views().projects.map((p) => p.name), saved: sizes.limits, notes: sizes.notes };
+  const theme = readThemeSetting(dataDir);
   return 'error' in read
-    ? { rows: optionsRowsOf(null), error: read.error, pause, budget, sizeLimits }
-    : { rows: optionsRowsOf(read), error: null, pause, budget, sizeLimits };
+    ? { rows: optionsRowsOf(null), error: read.error, pause, budget, sizeLimits, theme }
+    : { rows: optionsRowsOf(read), error: null, pause, budget, sizeLimits, theme };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -942,6 +957,7 @@ function handle(): void {
       jiraHold: jiraHoldOf(rows),
       savedSearches: savedSearches.view(),
       feedback: feedback.status().line,
+      feedbackToReview: feedback.reviewList().length,
       update: updateView(),
       loginItem: loginOn,
       models: modelsView(),
@@ -995,6 +1011,14 @@ function handle(): void {
     return why;
   });
 
+  // Options' Theme: light, dark or system. Applied through nativeTheme only once saved; a refusal changes nothing.
+  ipcMain.handle(CHANNELS.saveTheme, (_e, theme: unknown): string | null => {
+    const why = saveThemeSetting(dataDir, theme);
+    if (why === null) nativeTheme.themeSource = readThemeSetting(dataDir);
+    changed();
+    return why;
+  });
+
   // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
   ipcMain.handle(CHANNELS.saveBudget, (_e, budget: unknown): string | null => {
     const why = saveBudgetSettings(dataDir, budget);
@@ -1039,6 +1063,22 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
+  });
+  // Review friction notes: the list, then Nick's Send (approve, then the normal send) or Discard on one note by its id.
+  ipcMain.handle(CHANNELS.feedbackReview, (): ReviewItem[] => feedback.reviewList());
+  ipcMain.handle(CHANNELS.feedbackApprove, async (_e, id: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    try {
+      const r = await feedback.approve(id);
+      return 'refused' in r ? { ok: false, text: `Not sent: ${r.refused}` } : { ok: !('kept' in r), text: sentLineOf(r) };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle(CHANNELS.feedbackDiscard, (_e, id: unknown): { ok: boolean; text: string } => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    const r = feedback.discard(id);
+    return 'refused' in r ? { ok: false, text: `Not discarded: ${r.refused}` } : { ok: true, text: 'Discarded' };
   });
 
   // ARIADNE's own updates (an installed copy's): Check now, Restart to install (or Try again), the update's log.
@@ -1343,7 +1383,7 @@ function handle(): void {
       handover,
       worktree,
       session: runner.sessionPlace(id),
-      activity: activity.get(id) ?? [],
+      activity: activityOf(id),
       claude: claudeInfo(),
       friction: feedback.jobLine(id),
     };
@@ -1462,6 +1502,14 @@ async function startUp(): Promise<void> {
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());
   updateTray();
+  // The saved Light / Dark / System choice decides what prefers-color-scheme reports to the page and what
+  // shouldUseDarkColors reads, so it is set before the window is made. The edge behind the page follows a switch
+  // (and Windows changing its own theme while on System).
+  nativeTheme.themeSource = readThemeSetting(dataDir);
+  nativeTheme.on('updated', () => {
+    if (life.isQuitting) return;
+    window?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors));
+  });
   showWindow();
   // Every tool checked now (and daily after): any of claude, git, gh or twg not ticked opens the window on Setup, which
   // on a first run is always. Decided from this check, never a stored flag.

@@ -55,4 +55,4 @@ jobs:
         run: npm run typecheck
 
       - name: Test
-        run: npm test -- --shard=${{ matrix.shard }}/3 --hookTimeout=60000
+        run: npm test -- --shard=${{ matrix.shard }}/3 --testTimeout=30000 --hookTimeout=60000

@@ -283,7 +283,7 @@ function DeploySection({ job, others }: { job: Job; others: Others }) {
     <>
       <h2>Deploy</h2>
       <p>{status}</p>
-      {held && <RestartHeld job={job} held={held} offerNow {...(others.open ? { open: others.open } : {})} />}
+      {held && <RestartHeld job={job} held={held} {...(others.open ? { open: others.open } : {})} />}
       <DeploySteps deploy={d} />
       <div className="actions">
         {(d.state === 'not-now' || d.state === 'failed') && job.cleared === null && (

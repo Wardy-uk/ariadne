@@ -332,6 +332,43 @@ Claude sign-in, so if claude is missing or signed out the chat says so and keeps
 later reuse the same pieces (the snapshot, the read-only tools and the turn), sent through the same collect the phone's
 approvals use; it isn't built.
 
+## 9. Add a job from NEURO
+
+A task in NEURO (or the SAiM chat) can queue one action that **plans** a job in one of your projects: `target: "project"`,
+`verb: "add-job"`, `ref` the project's name, and a `job` field:
+
+```
+{ "repo": "<a repo name>", "request": "<what to do>", "doneWhen": "<optional>", "moscow": "<optional>",
+  "neuroTask": { "id": "<the NEURO task id>", "title": "<its title>" } }
+```
+
+It goes through the same code as **Add a job** on the project screen, so the same checks hold, and the job takes the
+next free id at the bottom of its rating in the project's **current phase**. `doneWhen` left blank becomes "The work in
+NEURO task "<title>" is done." (edit it in the project file); `moscow` left out is Should. `neuroTask.id` is 1 to 60
+letters, digits or `_ . : -`; its title is cut to 120 characters and anything that looks like a secret is hidden.
+
+**It only plans.** The new job appears on the project as *offered* (the NEURO task is kept on it in the project file), and you
+start it on the laptop when you choose. The action can add one planned job to a project and nothing else: it cannot
+start, change, skip, move or delete any job, and every existing job in the file is left exactly as written. (Keep going never starts a job planned from NEURO, even where it is on for the project and even if the phone switched it on:
+a job that carries a NEURO task is yours to start on the laptop.)
+
+**Refused, with the reason, and nothing written** (NEURO gets the reason back as the action's result, 300 characters at
+most):
+
+- no project of that name, or a project that is **closed** (every job in it has merged), or one with **no phase yet**
+  (plan its first phase on the laptop);
+- a repo that isn't in `repos.json` (the reason names it), a missing or non-text `repo` or `request`, or a missing or
+  malformed `neuroTask.id`, naming the field;
+- a NEURO task already added, in this project or any other, ignoring case: "NEURO task 41 is already in Phone as D4".
+
+The activity line is "added from NEURO: <title>" or "refused from NEURO (add-job): <reason>" (a planned job has no job
+of its own yet, so it is noted under its project's key, and shows in the activity of the job you later start from it; a refusal has no job and goes back to NEURO as the result).
+
+**What the picker gets.** The state ARIADNE already reports to NEURO also lists, for each **open** project, the repo
+names its jobs use (`repos`, `[]` for a closed one), and, on the report itself, every repo name ARIADNE knows (`repos`,
+sorted). Names only: never a path, a clone URL or anything of a repo's content. A name longer than 60 characters, or one
+that looks like a secret, is left out. NEURO's report check must accept both new `repos` keys before this is used.
+
 ## Updates
 
 ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the

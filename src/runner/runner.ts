@@ -274,6 +274,8 @@ const MERGE_WATCH_EVERY_MS = 30_000;
 const MERGE_SHA_TRIES = 3;
 const MERGE_SHA_RETRY_MS = 2000;
 const RESTART_POLL_MS = 2000;
+/** The holder id Restart to install passes to `restartWhenIdle` (main.ts); a job id is never this. */
+const UPDATE_HOLDER = 'update';
 /** Why restart-self stopped waiting when Nick chose Not now: written to the deploy's log. */
 export const RESTART_PUT_OFF = 'Not now: the restart is put off, and Deploy now runs it later';
 
@@ -1361,7 +1363,15 @@ export class Runner {
   private async holdForRestart(jobId: string, sha: string, checkout: string, waiting: (count: number) => void): Promise<void | 'not-needed'> {
     if (!this.opts.restartApp) throw new Error('restart-self runs only in the app run from its checkout, not the dev host or an installed copy: restart ARIADNE by hand');
     if (await this.alreadyRuns(sha, checkout)) return 'not-needed';
-    await this.restartWhenIdle(jobId, waiting);
+    // restartWhenIdle runs synchronously up to its first await: the hold is taken and the count reported, so the deploy
+    // is already held when Force restart now looks. With nothing running nothing is held, and nothing is stopped.
+    const waited = this.restartWhenIdle(jobId, waiting);
+    if (this.store.getJob(jobId)?.deploy?.force === true && restartHeld(this.store.getJob(jobId)?.deploy)) {
+      const why = this.restartNow(jobId);
+      // A refusal (a PR being opened) leaves the restart waiting as normal; the held block's button stays available.
+      if (why !== null) this.opts.notify?.(jobId, `Force restart now: ${why}`);
+    }
+    await waited;
     waiting(0);
   }
 
@@ -1435,13 +1445,18 @@ export class Runner {
    * Restart now, on a held restart (`jobId`'s deploy, waiting for running steps): every running step is stopped as a
    * stop does (its job stopped with Resume, its session and worktree kept, its run ended, its claude ended), then the
    * restart goes ahead as it would once the steps had ended. Refused while a PR is being opened. The window asks first,
-   * naming each step; this is called only on Yes. Returns why not, or null.
+   * naming each step; this is called only on Yes. Returns why not, or null. `update` is Restart to install's hold: the
+   * same stop, with no job or deploy behind it.
    */
   restartNow(jobId: string): string | null {
     if (this.halted) return 'the app is stopping';
-    const job = this.store.getJob(jobId);
-    if (!job) return `no job ${jobId}`;
-    if (!restartHeld(job.deploy) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
+    if (jobId === UPDATE_HOLDER) {
+      if (this.restartHeldBy !== UPDATE_HOLDER) return "Restart to install isn't waiting for running steps";
+    } else {
+      const job = this.store.getJob(jobId);
+      if (!job) return `no job ${jobId}`;
+      if (!restartHeld(job.deploy) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
+    }
     const running = this.store.allJobs().filter((j) => j.running && j.id !== jobId);
     if (running.some((j) => j.step === 'open-pr')) return OPENING_PR_REFUSAL;
     for (const j of running) {

@@ -2223,6 +2223,114 @@ describe('after the merge', () => {
       expect(existsSync(join(worktree, 'half-done.txt'))).toBe(true);
     });
 
+    describe('Force restart now', () => {
+      /** `merged` is merged with a restart deploy that asks; job-1 runs understand unless `others` is false. */
+      async function askedBy(others = true): Promise<{ runner: Runner; restarts: string[]; notes: string[] }> {
+        repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: RESTART });
+        seedAtPr('merged');
+        const restarts: string[] = [];
+        const notes: string[] = [];
+        const runner = await start(
+          { restartPollMs: 50, restartApp: (checkout) => restarts.push(checkout), notify: (_id, text) => notes.push(text) },
+          { understand: [{ sleepMs: 60_000 }] },
+        );
+        if (others) {
+          await addJob(runner);
+          await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+        }
+        expect(runner.dispatch('merged', { type: 'PrMerged', sha: SHA })).toBeNull();
+        await until('the card', () => job('merged').deploy?.state === 'asking');
+        return { runner, restarts, notes };
+      }
+      const opening = (): void => {
+        const store = stores[0] as Store;
+        seedAtPr('opening', { prUrl: null });
+        store.saveJob({ ...(store.getJob('opening') as Job), stage: 'pr', step: 'open-pr', running: true });
+      };
+
+      it("stops another job's step once restart-self is reached, and restarts without waiting for it", async () => {
+        const { runner, restarts } = await askedBy();
+        expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes', force: true })).toBeNull();
+        await until('the restart', () => restarts.length === 1);
+        expect(job()).toMatchObject({ running: false, step: 'understand', stopped: { reason: STOPPED_FOR_RESTART } });
+        expect((stores[0] as Store).unfinishedRuns().filter((r) => r.jobId === 'job-1')).toEqual([]);
+        expect((stores[0] as Store).runsFor('job-1').at(-1)?.outcome).toBe('stopped');
+        expect(job('merged').deploy?.state).toBe('done');
+      });
+
+      it('without force the other step is left alone and the restart waits for it, as before', async () => {
+        const { runner, restarts } = await askedBy();
+        expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+        await until('the hold', () => job('merged').deploy?.waitingFor === 1);
+        await new Promise((r) => setTimeout(r, 300));
+        expect(job().running).toBe(true);
+        expect(restarts).toEqual([]);
+        runner.dispatch('job-1', { type: 'Cancel' });
+        await until('the restart', () => restarts.length === 1);
+      });
+
+      it('with no other step running nothing is stopped and the restart goes ahead', async () => {
+        const { runner, restarts, notes } = await askedBy(false);
+        expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes', force: true })).toBeNull();
+        await until('the restart', () => restarts.length === 1);
+        expect(job('merged').deploy?.state).toBe('done');
+        expect(notes.filter((n) => n.includes('Force restart now') || n.includes('stopped for'))).toEqual([]);
+      });
+
+      it("while another job's PR is being opened, stops nothing, says why, and restarts once that step ends", async () => {
+        const { runner, restarts, notes } = await askedBy();
+        opening();
+        expect(runner.dispatch('merged', { type: 'DeployAnswered', choice: 'yes', force: true })).toBeNull();
+        await until('the notice', () => notes.some((n) => n.includes(OPENING_PR_REFUSAL)));
+        await new Promise((r) => setTimeout(r, 300));
+        expect(job().running).toBe(true);
+        expect(job('merged').deploy?.waitingFor).toBeGreaterThan(0);
+        expect(restarts).toEqual([]);
+        // The step ends: the held block's Force restart now is available again, and the restart still waits normally.
+        const store = stores[0] as Store;
+        store.saveJob({ ...(store.getJob('opening') as Job), step: null, running: false, stage: 'done', closed: { reason: 'test' } });
+        runner.dispatch('job-1', { type: 'Cancel' });
+        await until('the restart', () => restarts.length === 1);
+      });
+
+      describe("Restart to install's hold ('update')", () => {
+        it("stops the running step, resolves the wait, and returns null", async () => {
+          const runner = await start({ restartPollMs: 50 }, { understand: [{ sleepMs: 60_000 }] });
+          await addJob(runner);
+          await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+          const counts: number[] = [];
+          const waited = runner.restartWhenIdle('update', (n) => counts.push(n));
+          expect(counts).toEqual([1]);
+          expect(runner.restartNow('update')).toBeNull();
+          await waited;
+          expect(job()).toMatchObject({ running: false, step: 'understand', stopped: { reason: STOPPED_FOR_RESTART } });
+          expect((stores[0] as Store).runsFor('job-1').at(-1)?.outcome).toBe('stopped');
+          runner.releaseHold('update');
+        });
+
+        it("is refused when Restart to install isn't holding, and stops nothing", async () => {
+          const runner = await start({ restartPollMs: 50 }, { understand: [{ sleepMs: 60_000 }] });
+          await addJob(runner);
+          await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+          expect(runner.restartNow('update')).toBe("Restart to install isn't waiting for running steps");
+          expect(job().running).toBe(true);
+        });
+
+        it('is refused with the PR reason while a PR is being opened, and stops nothing', async () => {
+          const runner = await start({ restartPollMs: 50 }, { understand: [{ sleepMs: 60_000 }] });
+          await addJob(runner);
+          await until('job-1 running', () => job().running && runsOf('understand').length === 1);
+          opening();
+          const waited = runner.restartWhenIdle('update', () => {});
+          expect(runner.restartNow('update')).toBe(OPENING_PR_REFUSAL);
+          expect(job().running).toBe(true);
+          expect(job('opening').running).toBe(true);
+          runner.releaseHold('update');
+          void waited.catch(() => {});
+        });
+      });
+    });
+
     it("a retry writes its own log, and the job's log is the retry's from its start, even while held", async () => {
       repoSettings({ name: 'ariadne', deployAfterMerge: 'auto', askOnStartup: false, deploy: recipe({ name: 'fail', type: 'run', command: 'node fail.cjs' }, { name: 'restart', type: 'restart-self' }) });
       seedAtPr('merged');

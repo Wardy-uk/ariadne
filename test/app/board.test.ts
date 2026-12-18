@@ -1,9 +1,12 @@
+import { createElement } from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { healthOf, restartNoteOf } from '../../src/app/banner.js';
+import * as boardModule from '../../src/app/board.js';
+import { WaitPanel } from '../../src/app/renderer/WaitPanel.js';
 import {
   type HeldRestart,
   PR_OPENED_SHOW_MS,
-  RESTART_NOW_AFTER_MS,
   type StripItem,
   atWorkItems,
   boardOf,
@@ -135,7 +138,7 @@ describe('a held restart', () => {
 
   it("lists each running step with its job, step name and time so far, oldest job first, never the deploy's own job", () => {
     const held = heldRestartOf(merged(2, 6), [merged(2, 6), d14, d7], runs, NOW);
-    expect(held).toMatchObject({ sha7: '1a2b3c4', waitedMs: 6 * 60_000, offerNow: false, blocked: null });
+    expect(held).toMatchObject({ sha7: '1a2b3c4', waitedMs: 6 * 60_000, blocked: null });
     expect(held?.steps).toEqual([
       { jobId: 'd7', title: 'D7 · Merge button', step: 'Build', runMs: 34 * 60_000 },
       { jobId: 'd14', title: 'D14 · Plans page', step: 'Plan', runMs: 5 * 60_000 },
@@ -161,17 +164,30 @@ describe('a held restart', () => {
     expect(block && waitLabel(block.items[0] as StripItem)).toBe('Restart with 1a2b3c4 held: waiting for 2 steps · 6 min');
   });
 
-  it('offers Restart now in Waiting on you from 15 minutes held, not before', () => {
-    const at = (heldFor: number) => (atWorkItems(merged(2, 0), NOW + heldFor, new Set(), { jobs: [merged(2, 0), d7, d14], runs })[0] as { held: HeldRestart }).held.offerNow;
-    expect(at(14 * 60_000 + 59_000)).toBe(false);
-    expect(at(15 * 60_000)).toBe(true);
-    expect(RESTART_NOW_AFTER_MS).toBe(15 * 60_000);
+  it('offers Force restart now in Waiting on you at once, with no wait', () => {
+    const waiting = (j: Job, others: Job[], otherRuns: StepRun[]) => {
+      const item = atWorkItems(j, NOW, new Set(), { jobs: [j, ...others], runs: otherRuns })[0] as StripItem;
+      return renderToStaticMarkup(createElement(WaitPanel, { job: j, item, repos: [] }));
+    };
+    // Held for 1 minute with two steps running: the button is there.
+    const html = waiting(merged(2, 1), [d7, d14], runs);
+    expect(html).toContain('>Force restart now (stops 2 running steps)</button>');
+    expect(html).not.toContain('disabled=""><');
+    // No other step runs: no button.
+    expect(waiting(merged(1, 1), [], [])).not.toContain('Force restart now');
+    // Another job's open-pr runs: the button is greyed with its reason, and the reason is said.
+    const blocked = waiting(merged(1, 1), [runningJob('d9', 'D9', 'open-pr', 30)], []);
+    expect(blocked).toContain('Force restart now (stops 1 running step)');
+    expect(blocked).toMatch(/<button[^>]*disabled=""[^>]*title="the PR is being opened/);
+    expect(blocked).toContain(`${OPENING_PR_REFUSAL}.`);
+    expect('RESTART_NOW_AFTER_MS' in boardModule).toBe(false);
+    expect(heldRestartOf(merged(2, 1), [merged(2, 1), d7, d14], runs, NOW)).not.toHaveProperty('offerNow');
   });
 
-  it("labels Restart now with how many steps it stops, and asks once naming each", () => {
+  it('labels Force restart now with how many steps it stops, and asks once naming each', () => {
     const held = heldRestartOf(merged(2, 20), [merged(2, 20), d7, d14], runs, NOW) as HeldRestart;
-    expect(restartNowLabel(2)).toBe('Restart now (stops 2 running steps)');
-    expect(restartNowLabel(1)).toBe('Restart now (stops 1 running step)');
+    expect(restartNowLabel(2)).toBe('Force restart now (stops 2 running steps)');
+    expect(restartNowLabel(1)).toBe('Force restart now (stops 1 running step)');
     expect(restartNowQuestion(held.steps)).toBe(
       'Restart ARIADNE now? This stops: D7 · Merge button (Build, 34 min); D14 · Plans page (Plan, 5 min). Each comes back stopped with Resume, its work kept.',
     );

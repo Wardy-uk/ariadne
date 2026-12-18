@@ -7,7 +7,7 @@ import type { CostView } from '../core/cost.js';
 import type { Budget } from '../core/budget.js';
 import type { ProjectSizeLimits } from '../core/size.js';
 import type { FrictionView } from '../core/friction.js';
-import type { FeedbackInput } from '../core/feedback.js';
+import type { FeedbackInput, ReviewItem } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
@@ -55,6 +55,8 @@ export interface AppState {
    * when nothing is kept. Missing in hosts with no feedback (NEURO's).
    */
   feedback?: string | null;
+  /** How many agent friction notes wait for review (the Review friction notes button). Missing in hosts with no feedback. */
+  feedbackToReview?: number;
   /**
    * ARIADNE's own updates (an installed copy's AppUpdater): the state, the source, the last check. Its state is `off`
    * in a checkout. Missing in other hosts.
@@ -331,6 +333,12 @@ export interface WorkLoopApi {
    * retried. Returns the form's line: "Sent as ND-1234", "Added to ND-1201 (a similar item)" or "Kept: <why>…".
    */
   sendFeedback?(input: FeedbackInput): Promise<{ ok: boolean; text: string }>;
+  /** Review friction notes: the agents' notes held for a person's review, each as the exact text that would be posted. */
+  feedbackReview?(): Promise<ReviewItem[]>;
+  /** Send on one note: approves it, then sends it by the normal path (the cap still applies). The row's line. */
+  feedbackApprove?(id: number): Promise<{ ok: boolean; text: string }>;
+  /** Discard on one note: it is never sent. The row's line. */
+  feedbackDiscard?(id: number): Promise<{ ok: boolean; text: string }>;
   /**
    * The Chat screen (read-only in this slice): the saved conversation, whether a reply is coming, and why the last Send
    * couldn't run. Optional: a host with no chat (NEURO's) leaves the three out.
@@ -363,6 +371,8 @@ export interface WorkLoopApi {
   saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   /** Options' "Pause a step after a permission prompt waits": whole minutes, 5 to 120. Returns why not (nothing saved), or null. */
   savePause?(minutes: number): Promise<string | null>;
+  /** Options' Theme: `light`, `dark` or `system`, saved at once and applied to the window. Returns why not (nothing saved), or null. */
+  saveTheme?(theme: string): Promise<string | null>;
   /**
    * Options' Budgets: the global limits (`cost`, `retries`, `runMinutes`, `stepCost`, `raiseBy`) into settings.json, other keys
    * kept; null removes them. A bad value is refused in one line and nothing is written. Returns why not, or null.
@@ -441,12 +451,16 @@ export const CHANNELS = {
   feedbackScreenshot: 'work-loop:feedback-screenshot',
   dropFeedbackScreenshot: 'work-loop:drop-feedback-screenshot',
   sendFeedback: 'work-loop:send-feedback',
+  feedbackReview: 'work-loop:feedback-review',
+  feedbackApprove: 'work-loop:feedback-approve',
+  feedbackDiscard: 'work-loop:feedback-discard',
   updateCheck: 'work-loop:update-check',
   updateRestart: 'work-loop:update-restart',
   openUpdateLog: 'work-loop:open-update-log',
   setLoginItem: 'work-loop:set-login-item',
   saveModels: 'work-loop:save-models',
   savePause: 'work-loop:save-pause',
+  saveTheme: 'work-loop:save-theme',
   saveBudget: 'work-loop:save-budget',
   saveSizeLimits: 'work-loop:save-size-limits',
   chatState: 'work-loop:chat-state',

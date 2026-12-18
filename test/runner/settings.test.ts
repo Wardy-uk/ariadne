@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { pauseTimeoutMs, projectSizeLimits, readPauseSettings, readSizeLimits, savePauseMinutes, saveSizeLimits, settingsPath } from '../../src/runner/settings.js';
+import { readBudgetSettings, readGoalsDirSetting, readThemeSetting, saveThemeSetting, pauseTimeoutMs, projectSizeLimits, readPauseSettings, readSizeLimits, savePauseMinutes, saveSizeLimits, settingsPath } from '../../src/runner/settings.js';
 
 let dir: string;
 beforeEach(() => {
@@ -141,5 +141,55 @@ describe('settings.json: per-project size limits', () => {
     expect(stored()).toEqual({ pauseAfterMinutes: 40 });
     expect(saveSizeLimits(dir, {})).toBeNull();
     expect(stored()).toEqual({ pauseAfterMinutes: 40 });
+  });
+});
+
+describe('settings.json: the theme', () => {
+  it('reads system for no file, bad JSON, a non-object, no key, and any value but light, dark or system', () => {
+    expect(readThemeSetting(dir)).toBe('system');
+    for (const text of ['garbage', '[]', 'null', '3', '{}', '{"theme":"Dark"}', '{"theme":3}', '{"theme":null}', '{"theme":""}']) {
+      write(text);
+      expect(readThemeSetting(dir), text).toBe('system');
+    }
+  });
+
+  it('reads light, dark and system when the key holds exactly that', () => {
+    for (const theme of ['light', 'dark', 'system']) {
+      write(JSON.stringify({ theme }));
+      expect(readThemeSetting(dir)).toBe(theme);
+    }
+  });
+
+  it('saves each of the three and reads it back', () => {
+    for (const theme of ['light', 'dark', 'system']) {
+      expect(saveThemeSetting(dir, theme)).toBeNull();
+      expect(JSON.parse(readFileSync(settingsPath(dir), 'utf8'))).toEqual({ theme });
+      expect(readThemeSetting(dir)).toBe(theme);
+    }
+  });
+
+  it('refuses anything else in one line and leaves the file as it was, or absent', () => {
+    for (const bad of ['blue', '', undefined, 3, null, 'Dark']) {
+      const why = saveThemeSetting(dir, bad);
+      expect(why, String(bad)).toEqual(expect.any(String));
+      expect(why).not.toContain('\n');
+      expect(existsSync(settingsPath(dir))).toBe(false);
+    }
+    const text = '{\n  "pauseAfterMinutes": 45,\n  "theme": "dark"\n}\n';
+    write(text);
+    for (const bad of ['blue', '', undefined, 3]) expect(saveThemeSetting(dir, bad)).toEqual(expect.any(String));
+    expect(readFileSync(settingsPath(dir), 'utf8')).toBe(text);
+  });
+
+  it('keeps the other keys when it saves', () => {
+    const budget = { cost: 12, retries: 3 };
+    write(JSON.stringify({ pauseAfterMinutes: 45, goalsDir: dir, budget }));
+    const before = { pause: readPauseSettings(dir), goals: readGoalsDirSetting(dir), budget: readBudgetSettings(dir) };
+    expect(saveThemeSetting(dir, 'dark')).toBeNull();
+    expect({ pause: readPauseSettings(dir), goals: readGoalsDirSetting(dir), budget: readBudgetSettings(dir) }).toEqual(before);
+    expect(before.pause.minutes).toBe(45);
+    expect(before.goals.dir).toBe(dir);
+    expect(before.budget.budget).toMatchObject(budget);
+    expect(JSON.parse(readFileSync(settingsPath(dir), 'utf8'))).toEqual({ pauseAfterMinutes: 45, goalsDir: dir, budget, theme: 'dark' });
   });
 });
