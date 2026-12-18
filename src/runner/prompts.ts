@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SizeOverride } from '../core/job.js';
 import type { ClaudeStep } from '../core/machine.js';
-import { type Breach, type LimitKind, breachesLine } from '../core/size.js';
+import { type Breach, type LimitKind, type SizeLimits, breachesLine, limitsLine } from '../core/size.js';
 import { GITHUB_ORGS } from './approvals.js';
 import type { RunInit } from './claude.js';
 import { COMMAND_KINDS, type RepoCommands, repoKey } from './repos.js';
@@ -43,6 +43,8 @@ export interface PromptContext {
   hasPlan?: boolean;
   /** One line per size limit the engineer carried on past (`carriedOnLines`); told to build, fix, recheck and review only. */
   carriedOn?: string[];
+  /** The job's size limits (project, repo, default); understand is told them, as it decides a hand-off itself. */
+  limits?: SizeLimits | null;
 }
 
 /** An ISO time as "2026-12-17 08:11 UTC": the same wherever the app runs, so a step reads one time. */
@@ -168,7 +170,8 @@ export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string |
       ]
     : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands), ...(step === 'fix' ? fixLines(c) : [])];
   const carried = CARRIED_ON_STEPS.includes(step) && c.carriedOn && c.carriedOn.length > 0 ? [...c.carriedOn, ...carriedOnGuidance(step)] : [];
-  const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines, ...carried];
+  const sizeLimits = step === 'understand' && c.limits ? [limitsLine(c.limits)] : [];
+  const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines, ...sizeLimits, ...carried];
   const parts = [`/${METHOD_PLUGIN}:${step}`, `The job's context, from the work-loop app:\n${context.join('\n')}`];
   if (question !== null && message !== null) {
     parts.push(`You asked Nick:\n${question.trim()}\n\nNick's answer:\n${message}`);

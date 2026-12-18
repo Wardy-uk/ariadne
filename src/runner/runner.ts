@@ -1839,6 +1839,7 @@ export class Runner {
           planning,
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
           carriedOn: carriedOnLines(job.sizeOverrides),
+          limits: limits !== null && !('error' in limits) ? limits : null,
         },
         e.message,
         answering ? question : null,

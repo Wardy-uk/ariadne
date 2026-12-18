@@ -300,3 +300,9 @@ export function measureLine(measure: SizeMeasure, limits: { files: number | null
   if (measure.lines !== null) parts.push(`${measure.lines} lines${measure.estimated ? ' estimated' : ''} (${limitOf(limits.lines)})`);
   return parts.join(' · ');
 }
+
+/** The limits in one line, for understand's context: "files 5, lines 200, repos 1" ("no limit" for a null). */
+export function limitsLine(limits: { files: number | null; lines: number | null; repos: number | null }): string {
+  const one = (name: string, n: number | null): string => (n === null ? `${name}: no limit` : `${name}: ${n}`);
+  return `The size limits for this job (the app measures against these, not the defaults): ${one('files', limits.files)}; ${one('lines', limits.lines)}; ${one('repos', limits.repos)}.`;
+}

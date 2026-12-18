@@ -70,8 +70,9 @@ several files, or with real risk, gets more. Never a spec longer than the change
      done-when.md for the work, as small as it can be done.
    What counts as small is decided by the app from the work, not from your word: a change is **not small** if it
    touches more than 5 files or about 200 changed lines (lock files and generated files not counted), any migration
-   or schema file (and any `.sql`), or more than one repo. A repo can change these limits in its settings, so
-   treat the numbers as the default. Work out the files you would touch before you say "change": if the list is past
+   or schema file (and any `.sql`), or more than one repo. A repo or a project can change these limits, so
+   treat those numbers as the default: when the job's context gives "The size limits for this job", use its
+   numbers instead, and "no limit" means that limit never makes it a hand off. Work out the files you would touch before you say "change": if the list is past
    a limit, it is a hand off. The app measures your list and the real diff either way.
    **finding.md** (an Answer). Its first line is `Summary: <one line: the answer>`. Then these sections, in order:
    `## Asked` (what was asked), `## Found` (what you found), `## Evidence` (ticket keys, files and lines, and
