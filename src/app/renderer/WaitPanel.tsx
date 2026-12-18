@@ -7,7 +7,7 @@ import { API_EQUIVALENT } from '../../core/cost.js';
 import { dataCardOf } from '../../core/datacard.js';
 import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName, mirrorLine, mirrorRetryable } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
+import { FORCE_RESTART_LABEL, RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, forceRestartQuestion, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { GitLoginTerminal } from './GitLoginTerminal.js';
@@ -38,6 +38,8 @@ export function WaitPanel({
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The deploy card's Force restart now, asked in place: nothing is sent until its Yes.
+  const [forcing, setForcing] = useState(false);
 
   const act = async (call: () => Promise<string | null>): Promise<void> => {
     setBusy(true);
@@ -207,7 +209,7 @@ export function WaitPanel({
       break;
     // Not a wait on Nick either: the restart waits on other jobs' steps. Restart now from 15 minutes on.
     case 'restart-held':
-      body = <RestartHeld job={job} held={item.held} offerNow={item.held.offerNow} {...(openJob ? { open: openJob } : {})} />;
+      body = <RestartHeld job={job} held={item.held} {...(openJob ? { open: openJob } : {})} />;
       break;
     case 'findings-remain':
       body = (
@@ -387,11 +389,28 @@ export function WaitPanel({
           <p>
             <strong>Not now:</strong> nothing runs and this stops waiting on you. Deploy now on the job screen runs it later.
           </p>
-          <div className="actions">
-            {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
-            {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
-            {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
-          </div>
+          {d.restart && (
+            <p>
+              <strong>{FORCE_RESTART_LABEL}:</strong> the same, but once the recipe reaches the restart, any step still running is stopped (each comes back stopped
+              with Resume, its work kept) instead of waited for.
+            </p>
+          )}
+          {forcing ? (
+            <div className="ask" role="group" aria-label={forceRestartQuestion}>
+              <strong>{forceRestartQuestion}</strong>
+              <div className="actions">
+                {button('Yes, force restart', () => void answer({ type: 'DeployAnswered', choice: 'yes', force: true }).then(() => setForcing(false)), true)}
+                {button('No', () => setForcing(false))}
+              </div>
+            </div>
+          ) : (
+            <div className="actions">
+              {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
+              {d.restart && button(FORCE_RESTART_LABEL, () => setForcing(true))}
+              {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
+              {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
+            </div>
+          )}
         </>
       );
       break;

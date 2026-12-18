@@ -556,6 +556,11 @@ export interface Deploy {
   heldSince?: string | null;
   /** restart-self found ARIADNE already runs this commit (or a later one), so it didn't restart. Read `?? false`. */
   alreadyRunning?: boolean;
+  /**
+   * Nick chose Force restart now on the card: when restart-self is reached, the runner stops any step still
+   * running instead of waiting for it. Set by a yes answer each time (a plain Yes or Retry clears it). Read `?? false`.
+   */
+  force?: boolean;
 }
 
 /** restart-self is waiting for running steps to end (the queue held meanwhile). */

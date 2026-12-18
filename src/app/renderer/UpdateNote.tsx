@@ -4,12 +4,15 @@
 
 import { useState } from 'react';
 import { type UpdateView, canRestartToInstall, updateLine } from '../../core/appupdate.js';
+import { forceInstallQuestion, restartNowLabel } from '../board.js';
 import { useApi } from './apiContext.js';
 
 export function UpdateNote({ update, compact = false }: { update: UpdateView; compact?: boolean }) {
   const api = useApi();
   const [said, setSaid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // Force restart now, asked in place: nothing is sent until its Yes.
+  const [forcing, setForcing] = useState(false);
   const state = update.state;
   const run = async (call: (() => Promise<string | null>) | undefined): Promise<void> => {
     if (!call) return;
@@ -19,9 +22,32 @@ export function UpdateNote({ update, compact = false }: { update: UpdateView; co
     setSaid(why);
   };
   const restart = canRestartToInstall(state);
+  const restartNow = api.restartNow?.bind(api);
   return (
     <span className={`update-note ${state.kind}${compact ? ' compact' : ''}`} role="status">
       {updateLine(state)}
+      {state.kind === 'waiting' && restartNow && (
+        forcing ? (
+          <span className="ask" role="group" aria-label={forceInstallQuestion}>
+            <strong>{forceInstallQuestion}</strong>
+            <button
+              type="button"
+              className="primary"
+              disabled={busy}
+              onClick={() => void run(() => restartNow('update')).then(() => setForcing(false))}
+            >
+              Yes, force restart
+            </button>
+            <button type="button" disabled={busy} onClick={() => setForcing(false)}>
+              No
+            </button>
+          </span>
+        ) : (
+          <button type="button" disabled={busy} onClick={() => setForcing(true)}>
+            {restartNowLabel(state.running)}
+          </button>
+        )
+      )}
       {restart && (
         <button
           type="button"
