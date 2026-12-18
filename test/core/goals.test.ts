@@ -266,12 +266,13 @@ describe('keep going follows goal rank (check 12)', () => {
     expect(picked(toAutoStart([a, b], [], none, on, [], new Set(), rank))).toEqual(['b/B1']);
   });
 
-  it('within one goal rank the band decides (Must before Should), then list position; a goal job beats a Must on no goal', () => {
+  it('within one goal rank the band decides (Must before Should), then list position; the bands are strict, so a goal job in a lower band waits for a Must', () => {
     const p = projectOf('p', [planned('S', [], { moscow: 'should' }), planned('M', [], { moscow: 'must' }), planned('S2', [], { moscow: 'should' }), planned('G', [], { moscow: 'could' })]);
     const equal = () => 0;
     expect(picked(toAutoStart([p], [], none, on, [], new Set(), equal))).toEqual(['p/M']);
     const onGoal = (_project: string, id: string) => (id === 'G' ? 0 : 1);
-    expect(picked(toAutoStart([p], [], none, on, [], new Set(), onGoal))).toEqual(['p/G']);
+    // The goal puts the Could G first, but the Must M is waiting for the repo G would take: M starts, G does not.
+    expect(picked(toAutoStart([p], [], none, on, [], new Set(), onGoal))).toEqual(['p/M']);
     // Several repos: every job is picked, in goal order.
     const many = projectOf('p', [planned('X', [], { repoPath: 'C:/r/x' }), planned('Y', [], { repoPath: 'C:/r/y' }), planned('Z', [], { repoPath: 'C:/r/z' })]);
     const byId = (_p: string, id: string) => ({ X: 2, Y: 0, Z: 1 })[id as 'X'];
