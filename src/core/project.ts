@@ -317,6 +317,11 @@ export function busyRepoJob(jobs: Job[], repoPath: string, inFlight: InFlight[] 
 /**
  * What keep going starts now: the offered jobs of projects with keep going on, in working order (oldest phase first,
  * then Must, Should, Could, then list position; never a Won't), at most one per repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
+ * By band, strictly, per project: a Should or a Could is not started while a higher band has a job waiting in the same
+ * phase or an earlier one (a later phase's Must never holds back an earlier phase's job, the phase order stands).
+ * Waiting is an offered job keep going could start but did not (its repo is busy, or another job took it). An Add a repo
+ * step, a job whose start failed, one in flight, a skipped one and one that waits on an unmerged dependency are not
+ * waiting (a Must needing a Should must not hold that Should back). A job with no band counts as a Should.
  * `failed` holds planned jobs whose start failed since the app started: they wait for Nick.
  * `goalRank` (src/core/goals.ts), when given, puts the offered jobs of every project in goal order first (a stable
  * sort: within one goal rank the order above stands), so the better-ranked goal's job takes a contested repo.
@@ -330,27 +335,46 @@ export function toAutoStart(
   failed: Set<string> = new Set(),
   goalRank?: (project: string, plannedId: string) => number,
 ): { project: ResolvedProject; planned: ResolvedPlanned }[] {
-  const busy = new Set([
-    ...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)),
-    ...inFlight.map((f) => repoKeyOf(f.repoPath)),
-  ]);
+  const busyAtStart = [...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)), ...inFlight.map((f) => repoKeyOf(f.repoPath))];
   const flying = new Set(inFlight.map((f) => skipKey(f.project, f.plannedId)));
-  const picks: { project: ResolvedProject; planned: ResolvedPlanned }[] = [];
   let offered = projects.filter((p) => keepGoing(p.name)).flatMap((project) => offersOf(project, jobs, skipped).map((planned) => ({ project, planned })));
   if (goalRank) {
     const ranked = offered.map((o) => ({ o, rank: goalRank(o.project.name, o.planned.id) }));
     offered = ranked.sort((a, b) => a.rank - b.rank).map((r) => r.o);
   }
-  for (const { project, planned } of offered) {
-    const key = skipKey(project.name, planned.id);
-    // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
-    if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
-    const repo = repoKeyOf(planned.repoPath);
-    if (busy.has(repo)) continue;
-    busy.add(repo);
-    picks.push({ project, planned });
+  type Offer = { project: ResolvedProject; planned: ResolvedPlanned };
+  /** The jobs keep going takes from `list`, one per free repo, in its order. */
+  const select = (list: Offer[]): Offer[] => {
+    const busy = new Set(busyAtStart);
+    const picks: Offer[] = [];
+    for (const { project, planned } of list) {
+      const key = skipKey(project.name, planned.id);
+      // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
+      if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+      const repo = repoKeyOf(planned.repoPath);
+      if (busy.has(repo)) continue;
+      busy.add(repo);
+      picks.push({ project, planned });
+    }
+    return picks;
+  };
+  const BANDS = ['must', 'should', 'could'];
+  const bandOf = (o: Offer): number => BANDS.indexOf(moscowOf(o.planned));
+  const phaseOf = (o: Offer): number => o.project.phases.findIndex((ph) => ph.jobs.some((j) => j.id === o.planned.id));
+  const couldStart = (o: Offer): boolean => {
+    const key = skipKey(o.project.name, o.planned.id);
+    return !isAddRepo(o.planned) && o.planned.repoPath !== null && !flying.has(key) && !failed.has(key);
+  };
+  let candidates = offered;
+  for (;;) {
+    const picks = select(candidates);
+    const taken = new Set(picks.map((o) => o.planned));
+    const waiting = offered.filter((o) => couldStart(o) && !taken.has(o.planned));
+    const held = new Set(picks.filter((o) => waiting.some((w) => w.project === o.project && bandOf(w) < bandOf(o) && phaseOf(w) <= phaseOf(o))).map((o) => o.planned));
+    if (held.size === 0) return picks;
+    // A held job takes no repo: the job that lost its repo to it gets another go.
+    candidates = candidates.filter((o) => !held.has(o.planned));
   }
-  return picks;
 }
 
 /** A planned job as the window and `ctl project` show it. */
