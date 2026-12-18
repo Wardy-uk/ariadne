@@ -1416,6 +1416,22 @@ describe('deploying after the merge', () => {
     expect(deployQuestion(t.job.deploy as Deploy)).toBe('Restart ARIADNE with 1a2b3c4?');
   });
 
+  it('Force restart now on the restart card runs the deploy with force; a plain Yes or Retry afterwards does not', () => {
+    const lines = ['ff-trunk main → 1a2b3c4', 'restart-self: restart ARIADNE with 1a2b3c4'];
+    const asking = transition(merged(), planned('card', { repo: 'ariadne', restart: true, lines }), T2).job;
+    expect(asking.deploy?.force ?? false).toBe(false);
+    const forced = drive(asking, { type: 'DeployAnswered', choice: 'yes', force: true });
+    expect(forced.job.deploy).toMatchObject({ state: 'running', force: true });
+    expect(forced.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    // The attempt fails and Nick retries with a plain Yes: the earlier force doesn't carry over.
+    const failed = drive(forced.job, ended(false)).job;
+    const retry = drive(failed, { type: 'DeployAnswered', choice: 'yes' });
+    expect(retry.job.deploy).toMatchObject({ state: 'running', force: false });
+    expect(retry.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    // A plain Yes on the asking card is not forced either.
+    expect(drive(asking, { type: 'DeployAnswered', choice: 'yes' }).job.deploy?.force).toBe(false);
+  });
+
   it('no recipe: says so on the job, runs nothing and waits on nobody', () => {
     const t = transition(merged(), planned('none', { sha: null, lines: [] }), T2);
     expect(t.job.deploy).toMatchObject({ state: 'none', steps: [] });

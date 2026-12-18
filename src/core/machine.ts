@@ -274,7 +274,7 @@ export type JobEvent =
    * Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. Not now on a
    * held restart (restart-self waiting for running steps) ends the hold: nothing restarts.
    */
-  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now' }
+  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now'; force?: boolean }
   /**
    * The recipe's steps so far, from the runner, how many steps restart-self is waiting on (0 once none is: restarting),
    * and the current attempt's log once it is made.
@@ -649,7 +649,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         return reject(job, 'the deploy is already running');
       }
       if (d.state === 'done') return reject(job, 'it is already deployed');
-      if (event.choice === 'yes') return startDeploy(job, d);
+      if (event.choice === 'yes') return startDeploy(job, { ...d, force: event.force === true });
       if (d.state === 'not-now') return ok(job);
       return ok({ ...job, deploy: { ...d, state: 'not-now' } }, [notify(job, 'deploy put off: Deploy now on the job screen runs it')]);
     }
