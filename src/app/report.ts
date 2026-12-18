@@ -7,7 +7,7 @@
 // send). What waits on Nick comes only from `waitItems`, so `waitsOnYou` stays the one rule.
 
 import type { Job } from '../core/job.js';
-import { type ProjectView, currentPhase } from '../core/project.js';
+import { type ProjectView, currentPhase, openProjectsOf } from '../core/project.js';
 import { maskSecrets } from '../core/secrets.js';
 import { cutToLine } from '../core/title.js';
 import type { StepRun } from '../store/store.js';
@@ -27,6 +27,9 @@ export const LIMITS = {
   phase: 120,
   url: 500,
   reason: 300,
+  /** The picker's repo names: per open project, and every repo ARIADNE knows (NEURO's `validateReport` must take these). */
+  projectRepos: 50,
+  repos: 100,
 } as const;
 export const ID_RULE = /^[\w.:-]{1,64}$/;
 /** What N1 takes as an action's `ref` (a wait id, job id or project name): at most 60 characters. */
@@ -71,6 +74,8 @@ export interface ReportProject {
   total: number;
   nextOffered: string | null;
   keepGoing: boolean;
+  /** The repo names this open project's jobs use (names only), for the add-job picker; `[]` for a closed project. */
+  repos: string[];
 }
 
 export interface Report {
@@ -78,6 +83,8 @@ export interface Report {
   jobs: ReportJob[];
   waits: ReportWait[];
   projects: ReportProject[];
+  /** Every repo name ARIADNE knows, sorted: names only, never a path or anything of a repo's content. */
+  repos: string[];
 }
 
 /**
@@ -208,6 +215,22 @@ export interface ReportInput {
   /** A job's step runs, oldest first (`store.runsFor`). */
   runsOf: (jobId: string) => StepRun[];
   projects: ProjectView[];
+  /** The names of the repos ARIADNE knows (repos.json), nothing else about them. None given is none known. */
+  repos?: string[];
+}
+
+/**
+ * Repo names as the picker offers them: each a name an action could carry back, so one longer than N1 takes or holding a
+ * secret-looking run is left out (cutting it would offer a name that no repo has). Sorted, unique (case ignored), at most `max`.
+ */
+function repoNamesOf(names: string[], max: number): string[] {
+  const seen = new Map<string, string>();
+  for (const raw of names) {
+    const name = raw.trim();
+    if (!name || name.length > LIMITS.short || scrub(name) !== name || seen.has(name.toLowerCase())) continue;
+    seen.set(name.toLowerCase(), name);
+  }
+  return [...seen.values()].sort((a, b) => a.localeCompare(b)).slice(0, max);
 }
 
 function jobOf(job: Job, runs: StepRun[]): ReportJob {
@@ -239,11 +262,13 @@ function projectOf(view: ProjectView, jobs: Job[]): ReportProject | null {
     total: phase ? phase.total : 0,
     nextOffered: next ? fit(next.title, LIMITS.title) : null,
     keepGoing: view.keepGoing,
+    // Only an open project takes a new job, so only it offers its repos.
+    repos: openProjectsOf([view]).length > 0 ? repoNamesOf(view.phases.flatMap((ph) => ph.jobs.map((j) => j.repo)), LIMITS.projectRepos) : [],
   };
 }
 
 /** The report: N1's exact shape, cut and scrubbed. Jobs waiting on Nick first, then the newest; cleared jobs never. */
-export function reportOf({ copy, jobs, runsOf, projects }: ReportInput): Report {
+export function reportOf({ copy, jobs, runsOf, projects, repos = [] }: ReportInput): Report {
   const live = jobs
     .filter((j) => j.cleared === null && ID_RULE.test(j.id))
     .sort((a, b) => Number(waitItems(b).length > 0) - Number(waitItems(a).length > 0) || b.createdAt.localeCompare(a.createdAt))
@@ -265,18 +290,19 @@ export function reportOf({ copy, jobs, runsOf, projects }: ReportInput): Report 
     jobs: live.map((j) => jobOf(j, runsFor(j.id))),
     waits,
     projects: projectRows.slice(0, LIMITS.projects),
+    repos: repoNamesOf(repos, LIMITS.repos),
   };
 }
 
 // ── N1's rules, copied (agents-board.js validateReport), so a report it would refuse is never sent ──
 
 const KEYS = {
-  report: ['copy', 'jobs', 'waits', 'projects'],
+  report: ['copy', 'jobs', 'waits', 'projects', 'repos'],
   copy: ['id', 'name'],
   job: ['id', 'title', 'stage', 'step', 'stepSince', 'prUrl', 'paused'],
   wait: ['id', 'jobId', 'kind', 'question', 'answers'],
   answer: ['id', 'label', 'note'],
-  project: ['name', 'phase', 'merged', 'total', 'nextOffered', 'keepGoing'],
+  project: ['name', 'phase', 'merged', 'total', 'nextOffered', 'keepGoing', 'repos'],
 } as const;
 
 class Refused extends Error {}
@@ -303,6 +329,11 @@ function list(v: unknown, max: number, what: string): unknown[] {
   if (!Array.isArray(v)) return no(`${what} must be an array`);
   if (v.length > max) no(`${what} holds more than ${max}`);
   return v;
+}
+
+/** A list of repo names: each a non-empty string of at most `LIMITS.short` characters. */
+function repoNames(v: unknown, max: number, what: string): void {
+  list(v, max, what).forEach((name, i) => str(name, LIMITS.short, `${what}[${i}]`));
 }
 
 /** Null when N1 would take the report, else why not (the first breach it would find). */
@@ -371,9 +402,11 @@ export function checkReport(report: unknown): string | null {
       if ((p.merged as number) > (p.total as number)) no(`projects[${i}]: merged is more than total`);
       str(p.nextOffered, LIMITS.title, `projects[${i}].nextOffered`, true);
       if (typeof p.keepGoing !== 'boolean') no(`projects[${i}].keepGoing must be true or false`);
+      repoNames(p.repos, LIMITS.projectRepos, `projects[${i}].repos`);
       if (names.has(p.name as string)) no(`project ${String(p.name)} appears twice`);
       names.add(p.name as string);
     });
+    repoNames(r.repos, LIMITS.repos, 'repos');
     return null;
   } catch (err) {
     if (err instanceof Refused) return err.message;

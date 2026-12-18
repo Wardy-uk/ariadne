@@ -37,6 +37,9 @@ import {
   isMoscow,
   moscowOf,
   moveOf,
+  neuroTaskHome,
+  neuroTaskLine,
+  neuroTaskOf,
   nextPlannedId,
   partAsk,
   partLabel,
@@ -201,6 +204,9 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (job.ticket !== undefined && (ticket === null || !WORK_ITEM_KEY.test(ticket))) return `${at}: "ticket" should be a work item key, like ND-123`;
   if (job.ticket !== undefined && addRepo) return `${at}: an add-repo step has no "ticket"`;
   if (job.hard !== undefined && typeof job.hard !== 'boolean') return `${at}: "hard" is true or false`;
+  const neuroTask = job.neuroTask === undefined ? null : neuroTaskOf(job.neuroTask);
+  if (typeof neuroTask === 'string') return `${at}: ${neuroTask}`;
+  if (neuroTask !== null && addRepo) return `${at}: an add-repo step has no "neuroTask"`;
   const repo = String(job.repo).trim();
   const planned: PlannedJob = {
     id: String(job.id).trim(),
@@ -217,6 +223,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (isMoscow(job.moscow)) planned.moscow = job.moscow;
   if (ticket !== null) planned.ticket = ticket;
   if (job.hard === true) planned.hard = true;
+  if (neuroTask !== null) planned.neuroTask = neuroTask;
   return planned;
 }
 
@@ -478,6 +485,8 @@ export function addPlanned(dataDir: string, project: string, phase: string, draf
   const tickets: string[] = [];
   /** Tickets in this batch added as parts. */
   const partTickets = new Set<string>();
+  /** NEURO task ids in this batch, lower case. */
+  const neuroTasks = new Set<string>();
   const raws: Record<string, unknown>[] = [];
   const taken: string[] = [];
   for (const draft of drafts) {
@@ -503,6 +512,17 @@ export function addPlanned(dataDir: string, project: string, phase: string, draf
       }
       tickets.push(ticket);
     }
+    // A job added from a NEURO task (the phone's add-job): a task already in any project, or twice in the batch, is refused.
+    let neuroTask: { id: string; title: string } | null = null;
+    if (draft.neuroTask !== undefined) {
+      const task = neuroTaskOf(draft.neuroTask);
+      if (typeof task === 'string') return task;
+      const home = neuroTaskHome(everywhere, task.id);
+      if (home) return neuroTaskLine(task.id, home);
+      if (neuroTasks.has(task.id.toLowerCase())) return `NEURO task ${task.id} is added twice`;
+      neuroTasks.add(task.id.toLowerCase());
+      neuroTask = task;
+    }
     if (typeof draft.request !== 'string' || !draft.request.trim()) return `${label}: write its request`;
     if (typeof draft.repo !== 'string' || !draft.repo.trim()) return `${label}: pick its repo`;
     if (typeof draft.doneWhen !== 'string' || !draft.doneWhen.trim()) {
@@ -520,6 +540,7 @@ export function addPlanned(dataDir: string, project: string, phase: string, draf
       doneWhen: draft.doneWhen.trim(),
       moscow: draft.moscow,
       ...(ticket !== null ? { ticket } : {}),
+      ...(neuroTask !== null ? { neuroTask } : {}),
     });
   }
   // The same shape checks as a planned phase's, before anything is placed.
@@ -785,9 +806,9 @@ export class Projects {
   /**
    * Add a job, by hand or from Jira: the drafts saved into `phase` of the project's file (`addPlanned`). Returns why
    * not, or null once saved. It never starts a job itself: keep going's usual pass after a change may offer or start
-   * it, as after any edit of the file.
+   * it, as after any edit of the file. `onAdded` is given the new planned ids once saved (the phone's add-job wants its id).
    */
-  add(name: string, phase: string, drafts: PlannedDraft[]): string | null {
+  add(name: string, phase: string, drafts: PlannedDraft[], onAdded?: (ids: string[]) => void): string | null {
     const project = this.find(name);
     if (!project) return `no project called ${name}`;
     let said: { ids: string[] } | string;
@@ -797,6 +818,7 @@ export class Projects {
       return message(err);
     }
     if (typeof said === 'string') return said;
+    onAdded?.(said.ids);
     this.opts.onChange?.();
     return null;
   }
