@@ -82,7 +82,7 @@ import {
 } from './repos.js';
 import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, tfsMergeOf } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
-import { METHOD_DIR, type PlanningContext, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
+import { METHOD_DIR, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { actionClassOf } from '../core/friction.js';
 import {
@@ -1837,6 +1837,7 @@ export class Runner {
           investigate: searchRepos ? { repos: searchRepos } : null,
           planning,
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
+          carriedOn: carriedOnLines(job.sizeOverrides),
         },
         e.message,
         answering ? question : null,

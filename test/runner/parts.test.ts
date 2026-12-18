@@ -474,7 +474,8 @@ describe("reading whether a PR can merge", () => {
     } finally {
       rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     }
-  });
+    // About fifteen git processes: past Vitest's 5 s default under a full run (5.7 s on Windows), likely slower on a CI runner.
+  }, 30_000);
 });
 
 describe('merging a PR from ARIADNE', () => {

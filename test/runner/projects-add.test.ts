@@ -325,6 +325,9 @@ describe('a planned job with a ticket runs as a ticket job (check 8)', () => {
     });
     expect(await p.start('Ariadne', 'D18', false)).toBeNull();
     expect(calls[0]).toMatchObject({ kind: 'ticket', ticketKey: 'ND-9', title: 'ND-9 · Fix the export', project: { project: 'Ariadne', plannedId: 'D18' } });
+    // D19 is on the same repo: it can't start while D18's job is on it (Start's busy-repo rule), so end that job first.
+    expect(await p.start('Ariadne', 'D19', false)).toMatch(/r1 already has a job on it/);
+    for (const j of store.allJobs()) store.saveJob({ ...j, stage: 'done', closed: { reason: 'Nick cancelled it' } });
     expect(await p.start('Ariadne', 'D19', false)).toBeNull();
     expect(calls[1]).toMatchObject({ kind: 'build', ticketKey: null });
     expect(calls[1]?.title).toBeUndefined();

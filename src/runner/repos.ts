@@ -3,7 +3,7 @@
 //     "commands": { "test": "bash scripts/pidev/quick-test.sh <base>..HEAD", "testFile": "node backend/scripts/run-tests.js" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
-import { existsSync, readFileSync, renameSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { type Budget, parseBudget } from '../core/budget.js';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
@@ -291,6 +291,19 @@ export function repoKey(path: string): string {
   return process.platform === 'win32' ? p.toLowerCase() : p;
 }
 
+/**
+ * `repoKey` by the path's real form, for comparing a path with what git reports (`--show-toplevel` gives the long
+ * name, where a path may carry an 8.3 short one, as under C:\Users\RUNNER~1). A path that isn't there keeps `repoKey`.
+ * Never a key: repos.json and jobs stay keyed by the path as given.
+ */
+export function realKey(path: string): string {
+  try {
+    return repoKey(realpathSync.native(path));
+  } catch {
+    return repoKey(path);
+  }
+}
+
 function loadAll(dataDir: string): Record<string, RepoConfig> {
   const file = join(dataDir, 'repos.json');
   return existsSync(file) ? (JSON.parse(readFileSync(file, 'utf8')) as Record<string, RepoConfig>) : {};
@@ -448,8 +461,9 @@ export async function registerRepo(exec: Exec, dataDir: string, folder: string, 
   if (!existsSync(path)) throw new Error(`${path} isn't there`);
   if (entryKey(loadAll(dataDir), path) !== null) throw new Error(`${path} is already in repos.json`);
   const top = await run(exec, 'git', ['rev-parse', '--show-toplevel'], path).catch(() => '');
-  if (repoKey(top) !== repoKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
-  const name = path.split('/').pop() ?? path;
+  if (top === '' || realKey(top) !== realKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
+  // Named from git's own (long) form of the top, so a folder given as an 8.3 short name isn't called MEMBER~1.
+  const name = top.replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || (path.split('/').pop() ?? path);
   const check = await checkRemoteLogin(exec, path, 'origin');
   if (check.kind !== 'ok') return { added: false, check, name, path };
   const tfs = await tfsRemotes(exec, path);

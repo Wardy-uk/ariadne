@@ -1,6 +1,7 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { control } from '../../src/control.js';
 import { createJob } from '../../src/core/job.js';
@@ -34,6 +35,7 @@ afterEach(() => {
 });
 
 function ctl() {
+  let made = 0;
   const projects = new Projects({
     dataDir: dir,
     store,
@@ -46,7 +48,7 @@ function ctl() {
       { name: 'r1', path: 'C:/r/r1' },
       { name: 'r2', path: 'C:/r/r2' },
     ],
-    newId: () => 'job-a1',
+    newId: () => `job-a${++made}`,
   });
   return { projects, run: control({} as Runner, store, () => {}, undefined, projects) };
 }
@@ -112,6 +114,80 @@ describe('ctl merge', () => {
       prMerge: { state: 'mergeable', files: [], at: '2026-12-12T10:00:00.000Z', pr: 'open', checks: { total: 3, passed: 2, pending: ['e2e'], failed: [] } },
     });
     expect(await run('jobs')).toContain('merge: CI running (2 of 3 checks)');
+  });
+});
+
+describe('ctl start', () => {
+  /** A saved job on a planned item (or none), in the given stage. */
+  const saved = (id: string, repoPath: string, plannedId: string | null, stage: 'building' | 'done' = 'building') =>
+    store.saveJob({
+      ...createJob(
+        { id, request: `Do ${plannedId ?? 'stray'}`, kind: 'build', repoPath, baseBranch: 'main', ...(plannedId ? { project: { project: 'Projects in ARIADNE', plannedId } } : {}) },
+        '2026-12-12T09:00:00.000Z',
+      ),
+      stage,
+      closed: null,
+    });
+
+  it('starts an offered item on a free repo as the button does (the project name may have spaces), and returns at once', async () => {
+    const { projects, run } = ctl();
+    const out = await run('start Projects in ARIADNE A');
+    expect(out).toBe('started A of Projects in ARIADNE: its job is added and runs on its own');
+    const jobs = store.allJobs();
+    expect(jobs).toHaveLength(1);
+    expect(jobs[0]).toMatchObject({ id: 'job-a1', repoPath: 'C:/r/r1', request: 'Do A\n\nDone when: x', project: { project: 'Projects in ARIADNE', plannedId: 'A' } });
+    // The name is matched as the button's is (case ignored), and says the project as written in its file.
+    expect(await run('start projects in ariadne C')).toBe('started C of Projects in ARIADNE: its job is added and runs on its own');
+    expect(projects.view('Projects in ARIADNE')?.phases[0]?.jobs.map((j) => j.state)).toEqual(['running', 'running']);
+  });
+
+  it("refuses with Projects.start's own reason, adding no job, for each case the button would refuse", async () => {
+    const { projects, run } = ctl();
+    const same = async (line: string, name: string, item: string): Promise<string> => {
+      const out = await run(line);
+      const button = await projects.start(name, item, false); // what the window's Start says for the same item
+      expect(out, line).toBe(button);
+      return out;
+    };
+    // Waiting on an unmerged dependency.
+    expect(await same('start Projects in ARIADNE B', 'Projects in ARIADNE', 'B')).toMatch(/B waits on A to merge first/);
+    // An item whose repo has another job not in Done.
+    saved('job-busy', 'C:/r/r2', null);
+    expect(await same('start Projects in ARIADNE C', 'Projects in ARIADNE', 'C')).toBe(
+      "C can't start: r2 already has a job on it (job-busy): start it once that job is done",
+    );
+    // Unknown item, unknown project.
+    expect(await same('start Projects in ARIADNE Z', 'Projects in ARIADNE', 'Z')).toBe('Projects in ARIADNE has no planned job Z');
+    expect(await same('start Nope A', 'Nope', 'A')).toBe('no project called Nope');
+    expect(store.allJobs().map((j) => j.id)).toEqual(['job-busy']);
+  });
+
+  it('refuses an item that is already running or has already merged', async () => {
+    const { run } = ctl();
+    saved('job-run', 'C:/r/r1', 'A');
+    expect(await run('start Projects in ARIADNE A')).toBe('A is already running as job-run');
+    store.saveJob({ ...store.getJob('job-run')!, stage: 'done', closed: null });
+    expect(await run('start Projects in ARIADNE A')).toBe('A has already merged (job-run)');
+    expect(store.allJobs()).toHaveLength(1);
+    // Merged A frees r1 and B's wait: B starts.
+    expect(await run('start Projects in ARIADNE B')).toMatch(/^started B of /);
+  });
+
+  it('gives the usage line with a word missing, and says so with no projects set up', async () => {
+    const { run } = ctl();
+    expect(await run('start')).toBe('usage: start <project> <item>');
+    expect(await run('start Projects')).toBe('usage: start <project> <item>');
+    const bare = control({} as Runner, store, () => {});
+    expect(await bare('start Projects in ARIADNE A')).toBe('projects are not set up here');
+    expect(store.allJobs()).toEqual([]);
+  });
+
+  it('is listed among the verbs in the default help, and calls Projects.start rather than its own checks', async () => {
+    const { run } = ctl();
+    expect(await run('help')).toMatch(/commands: .*\bstart\b.*\bmerge\b/);
+    const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'control.ts'), 'utf8');
+    expect(src).toMatch(/projects\.start\(/);
+    expect(src).not.toMatch(/canStart\(/);
   });
 });
 

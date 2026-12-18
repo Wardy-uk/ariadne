@@ -353,10 +353,12 @@ describe('the docs (check 17)', () => {
     expect(neuro?.doneWhen).toContain('add, start, pause, answer and merge any ARIADNE job from NEURO');
   });
 
-  it('shows the index note, and says ctl cannot yet start a planned job', () => {
+  it('shows the index note, and says ctl can start a planned job but has no pause yet', () => {
     const index = blocks.find((b) => b.includes('order:'));
     expect(parseIndex(index ?? '').order.length).toBeGreaterThan(0);
-    expect(docs).toContain('no verb to start a planned job');
+    expect(docs).toContain('`ctl start <project> <item>`');
+    expect(docs).toContain('**no pause**');
+    expect(docs).not.toContain('no verb to start a planned job');
   });
 
   it('the agent report example finds its nine-job route from dependsOn, not from the note', () => {

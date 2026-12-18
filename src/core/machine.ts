@@ -53,7 +53,7 @@ import {
 } from './job.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
-import { type Breach, type SizeLimits, type SizeMeasure, breachesOf, sizeWhyLine } from './size.js';
+import { type Breach, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, sizeWhyLine } from './size.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -1298,11 +1298,26 @@ function planSizeOf(size: StepCheck['size']): PlanSize | null {
  */
 function sizeCheck(job: Job, size: StepCheck['size'], after: 'plan' | 'build' | 'fix', estimated: boolean, at: string): Transition | null {
   if (!size) return null;
-  const breaches: Breach[] = breachesOf(size.measure, size.limits, liftedLimits(job));
+  const lifted = after === 'fix' ? liftedAfterFix(job, size.measure) : liftedLimits(job);
+  const breaches: Breach[] = breachesOf(size.measure, size.limits, lifted);
   if (breaches.length === 0) return null;
   const w: SizeLimitWait = { kind: 'size-limit', after, breaches, ...(estimated ? { estimated: true } : {}) };
   // A job of a bypass project carries on past it, each breach recorded, as if Nick had pressed Carry on.
   return job.sizeBypass === true ? carryOn(job, w, bypassBy(job), at) : wait(job, w);
+}
+
+/**
+ * The limits still lifted after a fix. A files or lines limit the engineer carried on past stays lifted only while the
+ * diff is at most `ceilingOf` the largest measure he saw for it (`GROWTH_MARGIN`); past that the ordinary breach shows
+ * and he is asked again. The never-small and other-repo kinds, which have no size, stay lifted as they were.
+ */
+function liftedAfterFix(job: Job, measure: SizeMeasure): LimitKind[] {
+  return liftedLimits(job).filter((kind) => {
+    if (kind !== 'files' && kind !== 'lines') return true;
+    const seen = (job.sizeOverrides ?? []).flatMap((o) => o.breaches.filter((b) => b.limit === kind).map((b) => b.measure));
+    const now = kind === 'files' ? measure.files : measure.lines;
+    return seen.length === 0 || now === null || now <= ceilingOf(Math.max(...seen));
+  });
 }
 
 /** Who a bypass is recorded as: the project, never a person. */

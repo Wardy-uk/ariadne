@@ -62,7 +62,9 @@ if (flags.has('--worktree')) {
   let common;
   try { common = execFileSync('git', ['-C', abs, 'rev-parse', '--path-format=absolute', '--git-common-dir'], { encoding: 'utf8' }).trim(); } catch (e) { fail(`${abs} is not a git worktree (${e.message.split('\n')[0]})`); }
   const repo = path.dirname(common);
-  if (path.resolve(repo).toLowerCase() === abs.toLowerCase()) fail('that is the main checkout, not a linked worktree; refusing.');
+  // Compared by real path: git reports the long form, and the path given may be an 8.3 short name or another case.
+  const real = (p) => { try { return fs.realpathSync.native(p); } catch { return path.resolve(p); } };
+  if (real(repo).toLowerCase() === real(abs).toLowerCase()) fail('that is the main checkout, not a linked worktree; refusing.');
   const gitArgs = ['worktree', 'remove', ...(flags.has('--force') ? ['--force'] : []), abs];
   execFileSync('git', gitArgs, { cwd: repo, stdio: 'inherit' });
   console.log(`removed worktree ${abs}`);

@@ -273,6 +273,19 @@ describe('triage: the three outcomes and the size limits', () => {
     for (const step of ['build', 'fix'] as const) expect(skill(step)).toMatch(/limit/i);
   });
 
+  it('build and fix say the limit does not apply once the context says the engineer carried on, and keep their guardrails', () => {
+    for (const step of ['build', 'fix'] as const) {
+      const text = skill(step).replace(/\s+/g, ' ');
+      expect(text, step).toMatch(/unless the context says the engineer has carried on past the limit, in which case it does not apply/i);
+      expect(text, step).toMatch(/never split the work or leave pieces out/i);
+    }
+    const fix = skill('fix').replace(/\s+/g, ' ');
+    expect(fix).toMatch(/fix the findings and nothing else/i);
+    expect(fix).toMatch(/no refactoring of adjacent code/i);
+    // The Builder: note is still how a job that never carried on is stopped.
+    expect(fix).toContain('starting `Builder:`');
+  });
+
   it('the README lists finding.md and handoff.md and what the briefs and plans carry', () => {
     for (const row of ['`finding.md`', '`handoff.md`', '`Outcome`', '## Files']) expect(readme).toContain(row);
   });

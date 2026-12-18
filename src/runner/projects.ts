@@ -746,7 +746,7 @@ export class Projects {
     const project = this.find(name);
     if (!project) return `no project called ${name}`;
     if (this.inFlight.some((f) => f.project === project.name && f.plannedId === plannedId)) return `${plannedId} is already starting`;
-    const why = canStart(project, plannedId, this.opts.store.allJobs(), anyway);
+    const why = canStart(project, plannedId, this.opts.store.allJobs(), anyway, this.inFlight);
     if (why !== null) return why;
     const planned = findPlanned(project, plannedId);
     if (!planned) return `${project.name} has no planned job ${plannedId}`;

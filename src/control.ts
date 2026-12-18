@@ -101,6 +101,17 @@ export function control(
           const view = projects.view(name);
           return view ? describeProject(view) : `no project called ${name}`;
         }
+        case 'start': {
+          // `start <project> <item>`: Nick's Start on a planned job. The item is the last word and the project the
+          // words before it (a name may have spaces). It is `Projects.start`, the one implementation the window's
+          // button and the phone share, so its refusals are the button's reasons; it returns once the job is added.
+          // No --anyway: Start anyway stays the window's.
+          const item = rest[rest.length - 1] ?? '';
+          const name = rest.slice(0, -1).join(' ');
+          if (!name || !item) return 'usage: start <project> <item>';
+          if (!projects) return 'projects are not set up here';
+          return (await projects.start(name, item, false)) ?? `started ${item} of ${projects.view(name)?.name ?? name}: its job is added and runs on its own`;
+        }
         case 'goals':
           // Each goal's rank, progress, next job and waiting count. It only reads: goals are made and ranked in their notes.
           return projects ? projects.goalsText() : 'goals are not set up here';
@@ -293,7 +304,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, size, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, size, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, start, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;

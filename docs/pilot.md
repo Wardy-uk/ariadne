@@ -27,6 +27,24 @@ Then run the `ARIADNE-Setup-<version>.exe` it downloaded. It installs for you on
 admin prompt (Windows SmartScreen may ask once: choose **More info**, then **Run anyway**). It adds **ARIADNE** to your
 Start menu and your desktop, sets ARIADNE to start when you sign in to Windows, and opens it.
 
+### What you should see
+
+The installer is **unsigned**, so Windows will say so. On a first install, this is what is right:
+
+- **SmartScreen** says "Windows protected your PC" and names an unknown publisher. That is expected: choose
+  **More info**, then **Run anyway**. There is no admin (UAC) prompt; if there is, stop and tell us.
+- **The icon**: ARIADNE's red ball of thread, on the Start menu entry, on the desktop shortcut, and on the taskbar button
+  while ARIADNE is open. If the taskbar shows a plain Electron atom instead, tell us.
+- **Setup opens first**, with four rows: claude, git, gh and twg. Some say what they need: that is normal on a new machine.
+- **Add a repo** is the first thing the board offers, and the repo list is empty: ARIADNE starts with none of anyone's
+  repos, settings or jobs.
+- **Closing the window** leaves ARIADNE in the tray; **Quit** from the tray icon ends it.
+- **Uninstalling** (Windows Settings, Apps) keeps your data (`%LOCALAPPDATA%\work-loop`) unless you answer **Yes** to its
+  question.
+
+Every release is checked for this before it is published: CI installs the built installer, starts the installed ARIADNE
+on a first run, and fails the release if it doesn't reach Setup with those four rows and no repos.
+
 ## 3. Open ARIADNE
 
 Open the Start menu and choose **ARIADNE**, or double-click **ARIADNE** on your desktop. ARIADNE lives in the tray:
@@ -180,6 +198,16 @@ each fix. That second check is a tripwire: when the diff is past a limit, the jo
 the review, and shows a card with the limit, the measure and two buttons. **Hand off** is the default. **Carry on
 anyway** is your decision: it is recorded on the job, with your name and the time, lifts only those limits for that job,
 and goes on to the review. A job marked Hard is held to the same limits.
+
+**What Carry on covers.** Every later step of that job (a build run again, the fix, the recheck and the review) is told
+in its context which limits you carried on past, the figures the card showed, and who and when. The build and fix steps
+then no longer hold themselves to the limits named (a limit you did not carry on past still holds), so a fix that needs more files than the build had is made, not declined with
+a "Builder:" note. They still fix only the findings, refactor no adjacent code, and never split the work or leave pieces
+out to get under a limit; the reviewer still checks every file. After a fix, the files and lines you carried on past stay
+lifted only up to **1.5 times** what the card showed (7 files allows up to 11; 589 lines allows up to 884). A fix that
+takes the diff past that raises the card again, with the new figures. The build's own check is not affected by this
+margin. A job you never carried on is unchanged: a fix past the limit still stops, with "Builder:" under the finding,
+and you decide.
 
 To change the limits for a repo, edit its entry in `repos.json` (in ARIADNE's data folder, `%LOCALAPPDATA%\work-loop`):
 

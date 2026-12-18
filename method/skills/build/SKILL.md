@@ -43,7 +43,9 @@ You are the builder. The job's context follows this skill: the request, and the 
      (lock files and generated files not counted), no migration or schema file, one repo. The app measures your real
      diff when you finish, and stops the job for the engineer if it is past a limit, before the review. If you can
      see the work is going past a limit, stop adding: say so in `.work-loop/summary.md`, and end your turn. Never
-     split the work, or leave pieces out, to get under a limit.
+     split the work, or leave pieces out, to get under a limit. Unless the context says the engineer has carried on
+     past the limit, in which case it does not apply: build the whole change, as small as it can be done, and still
+     never split the work or leave pieces out.
 3. Run the repo's commands from the context (test, and lint, typecheck and build where it has them). Fix what your
    change broke. If the repo has no commands set, say so in your last message.
    - If the test command takes a range of commits (it names the base commit), it tests committed work only: commit
