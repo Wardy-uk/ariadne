@@ -8,8 +8,18 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MANIFEST_NAME, installerName } from '../../src/core/appupdate.js';
-import { AppUpdater, INSTALL_SCRIPT, installHelperArgs, installHelperEnv, readUpdateSource, updatesDir, writeUpdateSource } from '../../src/runner/appupdate.js';
+import { MANIFEST_NAME, type StagedUpdate, installerName, updateLine } from '../../src/core/appupdate.js';
+import {
+  AppUpdater,
+  INSTALL_SCRIPT,
+  type InstallHold,
+  installHelperArgs,
+  installHelperEnv,
+  readUpdateSource,
+  restartToInstall,
+  updatesDir,
+  writeUpdateSource,
+} from '../../src/runner/appupdate.js';
 import { type UpgradeControl, control } from '../../src/control.js';
 import type { Exec, ExecResult } from '../../src/runner/exec.js';
 import type { Runner } from '../../src/runner/runner.js';
@@ -33,6 +43,10 @@ interface Release {
   body?: string;
   /** The SHA-512 the manifest claims (default: the body's). */
   claims?: string;
+  /** The asset names the release lists (default: the installer and the manifest for the tag's version). */
+  assets?: string[];
+  /** `release download` exits 1 with this message. */
+  downloadFail?: string;
 }
 
 /**
@@ -52,11 +66,12 @@ function fakeGh(releases: Record<string, Release | { fail: string; code?: number
     if (args[0] === 'release' && args[1] === 'view') {
       return {
         code: 0,
-        stdout: JSON.stringify({ tagName: r.tag, isDraft: r.draft ?? false, isPrerelease: r.prerelease ?? false, assets: [{ name: installerName(version) }, { name: MANIFEST_NAME }] }),
+        stdout: JSON.stringify({ tagName: r.tag, isDraft: r.draft ?? false, isPrerelease: r.prerelease ?? false, assets: (r.assets ?? [installerName(version), MANIFEST_NAME]).map((name) => ({ name })) }),
         stderr: '',
       };
     }
     if (args[0] === 'release' && args[1] === 'download') {
+      if (r.downloadFail !== undefined) return { code: 1, stdout: '', stderr: r.downloadFail };
       const dir = args[args.indexOf('--dir') + 1] ?? '';
       const body = r.body ?? `installer ${version}`;
       const sha512 = r.claims ?? createHash('sha512').update(body).digest('hex');
@@ -109,6 +124,56 @@ describe('finding and downloading an update through gh', () => {
       expect(gh.calls.map((c) => c.args[1])).toEqual(['view']);
       expect(existsSync(join(updatesDir(data), 'staged.json'))).toBe(false);
     }
+  });
+
+  describe('a failure leaves the running app as it was, and the update card says why', () => {
+    const failsWith = async (release: Release, why: RegExp) => {
+      const gh = fakeGh({ 'Wardy-uk/ariadne': release });
+      const u = updater(gh.exec);
+      const state = await u.check();
+      expect(state).toEqual({ kind: 'failed', why: expect.stringMatching(why) });
+      if (state.kind !== 'failed') throw new Error('expected a failure');
+      expect(updateLine(state)).toBe(`Couldn't check for updates: ${state.why}`);
+      expect(u.staged()).toBeNull();
+      expect(existsSync(join(updatesDir(data), 'staged.json'))).toBe(false);
+      expect(u.view()).toMatchObject({ state, current: '0.1.0' });
+      return gh;
+    };
+
+    it('a newer release with no installer is a failure naming it, not "up to date"; nothing is downloaded', async () => {
+      const gh = await failsWith({ tag: 'v0.2.0', assets: [MANIFEST_NAME] }, /^v0\.2\.0 has no ARIADNE-Setup-0\.2\.0\.exe$/);
+      expect(gh.calls.map((c) => c.args[1])).toEqual(['view']);
+    });
+
+    it('a newer release with no manifest is a failure naming it', async () => {
+      const gh = await failsWith({ tag: 'v0.2.0', assets: [installerName('0.2.0')] }, /^v0\.2\.0 has no ARIADNE-release\.json$/);
+      expect(gh.calls.map((c) => c.args[1])).toEqual(['view']);
+    });
+
+    it("a tag newer than its installer (v0.2.0 carrying only the 0.1.9 installer) is the same failure", async () => {
+      const gh = await failsWith({ tag: 'v0.2.0', assets: [installerName('0.1.9'), MANIFEST_NAME] }, /^v0\.2\.0 has no ARIADNE-Setup-0\.2\.0\.exe$/);
+      expect(gh.calls.map((c) => c.args[1])).toEqual(['view']);
+    });
+
+    it("a failed download says gh's reason on one line and keeps nothing", async () => {
+      const gh = await failsWith(
+        { tag: 'v0.2.0', downloadFail: 'error connecting to api.github.com\ncheck your internet connection' },
+        /^gh couldn't read Wardy-uk\/ariadne's releases: error connecting to api\.github\.com$/,
+      );
+      expect(gh.calls.map((c) => c.args[1])).toEqual(['view', 'download']);
+      expect(existsSync(join(updatesDir(data), '0.2.0', 'ARIADNE-Setup-0.2.0.exe'))).toBe(false);
+    });
+
+    it('the same newer-but-uninstallable release after a failed install still shows the failed install', async () => {
+      const first = updater(fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.0' } }).exec);
+      await first.check();
+      const s = first.staged();
+      if (!s) throw new Error('expected a staged update');
+      first.recordAttempt(s);
+      const back = updater(fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.1', assets: [] } }).exec);
+      expect(back.atStart().act).toBe('failed');
+      expect(await back.check()).toMatchObject({ kind: 'install-failed', version: '0.2.0' });
+    });
   });
 
   it("doesn't stage a download whose checksum doesn't match the manifest, and says so in one line", async () => {
@@ -311,11 +376,20 @@ describe('installing on the next restart, never mid-job', () => {
     expect(main.slice(install, runnerStart)).toMatch(/quit\(\);\s*return;/);
   });
 
-  it('Restart to install waits for running steps through the runner, then starts the installer', () => {
+  it("Restart to install waits for running steps through the runner's hold, then starts the installer: one function, main.ts only calls it", () => {
+    const lib = readFileSync('src/runner/appupdate.ts', 'utf8');
+    const body = lib.slice(lib.indexOf('export function restartToInstall('), lib.indexOf('export const INSTALL_SCRIPT'));
+    expect(body).toMatch(/hold\s*\.restartWhenIdle\('update'/);
+    expect(body.indexOf('restartWhenIdle')).toBeLessThan(body.indexOf('d.startInstaller(staged)'));
+    expect(body.indexOf('d.startInstaller(staged)')).toBeLessThan(body.indexOf('d.quit()'));
     const main = readFileSync('src/app/main.ts', 'utf8');
-    const body = main.slice(main.indexOf('function restartToInstall()'), main.indexOf('function restartToInstall()') + 2000);
-    expect(body).toMatch(/runner\s*\.restartWhenIdle\('update'/);
-    expect(body.indexOf('restartWhenIdle')).toBeLessThan(body.indexOf('startInstaller(staged)'));
+    const wrapper = main.slice(main.indexOf('function restartToInstall()'), main.indexOf('function restartToInstall()') + 700);
+    expect(wrapper).toContain('restartToInstallWith({');
+    expect(wrapper).toContain('hold: runner,');
+    // Both the window's Restart to install and `ctl upgrade restart` go through that wrapper; neither starts the installer.
+    expect(main).toContain('restart: () => restartToInstall()');
+    expect(main).toContain('ipcMain.handle(CHANNELS.updateRestart, (): string | null => restartToInstall());');
+    expect(main).not.toMatch(/restartWhenIdle\('update'/);
   });
 
   it('quitting (the tray, ctl quit) never starts the installer', () => {
@@ -325,6 +399,137 @@ describe('installing on the next restart, never mid-job', () => {
     expect(main).toContain('quit: () => quit()');
     // The only callers of startInstaller: startup (before the runner) and Restart to install (after the wait).
     expect(main.match(/startInstaller\(/g)).toHaveLength(3);
+  });
+});
+
+describe('Restart to install, never mid-step', () => {
+  /** A hold like the runner's: waits until the test says no step runs, and reports how many do meanwhile. */
+  function fakeHold() {
+    const log: string[] = [];
+    let report: (running: number) => void = () => {};
+    let done: () => void = () => {};
+    const hold: InstallHold = {
+      restartWhenIdle: (holder, waiting) => {
+        log.push(`hold ${holder}`);
+        report = waiting;
+        return new Promise<void>((resolve) => (done = resolve));
+      },
+      releaseHold: (holder) => void log.push(`release ${holder}`),
+    };
+    return { hold, log, steps: (n: number) => report(n), idle: () => done() };
+  }
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  async function setup(opts: { starts?: string | null; quitting?: boolean; stage?: boolean } = {}) {
+    const u = updater(fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.0' } }).exec);
+    if (opts.stage !== false) await u.check();
+    const h = fakeHold();
+    const calls: string[] = [];
+    const notified: string[] = [];
+    const state = { restarting: false };
+    const deps = {
+      updater: u,
+      hold: h.hold,
+      startInstaller: async (s: StagedUpdate) => (calls.push(`install ${s.version}`), opts.starts ?? null),
+      quit: () => void calls.push('quit'),
+      isQuitting: () => opts.quitting === true,
+      notify: (why: string) => void notified.push(why),
+      state,
+    };
+    return { u, h, calls, notified, state, press: () => restartToInstall(deps), deps };
+  }
+
+  it('starts no installer while steps run, says how many, and installs then quits only once none does', async () => {
+    const t = await setup();
+    expect(t.press()).toBeNull();
+    t.h.steps(2);
+    await settle();
+    expect(t.u.view().state).toEqual({ kind: 'waiting', version: '0.2.0', running: 2 });
+    expect(updateLine(t.u.view().state)).toBe('ARIADNE 0.2.0: waiting for 2 running steps to finish');
+    expect(t.calls).toEqual([]);
+    t.h.steps(1);
+    await settle();
+    expect(t.u.view().state).toEqual({ kind: 'waiting', version: '0.2.0', running: 1 });
+    expect(t.calls).toEqual([]);
+
+    t.h.idle();
+    await settle();
+    expect(t.calls).toEqual(['install 0.2.0', 'quit']);
+    expect(t.h.log).toEqual(['hold update']);
+    expect(t.notified).toEqual([]);
+    expect(t.u.attempt()).toBeNull();
+  });
+
+  it('a second press while it waits does nothing: one hold, one install', async () => {
+    const t = await setup();
+    expect(t.press()).toBeNull();
+    expect(t.press()).toBeNull();
+    t.h.idle();
+    await settle();
+    expect(t.h.log).toEqual(['hold update']);
+    expect(t.calls).toEqual(['install 0.2.0', 'quit']);
+  });
+
+  it('when the installer cannot start: no quit, the hold is released, the state is ready again, and the why is notified', async () => {
+    const t = await setup({ starts: 'spawn powershell.exe ENOENT' });
+    t.press();
+    t.h.idle();
+    await settle();
+    expect(t.calls).toEqual(['install 0.2.0']);
+    expect(t.h.log).toEqual(['hold update', 'release update']);
+    expect(t.u.view().state).toEqual({ kind: 'ready', version: '0.2.0' });
+    expect(t.notified).toEqual(['spawn powershell.exe ENOENT']);
+    expect(t.state.restarting).toBe(false);
+    // And it can be pressed again.
+    expect(t.press()).toBeNull();
+    expect(t.state.restarting).toBe(true);
+  });
+
+  it('a hold that fails is given up the same way', async () => {
+    const t = await setup();
+    t.deps.hold.restartWhenIdle = () => Promise.reject(new Error('the app is stopping'));
+    t.press();
+    await settle();
+    expect(t.calls).toEqual([]);
+    expect(t.notified).toEqual(['the app is stopping']);
+    expect(t.u.view().state).toEqual({ kind: 'ready', version: '0.2.0' });
+  });
+
+  it("with no staged update it says so and touches nothing; with no updater it says it is an installed copy's", async () => {
+    const none = await setup({ stage: false });
+    expect(none.press()).toBe('No update is ready: Check now looks for one.');
+    expect(none.h.log).toEqual([]);
+    expect(none.state.restarting).toBe(false);
+    expect(none.u.view().state).toEqual({ kind: 'idle' });
+    const checkout = await setup();
+    expect(restartToInstall({ ...checkout.deps, updater: null })).toBe('ARIADNE updates itself only as an installed copy.');
+    expect(checkout.h.log).toEqual([]);
+    expect(checkout.calls).toEqual([]);
+  });
+
+  it('if the app is already quitting when the install fails to start, nothing is released or notified', async () => {
+    const t = await setup({ starts: 'no', quitting: true });
+    t.press();
+    t.h.idle();
+    await settle();
+    expect(t.calls).toEqual(['install 0.2.0']);
+    expect(t.h.log).toEqual(['hold update']);
+    expect(t.notified).toEqual([]);
+  });
+
+  it('Try again after a failed install forgets the attempt first, so the staged update installs', async () => {
+    const t = await setup();
+    const staged = t.u.staged();
+    if (!staged) throw new Error('expected a staged update');
+    t.u.recordAttempt(staged);
+    const back = updater(fakeGh({}).exec);
+    expect(back.atStart().act).toBe('failed');
+    const again = { ...t.deps, updater: back };
+    expect(restartToInstall(again)).toBeNull();
+    expect(back.attempt()).toBeNull();
+    t.h.idle();
+    await settle();
+    expect(t.calls).toEqual(['install 0.2.0', 'quit']);
   });
 });
 

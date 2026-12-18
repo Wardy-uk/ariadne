@@ -128,6 +128,8 @@ tests again as its guard, then builds the installer, checks it and publishes it.
 
 - [`docs/pilot.md`](docs/pilot.md): the installer route, for people who aren't running from a clone, and the first job
   step by step.
+- [`docs/updates.md`](docs/updates.md): how an installed ARIADNE updates itself, when it installs, how to see what
+  version is running, and how to roll back.
 - [`docs/engine.md`](docs/engine.md): the engine's ports and how another host embeds it.
 - [`docs/feedback.md`](docs/feedback.md): how feedback reaches Jira (built-in settings, `feedback.json` an optional
   override).

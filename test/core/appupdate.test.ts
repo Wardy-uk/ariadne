@@ -73,10 +73,22 @@ describe('which release is newer', () => {
   });
 
   it("downloads nothing from a release missing its installer or manifest, or whose tag isn't a version", () => {
-    expect(pickRelease(release('v0.2.0', { assets: [{ name: MANIFEST_NAME }] }), '0.1.0')).toEqual({ none: 'v0.2.0 has no ARIADNE-Setup-0.2.0.exe' });
-    expect(pickRelease(release('v0.2.0', { assets: [{ name: 'ARIADNE-Setup-0.2.0.exe' }] }), '0.1.0')).toEqual({ none: 'v0.2.0 has no ARIADNE-release.json' });
+    expect(pickRelease(release('v0.2.0', { assets: [{ name: MANIFEST_NAME }] }), '0.1.0')).toEqual({ none: 'v0.2.0 has no ARIADNE-Setup-0.2.0.exe', missing: true });
+    expect(pickRelease(release('v0.2.0', { assets: [{ name: 'ARIADNE-Setup-0.2.0.exe' }] }), '0.1.0')).toEqual({ none: 'v0.2.0 has no ARIADNE-release.json', missing: true });
     expect(pickRelease(release('latest'), '0.1.0')).toMatchObject({ none: expect.stringMatching(/isn't a version/) });
     expect(pickRelease({}, '0.1.0')).toMatchObject({ none: expect.any(String) });
+  });
+
+  it('marks a newer release it cannot install as missing, a tag newer than its installer included, and never one that is not newer', () => {
+    expect(pickRelease(release('v0.2.0', { assets: [{ name: 'ARIADNE-Setup-0.1.9.exe' }, { name: MANIFEST_NAME }] }), '0.1.0')).toEqual({
+      none: 'v0.2.0 has no ARIADNE-Setup-0.2.0.exe',
+      missing: true,
+    });
+    // Not newer, a draft or a prerelease: not a failure, whatever it carries.
+    for (const r of [release('v0.1.0', { assets: [] }), release('v0.2.0', { isDraft: true, assets: [] }), release('v0.2.0', { isPrerelease: true, assets: [] })]) {
+      expect(pickRelease(r, '0.1.0')).not.toHaveProperty('missing');
+    }
+    expect(updateLine({ kind: 'failed', why: 'v0.2.0 has no ARIADNE-Setup-0.2.0.exe' })).toBe("Couldn't check for updates: v0.2.0 has no ARIADNE-Setup-0.2.0.exe");
   });
 });
 
