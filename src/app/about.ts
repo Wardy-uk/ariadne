@@ -36,6 +36,11 @@ export const BADGE_FILES = [
   'ariadne-badge-6.png', 'ariadne-badge-7.png', 'ariadne-badge-8.png', 'ariadne-badge-9.png', 'ariadne-badge-9plus.png',
 ] as const;
 
+/** The window's start-up background, before the page paints: ARIADNE's `--bg` in dark mode and in light. */
+export function windowBackground(dark: boolean): string {
+  return dark ? '#0e1217' : '#f6f7f9';
+}
+
 /**
  * What the taskbar button's overlay shows for `waiting` things waiting on Nick: null (no overlay) at zero or below, else
  * the number's image and the text a screen reader says, with the real count even where the image says 9+.

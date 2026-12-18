@@ -205,6 +205,8 @@ export interface PlannedDraft {
   ticket?: string;
   /** Add it as a further part of a ticket the project already holds (see project.ts `partAsk`). Only where true. */
   part?: boolean;
+  /** The NEURO task it was added from (the phone's add-job); `addPlanned` checks and keeps it (`neuroTaskOf`). */
+  neuroTask?: { id: string; title: string };
 }
 
 /**

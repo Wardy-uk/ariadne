@@ -140,8 +140,10 @@ instead, which starts planned jobs in goal order.
 
 A job's rank is the rank of the best-ranked goal whose route it is on; a job on no goal ranks after all that are. Keep
 going starts offered jobs in that order, so when two projects want the same repo, the better-ranked goal's job takes it.
-Within one goal rank the order is as before: oldest phase, then Must, Should, Could, then list position. There is no
-score: you rank, ARIADNE follows.
+Within one goal rank the order is as before: oldest phase, then Must, Should, Could, then list position. The bands
+are strict whatever the goals say: keep going starts no Should while a Must is waiting in the same project (in the same
+phase or an earlier one), and no Could while a Must or Should is. A goal puts a job first within what may start; it does not
+let a Could jump a waiting Must. There is no score: you rank, ARIADNE follows.
 
 ## Two worked examples
 

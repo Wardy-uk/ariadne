@@ -410,8 +410,8 @@ describe('MoSCoW: bands, keep going and progress', () => {
     const p = banded();
     p.phases[0]!.jobs.push(planned('S2', 'C:/r/r2', [], { moscow: 'should' }));
     p.phases[0]!.jobs.unshift(planned('S1', 'C:/r/r2', [], { moscow: 'should' }));
-    // r2 has S1, Y and S2, all Should: S1 is listed first.
-    expect(picked(toAutoStart([p], [], none, () => true, []))).toEqual(['Z', 'S1', 'X']);
+    // r2 has S1, Y and S2, all Should: S1 is listed first. Y and S2 wait for r2, so the Could X, on a free repo, waits too.
+    expect(picked(toAutoStart([p], [], none, () => true, []))).toEqual(['Z', 'S1']);
     expect(ids(offersOf(p, [], none))).toEqual(['Z', 'S1', 'Y', 'S2', 'X']);
   });
 

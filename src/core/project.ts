@@ -8,6 +8,7 @@
 
 import type { Budget } from './budget.js';
 import type { Job, Stage } from './job.js';
+import { maskSecrets } from './secrets.js';
 import type { Dismissal } from './upnext.js';
 
 /**
@@ -44,6 +45,14 @@ export interface PlannedJob {
   ticket?: string;
   /** `"hard": true`: its job runs build and fix on Opus, high (src/core/models.ts). Kept only where true. */
   hard?: boolean;
+  /** The NEURO task it was added from (the phone's add-job): kept only where given, so a file without it reads as it did. */
+  neuroTask?: NeuroTask;
+}
+
+/** A NEURO task a planned job came from: its id (`neuroTaskOf`'s rule) and its title, cut and scrubbed. */
+export interface NeuroTask {
+  id: string;
+  title: string;
 }
 
 /**
@@ -317,6 +326,11 @@ export function busyRepoJob(jobs: Job[], repoPath: string, inFlight: InFlight[] 
 /**
  * What keep going starts now: the offered jobs of projects with keep going on, in working order (oldest phase first,
  * then Must, Should, Could, then list position; never a Won't), at most one per repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
+ * By band, strictly, per project: a Should or a Could is not started while a higher band has a job waiting in the same
+ * phase or an earlier one (a later phase's Must never holds back an earlier phase's job, the phase order stands).
+ * Waiting is an offered job keep going could start but did not (its repo is busy, or another job took it). An Add a repo
+ * step, a job whose start failed, one in flight, a skipped one and one that waits on an unmerged dependency are not
+ * waiting (a Must needing a Should must not hold that Should back). A job with no band counts as a Should.
  * `failed` holds planned jobs whose start failed since the app started: they wait for Nick.
  * `goalRank` (src/core/goals.ts), when given, puts the offered jobs of every project in goal order first (a stable
  * sort: within one goal rank the order above stands), so the better-ranked goal's job takes a contested repo.
@@ -330,27 +344,47 @@ export function toAutoStart(
   failed: Set<string> = new Set(),
   goalRank?: (project: string, plannedId: string) => number,
 ): { project: ResolvedProject; planned: ResolvedPlanned }[] {
-  const busy = new Set([
-    ...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)),
-    ...inFlight.map((f) => repoKeyOf(f.repoPath)),
-  ]);
+  const busyAtStart = [...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)), ...inFlight.map((f) => repoKeyOf(f.repoPath))];
   const flying = new Set(inFlight.map((f) => skipKey(f.project, f.plannedId)));
-  const picks: { project: ResolvedProject; planned: ResolvedPlanned }[] = [];
   let offered = projects.filter((p) => keepGoing(p.name)).flatMap((project) => offersOf(project, jobs, skipped).map((planned) => ({ project, planned })));
   if (goalRank) {
     const ranked = offered.map((o) => ({ o, rank: goalRank(o.project.name, o.planned.id) }));
     offered = ranked.sort((a, b) => a.rank - b.rank).map((r) => r.o);
   }
-  for (const { project, planned } of offered) {
-    const key = skipKey(project.name, planned.id);
-    // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
-    if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
-    const repo = repoKeyOf(planned.repoPath);
-    if (busy.has(repo)) continue;
-    busy.add(repo);
-    picks.push({ project, planned });
+  type Offer = { project: ResolvedProject; planned: ResolvedPlanned };
+  /** The jobs keep going takes from `list`, one per free repo, in its order. */
+  const select = (list: Offer[]): Offer[] => {
+    const busy = new Set(busyAtStart);
+    const picks: Offer[] = [];
+    for (const { project, planned } of list) {
+      const key = skipKey(project.name, planned.id);
+      // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
+      // A job planned from NEURO (the phone's add-job) is Nick's to start on the laptop: keep going never starts it.
+      if (isAddRepo(planned) || planned.neuroTask !== undefined || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+      const repo = repoKeyOf(planned.repoPath);
+      if (busy.has(repo)) continue;
+      busy.add(repo);
+      picks.push({ project, planned });
+    }
+    return picks;
+  };
+  const BANDS = ['must', 'should', 'could'];
+  const bandOf = (o: Offer): number => BANDS.indexOf(moscowOf(o.planned));
+  const phaseOf = (o: Offer): number => o.project.phases.findIndex((ph) => ph.jobs.some((j) => j.id === o.planned.id));
+  const couldStart = (o: Offer): boolean => {
+    const key = skipKey(o.project.name, o.planned.id);
+    return !isAddRepo(o.planned) && o.planned.neuroTask === undefined && o.planned.repoPath !== null && !flying.has(key) && !failed.has(key);
+  };
+  let candidates = offered;
+  for (;;) {
+    const picks = select(candidates);
+    const taken = new Set(picks.map((o) => o.planned));
+    const waiting = offered.filter((o) => couldStart(o) && !taken.has(o.planned));
+    const held = new Set(picks.filter((o) => waiting.some((w) => w.project === o.project && bandOf(w) < bandOf(o) && phaseOf(w) <= phaseOf(o))).map((o) => o.planned));
+    if (held.size === 0) return picks;
+    // A held job takes no repo: the job that lost its repo to it gets another go.
+    candidates = candidates.filter((o) => !held.has(o.planned));
   }
-  return picks;
 }
 
 /** A planned job as the window and `ctl project` show it. */
@@ -797,6 +831,49 @@ export function ticketHome(projects: TicketHolder[], key: string): { project: st
 /** "ND-1234 is already in Ariadne as D22". */
 export function ticketHomeLine(key: string, home: { project: string; id: string }): string {
   return `${key.trim().toUpperCase()} is already in ${home.project} as ${home.id}`;
+}
+
+/** A NEURO task id: 1 to 60 plain characters (letters, digits, `_ . : -`). */
+export const NEURO_TASK_ID = /^[\w.:-]{1,60}$/;
+export const NEURO_TITLE_MAX = 120;
+
+/**
+ * A NEURO task as the phone's add-job or a project file gives it (`{ id, title }`), checked and cleaned: the id must
+ * match `NEURO_TASK_ID`; the title is one line, scrubbed of anything that looks like a secret and cut to
+ * `NEURO_TITLE_MAX` (`NEURO task <id>` when none is given). Returns the task, or why not, naming the field.
+ */
+export function neuroTaskOf(raw: unknown): NeuroTask | string {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'neuroTask should be { "id": …, "title": … }';
+  const { id, title } = raw as Record<string, unknown>;
+  if (typeof id !== 'string' || !NEURO_TASK_ID.test(id.trim())) return 'neuroTask.id should be 1 to 60 letters, digits or _ . : -';
+  if (title !== undefined && title !== null && typeof title !== 'string') return 'neuroTask.title should be text';
+  const whole = maskSecrets(typeof title === 'string' ? title : '', '[hidden]').text.replace(/\s+/g, ' ').trim();
+  // Cut at a word where there is one (title.ts does the same, but imports this file).
+  const room = whole.slice(0, NEURO_TITLE_MAX - 1);
+  const line = whole.length <= NEURO_TITLE_MAX ? whole : `${room.includes(' ') ? room.slice(0, room.lastIndexOf(' ')) : room}…`;
+  return { id: id.trim(), title: line || `NEURO task ${id.trim()}` };
+}
+
+/** What `neuroTaskHome` reads of a project: a resolved project or a view both fit. */
+export interface NeuroHolder {
+  name: string;
+  phases: { jobs: { id: string; neuroTask?: { id: string } | undefined }[] }[];
+}
+
+/** Where a NEURO task already is: the project and planned id whose `neuroTask` it is (case ignored), or null. */
+export function neuroTaskHome(projects: NeuroHolder[], id: string): { project: string; id: string } | null {
+  const want = id.trim().toLowerCase();
+  for (const p of projects) {
+    for (const j of p.phases.flatMap((ph) => ph.jobs)) {
+      if (j.neuroTask !== undefined && j.neuroTask.id.toLowerCase() === want) return { project: p.name, id: j.id };
+    }
+  }
+  return null;
+}
+
+/** "NEURO task 41 is already in Ariadne as D22". */
+export function neuroTaskLine(id: string, home: { project: string; id: string }): string {
+  return `NEURO task ${id.trim()} is already in ${home.project} as ${home.id}`;
 }
 
 // A ticket split across repos: several planned jobs of one project with the same `ticket`. Each is a "part", ordered by

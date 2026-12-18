@@ -7,13 +7,13 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
-import { otherPartsOf, parseMove } from '../core/project.js';
+import { otherPartsOf, parseMove, skipKey } from '../core/project.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
@@ -49,7 +49,7 @@ import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
+import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip, windowBackground } from './about.js';
 import { TOAST_SHORTCUT, dropToastShortcut, registerAppId, removeAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
@@ -360,7 +360,8 @@ const actions = windowActions({ runner, projects, who: () => store.confirmedAcco
  */
 const reporter = new Reporter({
   settings: () => readDestinations(dataDir),
-  report: (copy) => reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects }),
+  report: (copy) =>
+    reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects, repos: repos().repos.map((r) => r.name) }),
   waiting: () => store.allJobs().some(waitsOnYou),
   apply: (action) =>
     applyAction(action, {
@@ -464,6 +465,18 @@ function findNode(): string {
   } catch {
     return 'node';
   }
+}
+
+/**
+ * The job's activity for its screen: its own lines, and those noted under the planned job it was started from (a job
+ * planned from NEURO has no job id until Nick starts it, so "added from NEURO" is noted under its project's key), by time.
+ */
+function activityOf(jobId: string): { at: string; text: string }[] {
+  const own = activity.get(jobId) ?? [];
+  const link = store.getJob(jobId)?.project;
+  if (!link) return own;
+  const planned = activity.get(skipKey(link.project, link.plannedId)) ?? [];
+  return planned.length ? [...planned, ...own].sort((a, b) => a.at.localeCompare(b.at)) : own;
 }
 
 /** A line in the job's activity (the job screen's), from the runner or from an answer that came from the phone. */
@@ -654,7 +667,7 @@ function showWindow(): BrowserWindow {
     title: APP_NAME,
     // The window's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
     icon: windowIcon(),
-    backgroundColor: '#0e1217',
+    backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -1329,7 +1342,7 @@ function handle(): void {
       handover,
       worktree,
       session: runner.sessionPlace(id),
-      activity: activity.get(id) ?? [],
+      activity: activityOf(id),
       claude: claudeInfo(),
       friction: feedback.jobLine(id),
     };

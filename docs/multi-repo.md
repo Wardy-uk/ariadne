@@ -1,0 +1,160 @@
+# Multi-repo jobs: the approved design
+
+A job today is one repo: one worktree, one branch, one pull request. This page is the design for a job that changes
+several repos as one piece of work (a backend contract and the app that renders it, or a package and the repo that
+uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the build parts are MR1 to MR12 in the
+Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
+the brief gets fixed.
+
+Nothing here is built yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in the
+same change, and `CLAUDE.md`'s Layout table gets its row.
+
+## What a multi-repo job is
+
+A job has a **primary repo** and up to **two extra repos** (three in all). The primary names the job, its card, its
+branch name (`work-loop/<job>`, the same name in every repo, which is safe because branches are per repo) and its
+Jira ticket. Each repo has its own worktree, branch and base commit, taken from a fresh fetch of that repo's own trunk
+through that repo's own pull-request remote. Understand, plan, build, fix, review and recheck all see every worktree.
+There is one brief, one plan, one done-when and one review with one findings file.
+
+**One job across repos, or one job per repo (D36).** One job across repos when the repos share a contract that must
+change and be checked together: the test is "a reviewer cannot judge repo A's diff without repo B's". One job per repo
+when each repo's change stands alone and could merge in any order with nothing broken. When unsure, one job per repo:
+it has the smaller blast radius, and Understand can still say "these belong together".
+
+**Only the owner adds a repo; a step can only propose one.**
+
+- The Start form keeps its Repo list as the primary and gains an **Also changes** list (the known repos, none ticked
+  by default). The order of the ticks is the proposed merge order.
+- Understand may propose an extra repo in `brief.md` under `## Repos` (`- name (primary)`, `- name (extra, after:
+  other)`, one line of why each). The app raises one card, "This job needs repo B as well. Add it to the job?". Yes
+  makes the worktree and carries on; No carries on single-repo or hands off, as any size card does.
+- Adding a repo is allowed only **before the plan is approved**. After that it would change what was approved, so it
+  goes back through plan approval (the "send it back" path).
+- Up next shows the same Also changes list beside Start. D35's "Start there" card offers an investigation's extra
+  `Repo:` lines unticked. A planned job in a project may list extra repos (`repos`), validated like `repo`. Keep going
+  counts a multi-repo job as busy on every repo it holds.
+
+## What may be edited (approved: option C)
+
+The set of folders a step may edit is derived from the job's own stored workspace rows and nothing else: never from
+model text, a brief, a repos.json path or a command's arguments.
+
+**Option C, approved.** A multi-repo job gets a plain job folder, `<data>/work/jobs/<job>/`, holding `.work-loop/` and
+one subfolder per repo, each a git worktree: `<job>/<repo-name>/`. The step's working folder is the job folder. The
+existing rules then do the work with no new idea: edits are allowed under the working folder and nowhere else; every
+other repo keeps its `Edit` deny; the reviewer's working folder is its own plain folder `<job>-review/` holding one
+detached review worktree per repo, so the rule that blocks reads outside a reviewer's working folder still applies and
+the reviewer can read all of them while still denied the builder's folder. A single-repo job keeps today's layout byte
+for byte.
+
+Rejected: keeping the primary worktree as the working folder and adding allow rules for the others (a reviewer then
+cannot read the other copies, because the block on reads outside its folder is not lifted by allow rules); and
+`--add-dir` (the code deliberately never uses it: an added folder can be edited without asking, and which folders get
+added would be a runtime argument).
+
+What must stay true, each pinned by a test in an adversarial set reviewed on its own (MR3):
+
+1. **The hook stays path-blind.** The app's decision passes the job folder as the folder; a path under it, including
+   each repo subfolder, is inside; `..` out of it, another drive, `~`, the network, installs and machine settings still
+   ask. A path into a known repo's main checkout is outside: it asks, and still has `Edit` denied.
+2. **`cd` and `git -C`** are allowed only when the path resolves (links and `..` resolved) to one of this job's own
+   workspace subfolders, read from the store, never from the prompt. A `cd` to a sibling job's folder, to the job
+   folder's parent, through a link that points out, or with `..` asks.
+3. **Links.** Setup leaves links in `node_modules`; a link in repo A pointing into repo B's worktree or a main
+   checkout must not make an edit "inside". Edits are checked on the resolved path.
+4. **The reviewer** has `Read` and `Edit` denied on the builder's job folder; its own `<job>-review/` is its working
+   folder; its allowed commands are the union of every repo's `commands`, each tied to its folder.
+5. **safe-remove** is still called once per worktree, never on the job folder, never `rm -rf`, never `git clean`. The
+   job folder is kept as the record, as an investigation's is.
+6. **The trunk guard and the never-a-step list** are built per repo from each repo's `protectTrunk` and trunks. A push
+   to repo B's trunk is denied when B is protected, even if A is not. `gh pr merge` stays denied to every step.
+7. **Settings.** `writeSettings` takes a list of workspaces, and the job folder becomes the working folder.
+
+## One pull request per repo, in an order
+
+- **Branches and PRs.** Each repo gets its branch and its own PR through its own host: GitHub with `gh`, Azure DevOps
+  with `az`, on-premises TFS with its REST path and its fallback draft (D38), which becomes per repo. Titles end
+  "(2 of 3: <repo>)"; each body states the order and names the sibling repos in words.
+- **The order is the owner's, fixed at plan approval.** It is the Start form's order, or Understand's `after:` lines,
+  shown on the plan card and fixed when the plan is approved. It is never guessed. A multi-repo job always runs the
+  plan step, because the order and the contract are what the owner approves. **A repo whose deploy recipe restarts
+  ARIADNE is always last**: the restart quits the app, so nothing may be left to merge after it. An order that puts it
+  earlier is refused at plan time.
+- **Nothing merges until every PR has passed review.** All PRs are opened after the one review (and any fix cycles) is
+  clean, exactly when a single PR is opened today.
+- **Merge all.** One confirmation, "Merge 3 PRs in this order: A, then B, then C?", naming each follow-up deploy. The
+  preflight refuses the whole action, naming the PR, unless every PR is mergeable (checks passed, not a draft). Then
+  repo 1 merges, its merge commit is read, its own deploy runs and the chain waits for that deploy to finish OK; then
+  repo 2, and so on. "Merge when checks pass" arms each repo's PR the same way, merging in order as each passes.
+- **The chain stops at the first failure** (a refused merge, a conflict that appeared after the preflight, a failed or
+  declined deploy) and the card says where: "Merged 1 of 3. Stopped at B: <reason>. A is merged and deployed; B and C
+  are still open." Nothing is merged after the stop. **ARIADNE never reverts anything already merged**: a revert is a
+  change to a trunk, so it is a normal job of the owner's. From a stopped chain the owner can fix and retry from B,
+  bring B's PR up to date, merge it by hand ("It is merged", per repo), or cancel (open PRs stay open).
+- **The honest gap.** Between the preflight and the last merge another PR can land on a later repo's trunk. The app
+  cannot make N merges atomic; the preflight makes it unlikely and the stop rule makes it visible.
+- **Deploys.** Each repo's own recipe, only after its own merge, in merge order. A deploy that asks holds the chain at
+  its card. Deploy state moves from one field on the job to one per repo. The job is Done when the last repo is merged
+  and deployed. A TFS repo that squash-merges cannot be chained until its merge commit can be read reliably: the chain
+  stops there with that reason.
+
+## Size, tests and review
+
+- **Each repo** is measured against its own limits (`limitsOf`: files, lines, never-small paths, lock and generated
+  files excluded), so a migration file in repo B breaches for B only, and the card names the repo. The `repos` breach
+  now fires only for a repo that is not in the job's repo list.
+- **The whole job** has its own limit, because five small diffs in five repos are not one small change: **at most 3
+  repos, and 12 files and 450 changed lines in total, however many repos there are** (approved). Overridable in the
+  primary repo's settings. A fourth repo raises the size card. The same size card appears at the same points (after
+  understand, plan, build and fix); its lines name the repo, or "whole job".
+- **Tests per repo.** The app runs and records each repo's commands in its folder (`test`, `typecheck`, `build`,
+  `lint`). A repo with no `test` command shows "not run" for that repo, in the card and the PR body, never for the job.
+- **One independent review across the diffs.** One reviewer session reads every repo's diff from its review copies.
+  Findings carry a repo. A required **contract check** lists each contract one repo changes and the other uses
+  (endpoint, type, message, package version) with the file and line on both sides; a mismatch is a finding, with a
+  failing test in the repo that is wrong. A finding for repo B sends the builder back for B only; the recheck runs per
+  affected repo plus the contract check.
+
+## Jira once
+
+The claim cards are drafted once when the job starts, for the one ticket. The PR moment is one set: one comment
+listing every PR link in order. The merge moment (merged notes, the ticket to Done) is drafted only when the last repo
+is merged and deployed, and nothing of it before. No per-repo cards. A chain that stops midway leaves the ticket
+where it was, with a note on the card, which is true. D36's parts logic is untouched: a multi-repo job is one part.
+
+## Clean-up
+
+- **Record first.** Before `git worktree add` for each repo, the app writes that repo's workspace row (job, repo name,
+  repo path, worktree path, branch, base commit, state `creating`), `ready` after setup. A crash mid-creation leaves a
+  row that clean-up finds. `workspaces` is keyed by job and repo; the primary's row stays the one `getWorkspace(job)`
+  returns, so today's callers are unchanged.
+- **Remove only what the record says,** on Done, Clear, Cancel or failure: for each row of this job, the review copy
+  then the worktree through safe-remove, one at a time, never the job folder, never a main checkout, never a path not
+  in the job's rows.
+- **Branches** (approved). Delete a job's local branch only when all three are true: the job created it (recorded),
+  ARIADNE never pushed it, and no worktree still uses it. A pushed branch stays (its PR may be open). A handed-off
+  branch stays. Never search a repo for branches by pattern; never `git worktree prune`, `git clean` or an unrecorded
+  delete.
+- **Other jobs.** A repo another job uses is never touched: worktrees are separate folders, branch names carry the job
+  id, and removal works from this job's rows.
+
+## The parts
+
+Built in this order, as the Ariadne project's MR1 to MR12. The door (MR10, MR11) is last on purpose: no multi-repo job
+can be started before the edit limits, clean-up, pull requests and merge chain exist.
+
+| Part | What | Waits on |
+|---|---|---|
+| MR1 | Data model and store: extras, per-repo PR state, workspaces keyed by job and repo | |
+| MR2 | Job folder and a worktree per repo; review copies | MR1 |
+| MR3 | Edit limits and approvals (reviewed on its own, by the owner, before MR4) | MR2 |
+| MR4 | Clean-up of per-repo workspaces and branches | MR2, MR3 |
+| MR5 | Size per repo and for the whole job; per-repo "not run" | MR1 |
+| MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check | MR3, MR5 |
+| MR7 | One PR per repo, opened after review, with per-repo merge state | MR1, MR6 |
+| MR8 | Merge chain and deploys | MR7 |
+| MR9 | Jira once | MR8 |
+| MR10 | Start form: Also changes, and the add-a-repo card | MR4, MR8, MR9 |
+| MR11 | Up next, Start there and planned jobs' extra repos; keep going's busy rule | MR4, MR8, MR9 |
+| MR12 | Docs, board and screens | MR10, MR11 |
