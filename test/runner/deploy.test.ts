@@ -375,6 +375,45 @@ describe('ff-trunk', () => {
     expect(readFileSync(join(repo, '.claude/memory/mistakes.md'), 'utf8')).toBe('a note Nick has not committed\n');
   });
 
+  it("carries on when the local live already has the job's commit, because another merge was deployed first", async () => {
+    // Two jobs merge close together. The second one's deploy fast-forwarded live past the first's merge commit, so the
+    // first's own deploy finds live ahead of its sha. Its commit is in live, so there is nothing to fast-forward.
+    const first = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', first);
+    const second = landed(['frontend/y.js']);
+    git('merge', '-q', '--ff-only', second);
+    only();
+    const { lines } = await deploy(tools(fakeExec(pi5(first), [])), first);
+    expect(lines.slice(-2)).toEqual(['ran fast-forward live', 'ran after']);
+    expect(lines).toContain(`live is already at ${second.slice(0, 7)}, which has ${first.slice(0, 7)} in it: deploying ${second.slice(0, 7)}`);
+    expect(git('rev-parse', 'live')).toBe(second);
+  });
+
+  it("doesn't go on with the tip when the local live has a commit origin doesn't", async () => {
+    const first = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', first);
+    write('docs/mine.md', 'local\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'mine');
+    only();
+    const { lines } = await deploy(tools(fakeExec(pi5(first), [])), first);
+    expect(lines.at(-1)).toBe("failed fast-forward live: the local live has 1 commit origin/live doesn't: push or move it first");
+  });
+
+  it('still says a sha is not on origin/live when live is past it and it was never merged there', async () => {
+    git('checkout', '-q', '-b', 'side');
+    write('frontend/side.js', 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'side');
+    const stray = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'live');
+    landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', 'origin/live');
+    only();
+    const { lines } = await deploy(tools(fakeExec(pi5(stray), [])), stray);
+    expect(lines.at(-1)).toBe(`failed fast-forward live: ${stray.slice(0, 7)} isn't on origin/live`);
+  });
+
   it('fetches first, so a commit merged on the remote since the last fetch is found', async () => {
     const sha = landed(['frontend/x.js']);
     git('update-ref', '-d', 'refs/remotes/origin/live');

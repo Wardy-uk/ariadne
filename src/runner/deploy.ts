@@ -247,11 +247,16 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
     }
 
     const shaRes = await git(['rev-parse', '--verify', '--quiet', `${given}^{commit}`]);
-    const sha = shaRes.stdout.trim();
-    if (shaRes.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+    const asked = shaRes.stdout.trim();
+    if (shaRes.code !== 0 || !/^[0-9a-f]{40}$/.test(asked)) {
       line(`failed ${given.slice(0, 7)}: it isn't a commit in ${r.repoPath}${r.dryRun ? ' (a dry run doesn\'t fetch: git fetch, then try again)' : ''}`);
       return finish('stopped before step 1');
     }
+    // Two jobs merged close together: the other's deploy moved the trunk past this commit. What a deploy puts live is the
+    // trunk, so it goes on with the trunk's tip, which has this commit in it. Deploying the older commit would undo the
+    // other job's deploy.
+    const sha = trunk ? await trunkTipHaving(git, trunk, asked) : asked;
+    if (sha !== asked) line(`${trunk} is already at ${sha.slice(0, 7)}, which has ${asked.slice(0, 7)} in it: deploying ${sha.slice(0, 7)}`);
 
     // <from> is read once, now: pi5's HEAD moves during the deploy, and every `when` is decided against this answer.
     const fromRes = await runCommand(exec, r.repoPath, recipe.deployedSha).catch((err: unknown) => ({ code: -1, stdout: '', stderr: hide(messageOf(err)) }));
@@ -437,6 +442,19 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
 
 /** Why restart-self fails outside a merged job's deploy in the app. */
 export const RESTART_ONLY_IN_APP = "restart-self runs only in a merged job's deploy in the app, not ctl deploy or the dev host: restart ARIADNE by hand";
+
+/**
+ * The local trunk's tip when it is past `sha` with `sha` in its history and has nothing origin lacks (so the tip is on
+ * origin); otherwise `sha`, and ff-trunk judges it as it always has.
+ */
+async function trunkTipHaving(git: (args: string[]) => Promise<ExecResult>, trunk: string, sha: string): Promise<string> {
+  const local = `refs/heads/${trunk}`;
+  const tip = (await git(['rev-parse', '--verify', '--quiet', local])).stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(tip) || tip === sha) return sha;
+  if ((await git(['merge-base', '--is-ancestor', sha, local])).code !== 0) return sha;
+  if ((await git(['merge-base', '--is-ancestor', local, `refs/remotes/origin/${trunk}`])).code !== 0) return sha;
+  return tip;
+}
 
 /** ff-trunk's checks, then (not in a dry run) the fast-forward. The trunk was fetched before step 1. */
 async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: string, sha: string, dryRun: boolean): Promise<string | null> {
