@@ -45,6 +45,8 @@ export interface PlannedJob {
   ticket?: string;
   /** `"hard": true`: its job runs build and fix on Opus, high (src/core/models.ts). Kept only where true. */
   hard?: boolean;
+  /** `"lean": true|false`: the lean lane for this job (src/core/lean.ts), over its project's setting. Kept where given. */
+  lean?: boolean;
   /** The NEURO task it was added from (the phone's add-job): kept only where given, so a file without it reads as it did. */
   neuroTask?: NeuroTask;
 }
@@ -125,6 +127,8 @@ export interface ResolvedProject {
   search?: SavedSearch;
   /** `"bypassHandoff": true` in the file: its jobs never raise the "Too big for ARIADNE?" card. Only where true. */
   bypassHandoff?: boolean;
+  /** `"lean": true` in the file: its jobs run the lean lane (src/core/lean.ts) unless a planned job says `"lean": false`. Only where true. */
+  lean?: boolean;
   /** `"budget": { ... }` in the file: this project's limits (src/core/budget.ts), over the repo's and Options'. Only where given. */
   budget?: Budget;
 }

@@ -253,6 +253,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .model-text { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .card-model.muted, .planned-model.muted { color: var(--muted); }
 .badge.hard { flex: none; padding: 0 6px; border: 1px solid var(--accent); border-radius: 8px; color: var(--accent); font-size: 11px; font-weight: 600; line-height: 1.5; }
+.badge.lean { flex: none; padding: 0 6px; border: 1px solid var(--muted); border-radius: 8px; color: var(--muted); font-size: 11px; font-weight: 600; line-height: 1.5; }
 .card-wait { font-size: 12px; font-weight: 600; color: var(--wait-text); }
 .card.failed .card-wait { color: var(--stop-text); }
 /* Up next's suggestion is a card to act on, not a job: it wraps, and only its buttons click. */

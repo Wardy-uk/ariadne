@@ -2,9 +2,10 @@
 // no step takes the laptop's own Claude Code settings (docs/claude-cli.md, "Model and effort").
 
 import type { Job } from './job.js';
+import { leanOf } from './lean.js';
 
 /** The steps that run a Claude session: one row each in Options. `chat` is the window's chat, which belongs to no job. */
-export const MODEL_STEPS = ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'update', 'plan-phase', 'chat'] as const;
+export const MODEL_STEPS = ['understand', 'plan', 'build', 'review', 'review-lean', 'fix', 'recheck', 'update', 'plan-phase', 'chat'] as const;
 export type ModelStep = (typeof MODEL_STEPS)[number];
 
 /** `claude --effort`'s levels, as `claude --help` lists them (2.1.341). */
@@ -33,6 +34,8 @@ export const MODEL_DEFAULTS: ModelSettings = {
   plan: OPUS_HIGH,
   build: SONNET_HIGH,
   review: OPUS_HIGH,
+  // A lean job's review (D58): the one independent check it keeps, on the cheaper model.
+  'review-lean': SONNET_MEDIUM,
   fix: SONNET_HIGH,
   recheck: SONNET_MEDIUM,
   update: SONNET_MEDIUM,
@@ -82,10 +85,12 @@ export function parseModelSettings(raw: unknown): ModelSettings | string {
 }
 
 /** A job marked hard, or a step retried on Opus: build and fix (or that step) on Opus, high. */
-export function modelFor(step: ModelStep, job: Pick<Job, 'hard' | 'opusSteps'>, settings: ModelSettings): StepModel {
+export function modelFor(step: ModelStep, job: Pick<Job, 'hard' | 'opusSteps'> & Partial<Pick<Job, 'lean' | 'kind' | 'ticketKey'>>, settings: ModelSettings): StepModel {
   if ((job.hard ?? false) && (step === 'build' || step === 'fix')) return OPUS_HIGH;
   if ((job.opusSteps ?? []).includes(step)) return OPUS_HIGH;
-  return settings[step] ?? MODEL_DEFAULTS[step];
+  // A lean job's review has its own row; Retry on Opus above still wins.
+  const row: ModelStep = step === 'review' && leanOf(job) ? 'review-lean' : step;
+  return settings[row] ?? MODEL_DEFAULTS[row];
 }
 
 /** An Opus model, by alias or full name. */

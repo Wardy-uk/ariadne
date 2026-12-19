@@ -58,6 +58,7 @@ import {
   viewOf,
 } from '../core/project.js';
 import { type GoalsView, goalsLines, goalsOf } from '../core/goals.js';
+import { plannedIsLean } from '../core/lean.js';
 import { ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
 import type { PlannedDraft } from '../core/workitem.js';
@@ -150,6 +151,7 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
   const search = parseSearch(raw.search);
   if (typeof search === 'string') return search;
   if (raw.bypassHandoff !== undefined && typeof raw.bypassHandoff !== 'boolean') return '"bypassHandoff" is true or false';
+  if (raw.lean !== undefined && typeof raw.lean !== 'boolean') return '"lean" is true or false';
   // A bad budget refuses the file, naming the field, as a bad bypassHandoff does.
   const budget = raw.budget === undefined ? null : parseBudget(raw.budget, 'the project');
   if (budget !== null && 'error' in budget) return budget.error;
@@ -157,6 +159,7 @@ export function parseProject(text: string, file: string, repos: KnownRepoName[])
   // Only where the file has one, so a file without it reads back exactly as it did.
   if (search !== null) project.search = search;
   if (raw.bypassHandoff === true) project.bypassHandoff = true;
+  if (raw.lean === true) project.lean = true;
   if (budget !== null) project.budget = budget.budget;
   return project;
 }
@@ -204,6 +207,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (job.ticket !== undefined && (ticket === null || !WORK_ITEM_KEY.test(ticket))) return `${at}: "ticket" should be a work item key, like ND-123`;
   if (job.ticket !== undefined && addRepo) return `${at}: an add-repo step has no "ticket"`;
   if (job.hard !== undefined && typeof job.hard !== 'boolean') return `${at}: "hard" is true or false`;
+  if (job.lean !== undefined && typeof job.lean !== 'boolean') return `${at}: "lean" is true or false`;
   const neuroTask = job.neuroTask === undefined ? null : neuroTaskOf(job.neuroTask);
   if (typeof neuroTask === 'string') return `${at}: ${neuroTask}`;
   if (neuroTask !== null && addRepo) return `${at}: an add-repo step has no "neuroTask"`;
@@ -223,6 +227,7 @@ function parsePlanned(job: unknown, at: string): PlannedJob | string {
   if (isMoscow(job.moscow)) planned.moscow = job.moscow;
   if (ticket !== null) planned.ticket = ticket;
   if (job.hard === true) planned.hard = true;
+  if (typeof job.lean === 'boolean') planned.lean = job.lean;
   if (neuroTask !== null) planned.neuroTask = neuroTask;
   return planned;
 }
@@ -967,6 +972,7 @@ export class Projects {
         project: { project: project.name, plannedId: planned.id },
         ...(planned.hard === true ? { hard: true } : {}),
         ...(project.bypassHandoff === true ? { sizeBypass: true } : {}),
+        ...(plannedIsLean(planned, project) ? { lean: true } : {}),
         ...(question !== null ? { waiting: { kind: 'question' as const, text: question } } : {}),
       });
       this.errors.delete(key);

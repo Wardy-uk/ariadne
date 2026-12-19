@@ -51,6 +51,7 @@ import {
   shortSha,
   stageOf,
 } from './job.js';
+import { leanOf } from './lean.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 import { type Breach, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, sizeWhyLine } from './size.js';
@@ -1233,8 +1234,13 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       // The tripwire: a diff past a limit stops the job here, before review, whoever the builder is.
       return sizeCheck(job, check.size, 'build', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
 
-    case 'fix':
-      return sizeCheck(job, check.size, 'fix', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+    case 'fix': {
+      const tripped = sizeCheck(job, check.size, 'fix', false, at);
+      if (tripped) return tripped;
+      // A lean job has no recheck (D58): the fix's own tests are its evidence, and the PR is Nick's to read.
+      if (leanOf(job)) return wait(moveStage({ ...job, reviewPasses: job.reviewPasses + 1 }, 'pr', at), { kind: 'open-pr' });
+      return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+    }
 
     case 'review':
     case 'recheck': {

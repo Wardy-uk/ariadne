@@ -40,6 +40,7 @@ import {
 } from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
 import { type EffectiveBudget, budgetDefaults, budgetHandoff, budgetHit, effectiveBudget } from '../core/budget.js';
+import { leanBrief, leanOf } from '../core/lean.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
 import { type RevisedText, reviseArgs, revisePrompt, reviseReply, reviseSettings } from '../core/revise.js';
 import { type TicketPart, partsPlan, plannedState } from '../core/project.js';
@@ -55,7 +56,7 @@ import { cardReason, readOnlyWhy } from './readonly.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { projectSizeLimits, readBudgetSettings } from './settings.js';
-import { type HandoverFile, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
+import { type HandoverFile, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
@@ -997,6 +998,11 @@ export class Runner {
         this.server.answer(effect.id, effect.allow);
         return;
       case 'RunStep':
+        // A lean job's understand is the app writing the brief from the request: no Claude session (D58).
+        if (effect.step === 'understand' && leanOf(after)) {
+          this.track(after.id, this.leanUnderstand(after.id));
+          return;
+        }
         // A run held on a budget card was an answer to a question too, if it was: Continue gives it the same prompt.
         this.track(after.id, this.runStep(after.id, effect, before.waiting?.kind === 'question' || (before.waiting?.kind === 'budget' && before.waiting.held.answering)));
         return;
@@ -2166,6 +2172,27 @@ export class Runner {
     if (typeof project === 'string') return project;
     const checked = parsePhasePlan(planMd, project, repos);
     return typeof checked === 'string' ? checked : null;
+  }
+
+  /**
+   * A lean job's understand (D58): the worktree is made, and brief.md and done-when.md are written from the request, with
+   * no Claude run and no cost. It ends as understand does, saying nothing is to be planned, so the job goes to build.
+   */
+  private async leanUnderstand(jobId: string): Promise<void> {
+    let outcome: StepOutcome;
+    try {
+      await this.moving.get(jobId);
+      const job = this.mustGetJob(jobId);
+      const w = await this.workspace(job);
+      const lean = leanBrief(job.request);
+      writeHandover(w.worktree, 'brief.md', lean.brief);
+      writeHandover(w.worktree, 'done-when.md', `${lean.doneWhen}\n`);
+      outcome = { kind: 'finished', check: { briefExists: true, doneWhenExists: true, visibleChange: false, title: lean.title, summary: lean.summary } };
+    } catch (err) {
+      outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) };
+    }
+    if (this.halted) return;
+    this.dispatch(jobId, { type: 'StepEnded', step: 'understand', outcome });
   }
 
   private async appStep(
