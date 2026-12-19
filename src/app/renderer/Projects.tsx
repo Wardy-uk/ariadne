@@ -10,7 +10,7 @@ import { budgetWords } from '../../core/budget.js';
 import { type DragEvent, useState } from 'react';
 import type { Moscow, PlanShape, PlannedView, ProjectMove, ProjectView } from '../../core/project.js';
 import { MOSCOW_LABEL, MOSCOW_ORDER, doneCount, hideDone, phaseLine, progressLine, stepMove, stepTarget } from '../../core/project.js';
-import { plannedTitle } from '../../core/title.js';
+import { plannedLine, plannedTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { COLUMNS, type ModelTag } from '../board.js';
 import { type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../box.js';
@@ -451,8 +451,9 @@ export function RowSaid({ said, yes, no }: { said: MoveSaid; yes: (move: Project
 }
 
 /**
- * A planned job's short title (`plannedTitle`). When that isn't the whole request, the request opens under it with a
- * click; a request already short enough is just its text.
+ * A planned job's summary: its request's first line (`plannedLine`), which the row cuts to the width it has. When the
+ * request is more than a short title, the whole request opens under it with a click; a request already short enough is
+ * just its text.
  */
 export function PlannedText({ job }: { job: Pick<PlannedView, 'request' | 'repo' | 'kind'> }) {
   const title = plannedTitle(job);
@@ -460,7 +461,7 @@ export function PlannedText({ job }: { job: Pick<PlannedView, 'request' | 'repo'
   if (title === whole) return <span className="planned-title">{title}</span>;
   return (
     <details className="planned-request">
-      <summary className="planned-title">{title}</summary>
+      <summary className="planned-title">{plannedLine(job)}</summary>
       <p className="request">{job.request.trim()}</p>
     </details>
   );
