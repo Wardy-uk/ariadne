@@ -17,7 +17,7 @@ import { ProjectScreen } from '../../src/app/renderer/ProjectScreen.js';
 import { ProjectPhases, Projects, RowSaid } from '../../src/app/renderer/Projects.js';
 import { type Job, createJob, waitsOnYou } from '../../src/core/job.js';
 import { type PlannedView, type ProjectView, doneCount, hideDone, stepMove, stepTarget } from '../../src/core/project.js';
-import { TITLE_MAX, plannedTitle, shortTitle } from '../../src/core/title.js';
+import { TITLE_MAX, plannedLine, plannedTitle, shortTitle } from '../../src/core/title.js';
 import type { ProjectsView } from '../../src/runner/projects.js';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -349,7 +349,7 @@ describe('planned jobs on the project screen (check 9)', () => {
     const p = big('Alpha');
     const html = screen(p);
     for (const j of p.phases[0]!.jobs) {
-      const title = shortTitle(j.request);
+      const title = plannedLine(j);
       expect(html, j.id).toContain(`<summary class="planned-title">${title}</summary>`);
       // The whole request is there only inside its <details>, under the summary.
       const at = html.indexOf(j.request);
@@ -363,7 +363,28 @@ describe('planned jobs on the project screen (check 9)', () => {
     const html = screen(ariadne());
     expect(html).toContain('<span class="planned-title">Do B2</span>');
     expect(html).not.toContain('<summary class="planned-title">Do B2</summary>');
-    expect(html).toContain(`<summary class="planned-title">${shortTitle(B1_REQUEST)}</summary>`);
+    // The summary is the request's whole first line, not the 59-character title: the window cuts it to the width it has.
+    expect(html).toContain(`<summary class="planned-title">${B1_REQUEST}</summary>`);
+  });
+
+  it('plannedLine: the first line of the request, whitespace collapsed and never cut; an Add a repo step is "Add <repo>"', () => {
+    const long = 'Nick, 16 Dec 2026: from NEURO, for a task that already has a card, add it to ARIADNE as a job with its brief';
+    expect(long.length).toBeGreaterThan(TITLE_MAX);
+    expect(plannedLine({ request: long, repo: 'neuro', kind: 'job' })).toBe(long);
+    expect(plannedLine({ request: `\n  First   line\there\nSecond line`, repo: 'neuro', kind: 'job' })).toBe('First line here');
+    expect(plannedLine({ request: 'Clone it', repo: 'nuero', kind: 'add-repo' })).toBe('Add nuero');
+  });
+
+  it('lets a closed row\'s summary run the whole width left of the buttons: no wrapping until the request is opened', () => {
+    const css = read('src', 'app', 'renderer', 'styles.css');
+    const rule = (selector: string): string => {
+      const at = css.indexOf(`\n${selector} {`);
+      expect(at, selector).toBeGreaterThan(-1);
+      return css.slice(at, css.indexOf('}', at));
+    };
+    expect(rule('.planned-text')).toContain('min-width: 0');
+    expect(rule('.planned-text:not(:has(details[open]))')).toContain('flex-wrap: nowrap');
+    expect(rule('.planned-text > details')).toContain('flex: 0 1 auto');
   });
 
   it('draws each planned job as its own row, divided from the next, its id and status at the top and its title on one line', () => {
@@ -375,7 +396,7 @@ describe('planned jobs on the project screen (check 9)', () => {
       const j = p.phases[0]!.jobs[i]!;
       // One job per row: its id first, then its title, and no other job's id or title.
       expect(row.indexOf(`<span class="planned-id">${j.id}</span>`), j.id).toBeGreaterThan(-1);
-      expect(row.indexOf(`<span class="planned-id">${j.id}</span>`)).toBeLessThan(row.indexOf(shortTitle(j.request)));
+      expect(row.indexOf(`<span class="planned-id">${j.id}</span>`)).toBeLessThan(row.indexOf(plannedLine(j)));
       for (const other of p.phases[0]!.jobs.filter((o) => o.id !== j.id)) expect(row).not.toContain(`>${other.id}<`);
     }
     const css = read('src', 'app', 'renderer', 'styles.css');
@@ -429,7 +450,7 @@ describe('the Plans screen (checks 12 to 14)', () => {
     const [first] = groups(html);
     const inside = first!.slice(first!.indexOf('</summary>'));
     for (const label of ['Start', 'Skip', 'Start anyway', 'Building']) expect(inside).toContain(`>${label}</button>`);
-    expect(inside).toContain(`>${shortTitle(B1_REQUEST)}</summary>`);
+    expect(inside).toContain(`>${B1_REQUEST}</summary>`);
     expect(first!.slice(0, first!.indexOf('</summary>'))).toContain('>Open project screen</button>');
     expect(read('src', 'app', 'renderer', 'Plans.tsx')).toMatch(/e\.preventDefault\(\);\s*openProject\(p\.name\);/);
   });

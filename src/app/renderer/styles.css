@@ -358,7 +358,13 @@ input, select { height: 40px; box-sizing: border-box; }
 /* Buttons exactly the row's line height, so a row with buttons is as tall as one with a link or a note. */
 .planned-actions button { box-sizing: border-box; height: 30px; min-height: 0; line-height: 1; }
 /* A planned job's short title; the whole request opens under it. Not the handover files' monospace summaries. */
-.planned-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; }
+.planned-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 6px; min-width: 0; }
+/* Closed, the summary runs the whole width left of the buttons (cut with … where it ends) and what follows it stays on its
+   line; opened, the row wraps again so the request drops under it. */
+.planned-text:not(:has(details[open])) { flex-wrap: nowrap; }
+.planned-text > * { flex: none; }
+.planned-text > details { flex: 0 1 auto; }
+.planned-text > .small { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .planned-title { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
 .panel .planned-text details, .plan-group .planned-text details { border-top: 0; padding: 0; min-width: 0; max-width: 100%; }
 .panel .planned-text summary, .plan-group .planned-text summary { font-family: inherit; color: inherit; }
