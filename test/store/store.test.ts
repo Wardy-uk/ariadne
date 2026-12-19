@@ -106,13 +106,18 @@ describe('the store', () => {
       'duration_ms', 'num_turns', 'cost_usd', 'claude_path', 'claude_version', 'model', 'effort', 'model_used',
       // Cost telemetry (17 Dec 2026): tokens and per-model usage from the result event.
       'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens', 'model_usage',
+      // Time (18 Dec 2026): the usage reading at the run's end, as JSON text.
+      'usage',
     ]);
     const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((t) => t.name).sort();
     // project_switches is the projects' keep going switch, accounts Setup's confirmed accounts, and feedback the outbox of
     // items to Jira (what a person or a job's notes said, already meant to leave): none is a step's activity.
     // safety_checks (17 Dec 2026) is one row per safety check, for the guardrail scorecard: its tokens and cost, the action
     // class and the verdict, never the command (asserted below).
-    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'step_runs', 'workspaces']);
+    // time_intervals and time_state (18 Dec 2026) hold the clocks' intervals (a clock, a step or stage name, a card's kind,
+    // times) and the heartbeat: no tool call text and nothing a step wrote.
+    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'step_runs', 'time_intervals', 'time_state', 'workspaces']);
+    expect(columns('time_intervals')).toEqual(['id', 'job_id', 'step', 'stage', 'clock', 'start', 'end', 'kind', 'ref']);
     expect(columns('safety_checks')).toEqual([
       'id', 'job_id', 'step', 'at', 'action_class', 'verdict', 'saved_card', 'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens', 'cost_usd', 'model_usage',
     ]);

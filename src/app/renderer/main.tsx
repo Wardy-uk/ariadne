@@ -101,6 +101,14 @@ function App() {
     };
   }, [load, setJobId]);
 
+  // What the window is showing, for the attended clock: told to the main process when the view or job changes and on
+  // each redraw (`state` is new on every changed signal). Only the last value is kept there, in memory.
+  useEffect(() => {
+    const onJob = jobId !== null && (state?.jobs.some((j) => j.id === jobId) ?? false);
+    const shown = onJob ? 'job' : projectName ? 'project' : view === 'agents' ? 'board' : view;
+    void window.workLoop.showing?.(shown, onJob ? jobId : null)?.catch(() => undefined);
+  }, [state, jobId, projectName, view]);
+
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
   // Every job that waits on you, and each tool now signed in to another account than the one confirmed.

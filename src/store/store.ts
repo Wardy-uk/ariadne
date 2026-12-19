@@ -8,6 +8,7 @@ import type { FeedbackItem } from '../core/feedback.js';
 import type { SafetyCheck } from '../core/friction.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
 import { isSignInTool } from '../core/signin.js';
+import type { Clock, Interval, StoredInterval } from '../core/time.js';
 import type { Dismissal } from '../core/upnext.js';
 
 /** Where a job's work happens. The runner's business, not the machine's. */
@@ -56,6 +57,11 @@ export interface StepRun {
   cacheCreationTokens?: number | null;
   cacheReadTokens?: number | null;
   modelUsage?: ModelUsage | null;
+  /**
+   * The usage reading (the runner's `UsageReading`: when it came in, and its windows) as JSON text, taken as the run
+   * ended. Null when no step had sent one yet, and in runs saved before.
+   */
+  usage?: string | null;
 }
 
 /** An approval card, kept after it is answered: what asked, and what Nick said. */
@@ -148,6 +154,12 @@ export class Store {
         action_class TEXT NOT NULL, verdict TEXT NOT NULL, saved_card INTEGER NOT NULL,
         input_tokens INTEGER, output_tokens INTEGER, cache_creation_tokens INTEGER, cache_read_tokens INTEGER,
         cost_usd REAL, model_usage TEXT);
+      CREATE TABLE IF NOT EXISTS time_intervals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, step TEXT, stage TEXT, clock TEXT NOT NULL,
+        start TEXT NOT NULL, end TEXT, kind TEXT, ref TEXT);
+      CREATE INDEX IF NOT EXISTS time_intervals_job ON time_intervals (job_id);
+      CREATE INDEX IF NOT EXISTS time_intervals_end ON time_intervals (end);
+      CREATE TABLE IF NOT EXISTS time_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -160,6 +172,8 @@ export class Store {
       if (!columns.includes(column)) this.db.exec(`ALTER TABLE step_runs ADD COLUMN ${column} INTEGER`);
     }
     if (!columns.includes('model_usage')) this.db.exec('ALTER TABLE step_runs ADD COLUMN model_usage TEXT');
+    // Time (18 Dec 2026): the usage reading at the run's end, as JSON text; null when none was read.
+    if (!columns.includes('usage')) this.db.exec('ALTER TABLE step_runs ADD COLUMN usage TEXT');
   }
 
   close(): void {
@@ -483,7 +497,7 @@ export class Store {
     return this.runs('WHERE model IS NOT NULL AND id IN (SELECT MAX(id) FROM step_runs WHERE model IS NOT NULL GROUP BY job_id)');
   }
 
-  private runs(where: string, ...params: string[]): StepRun[] {
+  private runs(where: string, ...params: (string | number)[]): StepRun[] {
     if (this.closed) return [];
     const rows = this.db.prepare(`SELECT * FROM step_runs ${where} ORDER BY id`).all(...params) as Record<
       string,
@@ -512,7 +526,77 @@ export class Store {
       cacheCreationTokens: (r.cache_creation_tokens as number | null) ?? null,
       cacheReadTokens: (r.cache_read_tokens as number | null) ?? null,
       modelUsage: parseModelUsage(r.model_usage),
+      usage: (r.usage as string | null) ?? null,
     }));
+  }
+
+  /** The run with this id, or null. */
+  runOf(id: number): StepRun | null {
+    return this.runs('WHERE id = ?', id)[0] ?? null;
+  }
+
+  /** The usage reading at a run's end, as JSON text (null for none). */
+  setRunUsage(id: number, json: string | null): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE step_runs SET usage = ? WHERE id = ?').run(json, id);
+  }
+
+  /** Writes one interval (a clock's stretch) and gives its id. 0 once the store is closed. */
+  addInterval(i: Interval): number {
+    if (this.closed) return 0;
+    const r = this.db
+      .prepare('INSERT INTO time_intervals (job_id, step, stage, clock, start, end, kind, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(i.jobId, i.step, i.stage, i.clock, i.start, i.end, i.kind, i.ref);
+    return Number(r.lastInsertRowid);
+  }
+
+  /** Sets an interval's end: closes an open one, or moves the end of an attended stretch a sample later. */
+  closeInterval(id: number, end: string): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE time_intervals SET end = ? WHERE id = ?').run(end, id);
+  }
+
+  /** Every interval still open (no end), oldest first: after a crash these are the ones to close. */
+  openIntervals(): StoredInterval[] {
+    return this.intervals('WHERE end IS NULL');
+  }
+
+  /** A job's intervals of all three clocks (a gap is no job's), oldest first. Never summed: each stands on its own. */
+  intervalsFor(jobId: string): StoredInterval[] {
+    return this.intervals('WHERE job_id = ?', jobId);
+  }
+
+  /** Every interval of every clock, gaps included, oldest first. */
+  allIntervals(): StoredInterval[] {
+    return this.intervals('');
+  }
+
+  private intervals(where: string, ...params: string[]): StoredInterval[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare(`SELECT * FROM time_intervals ${where} ORDER BY start, id`).all(...params) as Record<string, string | number | null>[];
+    return rows.map((r) => ({
+      id: Number(r.id),
+      jobId: (r.job_id as string | null) ?? null,
+      step: (r.step as string | null) ?? null,
+      stage: (r.stage as string | null) ?? null,
+      clock: r.clock as Clock,
+      start: r.start as string,
+      end: (r.end as string | null) ?? null,
+      kind: (r.kind as string | null) ?? null,
+      ref: (r.ref as string | null) ?? null,
+    }));
+  }
+
+  /** The last time the app said it was running (ISO), or null before one. */
+  lastHeartbeat(): string | null {
+    if (this.closed) return null;
+    const row = this.db.prepare("SELECT value FROM time_state WHERE key = 'heartbeat'").get() as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setHeartbeat(at: string): void {
+    if (this.closed) return;
+    this.db.prepare("INSERT OR REPLACE INTO time_state (key, value) VALUES ('heartbeat', ?)").run(at);
   }
 }
 

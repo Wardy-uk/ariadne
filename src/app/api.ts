@@ -326,6 +326,12 @@ export interface WorkLoopApi {
    * the form closes without it, or null when it couldn't be taken. Optional: a host with no feedback (NEURO's) leaves it out.
    */
   feedbackScreenshot?(): Promise<FeedbackShot | null>;
+  /**
+   * What the window is showing (`job` with the job's id, `board`, or another view's name), sent when it changes and on
+   * each redraw, for the attended clock (src/core/time.ts). The main process keeps the last value in memory only.
+   * Optional: a host with no clock leaves it out.
+   */
+  showing?(view: string, jobId: string | null): Promise<void>;
   /** The Feedback form closed: its screenshot is deleted, unless a kept item will still send it. */
   dropFeedbackScreenshot?(id: string): Promise<void>;
   /**
@@ -449,6 +455,7 @@ export const CHANNELS = {
   setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
   feedbackScreenshot: 'work-loop:feedback-screenshot',
+  showing: 'work-loop:showing',
   dropFeedbackScreenshot: 'work-loop:drop-feedback-screenshot',
   sendFeedback: 'work-loop:send-feedback',
   feedbackReview: 'work-loop:feedback-review',
