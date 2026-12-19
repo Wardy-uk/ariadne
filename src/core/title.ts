@@ -81,6 +81,15 @@ export function plannedTitle(planned: {
   return shortTitle(planned.request);
 }
 
+/**
+ * A planned job's summary line on the project screen: `Add <repo>` for an Add a repo step, else the request's first line,
+ * whitespace collapsed and not cut. The window cuts it to the width the row has, so it fills the space beside the buttons.
+ */
+export function plannedLine(planned: { request: string; repo: string; kind?: 'job' | 'add-repo' | undefined }): string {
+  if (planned.kind === 'add-repo') return `Add ${planned.repo}`;
+  return (planned.request.split(/\r?\n/).find((l) => l.trim() !== '') ?? '').replace(/\s+/g, ' ').trim();
+}
+
 /** The job's one-line summary, or null until it has one. */
 export function displaySummary(job: { summary?: string | null }): string | null {
   return job.summary ?? null;
