@@ -20,6 +20,7 @@ import {
   type ThemeChoice,
   budgetInputOf,
   budgetRowsOf,
+  novaRowOf,
   optionsRowsOf,
   pauseInputOf,
   settingsOfRows,
@@ -105,6 +106,33 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
       setTheme(before);
       setThemeError(why);
     }
+  };
+
+  // The NOVA address saves with its own Save; sign-in and sign-out act at once. The status line is the view's, so it follows the state.
+  const novaView = view.nova ?? null;
+  const [novaAddress, setNovaAddress] = useState(novaView?.address ?? '');
+  const [novaSaid, setNovaSaid] = useState<{ ok: boolean; text: string } | null>(null);
+  const [novaBusy, setNovaBusy] = useState(false);
+  useEffect(() => setNovaAddress(novaView?.address ?? ''), [novaView?.address]);
+  const nova = novaView ? novaRowOf(novaView) : { status: '', button: null };
+  const asText = (err: unknown): string => (err instanceof Error ? err.message : String(err));
+  const saveNova = async (): Promise<void> => {
+    if (!api.novaSaveAddress) return;
+    const why = await api.novaSaveAddress(novaAddress).catch(asText);
+    setNovaSaid(why === null ? { ok: true, text: novaAddress.trim() === '' ? 'Saved: sync is off.' : 'Saved.' } : { ok: false, text: why });
+  };
+  const signInNova = async (): Promise<void> => {
+    if (!api.novaSignIn) return;
+    setNovaBusy(true);
+    setNovaSaid({ ok: true, text: 'Finish signing in in your browser…' });
+    const why = await api.novaSignIn().catch(asText);
+    setNovaBusy(false);
+    setNovaSaid(why === null ? { ok: true, text: 'Signed in.' } : { ok: false, text: why });
+  };
+  const signOutNova = async (): Promise<void> => {
+    if (!api.novaSignOut) return;
+    await api.novaSignOut().catch(asText);
+    setNovaSaid({ ok: true, text: 'Signed out: the sign-in is deleted.' });
   };
 
   const editBudget = (key: BudgetRow['key'], change: Partial<Pick<BudgetRow, 'limit' | 'raiseBy'>>): void => {
@@ -260,6 +288,36 @@ export function Options({ view, back }: { view: OptionsView; back: () => void })
         ))}
       </div>
       {themeError && <p className="error">{themeError}</p>}
+      {view.nova && (
+        <section aria-labelledby="nova-h" className="nova">
+          <h2 id="nova-h">NOVA</h2>
+          <p className="muted">
+            ARIADNE tells NOVA each job’s stage changes, its questions and what each run used, so the team board can show them. If NOVA is down it
+            keeps them and sends them in order when it is back. Leave the address empty and nothing is sent.
+          </p>
+          <div className="actions">
+            <label>
+              NOVA address{' '}
+              <input aria-label="NOVA address" placeholder="https://…" value={novaAddress} onChange={(e) => { setNovaSaid(null); setNovaAddress(e.target.value); }} />
+            </label>
+            <button type="button" className="primary" disabled={!api.novaSaveAddress} onClick={() => void saveNova()}>
+              Save
+            </button>
+            {nova.button === 'sign-in' && (
+              <button type="button" disabled={!api.novaSignIn || novaBusy} onClick={() => void signInNova()}>
+                Sign in to NOVA
+              </button>
+            )}
+            {nova.button === 'sign-out' && (
+              <button type="button" disabled={!api.novaSignOut} onClick={() => void signOutNova()}>
+                Sign out
+              </button>
+            )}
+          </div>
+          <p className="muted">{nova.status}</p>
+          {novaSaid && <p className={novaSaid.ok ? 'muted' : 'error'}>{novaSaid.text}</p>}
+        </section>
+      )}
       {view.budget && (
         <section aria-labelledby="budgets-h" className="budgets">
           <h2 id="budgets-h">Budgets</h2>

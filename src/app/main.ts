@@ -7,7 +7,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, safeStorage, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
@@ -21,13 +21,14 @@ import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readBudgetSettings, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readNovaAddress, saveNovaAddress, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
-import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
+import { Reporter, copyIdOf, readDestinations, watchDestinations } from '../runner/destinations.js';
+import { NovaSync } from '../runner/novasync.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
 import { type ReviewItem, checkInput, sentLineOf } from '../core/feedback.js';
@@ -202,6 +203,7 @@ const runner: Runner = new Runner({
     changed();
     // A step started or ended, a card came or was answered, a job moved: NEURO hears of it (debounced).
     reporter.changed();
+    novaReport();
     // Keep going looks again whenever a job changes: one merged or ended may free a repo or offer the next.
     void projects.tick();
   },
@@ -376,6 +378,26 @@ const reporter = new Reporter({
   readCredential: credentialReader(exec),
   onStatus: () => changed(),
 });
+/**
+ * Each job's stage changes, questions and finished runs' usage to NOVA's /api/dev-jobs, signed in as the engineer by a
+ * browser sign-in (src/runner/novasync.ts). The token is kept only through Electron's safeStorage: with no encryption
+ * available there is no sign-in at all. With no NOVA address in settings.json sync is off. The dev host has none.
+ */
+const nova = new NovaSync({
+  dataDir,
+  address: () => readNovaAddress(dataDir),
+  vault: {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (text) => safeStorage.encryptString(text),
+    decrypt: (data) => safeStorage.decryptString(data),
+  },
+  fetch,
+  openBrowser: (url) => shell.openExternal(url),
+  copyId: copyIdOf(hostname()),
+  onChange: () => changed(),
+});
+/** What NOVA is told is worked out from the jobs as they stand, at most once a second (never per tool call). */
+const novaReport = life.debounced(1000, () => nova.report(store.allJobs(), (id) => store.runsFor(id)));
 /** Closes the destinations.json watch. */
 let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
@@ -835,6 +857,7 @@ function quit(): void {
       { name: 'the chat', stop: () => chat.stop() },
       { name: 'feedback', stop: () => feedback.stop() },
       { name: 'the reporter', stop: () => reporter.stop() },
+      { name: 'NOVA sync', stop: () => nova.stop() },
       { name: 'the destinations watch', stop: () => unwatchDestinations() },
       { name: 'projects', stop: () => projects.stop() },
       { name: 'the repos watch', stop: () => unwatchRepos() },
@@ -950,9 +973,10 @@ function modelsView(): OptionsView {
   const sizes = readSizeLimits(dataDir);
   const sizeLimits = { projects: projects.views().projects.map((p) => p.name), saved: sizes.limits, notes: sizes.notes };
   const theme = readThemeSetting(dataDir);
+  const novaOptions = { address: readNovaAddress(dataDir), state: nova.state() };
   return 'error' in read
-    ? { rows: optionsRowsOf(null), error: read.error, pause, budget, sizeLimits, theme }
-    : { rows: optionsRowsOf(read), error: null, pause, budget, sizeLimits, theme };
+    ? { rows: optionsRowsOf(null), error: read.error, pause, budget, sizeLimits, theme, nova: novaOptions }
+    : { rows: optionsRowsOf(read), error: null, pause, budget, sizeLimits, theme, nova: novaOptions };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -986,6 +1010,7 @@ function handle(): void {
       activity: runner.activity(),
       usage: runner.usage(),
       destinations: reporter.status(),
+      nova: nova.state(),
     };
     const rows = setup.rows();
     const goalsNow = projects.goalsView(jobs);
@@ -1060,6 +1085,24 @@ function handle(): void {
     if (why === null) nativeTheme.themeSource = readThemeSetting(dataDir);
     changed();
     return why;
+  });
+
+  // Options' NOVA: the address (blank is sync off), the browser sign-in and sign-out. The window gets reasons and state, never the token.
+  ipcMain.handle(CHANNELS.novaSaveAddress, (_e, address: unknown): string | null => {
+    const why = saveNovaAddress(dataDir, address);
+    changed();
+    if (why === null) novaReport();
+    return why;
+  });
+  ipcMain.handle(CHANNELS.novaSignIn, async (): Promise<string | null> => {
+    const why = await nova.signIn();
+    changed();
+    return why;
+  });
+  ipcMain.handle(CHANNELS.novaSignOut, (): null => {
+    nova.signOut();
+    changed();
+    return null;
   });
 
   // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
@@ -1544,6 +1587,9 @@ async function startUp(): Promise<void> {
   void projects.tick();
   // Reports to NEURO from now on (a report at once, then each change and each minute); never from the dev host.
   reporter.start();
+  // NOVA: what is new is queued now, and what is queued is retried every minute (a down NOVA never stops anything).
+  novaReport();
+  life.every(60_000, () => void nova.flush());
   // Feedback kept from before (twg signed out, the app closed mid-send) is tried now, then every 5 minutes.
   feedback.start();
   // pid: npm run update waits for this process to be gone before it starts the app again.
