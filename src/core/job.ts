@@ -369,6 +369,12 @@ export interface Job {
    * had pressed Carry on (each pass recorded on `sizeOverrides`). Read `?? false`; the machine never reads a project file.
    */
   sizeBypass?: boolean;
+  /**
+   * The lean lane (D58; src/core/lean.ts): the app writes the brief itself, so no understand, plan or recheck runs, and the
+   * review is on its own row. Set at launch from the project's or the planned job's `"lean"`, only where true; whether it
+   * applies is `leanOf`. Read `?? false`.
+   */
+  lean?: boolean;
   /** The steps Nick chose Retry on Opus for: they run on Opus, high, on this job from then on. Read `?? []`. */
   opusSteps?: ModelStep[];
   /**
@@ -666,6 +672,8 @@ export interface NewJob {
   hard?: boolean;
   /** The project carries on past the size card for every job (`bypassHandoff`). */
   sizeBypass?: boolean;
+  /** The lean lane: see `Job.lean`. */
+  lean?: boolean;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -707,6 +715,7 @@ export function createJob(input: NewJob, at: string): Job {
     signIn: [],
     hard: input.hard ?? false,
     ...(input.sizeBypass === true ? { sizeBypass: true } : {}),
+    ...(input.lean === true ? { lean: true } : {}),
     opusSteps: [],
     stepFailures: [],
   };

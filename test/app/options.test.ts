@@ -15,6 +15,7 @@ describe('the Options screen (check 6)', () => {
       ['Plan', 'opus', 'high'],
       ['Build', 'sonnet', 'high'],
       ['Independent review', 'opus', 'high'],
+      ['Review (lean job)', 'sonnet', 'medium'],
       ['Fix', 'sonnet', 'high'],
       ['Review again', 'sonnet', 'medium'],
       ['Bring up to date', 'sonnet', 'medium'],

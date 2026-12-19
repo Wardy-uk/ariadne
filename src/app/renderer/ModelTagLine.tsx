@@ -12,6 +12,11 @@ export function ModelTagLine({ tag, className = 'card-line card-model' }: { tag:
   return (
     <span className={`${className} ${tag.tone}`} {...(tag.title !== null ? { title: tag.title } : {})}>
       <span className="model-text">{tag.text}</span>
+      {tag.lean === true && (
+        <span className="badge lean" title="Lean: no understand, plan or recheck; one review on its own row">
+          Lean
+        </span>
+      )}
       {tag.hard && (
         <span className="badge hard" title="Hard: build and fix run on Opus, high">
           Hard

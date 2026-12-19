@@ -74,6 +74,12 @@ A job with nothing counted gives 0. If the first build or a counted run has no c
 marked incomplete, not 0). The screen shows the median and average across jobs, by build model and effort and by review
 model, so you can see whether a change (a better plan, an Opus review) lowers the cost of getting to merged.
 
+### Lean against full
+
+Cost to delivered also splits merged jobs into the **lean lane** (docs/lean.md) and the full process: each lane's average and
+median over complete jobs, the number of merged jobs behind it, fix runs and send-backs per job, and "too few jobs to tell"
+under ten. It is read from the job's `lean` mark and the runs alone, and adds no model call.
+
 ## Guardrail friction
 
 The Cost screen's **Guardrail friction** section and `ctl friction [<job>] [--period today|7d|30d|all] [--csv]` show

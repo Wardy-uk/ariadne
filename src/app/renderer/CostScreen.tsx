@@ -31,6 +31,7 @@ import type { CostScreenView } from '../api.js';
 import type { UsageView } from '../banner.js';
 import { useApi } from './apiContext.js';
 
+const TOO_FEW_TEXT_JOBS = 'too few jobs to tell';
 const dash = (s: string | null): string => s ?? '-';
 const rateText = (r: Rate | null, tooFew: boolean): string => (r === null ? '-' : tooFew ? TOO_FEW_TEXT : `${pct(r.pct)} (${r.count} of ${r.of})`);
 const statText = (s: Stat): string =>
@@ -316,6 +317,12 @@ export function CostScreen({ usage, version = 0, initial }: { usage: UsageView |
           {d.byProject.map((x) => (
             <li key={x.project}>
               Project {x.project}: {statText(x.stat)}
+            </li>
+          ))}
+          {d.byLane.map((l) => (
+            <li key={`lane-${l.lane}`}>
+              {l.lane === 'lean' ? 'Lean' : 'Full'} jobs: {statText(l.stat)}; {l.fixRunsPerJob.toFixed(1)} fix runs and {l.sendBacksPerJob.toFixed(1)} send-backs a job
+              {l.tooFew && ` (${TOO_FEW_TEXT_JOBS})`}
             </li>
           ))}
         </ul>

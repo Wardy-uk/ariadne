@@ -2971,3 +2971,50 @@ describe('data cards: SQL for a person to run, the result pasted back', () => {
     expect(jobOf().dataRuns ?? []).toEqual([]);
   });
 });
+
+describe('a lean job (D58)', () => {
+  const LEAN_REQUEST = 'Add a greeting\n\nDone when: greet.txt says hello.';
+
+  it('runs no understand, plan or recheck: the app writes the brief, build runs, a Sonnet review, fix, then the PR gate', async () => {
+    const runner = await startRunner({
+      build: [{ write: { 'greet.txt': 'hello' } }],
+      review: [{ write: findings(1) }],
+      fix: [{ write: { 'greet.txt': 'hello, world' } }],
+    });
+    await runner.add({ id: 'job-1', request: LEAN_REQUEST, kind: 'build', repoPath: repo, lean: true });
+
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(jobOf().stage).toBe('pr');
+    expect(logged().filter((l) => l.decision === undefined).map((r) => [r.step, r.model, r.effort])).toEqual([
+      ['build', 'sonnet', 'high'],
+      ['review', 'sonnet', 'medium'],
+      ['fix', 'sonnet', 'high'],
+    ]);
+    expect(runsOf('understand')).toEqual([]);
+    expect(runsOf('plan')).toEqual([]);
+    expect(runsOf('recheck')).toEqual([]);
+
+    // The app wrote what understand would have: the build and the reviewer read these.
+    const folder = join(workspaceOf()?.worktree ?? '', '.work-loop');
+    expect(readFileSync(join(folder, 'brief.md'), 'utf8')).toContain('Title: Add a greeting');
+    expect(readFileSync(join(folder, 'brief.md'), 'utf8')).toContain('Outcome: change');
+    expect(readFileSync(join(folder, 'done-when.md'), 'utf8')).toContain('greet.txt says hello.');
+    expect(runsOf('review')[0]?.handover).toEqual(['done-when.md']);
+    expect(jobOf().title).toBe('Add a greeting');
+    expect(jobOf().lean).toBe(true);
+    // Nothing a Claude run recorded for the steps it skipped.
+    expect((stores[0] as Store).runsFor('job-1').map((r) => r.step)).toEqual(['build', 'review', 'fix']);
+  });
+
+  it('a job that is not lean still runs understand first, as before', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ write: { 'greet.txt': 'hello' } }],
+      review: [{ write: findings(0) }],
+    });
+    await runner.add({ id: 'job-1', request: LEAN_REQUEST, kind: 'build', repoPath: repo });
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(runsOf('understand')).toHaveLength(1);
+    expect(runsOf('review')[0]).toMatchObject({ model: 'opus', effort: 'high' });
+  });
+});

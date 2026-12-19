@@ -30,6 +30,8 @@ const TABLE: Record<string, [string, string]> = {
   'plan-phase': ['sonnet', 'medium'],
   // The window's chat: a step of its own, never run by a job (done-when 10).
   chat: ['sonnet', 'medium'],
+  // A lean job's review (D58).
+  'review-lean': ['sonnet', 'medium'],
 };
 
 describe('the defaults (check 1)', () => {
