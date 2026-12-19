@@ -22,6 +22,7 @@ import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.
 import type { RepoKind, RepoMirrorsRow } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
+import type { NovaState } from '../core/novasync.js';
 import type { ModelTag } from './board.js';
 import type { GoalsPanel } from './goals.js';
 import type { OptionsView } from './options.js';
@@ -93,6 +94,8 @@ export interface BannerData {
   usage: UsageReading | null;
   /** Each destination ARIADNE reports to (`reporter.status()`); empty with no destinations.json. */
   destinations: DestinationStatus[];
+  /** Where reporting to NOVA stands (state only: never the token); missing in hosts with no NOVA sync. */
+  nova?: NovaState;
 }
 
 export interface JobDetails {
@@ -379,6 +382,15 @@ export interface WorkLoopApi {
   savePause?(minutes: number): Promise<string | null>;
   /** Options' Theme: `light`, `dark` or `system`, saved at once and applied to the window. Returns why not (nothing saved), or null. */
   saveTheme?(theme: string): Promise<string | null>;
+  /** Options' NOVA address: https (or http on localhost), or empty for sync off. Returns why not (nothing saved), or null. */
+  novaSaveAddress?(address: string): Promise<string | null>;
+  /**
+   * "Sign in to NOVA" (Options and the banner): opens the browser on NOVA's sign-in and waits for the token to come back to
+   * a loopback address. Returns null once signed in, or a one-line why not. The token never reaches the window.
+   */
+  novaSignIn?(): Promise<string | null>;
+  /** Signs out of NOVA: deletes the token. Returns null. */
+  novaSignOut?(): Promise<string | null>;
   /**
    * Options' Budgets: the global limits (`cost`, `retries`, `runMinutes`, `stepCost`, `raiseBy`) into settings.json, other keys
    * kept; null removes them. A bad value is refused in one line and nothing is written. Returns why not, or null.
@@ -468,6 +480,9 @@ export const CHANNELS = {
   saveModels: 'work-loop:save-models',
   savePause: 'work-loop:save-pause',
   saveTheme: 'work-loop:save-theme',
+  novaSaveAddress: 'work-loop:nova-save-address',
+  novaSignIn: 'work-loop:nova-sign-in',
+  novaSignOut: 'work-loop:nova-sign-out',
   saveBudget: 'work-loop:save-budget',
   saveSizeLimits: 'work-loop:save-size-limits',
   chatState: 'work-loop:chat-state',

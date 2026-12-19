@@ -3,6 +3,7 @@
 
 import { type Budget, type BudgetDefaults, DEFAULT_RAISE, LIMIT_KEYS, LIMIT_LABEL, type LimitKey, parseBudget } from '../core/budget.js';
 import { EFFORTS, MODEL_DEFAULTS, MODEL_STEPS, MODEL_SUGGESTIONS, type ModelSettings, type ModelStep, type StepModel } from '../core/models.js';
+import { type NovaState, novaStatusLine } from '../core/novasync.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck } from '../core/pause.js';
 import { DEFAULT_FILES, DEFAULT_LINES, DEFAULT_REPOS, PROJECT_LIMIT_FIELDS, type ProjectSizeLimits, parseProjectLimits } from '../core/size.js';
 import type { StepRun } from '../store/store.js';
@@ -30,6 +31,20 @@ export interface OptionsView {
   sizeLimits?: SizeLimitsOptions;
   /** The saved Light / Dark / System choice; missing in a host with no settings, which reads as System. */
   theme?: ThemeChoice;
+  /** The NOVA section: the saved address and where sync stands. Missing in a host with no NOVA sync. */
+  nova?: NovaOptions;
+}
+
+/** What Options' NOVA section shows: the saved address (null: sync is off) and the sync state. Never the token. */
+export interface NovaOptions {
+  address: string | null;
+  state: NovaState;
+}
+
+/** The NOVA section's lines: the status, and the one button (Sign in to NOVA when signed out or refused, Sign out when signed in, none with sync off). */
+export function novaRowOf(nova: NovaOptions): { status: string; button: 'sign-in' | 'sign-out' | null } {
+  const button = nova.state.status === 'off' ? null : nova.state.signedIn ? 'sign-out' : 'sign-in';
+  return { status: novaStatusLine(nova.state), button };
 }
 
 /** The window's theme choice (src/runner/settings.ts `THEMES`; redeclared so this file stays bundleable for the window). */

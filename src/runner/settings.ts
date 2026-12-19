@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { isAbsolute, join } from 'node:path';
 import { type Budget, parseBudget } from '../core/budget.js';
+import { addressOf } from '../core/novasync.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck, pauseOf } from '../core/pause.js';
 import { type ProjectSizeLimits, parseProjectLimits } from '../core/size.js';
 
@@ -14,6 +15,7 @@ const GOALS_KEY = 'goalsDir';
 const BUDGET_KEY = 'budget';
 const SIZE_KEY = 'sizeLimits';
 const THEME_KEY = 'theme';
+const NOVA_KEY = 'novaAddress';
 
 export function settingsPath(dataDir: string): string {
   return join(dataDir, SETTINGS_FILE);
@@ -191,6 +193,35 @@ export function saveSizeLimits(dataDir: string, value: unknown): string | null {
     if (Object.values(parsed.limits).some((v) => v !== undefined)) out[project] = parsed.limits;
   }
   writeSetting(dataDir, SIZE_KEY, Object.keys(out).length === 0 ? undefined : out);
+  return null;
+}
+
+/**
+ * The NOVA address (`novaAddress` in settings.json): the origin to report jobs to, or null, which is sync off. A value that
+ * isn't a valid address (edited by hand) is off too, never guessed at. Read fresh each time; never throws.
+ */
+export function readNovaAddress(dataDir: string): string | null {
+  try {
+    const raw = JSON.parse(readFileSync(settingsPath(dataDir), 'utf8')) as unknown;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return null;
+    const value = (raw as Record<string, unknown>)[NOVA_KEY];
+    if (typeof value !== 'string') return null;
+    const parsed = addressOf(value);
+    return 'address' in parsed ? parsed.address : null;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Saves the NOVA address (its origin). Blank removes it: sync is off. Anything else must be https, or http on localhost or
+ * 127.0.0.1; the one-line why not comes back with nothing written. Other keys are kept.
+ */
+export function saveNovaAddress(dataDir: string, value: unknown): string | null {
+  if (typeof value !== 'string') return 'not a web address';
+  const parsed = addressOf(value);
+  if ('error' in parsed) return parsed.error;
+  writeSetting(dataDir, NOVA_KEY, 'address' in parsed ? parsed.address : undefined);
   return null;
 }
 

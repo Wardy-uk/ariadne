@@ -5,6 +5,7 @@ import { type UpdateView, bannerShowsUpdate } from '../../core/appupdate.js';
 import type { Job } from '../../core/job.js';
 import type { BannerData } from '../api.js';
 import { USAGE_NOT_READ, bannerOf } from '../banner.js';
+import { useApi } from './apiContext.js';
 import { UpdateNote } from './UpdateNote.js';
 
 export function Banner({
@@ -23,6 +24,7 @@ export function Banner({
   /** ARIADNE's own update: shown once one is ready, with Restart to install. */
   update?: UpdateView | undefined;
 }) {
+  const api = useApi();
   const view = bannerOf({ jobs, ...data, now });
   return (
     <nav className="banner" aria-label="Is everything running?">
@@ -43,6 +45,11 @@ export function Banner({
       {view.restart && (
         <button type="button" className="link-note" title={view.restart.tooltip} onClick={() => open(view.restart?.jobId ?? '')}>
           {view.restart.text}
+        </button>
+      )}
+      {view.nova && (
+        <button type="button" className="link-note" title={view.nova.tooltip} disabled={!api.novaSignIn} onClick={() => void api.novaSignIn?.()}>
+          {view.nova.text}
         </button>
       )}
       {view.links.map((link) => (

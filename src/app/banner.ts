@@ -4,6 +4,7 @@
 // waitsOnYou, and "quiet" only from What's happening's own rule (`quietMsOf`), so the light and that screen agree.
 
 import { type Job, waitsOnYou } from '../core/job.js';
+import { type NovaNote, type NovaState, novaBannerOf } from '../core/novasync.js';
 import { itemTitle } from '../core/title.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { StepActivity, UsageReading } from '../runner/runner.js';
@@ -78,6 +79,8 @@ export interface BannerView {
   links: LinkNote[];
   /** A held restart: "Restart held · 2 steps · 12 min", opening the deploy's job; null while none is held. */
   restart: RestartNote | null;
+  /** "Sign in to NOVA", once, when NOVA refused the token or none is held and an address is set; null otherwise. */
+  nova: NovaNote | null;
 }
 
 /** The banner's note for a held restart. */
@@ -132,10 +135,12 @@ export interface BannerInput {
   usage: UsageReading | null;
   /** Each destination's status (`reporter.status()`); none with no destinations.json. */
   destinations?: DestinationStatus[];
+  /** Where reporting to NOVA stands (`NovaSync.state()`); none in a host without it. */
+  nova?: NovaState;
   now: number;
 }
 
-export function bannerOf({ jobs, runs, activity, usage, destinations = [], now }: BannerInput): BannerView {
+export function bannerOf({ jobs, runs, activity, usage, destinations = [], nova, now }: BannerInput): BannerView {
   const chips = jobs
     .filter((j) => j.cleared === null && j.stage !== 'done')
     .sort((a, b) => a.createdAt.localeCompare(b.createdAt))
@@ -153,6 +158,7 @@ export function bannerOf({ jobs, runs, activity, usage, destinations = [], now }
     usage: usageOf(usage, now),
     links: linksOf(destinations, now),
     restart: restartNoteOf(jobs, runs, now),
+    nova: novaBannerOf(nova),
   };
 }
 
