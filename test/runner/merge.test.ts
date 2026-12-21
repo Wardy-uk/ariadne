@@ -165,6 +165,40 @@ describe('Merge', () => {
     expect(job().deploy).toMatchObject({ state: 'asking', sha: SHA, repo: 'neuro' });
   });
 
+  it('puts on the deploy card what in the checkout would stop it (the runner reads, never writes)', async () => {
+    const fastForward = { deployedSha: RECIPE.deployedSha, steps: [{ name: 'fast-forward live', type: 'ff-trunk' }, ...RECIPE.steps] };
+    repoSettings({ name: 'neuro', trunk: 'live', deployAfterMerge: 'card', deploy: fastForward });
+    const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
+    const exec: Exec = async (file, args, opts) => {
+      if (file !== 'git') return fakeExec(file, args, opts);
+      switch (args[0]) {
+        case 'status':
+          return ok(' M docs/a.md\0 M docs/b.md\0');
+        case 'diff':
+          return ok('docs/a.md\0src/x.js\0');
+        case 'fetch':
+        case 'merge-base':
+          return ok('');
+        case 'rev-list':
+          return ok('');
+        case 'symbolic-ref':
+          return ok('live\n');
+        case 'rev-parse':
+          return ok(`${SHA}\n`);
+      }
+      return fakeExec(file, args, opts);
+    };
+    seed(null);
+    const runner = await start({ exec });
+    expect(await runner.mergeNow('job-1')).toBeNull();
+    await until('the checkout warning', () => job().deploy?.warning != null);
+    expect(job().deploy).toMatchObject({
+      state: 'asking',
+      warning: 'local changes in docs/a.md: commit, stash or undo them in the checkout, then Deploy now',
+    });
+    expect(calls.filter((c) => c[0] === 'git' && ['merge', 'checkout', 'reset', 'stash', 'clean'].includes(c[1] ?? ''))).toEqual([]);
+  });
+
   it("names what follows from the repo's settings: restart, deploy, or nothing (check 5)", async () => {
     seed(null);
     const runner = await start();

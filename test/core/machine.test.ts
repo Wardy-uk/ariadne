@@ -1471,6 +1471,26 @@ describe('deploying after the merge', () => {
     expect(transition(drive(running, ended(true)).job, progress, T2).rejected).toBe('no deploy is running');
   });
 
+  it('a warning from the checkout check shows on the card, and goes when the deploy starts', () => {
+    const asking = drive(merged(), planned('card')).job;
+    const warned = transition(asking, { type: 'DeployChecked', warning: 'local changes in a.md: undo them' }, T2);
+    expect(warned.job.deploy).toMatchObject({ state: 'asking', warning: 'local changes in a.md: undo them' });
+    expect(warned.effects).toEqual([]);
+    expect(waitsOnYou(warned.job)).toBe(true);
+    const started = drive(warned.job, { type: 'DeployAnswered', choice: 'yes' }).job;
+    expect(started.deploy?.warning ?? null).toBeNull();
+    // Put off, it keeps the warning for Deploy now.
+    expect(drive(warned.job, { type: 'DeployAnswered', choice: 'not-now' }).job.deploy?.warning).toBe('local changes in a.md: undo them');
+  });
+
+  it('a checkout warning that arrives late is refused: nothing is waiting, or the deploy has begun', () => {
+    const warn: JobEvent = { type: 'DeployChecked', warning: 'x' };
+    expect(transition(merged(), warn, T1).rejected).toBe('no deploy is waiting for a check');
+    const running = drive(merged(), planned('auto')).job;
+    expect(transition(running, warn, T1).rejected).toBe('no deploy is waiting for a check');
+    expect(transition(drive(running, ended(true)).job, warn, T1).rejected).toBe('no deploy is waiting for a check');
+  });
+
   it('refuses answers that no longer apply', () => {
     const running = drive(merged(), planned('auto')).job;
     expect(transition(running, { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe('the deploy is already running');

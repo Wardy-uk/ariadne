@@ -284,7 +284,7 @@ export function deployStatus(job: Job): string | null {
     case 'none':
       return `No deploy recipe for ${d.repo}: nothing deployed.`;
     case 'asking':
-      return `${deployQuestion(d)} Waiting on you.`;
+      return `${deployQuestion(d)} Waiting on you.${d.warning ? ` Heads up: ${d.warning}` : ''}`;
     case 'running':
       if (d.waitingFor === 0) return `Restarting ARIADNE with ${at}…`;
       if (d.waitingFor !== null) {

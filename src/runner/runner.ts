@@ -62,7 +62,7 @@ import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
-import { type DeployTools, runDeploy } from './deploy.js';
+import { type DeployTools, preflightDeploy, runDeploy } from './deploy.js';
 import { type Approver, type ApproverAnswer, type RepoSource, reposJson } from './ports.js';
 import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import {
@@ -1138,7 +1138,7 @@ export class Runner {
       return;
     }
     const steps = recipe.steps;
-    const plan = (known: string | null, error?: string): void =>
+    const plan = (known: string | null, error?: string): void => {
       this.sendPlan(job.id, {
         type: 'DeployPlanned',
         mode,
@@ -1148,6 +1148,8 @@ export class Runner {
         lines: steps.map((s) => s.name),
         ...(error === undefined ? {} : { error }),
       });
+      if (known !== null && error === undefined && mode === 'card') void this.warnOfCheckout(job, config, known);
+    };
     if (sha !== null) {
       plan(sha);
       return;
@@ -1175,6 +1177,15 @@ export class Runner {
     if (sha !== null && running !== null && running.toLowerCase().startsWith(sha.toLowerCase())) return false;
     this.restartHeldBy ??= jobId;
     return this.restartHeldBy === jobId;
+  }
+
+  /**
+   * While the card asks: if the checkout would stop the deploy's first step, says so on the card now, so Nick needn't
+   * press Deploy now to find out. Reads only, and says nothing it isn't sure of (`preflightDeploy`).
+   */
+  private async warnOfCheckout(job: Job, config: RepoConfig, sha: string): Promise<void> {
+    const warning = await preflightDeploy(this.exec, job.repoPath, config, sha).catch(() => null);
+    if (warning !== null && !this.halted) this.dispatch(job.id, { type: 'DeployChecked', warning });
   }
 
   private sendPlan(jobId: string, event: Extract<JobEvent, { type: 'DeployPlanned' }>): void {

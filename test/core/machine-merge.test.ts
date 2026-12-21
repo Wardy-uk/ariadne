@@ -204,6 +204,7 @@ describe('only Nick merges (check 9)', () => {
     HandedOff: { type: 'HandedOff', branch: null },
     SetHard: { type: 'SetHard', hard: true },
     DeployPlanned: { type: 'DeployPlanned', mode: 'auto', repo: 'r', sha: SHA, restart: false, lines: [] },
+    DeployChecked: { type: 'DeployChecked', warning: 'w' },
     DeployAnswered: { type: 'DeployAnswered', choice: 'yes' },
     DeployProgress: { type: 'DeployProgress', steps: [], waitingFor: null, sha: SHA, log: null },
     DeployEnded: { type: 'DeployEnded', ok: true, steps: [], sha: SHA, log: null, error: null },

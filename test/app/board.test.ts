@@ -615,6 +615,16 @@ describe('Open the PR, clicked in Waiting on you', () => {
       expect(board.waiting.map((w) => [w.job.id, w.items.map((i) => i.kind)])).toEqual([['job-a', ['deploy']]]);
       expect(board.waitingOnYou).toBe(1);
     });
+
+    it("a deploy card with a checkout warning says so on the job screen's line, and keeps its question", () => {
+      const merged = step(opened, { type: 'PrMerged', sha: SHA }, soon);
+      const asking = step(merged, { type: 'DeployPlanned', mode: 'card', repo: 'neuro', sha: SHA, restart: false, lines: ['run deploy'] }, soon);
+      const warned = step(asking, { type: 'DeployChecked', warning: 'local changes in a.md: commit, stash or undo them in the checkout, then Deploy now' }, soon);
+      expect(deployStatus(warned)).toBe(
+        `Deploy ${SHA.slice(0, 7)} of neuro? Waiting on you. Heads up: local changes in a.md: commit, stash or undo them in the checkout, then Deploy now`,
+      );
+      expect(deployStatus(asking)).toBe(`Deploy ${SHA.slice(0, 7)} of neuro? Waiting on you.`);
+    });
   });
 
   it('shows why in words, in the same place, when the push or the PR fails', () => {

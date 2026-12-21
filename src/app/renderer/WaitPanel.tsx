@@ -381,6 +381,11 @@ export function WaitPanel({
             <strong>{failed ? deployFailedLine(d) : deployQuestion(d)}</strong>
           </p>
           {failed && d.error && <pre className="quote">{d.error}</pre>}
+          {!failed && d.warning && (
+            <p>
+              <strong>Heads up:</strong> {d.warning}
+            </p>
+          )}
           <DeploySteps deploy={d} />
           <p>
             <strong>{failed ? 'Deploy now' : 'Yes'}:</strong> the app runs {d.repo}'s deploy recipe from its first step, in {job.repoPath}
