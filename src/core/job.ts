@@ -567,6 +567,11 @@ export interface Deploy {
    * running instead of waiting for it. Set by a yes answer each time (a plain Yes or Retry clears it). Read `?? false`.
    */
   force?: boolean;
+  /**
+   * Said while the card asks, before Deploy now is pressed: the checkout has something that would stop the deploy's
+   * first step (the runner's preflight). Goes when the deploy starts. Read `?? null`.
+   */
+  warning?: string | null;
 }
 
 /** restart-self is waiting for running steps to end (the queue held meanwhile). */

@@ -472,11 +472,63 @@ async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: stri
   if ((await git(['merge-base', '--is-ancestor', local, sha])).code !== 0) {
     return `the local ${trunk} is already past ${sha7}: to deploy an older commit, check it out by hand first`;
   }
+  const clash = await checkoutClash(git, sha);
+  if (clash !== null) return clash;
   if (dryRun) return null;
   const merged = await git(['merge', '--ff-only', sha]);
   if (merged.code !== 0) return mergeFailure(merged.stderr || merged.stdout);
   const now = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   return now === sha ? null : `HEAD is ${now.slice(0, 7)} after the fast-forward, not ${sha7}`;
+}
+
+/**
+ * What the checkout holds that the fast-forward to `sha` would overwrite, in a line, or null. Reads only: a file the
+ * checkout has changed (or staged, or left untracked) that `sha` also changes is where git itself would refuse, so it is
+ * said before anything runs, with the same words as `mergeFailure`. Anything else in the checkout is left alone.
+ */
+async function checkoutClash(git: (args: string[]) => Promise<ExecResult>, sha: string): Promise<string | null> {
+  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all']);
+  const diff = await git(['diff', '--name-only', '-z', 'HEAD', sha]);
+  if (status.code !== 0 || diff.code !== 0) return null;
+  const incoming = new Set(diff.stdout.split('\0').filter(Boolean));
+  const changed: string[] = [];
+  const untracked: string[] = [];
+  const entries = status.stdout.split('\0').filter(Boolean);
+  for (let i = 0; i < entries.length; i++) {
+    const code = entries[i]!.slice(0, 2);
+    const path = entries[i]!.slice(3);
+    // A rename or copy is followed by its source's path.
+    if (/[RC]/.test(code)) i++;
+    if (!incoming.has(path)) continue;
+    (code === '??' ? untracked : changed).push(path);
+  }
+  if (changed.length > 0) return `local changes in ${fileList(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
+  if (untracked.length > 0) return `untracked files in the way: ${fileList(untracked)}: move them out of the checkout, then Deploy now`;
+  return null;
+}
+
+/**
+ * What a deploy of `sha` would refuse in the checkout (ff-trunk's own checks, as a dry run makes them), or null: said
+ * while the deploy card asks, so it needn't be pressed to find out. Fetches the trunk first, as the deploy does. Null too
+ * when it can't tell (no fast-forward step, no network, a commit it doesn't know): only a certain refusal is worth saying.
+ */
+export async function preflightDeploy(exec: Exec, repoPath: string, config: RepoConfig, sha: string): Promise<string | null> {
+  if (!config.deploy?.steps.some((s) => s.type === 'ff-trunk')) return null;
+  const git = (args: string[]): Promise<ExecResult> => exec('git', args, { cwd: repoPath });
+  try {
+    const trunk = await resolveTrunk(exec, repoPath, config);
+    await fetchTrunk(exec, repoPath, trunk);
+    const asked = (await git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`])).stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(asked)) return null;
+    return await ffTrunk(git, trunk, await trunkTipHaving(git, trunk, asked), true);
+  } catch {
+    return null;
+  }
+}
+
+/** Up to five files by name, then a count. */
+function fileList(files: string[]): string {
+  return files.length > 5 ? `${files.slice(0, 5).join(', ')} and ${files.length - 5} more` : files.join(', ');
 }
 
 /**
@@ -496,11 +548,10 @@ export function mergeFailure(output: string): string {
     }
     return files;
   };
-  const list = (files: string[]): string => (files.length > 5 ? `${files.slice(0, 5).join(', ')} and ${files.length - 5} more` : files.join(', '));
   const changed = filesUnder(/local changes to the following files would be overwritten/i);
-  if (changed.length > 0) return `local changes in ${list(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
+  if (changed.length > 0) return `local changes in ${fileList(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
   const untracked = filesUnder(/untracked working tree files would be (overwritten|removed)/i);
-  if (untracked.length > 0) return `untracked files in the way: ${list(untracked)}: move them out of the checkout, then Deploy now`;
+  if (untracked.length > 0) return `untracked files in the way: ${fileList(untracked)}: move them out of the checkout, then Deploy now`;
   const said = lines.map((l) => l.trim()).filter((l) => l && !/^aborting$/i.test(l));
   const error = said.find((l) => /^(error|fatal):/i.test(l)) ?? said[0] ?? '';
   return `git merge --ff-only failed${error ? `: ${error.replace(/^(error|fatal):\s*/i, '').slice(0, 200)}` : ''}`;

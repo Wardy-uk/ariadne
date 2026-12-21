@@ -272,6 +272,11 @@ export type JobEvent =
    */
   | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string }
   /**
+   * The runner looked at the checkout while the card asks and found what would stop the deploy's first step (local
+   * changes, or commits origin lacks). It shows on the card; nothing else changes, and Deploy now still runs.
+   */
+  | { type: 'DeployChecked'; warning: string }
+  /**
    * Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. Not now on a
    * held restart (restart-self waiting for running steps) ends the hold: nothing restarts.
    */
@@ -631,6 +636,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         return ok({ ...job, deploy: asking }, [notify(job, `waits on you: ${deployQuestion(asking)}`)]);
       }
       return startDeploy(job, base);
+    }
+
+    case 'DeployChecked': {
+      const d = job.deploy ?? null;
+      if (d === null || (d.state !== 'asking' && d.state !== 'not-now') || job.cleared !== null) return reject(job, 'no deploy is waiting for a check');
+      return ok({ ...job, deploy: { ...d, warning: event.warning } });
     }
 
     case 'DeployAnswered': {
@@ -1103,7 +1114,7 @@ function mergeInterrupted(job: Job): Job {
  */
 function startDeploy(job: Job, d: Deploy): Transition {
   const steps = d.steps.map((s) => ({ ...s, state: 'pending' as const, output: null }));
-  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null } }, [
+  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null, warning: null } }, [
     { type: 'Deploy', sha: d.sha },
   ]);
 }
