@@ -320,6 +320,9 @@ export function ProjectPhases({
                           </span>
                         )}
                         {j.done !== null && <span className="muted small">· done: {j.done}</span>}
+                        {/* Start on a busy repo queued it: what it waits for. A dropped start says why, until it is started again. */}
+                        {j.queued && j.state !== 'running' && j.state !== 'merged' && <span className="queued-line small">· {j.queued.line}</span>}
+                        {!j.queued && j.queueNote && <span className="muted small queue-note">· {j.queueNote}</span>}
                         {said?.id === j.id && (
                           <RowSaid
                             said={said}
@@ -500,6 +503,23 @@ function PlannedActions({
       <span className="planned-actions">
         <span className="badge">offered</span>
         <AddRepo initialUrl={job.cloneUrl ?? ''} />
+      </span>
+    );
+  }
+  // Queued behind a busy repo: no Start or Skip. Take it off the queue; a start that waits on a dependency may still be
+  // made Start anyway (it stays queued, and then runs when the repo frees).
+  if (job.queued && job.state !== 'running' && job.state !== 'merged') {
+    return (
+      <span className="planned-actions">
+        <span className="badge">queued</span>
+        {job.state === 'waiting' && !job.queued.anyway && (
+          <button type="button" disabled={busy} onClick={() => void start(true)}>
+            Start anyway
+          </button>
+        )}
+        <button type="button" disabled={busy} onClick={() => void act(() => window.workLoop.projectUnqueue?.(project, job.id) ?? Promise.resolve(null))}>
+          Take it off the queue
+        </button>
       </span>
     );
   }

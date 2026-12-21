@@ -44,6 +44,7 @@ import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
 import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../runner/workitems.js';
 import { parseDrafts, parseQuery } from '../core/workitem.js';
+import { parseQueueMove } from '../runner/projects.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
 import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, restartToInstall as restartToInstallWith, updateLogFile } from '../runner/appupdate.js';
 import { LoginItem } from '../runner/loginitem.js';
@@ -325,6 +326,8 @@ const projects: Projects = new Projects({
   },
   // No queued job starts while a restart is pending or held: keep going adds none either, and looks again after.
   held: () => runner.restartHeld(),
+  // A queued start taken off the queue (its job changed) is logged here as well as shown on its row.
+  log: (line) => relaunchLog(line),
 });
 /**
  * Each project's kept Jira search, read as twg (never while its account isn't confirmed): its new matches are offered
@@ -1032,6 +1035,7 @@ function handle(): void {
       todayCostUsd: todayCost(),
       modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
       goals: goalsPanelOf(goalsNow.view, jobs, goalsNow.dir, join(dataDir, 'goals'), goalsNow.note),
+      startQueue: projects.queueView(),
     };
   });
 
@@ -1218,6 +1222,12 @@ function handle(): void {
     projects.start(text(name), text(plannedId), anyway === true),
   );
   ipcMain.handle(CHANNELS.projectSkip, (_e, name: unknown, plannedId: unknown) => projects.skip(text(name), text(plannedId)));
+  // Queued starts (Start on a busy repo): Take it off the queue, and Up, Down or a drag. Neither starts anything.
+  ipcMain.handle(CHANNELS.projectUnqueue, (_e, name: unknown, plannedId: unknown) => projects.unqueue(text(name), text(plannedId)));
+  ipcMain.handle(CHANNELS.projectQueueMove, (_e, name: unknown, plannedId: unknown, to: unknown) => {
+    const checked = parseQueueMove(to);
+    return checked === null ? "That move wasn't understood." : projects.moveQueued(text(name), text(plannedId), checked);
+  });
   // Keep going is turned on only by Nick: his switch in the window, or his tap on the phone (both through `actions`).
   ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => actions.keepGoing(text(name), on === true));
   // A drag, Up or Down, or a rating change: saved to the file, never a start.

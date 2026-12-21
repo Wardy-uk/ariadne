@@ -151,15 +151,49 @@ describe('ctl start', () => {
     };
     // Waiting on an unmerged dependency.
     expect(await same('start Projects in ARIADNE B', 'Projects in ARIADNE', 'B')).toMatch(/B waits on A to merge first/);
-    // An item whose repo has another job not in Done.
-    saved('job-busy', 'C:/r/r2', null);
-    expect(await same('start Projects in ARIADNE C', 'Projects in ARIADNE', 'C')).toBe(
-      "C can't start: r2 already has a job on it (job-busy): start it once that job is done",
-    );
     // Unknown item, unknown project.
     expect(await same('start Projects in ARIADNE Z', 'Projects in ARIADNE', 'Z')).toBe('Projects in ARIADNE has no planned job Z');
     expect(await same('start Nope A', 'Nope', 'A')).toBe('no project called Nope');
+    expect(store.allJobs()).toEqual([]);
+    expect(store.queuedStarts()).toEqual([]);
+  });
+
+  it('queues an item whose repo has another job not in Done, naming the job it waits behind, and does not say started', async () => {
+    const { projects, run } = ctl();
+    saved('job-busy', 'C:/r/r2', null);
+    const out = await run('start Projects in ARIADNE C');
+    expect(out).toBe('queued C of Projects in ARIADNE: waiting for r2 (behind job-busy); it starts when the repo frees');
+    expect(out).not.toMatch(/started/);
+    expect(out).not.toMatch(/already has a job on it/);
+    // The window's Start says nothing against it either, and the job list is as it was.
+    expect(await projects.start('Projects in ARIADNE', 'C', false)).toBeNull();
     expect(store.allJobs().map((j) => j.id)).toEqual(['job-busy']);
+    expect(store.queuedStarts()).toMatchObject([{ project: 'Projects in ARIADNE', plannedId: 'C', anyway: false }]);
+  });
+
+  it('lists the queue in the order it will run (or says nothing is queued), takes an item off it, and shows it on ctl project', async () => {
+    const { run } = ctl();
+    expect(await run('queue')).toBe('nothing queued');
+    saved('job-busy1', 'C:/r/r1', null);
+    saved('job-busy2', 'C:/r/r2', null);
+    await run('start Projects in ARIADNE C');
+    await run('start Projects in ARIADNE A');
+    const lines = (await run('queue')).split('\n');
+    // Working order, phase 1: A is listed before C in the file, so A runs first.
+    expect(lines).toHaveLength(2);
+    expect(lines[0]).toMatch(/^1\. Projects in ARIADNE\/A {2}r1 {2}behind job-busy1 {2}since \S+ {2}Do A$/);
+    expect(lines[1]).toMatch(/^2\. Projects in ARIADNE\/C {2}r2 {2}behind job-busy2 {2}since \S+ {2}Do C$/);
+    expect(await run('project projects in ariadne')).toMatch(/A {2}offered {2}no job {2}r1 {2}queued behind job-busy1/);
+    expect(await run('unqueue Projects in ARIADNE A')).toBe('took A of Projects in ARIADNE off the queue');
+    expect(await run('unqueue Projects in ARIADNE A')).toBe('A is not queued');
+    expect(await run('unqueue')).toBe('usage: unqueue <project> <item>');
+    expect((await run('queue')).split('\n')).toHaveLength(1);
+    // A is back to offered; C is still queued.
+    const after = await run('project projects in ariadne');
+    expect(after).toMatch(/A {2}offered {2}no job {2}r1 {2}Should/);
+    expect(after).toMatch(/C {2}offered {2}no job {2}r2 {2}queued behind job-busy2/);
+    const bare = control({} as Runner, store, () => {});
+    expect(await bare('queue')).toBe('projects are not set up here');
   });
 
   it('refuses an item that is already running or has already merged', async () => {
@@ -186,7 +220,7 @@ describe('ctl start', () => {
     const { run } = ctl();
     expect(await run('help')).toMatch(/commands: .*\bstart\b.*\bmerge\b/);
     const src = readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'src', 'control.ts'), 'utf8');
-    expect(src).toMatch(/projects\.start\(/);
+    expect(src).toMatch(/projects\.startRequest\(/);
     expect(src).not.toMatch(/canStart\(/);
   });
 });

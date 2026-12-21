@@ -26,11 +26,15 @@ import {
   type PlannedJob,
   type ProjectMove,
   type ProjectView,
+  type QueueEntryView,
+  type QueuedStart,
   type ResolvedPlanned,
   type ResolvedProject,
   type SavedSearch,
+  type ViewExtras,
   WORK_ITEM_KEY,
   bandEndIndex,
+  busyRepoJob,
   canStart,
   findPlanned,
   isAddRepo,
@@ -48,9 +52,15 @@ import {
   ticketPartIds,
   plannedQuestion,
   plannedRequest,
+  queueEntryView,
+  queueInsertIndex,
+  queueKey,
+  queuedToStart,
+  repoKeyOf,
   skipKey,
   rateTarget,
   skippedKeys,
+  startRefusal,
   stepTarget,
   takenName,
   toAutoStart,
@@ -59,7 +69,7 @@ import {
 } from '../core/project.js';
 import { type GoalsView, goalsLines, goalsOf } from '../core/goals.js';
 import { plannedIsLean } from '../core/lean.js';
-import { ticketTitle } from '../core/title.js';
+import { plannedTitle, ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
 import type { PlannedDraft } from '../core/workitem.js';
 import { goalsDirOf, readGoals } from './goals.js';
@@ -698,6 +708,25 @@ export interface ProjectsOptions {
    * hold ends (the runner's `onHoldEnded`). Nick's own Start still adds its job, queued until the restart.
    */
   held?: () => boolean;
+  /** Where a queued start that was dropped is logged (the app's relaunch log). Default: nowhere. */
+  log?: (line: string) => void;
+}
+
+/** What Start did: refused (a true refusal), queued behind a busy repo, or started (its job is added). */
+export type StartAnswer = { refused: string } | { queued: true; behind: string } | { started: true };
+
+/** Where Up or Down, a drag, or a place moves a queued start. A key is another queued start. */
+export type QueueMove = 'up' | 'down' | { before: { project: string; plannedId: string } } | { index: number };
+
+/** A queue move as the window sent it, checked: 'up', 'down', `{ before: { project, plannedId } }` or `{ index }`; null if it isn't one. */
+export function parseQueueMove(move: unknown): QueueMove | null {
+  if (move === 'up' || move === 'down') return move;
+  if (typeof move !== 'object' || move === null) return null;
+  const m = move as { before?: { project?: unknown; plannedId?: unknown }; index?: unknown };
+  if (m.before && typeof m.before.project === 'string' && typeof m.before.plannedId === 'string') {
+    return { before: { project: m.before.project, plannedId: m.before.plannedId } };
+  }
+  return typeof m.index === 'number' && Number.isFinite(m.index) ? { index: m.index } : null;
 }
 
 export class Projects {
@@ -705,6 +734,8 @@ export class Projects {
   private readonly inFlight: InFlight[] = [];
   /** Why keep going's start of a planned job failed, by skipKey. Keep going doesn't try it again until Nick does. */
   private readonly errors = new Map<string, string>();
+  /** Why a queued start was dropped, by skipKey, kept (in memory only) until Nick starts or queues that job again. */
+  private readonly queueNotes = new Map<string, string>();
   private pending: Promise<void> | null = null;
   private stopped = false;
 
@@ -739,10 +770,16 @@ export class Projects {
     const read = this.read();
     const jobs = this.opts.store.allJobs();
     const skipped = this.skipped();
+    const extras = this.extras();
     return {
-      projects: read.projects.map((p) => viewOf(p, jobs, skipped, this.opts.store.keepGoing(p.name), this.errors)),
+      projects: read.projects.map((p) => viewOf(p, jobs, skipped, this.opts.store.keepGoing(p.name), this.errors, extras)),
       errors: read.errors,
     };
+  }
+
+  /** The queue, its notes and the starts in flight, for the views. */
+  private extras(): ViewExtras {
+    return { queue: this.opts.store.queuedStarts(), notes: this.queueNotes, inFlight: this.inFlight };
   }
 
   /**
@@ -764,19 +801,131 @@ export class Projects {
   view(name: string): ProjectView | null {
     const project = this.find(name);
     if (!project) return null;
-    return viewOf(project, this.opts.store.allJobs(), this.skipped(), this.opts.store.keepGoing(project.name), this.errors);
+    return viewOf(project, this.opts.store.allJobs(), this.skipped(), this.opts.store.keepGoing(project.name), this.errors, this.extras());
   }
 
-  /** Nick's Start (or Start anyway, or Start again). Returns why not, or null once the job is added. */
-  async start(name: string, plannedId: string, anyway: boolean): Promise<string | null> {
+  /**
+   * Nick's Start (or Start anyway, or Start again): the one path the window, Up next, the phone and `ctl start` share.
+   * It refuses only for what waiting can't cure (`startRefusal`: no such job, done elsewhere, Add a repo, no repo, a
+   * problem, running, merged, already starting). A busy repo (a job not in Done on it, or a start in flight) queues the
+   * start: a stored request that runs when the repo frees, whatever keep going's switch says, and holds nothing itself.
+   * Otherwise the dependency check and the add, as ever.
+   */
+  async startRequest(name: string, plannedId: string, anyway: boolean): Promise<StartAnswer> {
     const project = this.find(name);
-    if (!project) return `no project called ${name}`;
-    if (this.inFlight.some((f) => f.project === project.name && f.plannedId === plannedId)) return `${plannedId} is already starting`;
-    const why = canStart(project, plannedId, this.opts.store.allJobs(), anyway, this.inFlight);
-    if (why !== null) return why;
+    if (!project) return { refused: `no project called ${name}` };
+    if (this.inFlight.some((f) => f.project === project.name && f.plannedId === plannedId)) return { refused: `${plannedId} is already starting` };
+    const jobs = this.opts.store.allJobs();
+    const refused = startRefusal(project, plannedId, jobs);
+    if (refused !== null) return { refused };
     const planned = findPlanned(project, plannedId);
-    if (!planned) return `${project.name} has no planned job ${plannedId}`;
-    return this.launch(project, planned);
+    if (!planned || planned.repoPath === null) return { refused: `${project.name} has no planned job ${plannedId}` };
+    const key = skipKey(project.name, plannedId);
+    const behind = busyRepoJob(jobs, planned.repoPath, this.inFlight);
+    if (behind !== null) {
+      const queue = this.opts.store.queuedStarts();
+      const was = queue.some((e) => queueKey(e) === key);
+      this.opts.store.queueStart({ project: project.name, plannedId, anyway, at: this.now().toISOString(), wont: moscowOf(planned) === 'wont' });
+      // A new entry goes where the working order puts it among its project's entries; one already queued keeps its place.
+      if (!was) {
+        const order = queue.map((e) => ({ project: e.project, plannedId: e.plannedId }));
+        order.splice(queueInsertIndex(queue, project, plannedId), 0, { project: project.name, plannedId });
+        this.opts.store.setQueueOrder(order);
+      }
+      this.queueNotes.delete(key);
+      this.opts.onChange?.();
+      return { queued: true, behind };
+    }
+    const why = canStart(project, plannedId, jobs, anyway, this.inFlight);
+    if (why !== null) return { refused: why };
+    // Started now: a stale queued entry for it (queued, then its repo freed while it waited on a dependency) is spent.
+    this.opts.store.unqueueStart(project.name, plannedId);
+    this.queueNotes.delete(key);
+    const failed = await this.launch(project, planned);
+    return failed === null ? { started: true } : { refused: failed };
+  }
+
+  /** `startRequest` as the window's and the phone's calls take it: why not, or null (started or queued). */
+  async start(name: string, plannedId: string, anyway: boolean): Promise<string | null> {
+    const said = await this.startRequest(name, plannedId, anyway);
+    return 'refused' in said ? said.refused : null;
+  }
+
+  /** Take it off the queue. Returns why not, or null once it is off. */
+  unqueue(name: string, plannedId: string): string | null {
+    const project = this.find(name);
+    // A queued start whose project is gone can still be taken off, by the name it was queued under.
+    if (!this.opts.store.unqueueStart(project?.name ?? name, plannedId)) return project ? `${plannedId} is not queued` : `no project called ${name}`;
+    this.opts.onChange?.();
+    return null;
+  }
+
+  /**
+   * Moves a queued start: Up or Down past the nearest queued start on the same repo (only the order on one repo changes
+   * which runs first; with none, one place along the queue), before another queued start (a drag), or to a place.
+   * Returns why not, or null.
+   */
+  moveQueued(name: string, plannedId: string, to: QueueMove): string | null {
+    const project = this.find(name)?.name ?? name;
+    const queue = this.opts.store.queuedStarts();
+    const at = queue.findIndex((e) => e.project === project && e.plannedId === plannedId);
+    if (at === -1) return `${plannedId} is not queued`;
+    const read = this.read();
+    const repoOf = (e: QueuedStart): string | null => {
+      const owner = read.projects.find((p) => p.name === e.project);
+      const planned = owner ? findPlanned(owner, e.plannedId) : null;
+      return planned?.repoPath ? repoKeyOf(planned.repoPath) : null;
+    };
+    const keys = queue.map((e) => ({ project: e.project, plannedId: e.plannedId }));
+    const [moved] = keys.splice(at, 1);
+    if (!moved) return `${plannedId} is not queued`;
+    let place: number;
+    if (to === 'up' || to === 'down') {
+      const step = to === 'up' ? -1 : 1;
+      const mine = repoOf(queue[at]!);
+      let next = at + step;
+      for (let i = at + step; i >= 0 && i < queue.length; i += step) {
+        if (mine !== null && repoOf(queue[i]!) === mine) {
+          next = i;
+          break;
+        }
+      }
+      if (next < 0 || next >= queue.length) return null; // already first (or last)
+      place = next;
+    } else if ('before' in to) {
+      const target = keys.findIndex((k) => k.project === to.before.project && k.plannedId === to.before.plannedId);
+      if (target === -1) return `${to.before.plannedId} is not queued`;
+      place = target;
+    } else {
+      place = Math.max(0, Math.min(keys.length, Math.trunc(to.index)));
+    }
+    keys.splice(place, 0, moved);
+    this.opts.store.setQueueOrder(keys);
+    this.opts.onChange?.();
+    return null;
+  }
+
+  /**
+   * The queued starts in the order they will run, each with its planned job's title, repo and what holds it. For
+   * `ctl queue`, the Up next area and the board's To do. It only reads.
+   */
+  queueView(): QueueEntryView[] {
+    const read = this.read();
+    const jobs = this.opts.store.allJobs();
+    return this.opts.store.queuedStarts().flatMap((e, i) => {
+      const project = read.projects.find((p) => p.name === e.project) ?? null;
+      const view = queueEntryView(project, e, jobs, this.inFlight, i + 1, (planned) => {
+        const parts = planned.ticket !== undefined && project ? ticketPartIds(project, planned.ticket) : [];
+        return plannedTitle({
+          request: planned.request,
+          repo: planned.repo,
+          kind: isAddRepo(planned) ? 'add-repo' : 'job',
+          ticket: planned.ticket,
+          part: parts.length >= 2 ? { n: parts.indexOf(planned.id) + 1, of: parts.length } : undefined,
+        });
+      });
+      return view ? [view] : [];
+    });
   }
 
   /** Hides an offer for 24 hours, as Up next's Skip does. Keep going doesn't start it meanwhile. */
@@ -913,6 +1062,49 @@ export class Projects {
     return this.pending;
   }
 
+  /**
+   * The queued starts that begin this pass, after keep going's own picks (which take their repos first). Dropped
+   * entries leave the queue with a note and a log line; an entry keep going started itself leaves it quietly. It leaves
+   * the queue nothing to do while repos.json or a project file doesn't read: a half-saved file must not empty it.
+   */
+  private queuedPicks(read: ProjectsRead, jobs: Job[], picks: { project: ResolvedProject; planned: ResolvedPlanned }[]): { project: ResolvedProject; planned: ResolvedPlanned }[] {
+    const store = this.opts.store;
+    const queue = store.queuedStarts();
+    if (queue.length === 0) return [];
+    try {
+      // `repos()` hides a repos.json that doesn't parse as no repos: that would read as every repo gone.
+      if (this.opts.repos === undefined) knownRepos(this.opts.dataDir);
+      else this.opts.repos();
+    } catch {
+      return [];
+    }
+    const flying = new Set(picks.map((p) => skipKey(p.project.name, p.planned.id)));
+    const settled = queue.filter((e) => {
+      if (flying.has(queueKey(e))) {
+        store.unqueueStart(e.project, e.plannedId);
+        return false;
+      }
+      return read.errors.length === 0 || read.projects.some((p) => p.name === e.project);
+    });
+    const taken = new Set(picks.flatMap((p) => (p.planned.repoPath !== null ? [repoKeyOf(p.planned.repoPath)] : [])));
+    const { start, drop } = queuedToStart(settled, read.projects, jobs, this.inFlight, taken);
+    for (const { entry, why } of drop) {
+      store.unqueueStart(entry.project, entry.plannedId);
+      this.queueNotes.set(queueKey(entry), `Taken off the queue: ${why}`);
+      this.opts.log?.(`${this.now().toISOString()}  queued start ${entry.project}/${entry.plannedId} taken off the queue: ${why}`);
+    }
+    if (drop.length > 0) this.opts.onChange?.();
+    return start.flatMap((entry) => {
+      const project = read.projects.find((p) => p.name === entry.project);
+      const planned = project ? findPlanned(project, entry.plannedId) : null;
+      if (!project || !planned) return [];
+      // Out of the queue before its job is added, so a pass that runs meanwhile can't start it twice.
+      store.unqueueStart(entry.project, entry.plannedId);
+      this.queueNotes.delete(queueKey(entry));
+      return [{ project, planned }];
+    });
+  }
+
   private async pass(): Promise<void> {
     if (this.stopped) return;
     let picks: { project: ResolvedProject; planned: ResolvedPlanned }[];
@@ -938,6 +1130,8 @@ export class Projects {
         new Set(this.errors.keys()),
         goalRank,
       );
+      // Nick's queued starts go whatever keep going's switch says, after keep going's picks (which took their repos).
+      picks = [...picks, ...this.queuedPicks(read, jobs, picks)];
     } catch {
       return; // the store closed under it (quitting): nothing to start
     }
