@@ -90,17 +90,24 @@ import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { actionClassOf } from '../core/friction.js';
+import { extrasOf } from '../core/multirepo.js';
 import {
   HANDOVER_DIR,
   type WorktreeTools,
   branchHead,
   changedFiles,
   commitWork,
+  type JobRepoPlan,
+  createJobWorktrees,
   createWorktree,
   endUpdate,
+  isMultiRepo,
   moveBase,
   prepareReviewWorktree,
+  prepareReviewWorktrees,
   pushJobBranch,
+  reviewCopyOf,
+  reviewFolderOf,
   removeWorktree,
   startMerge,
   undoMerge,
@@ -1964,11 +1971,15 @@ export class Runner {
       }
 
       // Reviewers work in their own clean worktree of the job's branch, which holds no brief or plan.
+      // A multi-repo job's reviewer gets a plain folder of one detached copy per repo (MR2); a single repo's is as it was.
       const isReview = e.step === 'review' || e.step === 'recheck';
-      const dir = isReview ? reviewDirOf(w) : w.worktree;
+      const rows = this.store.getWorkspaces(jobId);
+      const multi = isMultiRepo(rows);
+      const dir = isReview ? (multi ? reviewFolderOf(w) : reviewDirOf(w)) : w.worktree;
       live.folder = dir;
       if (isReview) {
-        await prepareReviewWorktree(this.tools(job), w, dir, !resume);
+        if (multi) await prepareReviewWorktrees((x) => this.tools(job, x.repoPath ?? job.repoPath), rows, dir, !resume);
+        else await prepareReviewWorktree(this.tools(job), w, dir, !resume);
         copyHandover(w.worktree, dir, 'done-when.md');
         if (e.step === 'recheck' && !resume) copyHandover(w.worktree, dir, 'findings.md');
       }
@@ -2118,7 +2129,8 @@ export class Runner {
         copyHandover(dir, w.worktree, 'findings.md');
         // The reviewer's copy is thrown away once its findings are back, as the skill tells it. A question or a stop
         // keeps it, so the reviewer can carry on there.
-        await this.removeQuietly(job, dir);
+        // A multi-repo reviewer's folder is no worktree: each copy goes through safe-remove, never the folder.
+        for (const path of multi ? rows.map((x) => reviewCopyOf(w, x)) : [dir]) await this.removeQuietly(job, path);
       }
     } catch (err) {
       if (this.halted) return;
@@ -2309,7 +2321,38 @@ export class Runner {
     }
   }
 
+  /**
+   * A job with extra repos (D41, MR2): the plain job folder with a worktree per repo (`createJobWorktrees`), the primary's row
+   * being the one returned (and `getWorkspace`'s). Nothing starts such a job yet, and the step's working folder is still the
+   * primary's worktree until MR3 moves it to the job folder.
+   */
+  private async multiWorkspace(job: Job): Promise<Workspace> {
+    const config = this.repos.config(job.repoPath);
+    const plans: JobRepoPlan[] = [
+      { name: repoNameOf(job.repoPath, config), primary: true, repoPath: job.repoPath, trunk: job.baseBranch, remote: this.prRemote(job), tools: this.tools(job) },
+      ...extrasOf(job).map((x) => ({
+        name: x.name,
+        primary: false,
+        repoPath: x.repoPath,
+        trunk: x.baseBranch,
+        remote: x.prRemote,
+        tools: this.tools(job, x.repoPath),
+      })),
+    ];
+    const rows = await createJobWorktrees(
+      join(workRoot(this.opts.dataDir), 'jobs', job.id),
+      job.id,
+      plans,
+      this.store.getWorkspaces(job.id),
+      (w) => this.store.saveWorkspace(w),
+    );
+    const primary = rows[0];
+    if (!primary) throw new Error('the job has no primary workspace');
+    return primary;
+  }
+
   private async workspace(job: Job): Promise<Workspace> {
+    if (extrasOf(job).length > 0) return this.multiWorkspace(job);
     const known = this.store.getWorkspace(job.id);
     if (known) {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
@@ -2468,8 +2511,9 @@ export class Runner {
     return { behavior: 'allow' };
   }
 
-  private tools(job: Job): WorktreeTools {
-    const setup = this.repos.config(job.repoPath).setup;
+  /** The worktree tools for one of the job's repos: its own setup command (the primary's unless `repoPath` names an extra's). */
+  private tools(job: Job, repoPath: string = job.repoPath): WorktreeTools {
+    const setup = this.repos.config(repoPath).setup;
     // safe-remove runs on the same node as the hook, with the variables it needs (none for a real node).
     const nodeEnv = this.opts.nodeEnv ? { nodeEnv: checkedNodeEnv(this.opts.nodeEnv) } : {};
     return { exec: this.exec, setup, safeRemove: this.opts.safeRemove, node: this.opts.nodePath ?? process.execPath, env: this.env, ...nodeEnv };

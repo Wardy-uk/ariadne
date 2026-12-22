@@ -6,12 +6,13 @@
 // deleted the main checkout before. test/runner/removal.test.ts holds the app to this.
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync } from 'node:fs';
-import { dirname, isAbsolute, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
+import { MAX_REPOS } from '../core/multirepo.js';
 import { type FileChange, type SizeLimits, type SizeMeasure, measureDiff, parseNumstat } from '../core/size.js';
 import { isPlainRemoteName } from '../core/tfs.js';
-import type { Workspace } from '../store/store.js';
+import { type Workspace, type WorkspaceState, workspaceReady } from '../store/store.js';
 import { type Exec, run } from './exec.js';
-import { fetchTrunk } from './repos.js';
+import { fetchTrunk, isPlainRepoName } from './repos.js';
 
 export const HANDOVER_DIR = '.work-loop';
 
@@ -32,6 +33,17 @@ export interface WorktreeTools {
   nodeEnv?: Record<string, string>;
 }
 
+/** What a worktree of a multi-repo job does differently (D41, MR2). A single-repo job passes none: its worktree is as it was. */
+export interface WorktreeOptions {
+  /**
+   * Told what is about to be made (its path, branch and base commit are known) just BEFORE `git worktree add`, so the
+   * caller can write the repo's row first: a crash mid-creation leaves a row for clean-up to find.
+   */
+  beforeAdd?: (w: Workspace) => void;
+  /** False: no `.work-loop/` inside this worktree (a multi-repo job's handover files are in the job folder). Default true. */
+  handover?: boolean;
+}
+
 /** A new worktree on branch work-loop/<job>, from a fresh fetch of the trunk from the repo's PR remote, set up. */
 export async function createWorktree(
   t: WorktreeTools,
@@ -40,15 +52,103 @@ export async function createWorktree(
   jobId: string,
   trunk: string,
   remote = 'origin',
+  options: WorktreeOptions = {},
 ): Promise<Workspace> {
   const baseCommit = await fetchTrunk(t.exec, repo, trunk, remote);
   const branch = `work-loop/${jobId}`;
+  const made: Workspace = { jobId, worktree, branch, baseBranch: trunk, baseCommit };
+  options.beforeAdd?.(made);
   mkdirSync(dirname(worktree), { recursive: true });
   await run(t.exec, 'git', ['worktree', 'add', '-b', branch, worktree, baseCommit], repo);
   await excludeHandover(t.exec, worktree);
-  mkdirSync(join(worktree, HANDOVER_DIR), { recursive: true });
+  if (options.handover !== false) mkdirSync(join(worktree, HANDOVER_DIR), { recursive: true });
   await runSetup(t, worktree);
-  return { jobId, worktree, branch, baseBranch: trunk, baseCommit };
+  return made;
+}
+
+/** One repo of a multi-repo job, as `createJobWorktrees` makes it: its own checkout, trunk, PR remote and setup. */
+export interface JobRepoPlan {
+  /** The name Nick uses for it: also its subfolder in the job folder. */
+  name: string;
+  /** True for the job's own repo (its row has no `repo`); false for an extra. */
+  primary: boolean;
+  repoPath: string;
+  trunk: string;
+  /** The git remote its trunk is fetched from (and its PR goes to). */
+  remote: string;
+  /** Its own setup command and safe-remove: tools are per repo. */
+  tools: WorktreeTools;
+}
+
+/** Whether the job's rows are a multi-repo job's: any row names a repo (only an extra's does). */
+export function isMultiRepo(rows: Workspace[]): boolean {
+  return rows.some((r) => r.repo !== undefined);
+}
+
+/** A repo's folder name inside a multi-repo job: an extra's `repo`; the primary's row has none, its worktree's folder is it. */
+export function folderNameOf(w: Workspace): string {
+  return w.repo ?? basename(w.worktree);
+}
+
+/** The plain job folder of a multi-repo job, holding `.work-loop/` and a worktree per repo: the primary's worktree's parent. */
+export function jobFolderOf(primary: Workspace): string {
+  return dirname(primary.worktree);
+}
+
+/** The reviewer's plain folder of a multi-repo job, beside the job's, holding one detached worktree per repo. */
+export function reviewFolderOf(primary: Workspace): string {
+  return `${jobFolderOf(primary)}-review`;
+}
+
+/** The reviewer's detached copy of one repo of a multi-repo job. */
+export function reviewCopyOf(primary: Workspace, w: Workspace): string {
+  return join(reviewFolderOf(primary), folderNameOf(w));
+}
+
+/**
+ * A multi-repo job's workspaces (docs/multi-repo.md, "What may be edited", option C): the plain job folder
+ * `<jobFolder>/` holding `.work-loop/`, and a worktree per repo at `<jobFolder>/<repo>/`, each on `work-loop/<job>` from a
+ * fresh fetch of its own trunk through its own PR remote, with its own setup and `info/exclude`. The repos are made one at a
+ * time, in order (the primary first). Each repo's row is saved BEFORE its worktree is made (`creating`, with its base
+ * commit) and again `ready` once it is set up, so a failure on the second leaves the first ready and the second `creating`.
+ * `rows` are the job's rows as stored: a ready repo is kept as it is; a repo with no row is made; a `creating` one whose
+ * folder is gone is made again, and one whose folder is there is refused (clean-up of a half-made worktree is MR4's).
+ * Returns every repo's row, in `repos`' order.
+ */
+export async function createJobWorktrees(
+  jobFolder: string,
+  jobId: string,
+  repos: JobRepoPlan[],
+  rows: Workspace[],
+  save: (w: Workspace) => void,
+): Promise<Workspace[]> {
+  if (repos.length > MAX_REPOS) throw new Error(`a job can change at most ${MAX_REPOS} repos, this one names ${repos.length}`);
+  const seen = new Set<string>();
+  for (const r of repos) {
+    if (!isPlainRepoName(r.name)) throw new Error(`can't make a folder for repo "${r.name}": its name must be letters, digits, ".", "_" or "-"`);
+    if (seen.has(r.name.toLowerCase())) throw new Error(`two repos of the job are both called "${r.name}"`);
+    seen.add(r.name.toLowerCase());
+  }
+  mkdirSync(join(jobFolder, HANDOVER_DIR), { recursive: true });
+  const made: Workspace[] = [];
+  for (const r of repos) {
+    const row = (w: Workspace, state: WorkspaceState): Workspace => (r.primary ? { ...w, state } : { ...w, repo: r.name, repoPath: r.repoPath, state });
+    const had = rows.find((x) => (r.primary ? x.repo === undefined : x.repo === r.name));
+    if (had && workspaceReady(had)) {
+      made.push(had);
+      continue;
+    }
+    const worktree = join(jobFolder, r.name);
+    if (had && existsSync(worktree)) throw new Error(`${r.name}'s worktree was left half made (${worktree}): clean it up, then Resume`);
+    const w = await createWorktree(r.tools, r.repoPath, worktree, jobId, r.trunk, r.remote, {
+      handover: false,
+      beforeAdd: (planned) => save(row(planned, 'creating')),
+    });
+    const ready = row(w, 'ready');
+    save(ready);
+    made.push(ready);
+  }
+  return made;
 }
 
 /**
@@ -85,6 +185,30 @@ export async function moveBase(exec: Exec, repo: string, w: Workspace, trunk: st
  * far.
  */
 export async function prepareReviewWorktree(t: WorktreeTools, w: Workspace, path: string, fresh: boolean): Promise<void> {
+  await reviewCopy(t, w, path, fresh);
+  mkdirSync(join(path, HANDOVER_DIR), { recursive: true });
+}
+
+/**
+ * A multi-repo job's review (docs/multi-repo.md, option C): the plain folder `folder` (`reviewFolderOf`) holding its own
+ * `.work-loop/` and one detached worktree per repo, `<folder>/<repo>/`, of that repo's committed work. Every repo's work is
+ * committed first, as a single repo's is. `rows` are the job's rows, the primary first; `toolsFor` gives each repo's own
+ * setup and safe-remove. Each copy is replaced when `fresh`, through safe-remove one at a time, never the folder.
+ */
+export async function prepareReviewWorktrees(
+  toolsFor: (w: Workspace) => WorktreeTools,
+  rows: Workspace[],
+  folder: string,
+  fresh: boolean,
+): Promise<void> {
+  const primary = rows.find((r) => r.repo === undefined);
+  if (!primary) throw new Error("the job has no primary workspace to review");
+  mkdirSync(folder, { recursive: true });
+  for (const w of rows) await reviewCopy(toolsFor(w), w, reviewCopyOf(primary, w), fresh);
+  mkdirSync(join(folder, HANDOVER_DIR), { recursive: true });
+}
+
+async function reviewCopy(t: WorktreeTools, w: Workspace, path: string, fresh: boolean): Promise<void> {
   await commitWork(t.exec, w, 'review');
   const head = await run(t.exec, 'git', ['rev-parse', 'HEAD'], w.worktree);
   if (existsSync(path) && fresh) await removeWorktree(t, path);
@@ -92,7 +216,6 @@ export async function prepareReviewWorktree(t: WorktreeTools, w: Workspace, path
     await run(t.exec, 'git', ['worktree', 'add', '--detach', path, head], w.worktree);
     await runSetup(t, path);
   }
-  mkdirSync(join(path, HANDOVER_DIR), { recursive: true });
 }
 
 /**

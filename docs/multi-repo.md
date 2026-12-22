@@ -6,8 +6,8 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 is built (see "How it works", below): everything else on this page is still the approved design, and no
-multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
+Only MR1 and MR2 are built (see "How it works", below): everything else on this page is still the approved design, and
+no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
 ## How it works
@@ -40,6 +40,43 @@ them, behaves and reads exactly as it did (`test/core/multirepo.test.ts`, `test/
   then the extras by place; `[]` for an unknown job. After `close()` both answer quietly (null, `[]`), as every call does.
 - `waitsOnYou` is untouched: it reads nothing of `extras`, and a test holds it to the same answer with none, an empty
   list or two extras.
+
+### MR2: the job folder and a worktree per repo (built; nothing starts a multi-repo job yet)
+
+A job with extras (`extrasOf(job)` not empty) gets its workspaces from `createJobWorktrees` (`src/runner/worktree.ts`),
+which the runner's `workspace()` calls; a job with none takes the path it always took, line for line
+(`test/runner/worktree-multi.test.ts` pins its worktree path, its one row without a `state`, its `.work-loop/` inside the
+worktree and its reviewer's `<worktree>-review`).
+
+- **The job folder** is `<data>/work/jobs/<job>/`, a plain folder (not a worktree) holding `.work-loop/` and one worktree
+  per repo at `<job>/<repo>/`. `<repo>` is the name Nick uses (repos.json `name`, else the folder's; the extra's is
+  `ExtraRepo.name`); it must be a plain folder name (`isPlainRepoName`), unique ignoring case, and the job may name at most
+  `MAX_REPOS` (3) repos: anything else is refused before anything is made.
+- **Each worktree** is on `work-loop/<job>` from a fresh fetch of that repo's own trunk (`ExtraRepo.baseBranch`) through
+  that repo's own PR remote (`ExtraRepo.prRemote`; the primary's is repos.json's), with that repo's own `setup` command run
+  in it and the handover folder in that repo's own `info/exclude`. The worktrees hold no `.work-loop/` of their own: the
+  job's handover files are in the job folder.
+- **Record first.** For each repo, in order (the primary first): fetch its trunk, save its workspace row with state
+  `creating` (the path, branch and base commit are known; the folder is not there yet), `git worktree add`, exclude, setup,
+  then save the row `ready`. The primary's row has no `repo`, an extra's has its name, path and place, as MR1 keyed them. So a
+  failure on the second repo leaves the first `ready` and a `creating` row for the second, which is what clean-up (MR4)
+  will find. A failed fetch makes no row: nothing was made.
+- **Run again** (Resume, a restart, or an extra added before the plan is approved): a `ready` repo is kept as it is, a repo
+  with no row is made, a `creating` repo whose folder is gone is made again, and one whose folder is still there is
+  refused ("left half made: clean it up, then Resume"). Making it over would mean removing it, which is clean-up's (MR4).
+- **The reviewer** of a multi-repo job gets `<job>-review/`, a plain folder beside the job folder with its own `.work-loop/`
+  and one detached worktree per repo at `<job>-review/<repo>/` (`prepareReviewWorktrees`): each repo's work is committed first
+  (as a single repo's is), then its copy is made from that commit and set up with that repo's own setup. A fresh review
+  replaces each copy through safe-remove, one at a time; a resumed one keeps them. When the findings are back the runner
+  removes each copy through safe-remove, never the folder. A single-repo job's reviewer is still `<worktree>-review`, itself
+  the worktree.
+- **Helpers** (pure, from the rows): `isMultiRepo(rows)` (any row names a repo), `folderNameOf(row)`, `jobFolderOf(primary)`,
+  `reviewFolderOf(primary)` and `reviewCopyOf(primary, row)`.
+
+Not in this part, on purpose: a step's working folder and the handover files are still the primary row's `worktree` (the job
+folder becomes the working folder, with the permission rules, in MR3), and Cancel, Clear and Done still remove only the
+primary's worktree and its review copy (every row's removal, and the branches, are MR4). Nothing can start a multi-repo job
+until MR10, so neither is reachable.
 
 ### Fields that become per-repo
 
@@ -209,7 +246,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | Part | What | Waits on |
 |---|---|---|
 | MR1 | Data model and store: extras, per-repo PR state, workspaces keyed by job and repo (**built**: see "How it works") | |
-| MR2 | Job folder and a worktree per repo; review copies | MR1 |
+| MR2 | Job folder and a worktree per repo; review copies (**built**: see "How it works") | MR1 |
 | MR3 | Edit limits and approvals (reviewed on its own, by the owner, before MR4) | MR2 |
 | MR4 | Clean-up of per-repo workspaces and branches | MR2, MR3 |
 | MR5 | Size per repo and for the whole job; per-repo "not run" | MR1 |
