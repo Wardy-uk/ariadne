@@ -10,7 +10,7 @@ import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
 import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, gitVersionOf, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
 import { isOnPremTfs, isPlainRemoteName, prHostOf } from '../core/tfs.js';
-import { type Exec, run } from './exec.js';
+import { type Exec, type ExecResult, run } from './exec.js';
 
 export type { RepoKind };
 
@@ -674,7 +674,7 @@ export function trunkRef(trunk: string, remote = 'origin'): string {
  */
 export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string, remote = 'origin'): Promise<string> {
   await checkRemote(exec, repoPath, remote);
-  const fetched = await exec('git', ['fetch', remote, `+refs/heads/${trunk}:${trunkRef(trunk, remote)}`], { cwd: repoPath, env: noPromptEnv() });
+  const fetched = await fetchWithRetry(exec, repoPath, ['fetch', remote, `+refs/heads/${trunk}:${trunkRef(trunk, remote)}`]);
   if (fetched.code !== 0) {
     const why = (fetched.stderr || fetched.stdout).trim();
     if (isAuthFailure(why)) {
@@ -684,6 +684,20 @@ export async function fetchTrunk(exec: Exec, repoPath: string, trunk: string, re
     throw new Error(`git fetch failed: ${why.slice(0, 500)}`);
   }
   return run(exec, 'git', ['rev-parse', trunkRef(trunk, remote)], repoPath);
+}
+
+/** What git says when another process (an editor's auto-fetch, another session) updated the same ref at the same moment. */
+const REF_RACE = /incorrect old value provided|cannot lock ref|Unable to create '[^']*\.lock'/i;
+const FETCH_TRIES = 4;
+
+/** Runs the fetch, trying again a moment later when it only lost a race for the ref: nothing else about it changes. */
+async function fetchWithRetry(exec: Exec, repoPath: string, args: string[]): Promise<ExecResult> {
+  let result = await exec('git', args, { cwd: repoPath, env: noPromptEnv() });
+  for (let attempt = 1; attempt < FETCH_TRIES && result.code !== 0 && REF_RACE.test(`${result.stderr}${result.stdout}`); attempt++) {
+    await new Promise((resolve) => setTimeout(resolve, 200 * attempt));
+    result = await exec('git', args, { cwd: repoPath, env: noPromptEnv() });
+  }
+  return result;
 }
 
 /** Throws, naming it, unless `remote` is a plain name and one of the repo's remotes. Origin is left to git. */

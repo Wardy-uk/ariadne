@@ -534,6 +534,31 @@ describe("a job's trunk and fetch name git's login, not the trunk (checks 8, 9, 
     await expect(fetchTrunk(git.exec, REPO, 'gone')).rejects.toThrow("git fetch failed: fatal: couldn't find remote ref refs/heads/gone");
   });
 
+  const REF_RACE_LOST: ExecResult = { code: 1, stdout: '', stderr: 'From https://github.com/example/repo\n   51096251..62bd11c6  live       -> origin/live\nerror: fetching ref refs/remotes/origin/live failed: incorrect old value provided\n' };
+
+  it('fetchTrunk tries again when another git process updated the same ref at the same moment', async () => {
+    const git = fakeGit();
+    let fetches = 0;
+    const racing: Exec = async (file, args, opts) => {
+      if (args[0] === 'fetch' && ++fetches < 3) return REF_RACE_LOST;
+      return git.exec(file, args, opts);
+    };
+    expect(await fetchTrunk(racing, REPO, 'live')).toBe('abc123');
+    expect(fetches).toBe(3);
+  });
+
+  it('fetchTrunk gives up, with git\'s message, when the ref stays contended', async () => {
+    const git = fakeGit({ fetch: REF_RACE_LOST });
+    await expect(fetchTrunk(git.exec, REPO, 'live')).rejects.toThrow('git fetch failed: From https://github.com/example/repo');
+    expect(git.calls.filter((c) => c.args[0] === 'fetch')).toHaveLength(4);
+  });
+
+  it('fetchTrunk does not try again for a failure that is not a lost race', async () => {
+    const git = fakeGit({ fetch: { code: 128, stdout: '', stderr: "fatal: couldn't find remote ref refs/heads/gone\n" } });
+    await expect(fetchTrunk(git.exec, REPO, 'gone')).rejects.toThrow('git fetch failed');
+    expect(git.calls.filter((c) => c.args[0] === 'fetch')).toHaveLength(1);
+  });
+
   it('fetchTrunk fetches into the trunk ref and answers its commit', async () => {
     const git = fakeGit();
     expect(await fetchTrunk(git.exec, REPO, 'main')).toBe('abc123');
