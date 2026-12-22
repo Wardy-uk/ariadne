@@ -215,7 +215,8 @@ Each one ends in a result the job shows, never a dead end:
   access, so every comment there is internal). On a linked NT ticket, which is customer-facing, it is only an internal
   note, which ARIADNE reads back to check it came back internal: never a public comment. The suggested customer reply
   stays text for you to copy: ARIADNE never sends a customer anything. A job started from free text (no ticket) shows
-  its finding and has nothing to post.
+  its finding and has nothing to post. An answer that needs your approval is different: see **Questions for you**,
+  below.
 - **Small code change.** The usual steps: plan, build, independent review, fix, PR.
 - **Hand off to proper dev.** Too big for ARIADNE. The job ends as **Handed off** (its own colour on the board, not
   Done-green and not Ended-grey) with a handoff.md: where in the code it lives, what is involved, a suggested approach,
@@ -253,6 +254,44 @@ To change the limits for a repo, edit its entry in `repos.json` (in ARIADNE's da
 `.sql`): `*` matches any characters and makes the entry match the whole path, otherwise an entry is a prefix, and a
 leading `!` leaves a path out. A value ARIADNE can't read stops the step with the reason: it never quietly uses the
 default instead.
+
+### Questions for you: a design that needs your approval
+
+A job whose done-when asks for your approval ("the engineer approves the plan") or whose finding has questions only you can
+settle does not end as an answer. It stops as **Waiting on you** and asks, so you never copy text into a chat.
+
+**How ARIADNE knows.** The one signal is a marked section in the finding, a heading the method fixes exactly
+(`QUESTIONS_HEADING` in `src/core/questions.ts`, written out in `method/README.md`): a numbered
+list, one question per item, each with the step's recommended answer on the next line as `Recommended: …`. The
+understand step is told to write it when the done-when needs your approval (the approval itself is the first question).
+Nothing else counts: the done-when's wording is not read, and questions written as prose in the suggested reply are
+not asked. A finding without that section ends as an Answer exactly as above, and so does every investigation that has
+none.
+
+**The card.** It shows one question at a time, "Question 2 of 5", with the recommended answer, and three choices:
+
+- **Take the recommendation** records the recommended answer as your answer (marked as taken).
+- **Answer differently** records what you type in the box.
+- **Not now** stops asking. The job ends as an ordinary answer, with your answers so far kept, and no card stays in your
+  way. **Ask me these** on its job screen brings the card back at the first question still open.
+
+After each answer the next question comes up, and "Decided so far" lists what you have already answered. Only your click
+answers: a session never answers its own job's questions, the names recorded are the app's (the Jira account confirmed on
+Setup, else "you"), and nothing in Jira or anywhere else is written because a question was answered. A Jira card the job
+already had (an ND comment of the finding) is still its own card, posted only when you approve it.
+
+**Answered and approved.** When every question has your answer the job ends in Done as **Answered and approved**. The
+job screen lists each question and your answer beside the finding, and the project row shows them under "What was
+decided". A project counts an approved answer as done, as it counts a merge: the planned job leaves **Ended**, Hide done
+hides it, the next jobs that depend on it are offered, and the progress line says "n merged or approved" in a phase that
+has one. An answer that was never approved (an ordinary answer, or one you left with Not now) keeps its behaviour: it
+ends, and the row offers Start again.
+
+**Putting right a job that ended before it asked.** An answered job whose finding still has an open-question section
+(the multi-repo design job is the case) shows **Ask me these** on its job screen. It reads the stored finding, raises the
+card, and runs nothing: no step starts and nothing is spent. It reads that same section, and, only for this button,
+older headings such as `## Open questions`. It is offered while the job is on the board and not approved; once cleared
+its worktree, and with it the stored finding, is gone.
 
 ### Ask Claude to change a drafted note or comment
 

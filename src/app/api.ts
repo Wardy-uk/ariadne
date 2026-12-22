@@ -142,6 +142,12 @@ export type CostScreenView = CostView & { friction?: FrictionView };
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
 export const ANSWERS = [
   'QuestionAnswered',
+  // A finding that asks Nick questions: his answer to the first open one (the app says who), Not now, and the job screen's
+  // Ask me these, a press only (Runner.askQuestions reads the finding itself). QuestionsRaised, which carries the questions,
+  // is the runner's alone: not here, so nothing the window (or a session) sends can put a question or an answer on a job.
+  'FindingQuestionAnswered',
+  'FindingQuestionsLater',
+  'AskQuestions',
   'PlanApproved',
   'PlanRejected',
   // The size card: Hand off (the default) ends the job as handed off; Carry on anyway is recorded on the job, with who.

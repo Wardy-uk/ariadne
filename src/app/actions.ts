@@ -15,7 +15,7 @@ import { ANSWERS, type Answer } from './api.js';
 export type AddJobResult = { added: string; project: string } | { refused: string; project: string | null };
 
 export interface WindowActionDeps {
-  runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow'>>;
+  runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow' | 'askQuestions'>>;
   projects: Pick<Projects, 'setKeepGoing' | 'start' | 'add' | 'views'>;
   /**
    * Who Carry on anyway is recorded as: the Jira account confirmed on Setup, else "you". The window's `by` is never
@@ -61,6 +61,13 @@ export function windowActions({ runner, projects, who }: WindowActionDeps): Wind
       if (a.type === 'MergePr') return runner.mergeNow(jobId);
       if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(jobId, a.on === true);
       if (a.type === 'SizeCarryOn') return runner.dispatch(jobId, { type: 'SizeCarryOn', by: who?.() ?? 'you' });
+      // A finding's question is answered only here, by Nick's click: `by` is the app's, and only the choice and his words are kept.
+      if (a.type === 'FindingQuestionAnswered') {
+        const choice = a.choice === 'take' ? 'take' : 'answer';
+        return runner.dispatch(jobId, { type: 'FindingQuestionAnswered', choice, text: typeof a.text === 'string' ? a.text : '', by: who?.() ?? 'you' });
+      }
+      // Ask me these: the runner reads the finding; whatever else the window sent is dropped.
+      if (a.type === 'AskQuestions') return runner.askQuestions ? runner.askQuestions(jobId) : 'Ask me these runs only in the app';
       // "I ran this" is recorded under the confirmed account's name, never the window's.
       if (a.type === 'DataRan') return runner.dispatch(jobId, { type: 'DataRan', result: typeof a.result === 'string' ? a.result : '', by: who?.() ?? 'you' });
       return runner.dispatch(jobId, a);

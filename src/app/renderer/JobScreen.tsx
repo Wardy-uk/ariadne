@@ -2,7 +2,8 @@
 // folder, and Cancel.
 
 import { useEffect, useState } from 'react';
-import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
+import { type Job, hostName, isApprovedAnswer, ranWithoutAsking } from '../../core/job.js';
+import { answeredLine, askMeThese, decidedOf } from '../../core/questions.js';
 import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import { servesLine } from '../goals.js';
@@ -237,6 +238,9 @@ export function JobScreen({
 
           <MessageBox job={job} />
 
+          {/* What Nick decided on the finding's questions, kept with the finding; Ask me these brings back any still open. */}
+          <Decisions job={job} findingText={details?.handover.find((h) => h.file === 'finding.md')?.text ?? null} />
+
           {job.outcome && result && (
             <section className="panel finding">
               <h2>{job.outcome.kind === 'handoff' ? 'Hand off: for proper dev' : 'Finding'}</h2>
@@ -266,6 +270,57 @@ export function JobScreen({
         </aside>
       </div>
     </main>
+  );
+}
+
+/**
+ * The questions the job's finding asked Nick and what he answered, and Ask me these: for an answer that was never approved
+ * (he left it with Not now, or it ended before questions were asked: D41) it raises the card again from the stored finding. The
+ * press sends only itself; the app reads the finding and runs no step, so it costs nothing.
+ */
+function Decisions({ job, findingText }: { job: Job; findingText: string | null }) {
+  const api = useApi();
+  const [said, setSaid] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const decided = decidedOf(job.questions ?? []);
+  const again = askMeThese(job, findingText);
+  if (decided.length === 0 && !again) return null;
+  return (
+    <section className="panel finding-decisions">
+      <h2>{isApprovedAnswer(job) ? 'Answered and approved' : 'Questions in the finding'}</h2>
+      {decided.length > 0 && (
+        <>
+          <p className="meta">{answeredLine(job.questions ?? [])}</p>
+          <ol>
+            {decided.map((d, i) => (
+              <li key={i}>
+                {d.question} <strong>{d.answer}</strong>
+                {d.taken ? <span className="muted small"> (recommendation taken)</span> : null}
+              </li>
+            ))}
+          </ol>
+        </>
+      )}
+      {again && (
+        <div className="actions">
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => {
+              setBusy(true);
+              setSaid(null);
+              void api.answer(job.id, { type: 'AskQuestions' }).then((why) => {
+                setBusy(false);
+                setSaid(why);
+              });
+            }}
+          >
+            Ask me these
+          </button>
+        </div>
+      )}
+      {said && <p className="error small">{said}</p>}
+    </section>
   );
 }
 

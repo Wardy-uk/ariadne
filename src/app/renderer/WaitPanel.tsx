@@ -82,6 +82,51 @@ export function WaitPanel({
         </>
       );
       break;
+    case 'finding-questions':
+      // One question at a time, with the step's recommended answer. Only this click answers it: the step never does, and the
+      // window sends no name (the app says who). The last answer ends the job answered and approved.
+      body = (
+        <>
+          <p className="ask">
+            <strong>
+              Question {item.position} of {item.total}
+            </strong>
+          </p>
+          <pre className="quote finding-question">{item.question}</pre>
+          {item.recommended !== null && (
+            <>
+              <p className="muted small">Recommended answer</p>
+              <pre className="quote finding-recommended">{item.recommended}</pre>
+            </>
+          )}
+          {item.decided.length > 0 && (
+            <details className="finding-decided">
+              <summary>Decided so far ({item.decided.length})</summary>
+              <ol>
+                {item.decided.map((d, i) => (
+                  <li key={i}>
+                    {d.question} <strong>{d.answer}</strong>
+                    {d.taken ? <span className="muted small"> (recommendation taken)</span> : null}
+                  </li>
+                ))}
+              </ol>
+            </details>
+          )}
+          <label className="field">
+            <span>Or answer differently</span>
+            <textarea rows={3} value={text} onChange={(e) => setText(e.target.value)} />
+          </label>
+          <div className="actions">
+            {button('Take the recommendation', () => answer({ type: 'FindingQuestionAnswered', choice: 'take', by: '' }), true, item.recommended === null || text.trim() !== '')}
+            {button('Answer differently', () => answer({ type: 'FindingQuestionAnswered', choice: 'answer', text, by: '' }), false, !text.trim())}
+            {button('Not now', () => answer({ type: 'FindingQuestionsLater' }))}
+          </div>
+          <p className="muted small">
+            The job is done, answered and approved, once every question has your answer. Not now keeps what you have answered; Ask me these on the job screen brings the rest back.
+          </p>
+        </>
+      );
+      break;
     case 'approve-plan':
       body = (
         <>

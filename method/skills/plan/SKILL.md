@@ -45,3 +45,9 @@ You wrote the brief in this session. The job's context follows this skill.
      tier from the files the branch really changes, so a wrong guess costs nothing. Never decide it from how big the
      change is.
 3. The engineer reads it before the build starts, so say plainly anything they should decide.
+4. If the done-when needs the engineer's approval of a design, or you need a decision before the plan can be written,
+   end by asking: write `.work-loop/question.md` with one question and your recommended answer in it
+   (`Recommended: <a concrete answer>`), and end your turn. Ask one question at a time, never a list. Don't leave
+   questions as prose in `plan.md` for the engineer to copy into a chat: the app shows the question as a card, and
+   resumes you with the answer. A job that is a design to approve, with no code, is an Answer ending in `finding.md`
+   with a `## Questions for Nick` section (see understand), not a plan.

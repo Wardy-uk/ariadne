@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { type DataGuards, NO_GUARDS, assessDataRequest, fixOffered, parseGuards } from '../core/datacard.js';
 import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
+import { parseQuestions } from '../core/questions.js';
 import { parseProposedRisk } from '../core/risk.js';
 import { type SizeLimits, measureList, parseFileList } from '../core/size.js';
 import { oneLine, shortTitle } from '../core/title.js';
@@ -170,6 +171,8 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
       const list = brief === null ? null : parseFileList(brief);
       return {
         finding: finding === null ? null : { summary: parseSummaryLine(finding) },
+        // Only the marked `## Questions for Nick` section counts, read here from the step's own file and never answered from it.
+        questions: finding === null ? null : parseQuestions(finding),
         handoff: handoff === null ? null : { summary: parseSummaryLine(handoff), limit: parseHandoffLimit(handoff) },
         triage: brief === null ? null : parseTriage(brief),
         size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
