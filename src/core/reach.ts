@@ -103,7 +103,7 @@ export function ruleOfCommand(verb: string, rest: readonly string[]): RuleId | n
     case 'upgrade':
       return rest[0] ? 'upgrade' : 'read-upgrade';
     default:
-      return CTL_VERBS[verb] ?? null;
+      return Object.hasOwn(CTL_VERBS, verb) ? (CTL_VERBS[verb] ?? null) : null;
   }
 }
 
