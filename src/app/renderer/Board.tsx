@@ -14,7 +14,7 @@ import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
 import { FeedbackReviewButton } from './Feedback.js';
 import { JobId } from './JobId.js';
 import { MergeControl } from './MergeControl.js';
-import { ModelTagLine } from './ModelTagLine.js';
+import { ModelTagLine, RiskBadge } from './ModelTagLine.js';
 import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { NewProject } from './NewProject.js';
@@ -170,7 +170,15 @@ export function JobCard({ card: k, state, done = false, open }: { card: CardView
 Job ${k.id}`} onClick={() => open(k.id)}>
         <span className="card-line card-title">{k.title}</span>
         <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
-        {k.model && <ModelTagLine tag={k.model} />}
+        {k.model ? (
+          <ModelTagLine tag={k.model} risk={k.risk ?? null} />
+        ) : (
+          k.risk && (
+            <span className="card-line card-model muted">
+              <RiskBadge risk={k.risk} />
+            </span>
+          )
+        )}
         {serves && <span className="card-line card-serves">{serves}</span>}
         {k.wait && <span className="card-line card-wait">{k.wait}</span>}
         {!k.wait && k.conflicts && k.conflicts.length > 0 && (

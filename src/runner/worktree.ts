@@ -131,6 +131,19 @@ export async function measureWork(exec: Exec, w: Workspace, limits: SizeLimits):
   return measureDiff(changes, limits);
 }
 
+/**
+ * Every file the worktree changes against the job's base commit, as repo-relative paths with `/` separators: tracked files
+ * by `git diff --name-only <base>` (committed and uncommitted, no rename detection so a rename names both paths), plus
+ * untracked files git doesn't ignore. Lock and generated files are NOT left out here: the risk tier (src/core/risk.ts) is
+ * decided by paths, and a lock file is a path that changes. Never counts lines; the tier does not look at size.
+ */
+export async function changedFiles(exec: Exec, w: Workspace): Promise<string[]> {
+  const split = (out: string): string[] => out.split('\0').filter((f) => f !== '');
+  const tracked = split(await run(exec, 'git', ['diff', '--name-only', '--no-renames', '-z', w.baseCommit], w.worktree));
+  const untracked = split(await run(exec, 'git', ['ls-files', '--others', '--exclude-standard', '-z'], w.worktree));
+  return [...new Set([...tracked, ...untracked])];
+}
+
 function untrackedLines(file: string): number {
   try {
     const size = statSync(file).size;

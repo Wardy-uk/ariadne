@@ -73,6 +73,7 @@ import {
   guardrailsOf,
   isRepoCommandWithEnv,
   budgetOf,
+  lowRiskOf,
   mirrorsOf,
   prRemoteOf,
   recipeOf,
@@ -92,6 +93,7 @@ import {
   HANDOVER_DIR,
   type WorktreeTools,
   branchHead,
+  changedFiles,
   commitWork,
   createWorktree,
   endUpdate,
@@ -1938,6 +1940,11 @@ export class Runner {
       if (limits !== null && 'error' in limits) {
         throw new Error(`repos.json's size limits for ${repoNameOf(job.repoPath, repo)}: ${limits.error}. Fix it, then Resume`);
       }
+      // The risk tier's low-risk paths (the repo's own `lowRisk` replaces the default), read fresh and refused if bad, as the limits are.
+      const lowRisk = (e.step === 'build' || e.step === 'fix') && !plain ? lowRiskOf(repo) : null;
+      if (lowRisk !== null && 'error' in lowRisk) {
+        throw new Error(`repos.json's ${lowRisk.error}. Fix it, then Resume`);
+      }
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
       const knownRepos = this.repos.list();
@@ -2039,6 +2046,11 @@ export class Runner {
       if (outcome.kind === 'finished' && DATA_STEPS.includes(e.step)) {
         const dataRequest = readDataRequest(stepDir.worktree, this.opts.dataDir, this.mustGetJob(jobId));
         if (dataRequest) outcome = { ...outcome, check: { ...outcome.check, dataRequest } };
+      }
+      // The risk tier is decided from the files the branch changes, read here from git (never from what the agent said): the
+      // machine compares them with the repo's low-risk paths.
+      if (lowRisk !== null && 'patterns' in lowRisk && outcome.kind === 'finished' && outcome.check.hasChanges === true) {
+        outcome = { ...outcome, check: { ...outcome.check, risk: { files: await changedFiles(this.exec, stepDir), patterns: lowRisk.patterns } } };
       }
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };

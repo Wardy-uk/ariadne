@@ -9,6 +9,7 @@ import { type Budget, parseBudget } from '../core/budget.js';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
 import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, gitVersionOf, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
+import { DEFAULT_LOW_RISK, lowRiskProblem } from '../core/risk.js';
 import { isOnPremTfs, isPlainRemoteName, prHostOf } from '../core/tfs.js';
 import { type Exec, type ExecResult, run } from './exec.js';
 
@@ -74,6 +75,19 @@ export interface RepoConfig {
    * Options' and the history default, under a project's. Read through `budgetOf`, which refuses a bad value.
    */
   budget?: Budget;
+  /**
+   * This repo's own low-risk paths (src/core/risk.ts), in a deploy step's `when` syntax: they REPLACE the default list
+   * (README.md, CLAUDE.md, AGENTS.md, docs/, other *.md outside src/). A job whose branch changes only these gets the cheaper
+   * review row. Nick's, by hand: the app never writes it (it is not among `repo-set`'s fields). Read through `lowRiskOf`.
+   */
+  lowRisk?: string[];
+}
+
+/** The repo's low-risk paths: its own `lowRisk` list when it has one (replacing the default), else the default. `{ error }` for a bad list. */
+export function lowRiskOf(config: RepoConfig): { patterns: string[] } | { error: string } {
+  if (config.lowRisk === undefined) return { patterns: [...DEFAULT_LOW_RISK] };
+  const problem = lowRiskProblem(config.lowRisk);
+  return problem === null ? { patterns: [...config.lowRisk] } : { error: `lowRisk in repos.json: ${problem}` };
 }
 
 /** The repo's own budget, or null when it has none; `{ error }` (naming `budget`) for a value that isn't a limit. */

@@ -11,8 +11,10 @@ import {
   PERIOD_LABEL,
   PRICING_NOTE,
   type Period,
+  README_REFERENCE,
   REVIEW_NOTE,
   REWORK_DEFINITION,
+  RISK_NOTE,
   TOO_FEW_TEXT,
   type Rate,
   type Stat,
@@ -21,6 +23,7 @@ import {
   dur,
   jobCostView,
   pct,
+  riskJobLines,
   tokens,
   usd,
 } from '../../core/cost.js';
@@ -96,6 +99,11 @@ export function JobCost({ job, runs }: { job: Job; runs: StepRun[] }) {
         {c.incomplete && ' (incomplete: a run has no cost)'}, {status}
         {c.sendBacks > 0 && `, ${c.sendBacks} send-back re-run${c.sendBacks === 1 ? '' : 's'}`}.
       </p>
+      {riskJobLines(c).map((line) => (
+        <p key={line} className={line.startsWith('  ') ? 'muted' : undefined}>
+          {line.trim()}
+        </p>
+      ))}
       <p>
         Rework: {v.rework.percent === null ? `no figure (${v.rework.why ?? 'none'})` : `${pct(v.rework.percent)} of the first build`}. <span className="muted">{REWORK_DEFINITION}</span>
       </p>
@@ -326,6 +334,48 @@ export function CostScreen({ usage, version = 0, initial }: { usage: UsageView |
             </li>
           ))}
         </ul>
+      </section>
+
+      <section className="panel" aria-labelledby="cost-risk-h">
+        <h3 id="cost-risk-h">Low risk against normal</h3>
+        <p className="muted">{RISK_NOTE}</p>
+        <table className="cost-table">
+          <thead>
+            <tr>
+              <th>Tier</th>
+              <th>Merged jobs</th>
+              <th>Review cost</th>
+              <th>Review time</th>
+              <th>Findings</th>
+              <th>Fix rounds</th>
+              <th>Send-backs</th>
+              <th>Reopened</th>
+            </tr>
+          </thead>
+          <tbody>
+            {d.byRisk.tiers.map((t) => (
+              <tr key={`risk-${t.tier}`}>
+                <td>{t.tier === 'low' ? 'Low risk' : 'Normal risk'}</td>
+                <td>
+                  {t.jobs}
+                  {t.tooFew && ` (${TOO_FEW_TEXT_JOBS})`}
+                </td>
+                <td>{t.reviewCost.n === 0 ? '-' : `avg ${usd(t.reviewCost.average)}, median ${usd(t.reviewCost.median)} (${t.reviewCost.n})`}</td>
+                <td>{dur(t.avgReviewMs)}</td>
+                <td>{t.jobs === 0 ? '-' : `${t.findingsPerJob?.toFixed(1)} a job`}</td>
+                <td>{t.jobs === 0 ? '-' : `${t.fixRoundsPerJob?.toFixed(1)} a job`}</td>
+                <td>{t.jobs === 0 ? '-' : `${t.sendBacksPerJob?.toFixed(1)} a job`}</td>
+                <td>{t.jobs === 0 ? '-' : `${t.reopenedPerJob?.toFixed(1)} a job`}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {d.byRisk.untiered > 0 && (
+          <p className="muted">
+            {d.byRisk.untiered} merged job{d.byRisk.untiered === 1 ? '' : 's'} with no tier (built before the tier, or never built) left out.
+          </p>
+        )}
+        <p className="muted">{README_REFERENCE}</p>
       </section>
 
       <section className="panel" aria-labelledby="cost-rework-h">

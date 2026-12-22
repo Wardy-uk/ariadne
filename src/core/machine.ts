@@ -53,6 +53,7 @@ import {
 } from './job.js';
 import { leanOf } from './lean.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
+import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 import { type Breach, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, sizeWhyLine } from './size.js';
 
@@ -190,6 +191,13 @@ export interface StepCheck {
    * list, plan's plan.md `## Files` list, or build's and fix's real diff. The machine holds it to the limits itself.
    */
   size?: { measure: SizeMeasure; limits: SizeLimits } | null;
+  /** From plan.md's `Risk:` line: the tier the plan expects. Shown on the plan card and recorded; it decides nothing. */
+  proposedRisk?: RiskProposal | null;
+  /**
+   * From build and fix: the files the branch changes against its base (the runner's `git diff --name-only`, never the
+   * agent's word) and the repo's low-risk paths. The machine decides the tier from these alone (src/core/risk.ts).
+   */
+  risk?: { files: string[]; patterns: string[] } | null;
   planExists?: boolean;
   /** A planning job's plan.md checked against its project: why its phase can't be added, or null when it can. */
   phasePlanError?: string | null;
@@ -516,7 +524,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         return runStep(job, 'plan-phase', resumeOrNew(job.sessions.author), event.feedback, at);
       }
       if (w?.kind !== 'approve-plan') return reject(job, 'no plan is waiting for approval');
-      return runStep(job, 'plan', resumeOrNew(job.sessions.author), event.feedback, at);
+      return runStep(bumped(job, 'sendBacks'), 'plan', resumeOrNew(job.sessions.author), event.feedback, at);
     }
 
     case 'PhaseAdded': {
@@ -540,8 +548,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (event.choice === 'open-pr-anyway') {
         return startOpenPr({ ...job, acceptedOpenFindings: job.waiting.openFindings }, true, at);
       }
-      // Fix again starts fresh too, briefed the same way.
-      return runStep(job, 'fix', { mode: 'new' }, FIX_MESSAGE, at);
+      // Fix again starts fresh too, briefed the same way. Nick sending the work back is counted in the tier's record.
+      return runStep(bumped(job, 'sendBacks'), 'fix', { mode: 'new' }, FIX_MESSAGE, at);
 
     case 'PrFoundDecision': {
       if (job.waiting?.kind !== 'pr-found') return reject(job, 'no earlier PR attempt is waiting on a decision');
@@ -716,7 +724,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
       if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: wait for it to end');
       if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
-      return runStep({ ...job, mergeWhenReady: null }, 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
+      // The job goes back to work after its PR was opened: the tier's record counts it as reopened.
+      return runStep(bumped({ ...job, mergeWhenReady: null }, 'reopened'), 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
 
     case 'LeaveUpdate':
       if (job.step !== 'update' || job.running) return reject(job, 'no Bring up to date is waiting');
@@ -1230,8 +1239,9 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'plan':
       if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
-      // The plan's file list is shown on the plan card, and held to the limits before anyone is asked to approve it.
-      job = { ...job, planSize: planSizeOf(check.size) ?? job.planSize ?? null };
+      // The plan's file list is shown on the plan card, and held to the limits before anyone is asked to approve it. So is the
+      // tier the plan expects: recorded for the card, and for the record. The changed files decide it, after the build.
+      job = withProposal({ ...job, planSize: planSizeOf(check.size) ?? job.planSize ?? null }, check.proposedRisk);
       return sizeCheck(job, check.size, 'plan', true, at) ?? wait(job, { kind: 'approve-plan' });
 
     case 'plan-phase':
@@ -1242,10 +1252,15 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'build':
       if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
+      // The tier is decided from the changed files before anything else looks at the job, so the size card and the review
+      // both see it. It changes the review's model row and nothing else: no card, step or merge depends on it.
+      job = withDecision(job, check.risk, 'build', at);
       // The tripwire: a diff past a limit stops the job here, before review, whoever the builder is.
       return sizeCheck(job, check.size, 'build', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
 
     case 'fix': {
+      // The fix may have touched more (or fewer) files: the whole diff is read again.
+      job = bumped(withDecision(job, check.risk, 'fix', at), 'fixRounds');
       const tripped = sizeCheck(job, check.size, 'fix', false, at);
       if (tripped) return tripped;
       // A lean job has no recheck (D58): the fix's own tests are its evidence, and the PR is Nick's to read.
@@ -1260,6 +1275,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (open === undefined || open === null || open < 0) {
         return stop(job, 'findings.md does not give a count of open findings');
       }
+      // The review's findings are what the tier's record counts as raised (a recheck's open ones are the same findings again).
+      if (step === 'review') job = bumped(job, 'findings', open);
       if (open === 0) return wait(moveStage(job, 'pr', at), { kind: 'open-pr' });
       // A fresh session: resuming the build's would re-read its whole history on every fix turn.
       if (step === 'review') return runStep(job, 'fix', { mode: 'new' }, FIX_MESSAGE, at);

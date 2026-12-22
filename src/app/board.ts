@@ -37,6 +37,7 @@ import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { leanOf, leanWhyNot } from '../core/lean.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
+import { type RiskTier, proposedLine, riskBadge, riskLine } from '../core/risk.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
 import { isOnPremTfs, isTfsCreatePrLink } from '../core/tfs.js';
@@ -349,6 +350,8 @@ export interface CardView {
   merge: boolean;
   /** The model and effort the job runs on (`modelTagOf`): a fourth line. Null where the host gave no tags, or nothing applies. */
   model: ModelTag | null;
+  /** The risk tier ARIADNE decided from the changed files (`riskBadge`), with why in `title`; null before the first build. */
+  risk?: { tier: RiskTier; text: string; title: string } | null;
 }
 
 export interface BoardView {
@@ -414,6 +417,7 @@ function cardOf(job: Job, now: number, model: ModelTag | null): CardView {
     conflicts: job.step === null ? (conflictOf(job)?.files ?? null) : null,
     merge: mergeViewOf(job) !== null,
     model,
+    ...(riskBadge(job) !== null ? { risk: riskBadge(job) } : {}),
   };
 }
 
@@ -532,7 +536,19 @@ export function planCardLines(job: Job): string[] {
   if (triage !== null) lines.push(`Outcome: ${OUTCOME_NAMES[triage.outcome]}.${triage.why ? ` ${triage.why}` : ''}`);
   const size = job.planSize ?? null;
   if (size !== null) lines.push(`Plan touches ${measureLine(size.measure, size.limits)}`);
+  // The tier the plan expects, one line. Only what the plan said: the changed files decide it after the build.
+  const expected = proposedLine(job);
+  if (expected !== null) lines.push(expected);
   return lines;
+}
+
+/**
+ * The job screen's one line on the risk tier, with why: the decided tier (and the file that made it normal), or the tier the
+ * plan expects before one is decided. Null for a job with neither (an investigation, a plan-phase job, one saved before it).
+ */
+export function riskViewOf(job: Job): { tier: RiskTier | null; line: string } | null {
+  const line = riskLine(job);
+  return line === null ? null : { tier: job.risk?.decided?.tier ?? null, line };
 }
 
 /** How a job that ended as an Answer or a Hand off says so, in a line for the job screen; null for any other. */

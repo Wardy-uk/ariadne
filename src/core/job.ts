@@ -3,6 +3,7 @@
 
 import type { LimitKey, Limits } from './budget.js';
 import type { ModelStep } from './models.js';
+import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
 import type { Breach, LimitKind, SizeMeasure } from './size.js';
 
@@ -375,6 +376,13 @@ export interface Job {
    * applies is `leanOf`. Read `?? false`.
    */
   lean?: boolean;
+  /**
+   * The risk tier (src/core/risk.ts): the plan's proposal (shown only), the tier ARIADNE decided from the files the branch
+   * changes after build and each fix (never from size or a model's word), and what happened after it (findings, fix
+   * rounds, send-backs, reopened), for the low-against-normal comparison. A low job's review runs on its own, cheaper row.
+   * Read `?? null`; missing in jobs saved before it.
+   */
+  risk?: RiskRecord | null;
   /** The steps Nick chose Retry on Opus for: they run on Opus, high, on this job from then on. Read `?? []`. */
   opusSteps?: ModelStep[];
   /**

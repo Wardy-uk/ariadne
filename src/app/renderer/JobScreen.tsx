@@ -8,7 +8,7 @@ import { claudeLine } from '../about.js';
 import { servesLine } from '../goals.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
-import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, leanViewOf, openingPr, outcomeLine, overrideLines, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, leanViewOf, openingPr, outcomeLine, overrideLines, repoName, riskViewOf, stepRunLine, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobCost } from './CostScreen.js';
 import { JobId } from './JobId.js';
@@ -109,6 +109,7 @@ export function JobScreen({
         )}
         <HardSwitch job={job} said={setOpened} />
         <LeanLine job={job} />
+        <RiskLine job={job} />
         {job.stage !== 'done' && <CancelButton job={job} done={setOpened} />}
       </header>
       {opened && <p className="notice">{opened}</p>}
@@ -340,6 +341,12 @@ function MessageBox({ job }: { job: Job }) {
       {result && <p className="meta">{result}</p>}
     </form>
   );
+}
+
+/** The risk tier's one line with why: the decided tier and the file that made it normal, or what the plan expects until it is decided. */
+function RiskLine({ job }: { job: Job }) {
+  const view = riskViewOf(job);
+  return view === null ? null : <span className={`muted small risk-line risk-${view.tier ?? 'expected'}`}>{view.line}</span>;
 }
 
 /** The lean lane's one line (D58): what the job skipped, or why a job marked lean is not. */

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { type DataGuards, NO_GUARDS, assessDataRequest, fixOffered, parseGuards } from '../core/datacard.js';
 import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
+import { parseProposedRisk } from '../core/risk.js';
 import { type SizeLimits, measureList, parseFileList } from '../core/size.js';
 import { oneLine, shortTitle } from '../core/title.js';
 import type { Workspace } from '../store/store.js';
@@ -183,7 +184,11 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
     case 'plan': {
       const plan = readHandover(w.worktree, 'plan.md');
       const list = plan === null ? null : parseFileList(plan);
-      return { planExists: plan !== null, size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null };
+      return {
+        planExists: plan !== null,
+        size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
+        proposedRisk: plan === null ? null : parseProposedRisk(plan),
+      };
     }
     case 'plan-phase':
       // plan-phase's plan.md is also checked against its project: the runner does that, as it needs the data folder.
