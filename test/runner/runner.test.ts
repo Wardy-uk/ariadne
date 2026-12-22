@@ -2015,6 +2015,76 @@ describe('after the merge', () => {
     expect(ran()).toHaveLength(1);
   });
 
+  it("a deployedSha check that fails on the same content under another commit id waits on Nick; Realign, on his press, moves the host's branch and the deploy runs again to the end", async () => {
+    // pi5's live commit is the merge commit recommitted: the same tree and parent, another id (computed here, never written).
+    const tree = execFileSync('git', ['rev-parse', `${SHA}^{tree}`], { cwd: repo, encoding: 'utf8' }).trim();
+    let parent: string | null = null;
+    try {
+      parent = execFileSync('git', ['rev-parse', `${SHA}^`], { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+    } catch {
+      // The scratch repo's first commit has no parent.
+    }
+    const text = `tree ${tree}\n${parent ? `parent ${parent}\n` : ''}author Pi <pi@example.invalid> 1700000000 +0000\ncommitter Pi <pi@example.invalid> 1700000000 +0000\n\nrecommitted on pi5\n`;
+    const live = execFileSync('git', ['hash-object', '-t', 'commit', '--stdin'], { cwd: repo, input: text, encoding: 'utf8' }).trim();
+    expect(live).not.toBe(SHA);
+
+    const short = (s: string): string => s.slice(0, 7);
+    const CHECKOUT = '/mnt/data/nuero';
+    const LIVE_CMD = `git -C ${CHECKOUT} rev-parse HEAD`;
+    const host = { head: live, pushes: [] as string[][], moves: [] as string[] };
+    const exec: Exec = async (file, args, opts) => {
+      if (file === 'git' && args[0] === 'push' && args[1]?.startsWith('pi5:')) {
+        host.pushes.push(args);
+        return { code: 0, stdout: '', stderr: '' };
+      }
+      if (file !== 'ssh') return mergeExec(file, args, opts);
+      const command = args[args.length - 1] as string;
+      if (command === LIVE_CMD) return { code: 0, stdout: `${host.head}\n`, stderr: '' };
+      if (command.includes('log -n 30')) return { code: 0, stdout: `${live}\t${tree}\t${parent ?? ''}\trecommitted on pi5\n`, stderr: '' };
+      if (command.includes('echo "branch=')) return { code: 0, stdout: `branch=main\nhead=${host.head}\n`, stderr: '' };
+      if (command.includes('git update-ref')) {
+        host.moves.push(command);
+        host.head = SHA;
+      }
+      return { code: 0, stdout: '', stderr: '' };
+    };
+    repoSettings({ name: 'neuro', trunk: 'main', deployAfterMerge: 'auto', deploy: { deployedSha: { host: 'pi5', command: LIVE_CMD, checkout: CHECKOUT }, steps: [RECORD] } });
+    seedAtPr('job-1');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const runner = await start({ exec });
+    await runner.watchPrs();
+    await until('the deploy to fail its check', () => job().deploy?.state === 'failed');
+
+    // It says which case it is, offers Realign, and has done nothing to the host.
+    const d = job().deploy as Deploy;
+    expect(d.diagnosis).toMatchObject({ case: 'same-content', host: 'pi5', live, match: SHA, refused: null });
+    expect(d.error).toContain(`pi5 holds the same files and parent as ${short(SHA)} here`);
+    expect(d.error).not.toContain('git fetch, then try again');
+    expect(waitsOnYou(job())).toBe(true);
+    expect(host.pushes).toEqual([]);
+    expect(host.moves).toEqual([]);
+    expect(ran()).toEqual([]);
+
+    // Only his press runs it.
+    expect(runner.dispatch('job-1', { type: 'DeployRealign', to: 'f'.repeat(40) })).toMatch(/the card has changed/);
+    expect(host.moves).toEqual([]);
+    expect(runner.dispatch('job-1', { type: 'DeployRealign', to: SHA })).toBeNull();
+    await until('the deploy to finish', () => job().deploy?.state === 'done');
+    expect(host.pushes).toEqual([['push', `pi5:${CHECKOUT}`, `${SHA}:refs/ariadne/realign-${short(SHA)}`]]);
+    expect(host.moves).toHaveLength(1);
+    expect(host.head).toBe(SHA);
+    // It re-checked and carried on: the recipe's step ran, once.
+    expect(ran()).toHaveLength(1);
+    expect(job().deploy).toMatchObject({ state: 'done', realigning: false, diagnosis: null, error: null });
+    // What ran, and its result, are on the job.
+    expect(job().deploy?.realigns).toHaveLength(1);
+    expect(job().deploy?.realigns?.[0]).toMatchObject({ host: 'pi5', to: SHA, ok: true });
+    expect(job().deploy?.realigns?.[0]?.commands).toHaveLength(2);
+    expect(job().deploy?.realigns?.[0]?.commands[0]).toBe(`git push pi5:${CHECKOUT} ${SHA}:refs/ariadne/realign-${short(SHA)}`);
+    expect(job().deploy?.realigns?.[0]?.result).toContain(`moved main on pi5 from ${short(live)} to ${short(SHA)}`);
+    expect(waitsOnYou(job())).toBe(false);
+  });
+
   it('restart-self waits while a step is running, starting no queued job, then restarts once, with the deploy already done', async () => {
     repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: RESTART });
     seedAtPr('merged');

@@ -34,6 +34,7 @@ import {
 import { budgetShort } from '../core/budget.js';
 import { ownCostsOf } from '../core/cost.js';
 import { dataWaitLine } from '../core/datacard.js';
+import { diagnosisLine, realignLines } from '../core/deploy.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { leanOf, leanWhyNot } from '../core/lean.js';
@@ -311,11 +312,69 @@ export function deployFailedLine(d: Deploy): string {
   return `Deploy failed: ${step ? `${step.line}: ` : ''}${reason}`;
 }
 
+/** What the failed deployedSha check's card says and offers (`Deploy.diagnosis`). */
+export interface DiagnosisView {
+  kind: 'same-content' | 'diverged' | 'unknown';
+  /** Which case it is, in plain words. */
+  headline: string;
+  /** Same content: exactly what Realign runs (the push from the laptop, then the command on the host). */
+  commands: string[];
+  /** A divergence: the commits only the host has, one per line. */
+  commits: string[];
+  /** Realign, when it is offered: the button, and the one question its press asks. Null for the other cases and when refused. */
+  realign: { to: string; label: string; question: string } | null;
+  /** Why Realign is refused, when it is. */
+  refused: string | null;
+}
+
+/** The card's view of a failed deploy's diagnosis, or null when it has none. `where` is the laptop's checkout. */
+export function diagnosisViewOf(d: Deploy, where: string): DiagnosisView | null {
+  const diagnosis = d.diagnosis ?? null;
+  if (diagnosis === null || d.state !== 'failed') return null;
+  const headline = diagnosisLine(diagnosis, where);
+  switch (diagnosis.case) {
+    case 'same-content': {
+      const to = shortSha(diagnosis.match);
+      const p = diagnosis.plan;
+      return {
+        kind: 'same-content',
+        headline,
+        commands: diagnosis.refused === null ? realignLines(p) : [],
+        commits: [],
+        realign:
+          diagnosis.refused === null
+            ? {
+                to: diagnosis.match,
+                label: `Realign ${diagnosis.host} to ${to}`,
+                question: `Move ${p.branch} on ${diagnosis.host} from ${shortSha(p.live)} to ${to}? It has the same file tree, so no file changes, and the old commit stays in ${diagnosis.host}'s reflog. Nothing is forced.`,
+              }
+            : null,
+        refused: diagnosis.refused,
+      };
+    }
+    case 'diverged':
+      return {
+        kind: 'diverged',
+        headline,
+        commands: [],
+        commits: diagnosis.hostOnly.map((c) => `${shortSha(c.sha)} ${c.subject}`.trim()).concat(diagnosis.more ? ['…and more (see the log)'] : []),
+        realign: null,
+        refused: null,
+      };
+    case 'unknown':
+      return { kind: 'unknown', headline, commands: [], commits: [], realign: null, refused: null };
+  }
+}
+
 /** The job screen's Deploy section, in one line, or null when the job has no deploy. */
 export function deployStatus(job: Job): string | null {
   const d = job.deploy ?? null;
   if (d === null) return null;
   const at = d.sha === null ? 'the merge' : shortSha(d.sha);
+  if (d.state === 'running' && d.realigning === true) {
+    const diagnosis = d.diagnosis ?? null;
+    return diagnosis?.case === 'same-content' ? `Realigning ${diagnosis.host} to ${shortSha(diagnosis.match)}, then deploying ${at} of ${d.repo} again…` : 'Realigning the host…';
+  }
   switch (d.state) {
     case 'none':
       return `No deploy recipe for ${d.repo}: nothing deployed.`;

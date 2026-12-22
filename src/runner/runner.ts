@@ -5,7 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
-import type { DeployRecipe } from '../core/deploy.js';
+import type { DeployRecipe, LiveDiagnosis } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
 import { JOB_SESSION_VAR } from '../core/reach.js';
 import { parseQuestions } from '../core/questions.js';
@@ -64,7 +64,7 @@ import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
-import { type DeployTools, preflightDeploy, runDeploy } from './deploy.js';
+import { type DeployTools, preflightDeploy, realignHost, runDeploy } from './deploy.js';
 import { type Approver, type ApproverAnswer, type RepoSource, reposJson } from './ports.js';
 import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import {
@@ -1094,6 +1094,9 @@ export class Runner {
         if (after.deploy?.restart === true) this.holdEarly(after.id, effect.sha);
         this.queueDeploy(after, effect.sha);
         return;
+      case 'Realign':
+        this.queueOnCheckout(after, () => this.realign(after.id, effect.live, effect.to));
+        return;
       case 'EndHold':
         this.endHold(after.id);
         return;
@@ -1225,8 +1228,8 @@ export class Runner {
     if (!job) return;
     let log: string | null = null;
     let sha = known;
-    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null, alreadyRunning = false): string | null =>
-      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}) });
+    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null, alreadyRunning = false, diagnosis?: LiveDiagnosis): string | null =>
+      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}), ...(diagnosis ? { diagnosis } : {}) });
     try {
       const config = this.repos.config(job.repoPath);
       const recipe = recipeOf(config);
@@ -1278,7 +1281,7 @@ export class Runner {
       // The job says where it failed from the step's line: its error is the why alone, or (before step 1) runDeploy's line.
       const failed = steps.find((s) => s.state === 'failed');
       const error = result.ok ? null : (failed?.output?.split('\n')[0] ?? result.error?.replace(/^failed /, '') ?? 'it failed, with no reason given');
-      if (ended(result.ok, steps, error, result.alreadyRunning) === null && result.restart) {
+      if (ended(result.ok, steps, error, result.alreadyRunning, result.diagnosis) === null && result.restart) {
         try {
           this.opts.restartApp?.(job.repoPath);
         } catch (err) {
@@ -1303,15 +1306,39 @@ export class Runner {
    * their recipes side by side (git's index lock, overlapping builds, an older commit finishing last).
    */
   private queueDeploy(job: Job, sha: string | null): void {
+    this.queueOnCheckout(job, () => this.deploy(job.id, sha));
+  }
+
+  /** Runs `work` once nothing else is deploying or realigning this checkout's repo. */
+  private queueOnCheckout(job: Job, work: () => Promise<void>): void {
     const key = repoKey(job.repoPath);
     const before = this.deploys.get(key) ?? Promise.resolve();
     const tracked: Promise<void> = before
       .catch(() => {})
-      .then(() => (this.halted ? undefined : this.deploy(job.id, sha)))
+      .then(() => (this.halted ? undefined : work()))
       .finally(() => {
         if (this.deploys.get(key) === tracked) this.deploys.delete(key);
       });
     this.deploys.set(key, tracked);
+  }
+
+  /**
+   * Nick's Realign (the `Realign` effect): `realignHost` re-reads the host and only then moves its branch, and the
+   * result, with what ran, is the job's `DeployRealigned` (on the job's record, and appended to the failed attempt's log).
+   * On ok the machine runs the deploy again from its first step. Never throws.
+   */
+  private async realign(jobId: string, live: string, to: string): Promise<void> {
+    const job = this.store.getJob(jobId);
+    if (!job) return;
+    let result: Awaited<ReturnType<typeof realignHost>>;
+    try {
+      result = await realignHost({ exec: this.exec }, { repoPath: job.repoPath, config: this.repos.config(job.repoPath), live, to, logFile: job.deploy?.log ?? null });
+    } catch (err) {
+      result = { ok: false, host: '', to, commands: [], result: err instanceof Error ? err.message : String(err) };
+    }
+    if (this.halted) return;
+    const host = result.host || (job.deploy?.diagnosis?.host ?? 'the host');
+    this.dispatch(jobId, { type: 'DeployRealigned', ok: result.ok, host, to: result.to, commands: result.commands, result: result.result });
   }
 
   /**

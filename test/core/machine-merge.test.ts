@@ -212,6 +212,8 @@ describe('only Nick merges (check 9)', () => {
     DeployAnswered: { type: 'DeployAnswered', choice: 'yes' },
     DeployProgress: { type: 'DeployProgress', steps: [], waitingFor: null, sha: SHA, log: null },
     DeployEnded: { type: 'DeployEnded', ok: true, steps: [], sha: SHA, log: null, error: null },
+    DeployRealign: { type: 'DeployRealign', to: SHA },
+    DeployRealigned: { type: 'DeployRealigned', ok: true, host: 'pi5', to: SHA, commands: [], result: 'moved' },
     PrMergeRead: { type: 'PrMergeRead', state: 'mergeable', files: [], pr: 'open', checks: checks() },
     MergePr: { type: 'MergePr' },
     MergeWhenReady: { type: 'MergeWhenReady', on: true },

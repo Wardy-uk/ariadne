@@ -15,14 +15,28 @@ import {
   type DeployCommand,
   type DeployRecipe,
   type DeployStep,
+  HOST_LOG_MAX,
+  type LiveDiagnosis,
   type Placeholders,
+  TRUNK_LOG_MAX,
   checkRecipe,
+  diagnoseLive,
+  diagnosisLine,
   fill,
+  isHostName,
+  isHostPath,
   isShaLike,
   matchesWhen,
+  parseHostLog,
+  parseHostState,
+  parseTrunkLog,
   pathMatches,
+  realignHostCommand,
+  realignLines,
+  realignPushArgs,
   redact,
 } from '../core/deploy.js';
+import { GIT_NO_PROMPT } from '../core/gitlogin.js';
 import type { Job } from '../core/job.js';
 import type { Exec, ExecResult } from './exec.js';
 import { type RepoConfig, fetchTrunk, knownRepos, loadRepoConfig, repoKey, resolveTrunk } from './repos.js';
@@ -134,6 +148,8 @@ export interface DeployOutcome {
   restart: boolean;
   /** restart-self found ARIADNE already runs the commit: nothing to restart. */
   alreadyRunning: boolean;
+  /** Why the live commit isn't here, when the deployedSha check failed on that (read-only: see `diagnoseHost`). */
+  diagnosis?: LiveDiagnosis;
 }
 
 function stampOf(d: Date): string {
@@ -176,7 +192,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
     if (error === null && shown.startsWith('failed')) error = shown;
     r.say(shown);
   };
-  const finish = (text: string): DeployOutcome => {
+  const finish = (text: string, diagnosis?: LiveDiagnosis): DeployOutcome => {
     log(text);
     return {
       ok: error === null,
@@ -185,6 +201,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
       error,
       restart: error === null && restart,
       alreadyRunning: error === null && alreadyRunning,
+      ...(diagnosis === undefined ? {} : { diagnosis }),
     };
   };
   /** A failed command's output, as the job keeps it: hidden, then its last lines. */
@@ -236,6 +253,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
     }
 
     let trunk = '';
+    let fetched = false;
     if (has('ff-trunk')) {
       trunk = await resolveTrunk(exec, r.repoPath, r.config);
       // The one fetch, before <sha> is looked up, so a commit merged on the remote is known here. ff-trunk then works
@@ -243,6 +261,7 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
       if (!r.dryRun) {
         await fetchTrunk(exec, r.repoPath, trunk);
         log(`fetched origin/${trunk}`);
+        fetched = true;
       }
     }
 
@@ -270,9 +289,26 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
       line(`failed deployedSha: its answer "${from.slice(0, 60)}" isn't a 40-character commit sha`);
       return finish('stopped before step 1');
     }
-    if ((await git(['cat-file', '-e', `${from}^{commit}`])).code !== 0) {
-      line(`failed deployedSha: the live commit ${from.slice(0, 7)} isn't in ${r.repoPath}: git fetch, then try again`);
-      return finish('stopped before step 1');
+    const haveLive = async (): Promise<boolean> => (await git(['cat-file', '-e', `${from}^{commit}`])).code === 0;
+    if (!(await haveLive())) {
+      // A commit merged on the remote since the last fetch is the usual reason, so fetch first (a recipe with no
+      // ff-trunk step hasn't yet; a dry run never does) and look again.
+      if (!fetched && !r.dryRun) {
+        try {
+          const fetchFrom = trunk || (await resolveTrunk(exec, r.repoPath, r.config));
+          await fetchTrunk(exec, r.repoPath, fetchFrom);
+          log(`fetched origin/${fetchFrom}`);
+        } catch (err) {
+          log(`couldn't fetch: ${hide(messageOf(err))}`);
+        }
+      }
+    }
+    if (!(await haveLive())) {
+      // Still missing: ask the host about it, reads only, and say which case it is.
+      const diagnosis = await diagnoseHost(exec, r.repoPath, r.config, recipe, from);
+      log(`diagnosis: ${JSON.stringify(diagnosis)}`);
+      line(`failed deployedSha: ${diagnosisLine(diagnosis, r.repoPath)}`);
+      return finish('stopped before step 1', diagnosis);
     }
     let files: string[] = [];
     if (from !== sha) {
@@ -523,6 +559,152 @@ export async function preflightDeploy(exec: Exec, repoPath: string, config: Repo
     return await ffTrunk(git, trunk, await trunkTipHaving(git, trunk, asked), true);
   } catch {
     return null;
+  }
+}
+
+/** The host's own checks, asked through ssh as the recipe's own host steps are: the user's ssh login, nothing stored. */
+function onHost(exec: Exec, repoPath: string, host: string, command: string): Promise<ExecResult> {
+  return runCommand(exec, repoPath, { host, command });
+}
+
+/**
+ * Why the live commit isn't in the checkout, after a fetch didn't bring it (the first part of the deployedSha check's
+ * failure): reads only, on the host through ssh and in this checkout. It asks the host for the live commit's recent log
+ * (tree, parents, subject), its branch, HEAD and any uncommitted change to a tracked file, and the trunk's recent log
+ * here, then `diagnoseLive` says which case it is. Never throws: what it couldn't read is the `unknown` case, with why.
+ * It needs the recipe's `deployedSha.checkout` (the host's path); without one it says so.
+ */
+export async function diagnoseHost(exec: Exec, repoPath: string, config: RepoConfig, recipe: DeployRecipe, live: string): Promise<LiveDiagnosis> {
+  const host = recipe.deployedSha.host ?? null;
+  const unknown = (why: string): LiveDiagnosis => ({ case: 'unknown', host, live, why });
+  const checkout = recipe.deployedSha.checkout;
+  if (host === null) return unknown('deployedSha runs on this laptop, so there is no other checkout to compare it with');
+  if (checkout === undefined) {
+    return unknown(`repos.json's deployedSha has no "checkout" (the path of ${host}'s checkout, like /mnt/data/nuero), so ARIADNE can't ask ${host} about it`);
+  }
+  if (!isHostName(host) || !isHostPath(checkout)) return unknown(`${host}:${checkout} isn't a plain ssh host and absolute path`);
+  const asked = async (what: string, run: () => Promise<ExecResult>): Promise<string | { why: string }> => {
+    let res: ExecResult;
+    try {
+      res = await run();
+    } catch (err) {
+      return { why: `${what} couldn't run: ${messageOf(err)}` };
+    }
+    if (res.code !== 0) return { why: `${what} failed (exit ${res.code}${lastLine(res.stderr || res.stdout) ? `: ${lastLine(res.stderr || res.stdout)}` : ''})` };
+    return res.stdout;
+  };
+  try {
+    const trunk = await resolveTrunk(exec, repoPath, config);
+    const ref = `refs/remotes/origin/${trunk}`;
+    const trunkText = await asked(`git log of origin/${trunk}`, () => exec('git', ['log', `-n${TRUNK_LOG_MAX}`, '--format=%H %T %P', ref, '--'], { cwd: repoPath }));
+    if (typeof trunkText !== 'string') return unknown(trunkText.why);
+    const trunkLog = parseTrunkLog(trunkText);
+    if (trunkLog === null) return unknown(`git log of origin/${trunk} wasn't in the form ARIADNE reads`);
+    const hostText = await asked(`git log on ${host}`, () =>
+      onHost(exec, repoPath, host, `git -C '${checkout}' log -n ${HOST_LOG_MAX} --format='%H%x09%T%x09%P%x09%s' ${live} --`),
+    );
+    if (typeof hostText !== 'string') return unknown(hostText.why);
+    const hostLog = parseHostLog(hostText);
+    if (hostLog === null) return unknown(`${host}'s answer to git log wasn't in the form ARIADNE reads`);
+    const stateText = await asked(`reading ${host}'s checkout`, () =>
+      onHost(
+        exec,
+        repoPath,
+        host,
+        `cd '${checkout}' || exit 1; echo "branch=$(git symbolic-ref --short -q HEAD)"; echo "head=$(git rev-parse HEAD)"; git status --porcelain --untracked-files=no`,
+      ),
+    );
+    if (typeof stateText !== 'string') return unknown(stateText.why);
+    const state = parseHostState(stateText);
+    if (state === null) return unknown(`${host}'s answer about its checkout wasn't in the form ARIADNE reads`);
+    // Which of the host's commits this checkout has: one batch check, no walking.
+    const checked = await asked('checking which of its commits are here', () =>
+      exec('git', ['cat-file', '--batch-check'], { cwd: repoPath, input: `${hostLog.map((c) => c.sha).join('\n')}\n` }),
+    );
+    if (typeof checked !== 'string') return unknown(checked.why);
+    const localHas = new Set(
+      checked
+        .split(/\r?\n/)
+        .filter((l) => / commit \d+$/.test(l))
+        .map((l) => l.split(' ')[0] as string),
+    );
+    return diagnoseLive({ host, checkout, trunk, live, hostLog, state, trunkLog, localHas });
+  } catch (err) {
+    return unknown(messageOf(err));
+  }
+}
+
+export interface RealignOutcome {
+  ok: boolean;
+  host: string;
+  /** The commit the host's branch moves to (the diagnosis' match). */
+  to: string;
+  /** What was shown on the card and run, in order. */
+  commands: string[];
+  /** What came of it: why it was refused, or what ran. */
+  result: string;
+}
+
+/**
+ * Realign: moves the host checkout's one branch from the live commit to the trunk's commit with the same tree and
+ * parent. Run only on Nick's press. It trusts nothing stored: it reads the live commit and the diagnosis again, and goes
+ * on only if the host still shows exactly the same content under another commit id (`diagnoseLive`'s same-content, with
+ * nothing refusing it), the live commit is the one the card showed, and the match is the commit it offered. Then two
+ * commands, both built by `realignPushArgs` and `realignHostCommand` (so never forced): a push of the matching commit to
+ * a ref of its own on the host, and the host's guarded `update-ref`, which checks the trees and that no tracked file has
+ * an uncommitted change again, on the host, at the moment it moves the pointer. Never throws. Appends to `logFile`.
+ */
+export async function realignHost(
+  t: { exec: Exec },
+  r: { repoPath: string; config: RepoConfig; live: string; to: string; logFile?: string | null },
+): Promise<RealignOutcome> {
+  const log = (text: string): void => {
+    if (r.logFile) {
+      try {
+        appendFileSync(r.logFile, `${text}\n`);
+      } catch {
+        // The job's record has it too.
+      }
+    }
+  };
+  let host = '';
+  let commands: string[] = [];
+  const refuse = (result: string): RealignOutcome => {
+    log(`realign refused: ${result}`);
+    return { ok: false, host, to: r.to, commands, result };
+  };
+  try {
+    const problem = checkRecipe(r.config.deploy);
+    if (problem) return refuse(`the deploy recipe in repos.json: ${problem}`);
+    const recipe = r.config.deploy as DeployRecipe;
+    host = recipe.deployedSha.host ?? '';
+    log(`\n== realign ${host} to ${r.to.slice(0, 7)} (the live commit was ${r.live.slice(0, 7)})`);
+    // The live commit now, asked the way the check asks it: it must still be the one the card showed.
+    const now = await runCommand(t.exec, r.repoPath, recipe.deployedSha);
+    if (now.code !== 0) return refuse(`deployedSha failed (exit ${now.code}): ${lastLine(now.stderr || now.stdout)}`);
+    if (now.stdout.trim().toLowerCase() !== r.live) return refuse(`the live commit is no longer ${r.live.slice(0, 7)} (it says ${now.stdout.trim().slice(0, 40)}): nothing was changed`);
+    const diagnosis = await diagnoseHost(t.exec, r.repoPath, r.config, recipe, r.live);
+    if (diagnosis.case !== 'same-content') return refuse(diagnosisLine(diagnosis, r.repoPath));
+    if (diagnosis.refused !== null) return refuse(diagnosis.refused);
+    if (diagnosis.match !== r.to) return refuse(`the matching commit is now ${diagnosis.match.slice(0, 7)}, not ${r.to.slice(0, 7)}: nothing was changed`);
+    const plan = diagnosis.plan;
+    commands = realignLines(plan);
+    const env = { ...process.env, ...GIT_NO_PROMPT, GIT_SSH_COMMAND: 'ssh -o BatchMode=yes' };
+    log(`$ ${commands[0]}`);
+    const pushed = await t.exec('git', realignPushArgs(plan), { cwd: r.repoPath, env });
+    log([`exit ${pushed.code}`, pushed.stdout.trim(), pushed.stderr.trim()].filter(Boolean).join('\n'));
+    if (pushed.code !== 0) return refuse(`pushing ${plan.match.slice(0, 7)} to ${host} failed: ${lastLine(pushed.stderr || pushed.stdout) || `exit ${pushed.code}`}`);
+    log(`$ ${commands[1]}`);
+    const moved = await onHost(t.exec, r.repoPath, host, realignHostCommand(plan));
+    log([`exit ${moved.code}`, moved.stdout.trim(), moved.stderr.trim()].filter(Boolean).join('\n'));
+    if (moved.code !== 0) {
+      return refuse(`${host} refused: its checks failed, so its branch was not moved${lastLine(moved.stderr || moved.stdout) ? ` (${lastLine(moved.stderr || moved.stdout)})` : ''}`);
+    }
+    const result = `moved ${plan.branch} on ${host} from ${plan.live.slice(0, 7)} to ${plan.match.slice(0, 7)}: same file tree, no file changed; the old commit stays in ${host}'s reflog`;
+    log(result);
+    return { ok: true, host, to: r.to, commands, result };
+  } catch (err) {
+    return refuse(messageOf(err));
   }
 }
 

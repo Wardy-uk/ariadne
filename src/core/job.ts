@@ -2,6 +2,7 @@
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
 import type { LimitKey, Limits } from './budget.js';
+import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { ModelStep } from './models.js';
 import type { FindingQuestion } from './questions.js';
 import type { RiskRecord } from './risk.js';
@@ -602,6 +603,16 @@ export interface Deploy {
    * first step (the runner's preflight). Goes when the deploy starts. Read `?? null`.
    */
   warning?: string | null;
+  /**
+   * Why a failed deployedSha check failed (src/core/deploy.ts `diagnoseLive`): the same content under another commit id
+   * (Realign is offered), commits only the host has (never reset), or couldn't tell. Set with the failure; goes when
+   * the deploy starts again. Read `?? null`.
+   */
+  diagnosis?: LiveDiagnosis | null;
+  /** Nick pressed Realign: the host's branch is being moved (state `running`), and the deploy runs again once it has. Read `?? false`. */
+  realigning?: boolean;
+  /** Every Realign tried on this deploy, oldest first: what ran and what came of it. Kept across attempts. Read `?? []`. */
+  realigns?: RealignRecord[];
 }
 
 /** restart-self is waiting for running steps to end (the queue held meanwhile). */

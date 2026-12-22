@@ -8,7 +8,7 @@ import { dataCardOf } from '../../core/datacard.js';
 import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName, mirrorLine, mirrorRetryable } from '../../core/job.js';
 import { FIX_AGAIN_LINE, OPEN_ANYWAY_LINE, clearedLine, findingsViewOf, stillOpenLine } from '../../core/findings.js';
 import type { Answer } from '../api.js';
-import { FORCE_RESTART_LABEL, RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, forceRestartQuestion, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
+import { FORCE_RESTART_LABEL, RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, diagnosisViewOf, forceRestartQuestion, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { GitLoginTerminal } from './GitLoginTerminal.js';
@@ -41,6 +41,8 @@ export function WaitPanel({
   const [busy, setBusy] = useState(false);
   // The deploy card's Force restart now, asked in place: nothing is sent until its Yes.
   const [forcing, setForcing] = useState(false);
+  // The failed deployedSha card's Realign, asked in place: nothing is sent until its Yes.
+  const [realigning, setRealigning] = useState(false);
 
   const act = async (call: () => Promise<string | null>): Promise<void> => {
     setBusy(true);
@@ -426,12 +428,40 @@ export function WaitPanel({
       // Only asking or failed reach here: while the recipe runs, nothing waits on Nick (waitsOnYou).
       const d = item.deploy;
       const failed = d.state === 'failed';
+      const diag = failed ? diagnosisViewOf(d, job.repoPath) : null;
       body = (
         <>
           <p className="ask">
             <strong>{failed ? deployFailedLine(d) : deployQuestion(d)}</strong>
           </p>
           {failed && d.error && <pre className="quote">{d.error}</pre>}
+          {diag && (
+            <div className="diagnosis">
+              {diag.commits.length > 0 && (
+                <>
+                  <p>
+                    <strong>Commits only the host has:</strong>
+                  </p>
+                  <pre className="quote">{diag.commits.join('\n')}</pre>
+                  <p>ARIADNE never resets a host checkout when it has commits of its own. Bring them into the trunk by a PR or by hand, then Deploy now. Open log has the whole list.</p>
+                </>
+              )}
+              {diag.commands.length > 0 && (
+                <>
+                  <p>
+                    <strong>Realign runs exactly this</strong> (the first on this laptop, the second on the host, through your own ssh login):
+                  </p>
+                  <pre className="quote">{diag.commands.join('\n')}</pre>
+                  <p>It refuses on the host unless the file trees match exactly and no tracked file has an uncommitted change. Then Deploy runs again from its first step.</p>
+                </>
+              )}
+              {diag.refused && (
+                <p>
+                  <strong>Realign is refused:</strong> {diag.refused}.
+                </p>
+              )}
+            </div>
+          )}
           {!failed && d.warning && (
             <p>
               <strong>Heads up:</strong> {d.warning}
@@ -443,7 +473,7 @@ export function WaitPanel({
             {d.restart ? ', waits until no step is running (starting no queued job meanwhile), then closes ARIADNE and starts it again from there.' : '.'}
           </p>
           <p>
-            <strong>Not now:</strong> nothing runs and this stops waiting on you. Deploy now on the job screen runs it later.
+            <strong>{diag?.kind === 'diverged' ? 'Leave it' : 'Not now'}:</strong> nothing runs and this stops waiting on you. Deploy now on the job screen runs it later.
           </p>
           {d.restart && (
             <p>
@@ -451,7 +481,15 @@ export function WaitPanel({
               with Resume, its work kept) instead of waited for.
             </p>
           )}
-          {forcing ? (
+          {realigning && diag?.realign ? (
+            <div className="ask" role="group" aria-label={diag.realign.question}>
+              <strong>{diag.realign.question}</strong>
+              <div className="actions">
+                {button('Yes, realign', () => void answer({ type: 'DeployRealign', to: diag.realign?.to ?? '' }).then(() => setRealigning(false)), true)}
+                {button('No', () => setRealigning(false))}
+              </div>
+            </div>
+          ) : forcing ? (
             <div className="ask" role="group" aria-label={forceRestartQuestion}>
               <strong>{forceRestartQuestion}</strong>
               <div className="actions">
@@ -461,10 +499,11 @@ export function WaitPanel({
             </div>
           ) : (
             <div className="actions">
-              {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
+              {diag?.realign && button(diag.realign.label, () => setRealigning(true), true)}
+              {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), !diag?.realign)}
               {d.restart && button(FORCE_RESTART_LABEL, () => setForcing(true))}
               {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
-              {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
+              {button(diag?.kind === 'diverged' ? 'Leave it' : 'Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
             </div>
           )}
         </>
