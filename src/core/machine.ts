@@ -40,6 +40,7 @@ import {
   isHandedOff,
   isSha,
   hostName,
+  isApprovedAnswer,
   liftedLimits,
   mirrorIssuesOf,
   mirrorLine,
@@ -54,6 +55,7 @@ import {
 import { cutFindings, stillOpenLine } from './findings.js';
 import { leanOf } from './lean.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
+import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 import { type Breach, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, sizeWhyLine } from './size.js';
@@ -183,6 +185,8 @@ export interface StepCheck {
   foundRepo?: { repo: string; why: string } | null;
   /** From finding.md: understand answered the ticket (a non-code ticket). Its `Summary:` line. */
   finding?: { summary: string } | null;
+  /** From finding.md's `## Questions for Nick` section (src/core/questions.ts), strict: any other finding gives none, and ends as an answer. */
+  questions?: ParsedQuestion[] | null;
   /** From handoff.md: understand says it is too big for ARIADNE. Its `Summary:` and `Limit:` lines. */
   handoff?: { summary: string; limit: string } | null;
   /** From brief.md's `Outcome:` and `Why:` lines; a brief with no Outcome reads as a code change. */
@@ -266,6 +270,18 @@ export type JobEvent =
   | { type: 'ApprovalRequested'; approval: PendingApproval }
   | { type: 'ApprovalAnswered'; id: string; allow: boolean }
   | { type: 'QuestionAnswered'; answer: string }
+  /**
+   * Nick's answer to the first open question of a finding that asks him (the `finding-questions` wait): `take` the step's
+   * recommendation as it stands, or `answer` in his own words (`text`). `by` is the app's, never the window's. The last
+   * answer ends the job answered and approved. Only from the card: nothing a step writes can send it.
+   */
+  | { type: 'FindingQuestionAnswered'; choice: 'take' | 'answer'; text?: string; by: string }
+  /** Nick's Not now on that card: the job ends as an ordinary answer with its questions kept; Ask me these brings it back. */
+  | { type: 'FindingQuestionsLater' }
+  /** The job screen's Ask me these. The window sends only this marker; the runner reads finding.md and sends `QuestionsRaised`. */
+  | { type: 'AskQuestions' }
+  /** The runner's, never the window's (not in `ANSWERS`): the questions its read of an answered job's finding.md found. */
+  | { type: 'QuestionsRaised'; questions: ParsedQuestion[] }
   | { type: 'PlanApproved' }
   | { type: 'PlanRejected'; feedback: string }
   | { type: 'OpenPrApproved' }
@@ -508,6 +524,52 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       }
       if (!isClaudeStep(job.step)) return reject(job, 'no question is waiting');
       return runStep(job, job.step, resumeOrNew(job.stepSessionId), event.answer, at);
+
+    case 'FindingQuestionAnswered': {
+      const w = job.waiting;
+      if (w?.kind !== 'finding-questions') return reject(job, 'no question of a finding is waiting');
+      const list = job.questions ?? [];
+      const at_ = firstOpen(list);
+      const q = list[at_];
+      if (q === undefined) return reject(job, 'every question already has an answer');
+      let text: string;
+      if (event.choice === 'take') {
+        if (q.recommended === null) return reject(job, 'this question has no recommended answer to take: answer it in your own words');
+        text = q.recommended;
+      } else {
+        text = (event.text ?? '').trim().slice(0, ANSWER_MAX);
+        if (text === '') return reject(job, 'the answer is empty');
+      }
+      // `by` is the app's (the confirmed account's name, else "you"), never what the window or a session says.
+      const answer: FindingAnswer = { text, taken: event.choice === 'take', by: event.by.trim() || 'you', at };
+      const questions = list.map((x, i) => (i === at_ ? { ...x, answer } : x));
+      const next: Job = { ...job, questions };
+      return firstOpen(questions) === -1 ? approvedAnswer(next, w.summary, at) : ok(next);
+    }
+
+    case 'FindingQuestionsLater': {
+      // Not now: the job ends as an ordinary answer (never approved), its questions and answers so far kept, and no card in his way.
+      // Ask me these on the job screen brings the card back at the first open question.
+      const w = job.waiting;
+      if (w?.kind !== 'finding-questions') return reject(job, 'no question of a finding is waiting');
+      return answered(job, w.summary, at);
+    }
+
+    case 'AskQuestions':
+      // The window's button only: Runner.askQuestions reads finding.md and sends QuestionsRaised. The window never supplies a question.
+      return reject(job, 'Ask me these goes through the app, which reads the finding first');
+
+    case 'QuestionsRaised': {
+      const outcome = job.outcome;
+      if (job.stage !== 'done' || outcome?.kind !== 'answer' || isApprovedAnswer(job) || job.closed !== null || job.cleared !== null || job.running) {
+        return reject(job, 'only an answer that was not approved, and is still on the board, can ask its questions again');
+      }
+      if (event.questions.length === 0) return reject(job, 'its finding lists no questions for you');
+      // A question already answered (by text) keeps its answer, so nothing Nick decided is asked twice.
+      const questions = carryAnswers(event.questions, job.questions ?? []);
+      if (firstOpen(questions) === -1) return reject(job, 'every question already has an answer');
+      return askQuestions(job, outcome.summary, questions, at);
+    }
 
     case 'PlanApproved': {
       const w = job.waiting;
@@ -1206,7 +1268,11 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       // stop.md is the engineer saying stop (or "not this repo"): the only bare end. A non-code ticket is an Answer, a too
       // big one a hand-off card for Nick to answer: each a result the job shows, or a question.
       if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
-      if (check.finding) return answered(job, check.finding.summary, at);
+      // An answer whose finding lists questions for Nick doesn't end: it asks them, one at a time, and ends once they are answered.
+      if (check.finding) {
+        const questions = check.questions ?? [];
+        return questions.length > 0 ? askQuestions(job, check.finding.summary, asked(questions), at) : answered(job, check.finding.summary, at);
+      }
       // A hand-off is a question, never an end: the card asks Nick, and only Hand off ends the job.
       // A bypass project carries on past it once; a second hand-off from the rerun raises the card, so it can't loop.
       if (check.handoff) {
@@ -1406,13 +1472,31 @@ function endAs(job: Job, outcome: JobOutcome, at: string): Transition {
     signIn: [],
     outcome,
   };
-  return ok(ended, [notify(job, `${outcome.kind === 'answer' ? 'answered' : 'handed off'}: ${outcome.summary}`)]);
+  const lead = outcome.kind === 'handoff' ? 'handed off' : outcome.approvedAt !== undefined ? 'answered and approved' : 'answered';
+  return ok(ended, [notify(job, `${lead}: ${outcome.summary}`)]);
 }
 
 /** A non-code ticket's finding: the job ends Answered, and a ticket job drafts its Jira writes (the finding as a comment). */
 function answered(job: Job, summary: string, at: string): Transition {
   return withJira(endAs(job, { kind: 'answer', at, summary }, at), 'finding');
 }
+
+/**
+ * Every question of the finding has Nick's answer: the job ends answered and approved. Its Jira writes are the same as for
+ * any answer (an editable comment card, written only when approved on its own card): answering a question writes nothing.
+ */
+function approvedAnswer(job: Job, summary: string, at: string): Transition {
+  return withJira(endAs(job, { kind: 'answer', at, summary, approvedAt: at }, at), 'finding');
+}
+
+/** The finding lists questions for Nick: the job waits on the first, never ends. Nothing is answered until he does. */
+function askQuestions(job: Job, summary: string, questions: FindingQuestion[], at: string): Transition {
+  const asking: Job = { ...moveStage(job, 'understanding', at), outcome: null, questions };
+  return wait(asking, { kind: 'finding-questions', summary });
+}
+
+/** The most of an answer the machine keeps. */
+const ANSWER_MAX = 4000;
 
 /** Too big for ARIADNE: the job ends handed off, and the app commits any work and records the branch (HandOff, HandedOff). */
 function handOff(job: Job, summary: string, limit: string, at: string): Transition {
@@ -1525,6 +1609,8 @@ export function describeWait(waiting: Wait): string {
   switch (waiting.kind) {
     case 'question':
       return waiting.text;
+    case 'finding-questions':
+      return 'its finding has questions for you: answer each, and the job is done';
     case 'approve-plan':
       return 'approve the plan';
     case 'open-pr':

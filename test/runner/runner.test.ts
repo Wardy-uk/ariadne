@@ -3099,3 +3099,81 @@ describe('a lean job (D58)', () => {
     expect(runsOf('review')[0]).toMatchObject({ model: 'opus', effort: 'high' });
   });
 });
+
+describe('a finding that asks Nick questions waits on him, one at a time, then the job is answered and approved', () => {
+  const QUESTIONS =
+    'Summary: The plan is written\n\n## Found\nThe design.\n\n## Questions for Nick\n\n' +
+    '1. Should the primary repo name the branch?\n   Recommended: Yes, it keeps one branch name per job.\n' +
+    '2. Is three repos the limit?\n   Recommended: Yes.\n';
+  // The heading an older finding used: not the marked section, so it ends as an ordinary answer (D41's case).
+  const OLD_STYLE = 'Summary: The plan is written\n\n## Found\nThe design.\n\n## Open questions\n\n1. Is three repos the limit?\n   Recommended: Yes.\n2. Should it merge in order?\n';
+  const add = (r: Runner) => r.add({ id: 'job-1', request: 'Design it: Nick approves the plan', kind: 'build', repoPath: repo });
+
+  it('stops as Waiting on you with the first question, not as ended; the last answer ends it approved; no cost beyond understand', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': QUESTIONS } }] });
+    await add(runner);
+    await until('the card', () => jobOf().waiting?.kind === 'finding-questions');
+    expect(jobOf().outcome ?? null).toBeNull();
+    expect(jobOf().stage).not.toBe('done');
+    expect(waitsOnYou(jobOf())).toBe(true);
+    const card = waitItems(jobOf())[0];
+    expect(card).toMatchObject({ kind: 'finding-questions', position: 1, total: 2, question: 'Should the primary repo name the branch?' });
+    expect(waitLabel(card as never)).toBe('Waiting on you: question 1 of 2');
+
+    expect(runner.dispatch('job-1', { type: 'FindingQuestionAnswered', choice: 'take', by: 'Nick' })).toBeNull();
+    expect(waitItems(jobOf())[0]).toMatchObject({ position: 2, question: 'Is three repos the limit?' });
+    expect(jobOf().outcome ?? null).toBeNull();
+    expect(runner.dispatch('job-1', { type: 'FindingQuestionAnswered', choice: 'answer', text: 'No: four', by: 'Nick' })).toBeNull();
+
+    expect(jobOf().stage).toBe('done');
+    expect(jobOf().outcome).toMatchObject({ kind: 'answer', summary: 'The plan is written' });
+    expect(jobOf().outcome?.kind === 'answer' && jobOf().outcome).toHaveProperty('approvedAt');
+    expect(waitsOnYou(jobOf())).toBe(false);
+    expect((jobOf().questions ?? []).map((q) => [q.answer?.text, q.answer?.taken, q.answer?.by])).toEqual([
+      ['Yes, it keeps one branch name per job.', true, 'Nick'],
+      ['No: four', false, 'Nick'],
+    ]);
+    // Only understand ever ran: answering is the app's, not a session's.
+    expect((stores[0] as Store).runsFor('job-1').map((r) => r.step)).toEqual(['understand']);
+  });
+
+  it('a finding with no marked section ends as an ordinary answer, as before', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': OLD_STYLE } }] });
+    await add(runner);
+    await until('answered', () => jobOf().outcome?.kind === 'answer');
+    expect(jobOf().waiting).toBeNull();
+    expect(jobOf().questions ?? []).toEqual([]);
+    expect(jobOf().outcome).not.toHaveProperty('approvedAt');
+  });
+
+  it('Ask me these raises the card from the stored finding, running no step and recording no run', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': OLD_STYLE } }] });
+    await add(runner);
+    await until('answered', () => jobOf().outcome?.kind === 'answer');
+    const runsBefore = (stores[0] as Store).runsFor('job-1').length;
+
+    expect(runner.askQuestions('job-1')).toBeNull();
+    expect(jobOf().waiting).toMatchObject({ kind: 'finding-questions' });
+    expect(waitItems(jobOf())[0]).toMatchObject({ position: 1, total: 2, recommended: 'Yes.' });
+    expect(jobOf().running).toBe(false);
+    expect(jobOf().step).toBeNull();
+    expect((stores[0] as Store).runsFor('job-1')).toHaveLength(runsBefore);
+
+    // Not now ends it as the ordinary answer again, keeping what was asked; asking again carries on from there.
+    expect(runner.dispatch('job-1', { type: 'FindingQuestionAnswered', choice: 'take', by: 'Nick' })).toBeNull();
+    expect(runner.dispatch('job-1', { type: 'FindingQuestionsLater' })).toBeNull();
+    expect(jobOf().outcome).not.toHaveProperty('approvedAt');
+    expect(runner.askQuestions('job-1')).toBeNull();
+    expect(waitItems(jobOf())[0]).toMatchObject({ position: 2, total: 2, question: 'Should it merge in order?', recommended: null });
+    expect((stores[0] as Store).runsFor('job-1')).toHaveLength(runsBefore);
+  });
+
+  it('Ask me these says why when the finding is gone and the job kept no questions', async () => {
+    const runner = await startRunner({ understand: [{ write: { '.work-loop/finding.md': 'Summary: Nothing to ask\n\n## Found\nx\n' } }] });
+    await add(runner);
+    await until('answered', () => jobOf().outcome?.kind === 'answer');
+    expect(runner.askQuestions('job-1')).toBe('its finding lists no questions for you');
+    expect(jobOf().waiting).toBeNull();
+    expect(runner.askQuestions('job-nope')).toBe('no job job-nope');
+  });
+});

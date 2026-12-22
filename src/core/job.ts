@@ -3,6 +3,7 @@
 
 import type { LimitKey, Limits } from './budget.js';
 import type { ModelStep } from './models.js';
+import type { FindingQuestion } from './questions.js';
 import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
 import type { Breach, LimitKind, SizeMeasure } from './size.js';
@@ -103,6 +104,12 @@ export interface Planning {
 /** Something only Nick can settle. While a job has one, it waits on him. */
 export type Wait =
   | { kind: 'question'; text: string }
+  /**
+   * An answer that needs Nick's approval: its finding.md lists questions for him (`## Questions for Nick`), kept on the job as
+   * `questions`. The card asks the first open one, with the step's recommended answer; when every question has an answer the job
+   * ends answered and approved. `summary` is the finding's summary line, for the outcome the job ends with.
+   */
+  | { kind: 'finding-questions'; summary: string }
   | { kind: 'approve-plan' }
   | { kind: 'open-pr' }
   /** `findingsText`: findings.md as it stood when the re-check ended (cut), for the card's list; missing in a wait saved before it. */
@@ -399,6 +406,11 @@ export interface Job {
    * read `?? null`.
    */
   outcome?: JobOutcome | null;
+  /**
+   * The questions its finding put to Nick, with his answers (`FindingQuestionAnswered`), kept with the finding so the job screen
+   * and the project row show what was decided. Missing or empty for every job whose finding asked nothing: read `?? []`.
+   */
+  questions?: FindingQuestion[];
   /** Understand's triage, from brief.md's `Outcome:` and `Why:` lines. Null before it, and in older jobs: read `?? null`. */
   triage?: Triage | null;
   /** The plan's file count against the limits, from its (or the brief's) `## Files` list, for the plan card. Read `?? null`. */
@@ -484,8 +496,17 @@ export function liftedLimits(job: Job): LimitKind[] {
  * committed it, and with no work), kept for proper dev.
  */
 export type JobOutcome =
-  | { kind: 'answer'; at: string; summary: string }
+  /** `approvedAt`: Nick answered every question of its finding ("answered and approved"); missing for an ordinary answer, or one he left with Not now. */
+  | { kind: 'answer'; at: string; summary: string; approvedAt?: string }
   | { kind: 'handoff'; at: string; summary: string; limit: string; branch: { name: string; sha: string | null } | null };
+
+/**
+ * An answer Nick approved by answering every question its finding asked. A project counts it as done, as a merge: it ended,
+ * but with what the planned job was for. An ordinary answer, or one he left with Not now, is not this.
+ */
+export function isApprovedAnswer(job: Job): boolean {
+  return job.outcome?.kind === 'answer' && job.outcome.approvedAt !== undefined;
+}
 
 export function isHandedOff(job: Job): boolean {
   return job.outcome?.kind === 'handoff';

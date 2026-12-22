@@ -560,6 +560,20 @@ function PlannedActions({
         </>
       )}
       {(job.state === 'running' || job.state === 'merged') && jobLink}
+      {/* An answer Nick approved by answering every question: done as a merge is, and what he decided is kept in the row. */}
+      {job.approved && <span className="badge approved">approved</span>}
+      {job.decided && (
+        <details className="planned-decided">
+          <summary>What was decided ({job.decided.length})</summary>
+          <ol>
+            {job.decided.map((d, i) => (
+              <li key={i}>
+                {d.question} <strong>{d.answer}</strong>
+              </li>
+            ))}
+          </ol>
+        </details>
+      )}
       {job.state === 'ended' && (
         <>
           {jobLink}

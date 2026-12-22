@@ -321,3 +321,48 @@ describe('data requests: live data is SQL for a person to run (check 11)', () =>
     }
   });
 });
+
+describe('a job that needs Nick\'s approval ends by asking (the finding\'s questions, one at a time)', () => {
+  const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  const understand = skill('understand').replace(/\s+/g, ' ');
+  const plan = skill('plan').replace(/\s+/g, ' ');
+
+  it('understand tells the step to end with a `## Questions for Nick` section, each question with its Recommended answer', () => {
+    expect(understand).toContain('**A job that needs Nick\'s approval ends by asking.**');
+    expect(understand).toContain('`## Questions for Nick`');
+    expect(understand).toContain('`Recommended: <a concrete answer');
+    expect(understand).toMatch(/done-when is the approval itself, make it the first question/);
+    expect(understand).toMatch(/exact heading/);
+  });
+
+  it('understand forbids the old way: prose in a suggested reply, an answer written for the engineer, or marking it approved', () => {
+    expect(understand).toMatch(/Never write the questions as prose in `## Suggested reply`/);
+    expect(understand).toMatch(/never write an answer for the engineer/);
+    expect(understand).toMatch(/never mark the job approved: only the engineer's click does/);
+  });
+
+  it('plan tells the step to ask one question at a time through question.md, with its recommendation, never as prose in plan.md', () => {
+    expect(plan).toMatch(/needs the engineer's approval of a design/);
+    expect(plan).toContain('write `.work-loop/question.md` with one question and your recommended answer');
+    expect(plan).toMatch(/one question at a time, never a list/);
+    expect(plan).toMatch(/Don't leave questions as prose in `plan.md`/);
+    expect(plan).toContain('`## Questions for Nick`');
+  });
+
+  it('the README holds the contract: the heading, the Recommended line, the card, the approved end, and that only Nick answers', () => {
+    expect(readme).toContain('**A job that needs Nick\'s approval ends by asking**');
+    expect(readme).toContain('`## Questions for Nick`');
+    expect(readme).toContain('`Recommended: <answer>`');
+    expect(readme).toMatch(/one question at a time on a card \(take the recommendation, answer differently, or Not now\)/);
+    expect(readme).toMatch(/answered and approved/);
+    expect(readme).toMatch(/only Nick's click answers/);
+  });
+
+  it('the section the skill describes is exactly what the app reads, and a finding that follows the old way is not read', async () => {
+    const { parseQuestions } = await import('../../src/core/questions.js');
+    const followsSkill = 'Summary: The plan\n\n## Found\nx\n\n## Questions for Nick\n\n1. Approve this plan?\n   Recommended: Yes, it answers all eight questions.\n';
+    expect(parseQuestions(followsSkill)).toEqual([{ text: 'Approve this plan?', recommended: 'Yes, it answers all eight questions.' }]);
+    const oldWay = 'Summary: The plan\n\n## Suggested reply\nQuestions for you: 1. Approve this plan?\n';
+    expect(parseQuestions(oldWay)).toEqual([]);
+  });
+});

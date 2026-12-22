@@ -80,6 +80,16 @@ several files, or with real risk, gets more. Never a spec longer than the change
    (text for a person to send the customer: you never send anything to anyone), and `## Still unknown` (what you
    could not settle). Use no square brackets anywhere in it except for a gap only the engineer can fill: the app
    treats `[...]` as a gap and will not post the text until it is filled.
+   **A job that needs Nick's approval ends by asking.** When the request or its done-when asks for the engineer's
+   approval or decision (a design, a plan, "Nick approves the plan"), or you have questions only the engineer can
+   settle, the finding ends with one more section, `## Questions for Nick`, and nothing else is the signal: the app
+   reads that exact heading. Under it, a numbered list, one question per item, each with your recommended answer on
+   the next line as `Recommended: <a concrete answer, with the reason in a few words>`. If the done-when is the
+   approval itself, make it the first question (`1. Approve this plan?` with its recommendation). The app does not
+   end such a job: it asks the engineer one question at a time, with your recommendation to take or change, and the
+   job is done, answered and approved, once every question has their answer. Never write the questions as prose in
+   `## Suggested reply` or `## Still unknown` instead, never write an answer for the engineer, and never mark the job
+   approved: only the engineer's click does. A finding with no question for the engineer has no such section.
    **handoff.md** (a Hand off). Its first lines are `Summary: <one line: what it is>` and `Limit: <which limit it
    is past, or why it is too big>`. Then `## Where` (where in the code it lives, with paths), `## What's involved`,
    `## Suggested approach`, `## Why it's too big` and `## Branch` (write `none` here: the app fills it in with the

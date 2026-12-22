@@ -20,6 +20,7 @@ import {
   conflictOf,
   holdOn,
   isAnswered,
+  isApprovedAnswer,
   isHandedOff,
   isGitHubPr,
   mirrorIssuesOf,
@@ -37,6 +38,7 @@ import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { leanOf, leanWhyNot } from '../core/lean.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
+import { answeredLine, decidedOf, firstOpen } from '../core/questions.js';
 import { type RiskTier, proposedLine, riskBadge, riskLine } from '../core/risk.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
@@ -61,6 +63,11 @@ export const COLUMNS: { stage: Stage; label: string }[] = [
 export type WaitItem =
   | { kind: 'approval'; approval: PendingApproval }
   | { kind: 'question'; text: string }
+  /**
+   * An answer that asks Nick questions: the first open one with the step's recommended answer (null when it gave none), where it
+   * stands (`position` of `total`) and what he has decided so far. Take it, answer differently, or Not now.
+   */
+  | FindingQuestionsItem
   | { kind: 'approve-plan' }
   | { kind: 'open-pr' }
   /** `findingsText`: findings.md as it stood when the re-check ended (cut), for the card's list; missing in a wait saved before it. */
@@ -90,6 +97,28 @@ export type WaitItem =
    */
   | { kind: 'sign-in'; hold: SignInHold; on: { kind: 'stopped'; reason: string } | { kind: 'jira-write'; write: JiraWrite } };
 
+/** The card of a finding that asks Nick its questions, one at a time. */
+export interface FindingQuestionsItem {
+  kind: 'finding-questions';
+  summary: string;
+  /** The first open question, counted from 1, and how many there are. */
+  position: number;
+  total: number;
+  question: string;
+  recommended: string | null;
+  /** The questions answered before it, in order. */
+  decided: { question: string; answer: string; taken: boolean }[];
+}
+
+/** The card for a job's `finding-questions` wait: its first open question, or null when every one has an answer (the job is done then). */
+export function findingQuestionsItem(job: Job, summary: string): FindingQuestionsItem | null {
+  const list = job.questions ?? [];
+  const at = firstOpen(list);
+  const q = list[at];
+  if (q === undefined) return null;
+  return { kind: 'finding-questions', summary, position: at + 1, total: list.length, question: q.text, recommended: q.recommended, decided: decidedOf(list) };
+}
+
 /** What a stopped card says beside Retry on Opus. */
 export const RETRY_ON_OPUS_LINE = 'This step has failed twice on another model. Retry on Opus runs it again on Opus, high.';
 
@@ -97,7 +126,10 @@ export const RETRY_ON_OPUS_LINE = 'This step has failed twice on another model. 
 export function waitItems(job: Job): WaitItem[] {
   if (!waitsOnYou(job)) return [];
   const items: WaitItem[] = job.approvals.map((approval) => ({ kind: 'approval', approval }));
-  if (job.waiting) items.push(job.waiting);
+  if (job.waiting?.kind === 'finding-questions') {
+    const card = findingQuestionsItem(job, job.waiting.summary);
+    if (card !== null) items.push(card);
+  } else if (job.waiting) items.push(job.waiting);
   if (job.stopped) {
     const stopped = { kind: 'stopped' as const, reason: job.stopped.reason, ...(retryOnOpusOffered(job) ? { retryOnOpus: true } : {}) };
     // A stop is held on claude or gh (never both: each stops the step it was running).
@@ -230,6 +262,8 @@ export function waitLabel(item: StripItem): string {
       return 'Waiting on you: approval';
     case 'question':
       return 'Waiting on you: question';
+    case 'finding-questions':
+      return `Waiting on you: question ${item.position} of ${item.total}`;
     case 'approve-plan':
       return 'Waiting on you: plan';
     case 'open-pr':
@@ -556,7 +590,10 @@ export function riskViewOf(job: Job): { tier: RiskTier | null; line: string } | 
 export function outcomeLine(job: Job): string | null {
   const o = job.outcome ?? null;
   if (o === null) return null;
-  if (o.kind === 'answer') return `Answered: ${o.summary}`;
+  if (o.kind === 'answer') {
+    const open = (job.questions ?? []).filter((q) => q.answer === null).length;
+    return o.approvedAt !== undefined ? `Answered and approved: ${o.summary}` : open > 0 ? `Answered: ${o.summary} (${open} ${open === 1 ? 'question is' : 'questions are'} still open)` : `Answered: ${o.summary}`;
+  }
   const where = o.branch ? ` The work is on ${o.branch.name}${o.branch.sha ? ` at ${o.branch.sha.slice(0, 7)}` : ''}.` : '';
   return `Handed off to proper dev: ${o.summary}.${where}`;
 }
@@ -618,7 +655,7 @@ export function sizeCardOf(job: Job, wait: SizeLimitWait): SizeCard {
 export function nowLine(job: Job): string {
   if (job.stage === 'done') {
     if (job.closed) return 'Ended';
-    if (isAnswered(job) && job.outcome) return `Answered: ${job.outcome.summary}`;
+    if (isAnswered(job) && job.outcome) return `${isApprovedAnswer(job) ? 'Answered and approved' : 'Answered'}: ${job.outcome.summary}`;
     if (isHandedOff(job) && job.outcome) return `Handed off: ${job.outcome.summary}`;
     if (job.deploy?.state === 'running') {
       if (job.deploy.waitingFor === 0) return 'Done: restarting';
@@ -641,6 +678,7 @@ export function nowLine(job: Job): string {
     if ((job.mergeWhenReady ?? null) !== null) return 'Merges when checks pass';
     return job.prUrl ? 'PR open' : 'At the PR';
   }
+  if (job.waiting?.kind === 'finding-questions') return `Questions for you: ${answeredLine(job.questions ?? [])}`;
   if (job.step === null) return '';
   if (openingPr(job)) return 'Opening the PR…';
   const step = STEP_NAMES[job.step];

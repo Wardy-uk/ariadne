@@ -8,6 +8,7 @@ import { basename, dirname, join } from 'node:path';
 import type { DeployRecipe } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
 import { JOB_SESSION_VAR } from '../core/reach.js';
+import { parseQuestions } from '../core/questions.js';
 import { type SizeLimits, limitsOf } from '../core/size.js';
 import {
   type DeployMode,
@@ -1736,6 +1737,27 @@ export class Runner {
   async markMerged(jobId: string): Promise<string | null> {
     await this.readPrMerge(jobId, { force: true });
     return this.dispatch(jobId, { type: 'PrMerged' });
+  }
+
+  /**
+   * Ask me these (the job screen's, on an answer that was never approved): raises the card from the job's stored finding.md
+   * (its `## Questions for Nick` section, or an older finding's open-question heading, which Nick's own press allows), or from
+   * the questions already kept on the job when the file is gone. It runs no step and starts no session, so it costs nothing.
+   * The window sends only the press: the questions are read here, from the file the job's step wrote, never taken from it.
+   * Returns why not, or null.
+   */
+  askQuestions(jobId: string): string | null {
+    const job = this.store.getJob(jobId);
+    if (!job) return `no job ${jobId}`;
+    const folder = this.store.getWorkspace(jobId)?.worktree;
+    const text = folder ? readHandover(folder, 'finding.md') : null;
+    const kept = (job.questions ?? []).map((q) => ({ text: q.text, recommended: q.recommended }));
+    const fromFile = text !== null ? parseQuestions(text, true) : [];
+    const questions = fromFile.length > 0 ? fromFile : kept;
+    if (questions.length === 0) {
+      return text === null ? "the job's finding.md is gone and it kept no questions" : 'its finding lists no questions for you';
+    }
+    return this.dispatch(jobId, { type: 'QuestionsRaised', questions });
   }
 
   /** Makes a new repo's remote, pushes main and adds it to repos.json; then the app opens it for trust, and the job starts. */

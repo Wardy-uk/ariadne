@@ -7,7 +7,8 @@
 //   its newest job not in Done: running; in Done through PrMerged (`closed` null): merged; closed: ended.
 
 import type { Budget } from './budget.js';
-import type { Job, Stage } from './job.js';
+import { type Job, type Stage, isApprovedAnswer } from './job.js';
+import { decidedOf } from './questions.js';
 import { maskSecrets } from './secrets.js';
 import type { Dismissal } from './upnext.js';
 
@@ -148,6 +149,8 @@ export interface PhaseProgress {
   planned: number;
   running: number;
   merged: number;
+  /** Of `merged`, the planned jobs that are an answer Nick approved, not a merge: the line then says "merged or approved". Missing or 0 with none. */
+  approved?: number;
   /** Won'ts neither running nor merged: counted apart from planned, and a phase is finished without them. */
   wont: number;
 }
@@ -181,7 +184,9 @@ export function jobFor(project: string, plannedId: string, jobs: Job[]): Job | n
 function jobState(job: Job): 'running' | 'merged' | 'ended' {
   if (job.stage !== 'done') return 'running';
   // An Answer or a Hand off is in Done with `closed` null too, but nothing merged: it ended, so the planned job isn't done.
-  return job.closed === null && (job.outcome ?? null) === null ? 'merged' : 'ended';
+  // An answer Nick approved (he answered every question its finding asked) is what a design item is for: it counts as done,
+  // as a merge does. An ordinary answer, or one he left with Not now, still ends.
+  return job.closed === null && ((job.outcome ?? null) === null || isApprovedAnswer(job)) ? 'merged' : 'ended';
 }
 
 /** The project's add-repo step for a repo name (case ignored), or null. */
@@ -236,8 +241,16 @@ export function progressOf(project: ResolvedProject, jobs: Job[]): PhaseProgress
     const running = states.filter((s) => s.state === 'running').length;
     const merged = states.filter((s) => s.state === 'merged').length;
     const wont = states.filter((s) => s.wont && s.state !== 'running' && s.state !== 'merged').length;
-    return { name: phase.name, planned: states.length - running - merged - wont, running, merged, wont };
+    const approved = phase.jobs.filter((j) => approvedJob(project, j, jobs)).length;
+    return { name: phase.name, planned: states.length - running - merged - wont, running, merged, wont, ...(approved > 0 ? { approved } : {}) };
   });
+}
+
+/** The planned job's newest job is an answer Nick approved (and so counts as merged): never one done outside the project. */
+function approvedJob(project: ResolvedProject, planned: ResolvedPlanned, jobs: Job[]): boolean {
+  if (planned.done !== undefined || isAddRepo(planned)) return false;
+  const job = jobFor(project.name, planned.id, jobs);
+  return job !== null && job.stage === 'done' && job.closed === null && isApprovedAnswer(job);
 }
 
 /**
@@ -584,8 +597,12 @@ export interface PlannedView {
   /** Its newest job, if any. */
   jobId: string | null;
   jobStage: Stage | null;
-  /** Why its job ended, when it did. */
+  /** Why its job ended, when it did. Null for a job that is done as an approved answer: it didn't end, it was approved. */
   endedReason: string | null;
+  /** Only when its job is an answer Nick approved: the row says "approved", and counts as done like a merge. */
+  approved?: true;
+  /** Only when its job's finding asked Nick questions: what he has decided so far, in order (the project row shows it). */
+  decided?: { question: string; answer: string; taken: boolean }[];
   /** Its band; should when the file gives none. */
   moscow: Moscow;
   /** Whether it may be dragged or re-rated: not running, merged or done elsewhere (`unmovable`). */
@@ -650,6 +667,7 @@ export function viewOf(
           return { behind, anyway: entry.anyway, place: at + 1, line: queuedLine(words) };
         };
         const note = extras.notes?.get(key);
+        const decisions = job ? decidedOf(job.questions ?? []) : [];
         return {
           id: planned.id,
           request: planned.request,
@@ -667,7 +685,9 @@ export function viewOf(
           error: errors.get(key) ?? null,
           jobId: job?.id ?? null,
           jobStage: job?.stage ?? null,
-          endedReason: job?.closed?.reason ?? (job?.outcome ? `${job.outcome.kind === 'answer' ? 'answered' : 'handed off'}: ${job.outcome.summary}` : null),
+          endedReason: job?.closed?.reason ?? (job?.outcome && !isApprovedAnswer(job) ? endedLine(job, job.outcome) : null),
+          ...(approvedJob(project, planned, jobs) ? { approved: true as const } : {}),
+          ...(decisions.length > 0 ? { decided: decisions } : {}),
           moscow: moscowOf(planned),
           movable: unmovable(project, planned, jobs) === null,
           ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),
@@ -680,10 +700,22 @@ export function viewOf(
   };
 }
 
-/** "0 planned · 1 running · 1 merged", then " · 2 won't" when the phase has Won'ts not started. */
-export function progressLine(p: PhaseProgress): string {
-  return `${p.planned} planned · ${p.running} running · ${p.merged} merged${p.wont > 0 ? ` · ${p.wont} won't` : ''}`;
+/** An ended answer or hand off in a line: "answered: <summary>", with how many of its questions are still open. */
+function endedLine(job: Job, outcome: NonNullable<Job['outcome']>): string {
+  if (outcome.kind === 'handoff') return `handed off: ${outcome.summary}`;
+  const open = (job.questions ?? []).filter((q) => q.answer === null).length;
+  return `answered: ${outcome.summary}${open > 0 ? ` (${open} ${open === 1 ? 'question is' : 'questions are'} still open: Ask me these on its job screen)` : ''}`;
 }
+
+/**
+ * "0 planned · 1 running · 1 merged", then " · 2 won't" when the phase has Won'ts not started. A phase with an approved
+ * answer among its done jobs says "merged or approved" (an approved design item is done, though nothing merged).
+ */
+export function progressLine(p: PhaseProgress): string {
+  return `${p.planned} planned · ${p.running} running · ${p.merged} ${doneWord(p.approved)}${p.wont > 0 ? ` · ${p.wont} won't` : ''}`;
+}
+
+const doneWord = (approved: number | undefined): string => ((approved ?? 0) > 0 ? 'merged or approved' : 'merged');
 
 /** How many of a project's planned jobs are done: merged, done outside the project, or an Add a repo step whose repo is added. */
 export function doneCount(view: ProjectView): number {
@@ -704,13 +736,15 @@ export interface CurrentPhase {
   number: number;
   name: string;
   merged: number;
+  /** Of `merged`, how many are approved answers (see `PhaseProgress.approved`); missing with none. */
+  approved?: number;
   total: number;
   wont: number;
 }
 
-/** "4 of 9 merged", or "8 of 10 merged, 2 won't". */
-export function mergedOf(phase: Pick<CurrentPhase, 'merged' | 'total' | 'wont'>): string {
-  return `${phase.merged} of ${phase.total} merged${phase.wont > 0 ? `, ${phase.wont} won't` : ''}`;
+/** "4 of 9 merged", or "8 of 10 merged, 2 won't"; "4 of 9 merged or approved" once an approved answer is among them. */
+export function mergedOf(phase: Pick<CurrentPhase, 'merged' | 'total' | 'wont' | 'approved'>): string {
+  return `${phase.merged} of ${phase.total} ${doneWord(phase.approved)}${phase.wont > 0 ? `, ${phase.wont} won't` : ''}`;
 }
 
 /** Whether a phase is finished: everything but its Won'ts not started has merged. */
@@ -730,7 +764,15 @@ export function currentPhase(view: PhasesOf): CurrentPhase | null {
     const phase = view.phases[i];
     if (!phase) return null;
     const p = phase.progress;
-    return { number: i + 1, name: phase.name, merged: p.merged, total: p.planned + p.running + p.merged + p.wont, wont: p.wont };
+    const approved = p.approved ?? 0;
+    return {
+      number: i + 1,
+      name: phase.name,
+      merged: p.merged,
+      ...(approved > 0 ? { approved } : {}),
+      total: p.planned + p.running + p.merged + p.wont,
+      wont: p.wont,
+    };
   };
   for (let i = 0; i < view.phases.length; i++) {
     const phase = at(i);
@@ -1205,6 +1247,8 @@ export function describeProject(view: ProjectView): string {
         ...(j.queueNote ? [`taken off the queue: ${j.queueNote}`] : []),
         ...(j.problem ? [`problem: ${j.problem}`] : []),
         ...(j.endedReason ? [`ended: ${j.endedReason}`] : []),
+        ...(j.approved ? ['approved'] : []),
+        ...(j.decided ? [`decided: ${j.decided.length}`] : []),
         ...(j.error ? [`start failed: ${j.error}`] : []),
         MOSCOW_LABEL[j.moscow],
       ];
