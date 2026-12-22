@@ -2,7 +2,9 @@
 
 import { describe, expect, it } from 'vitest';
 import { type Job, createJob } from '../../src/core/job.js';
+import type { Interval } from '../../src/core/time.js';
 import {
+  type AgentView,
   type NovaEvent,
   type NovaState,
   type Reported,
@@ -145,8 +147,151 @@ describe('eventsOf', () => {
   });
 });
 
+describe('agent-run events (AG1)', () => {
+  const T0 = '2026-12-19T09:00:00.000Z';
+  const T3 = '2026-12-19T10:30:00.000Z';
+  const machine = (runId: number, start: string, end: string | null, over: Partial<Interval> = {}): Interval => ({
+    jobId: 'j1',
+    step: 'build',
+    stage: 'building',
+    clock: 'machine',
+    start,
+    end,
+    kind: null,
+    ref: String(runId),
+    ...over,
+  });
+  const work = (...intervals: Interval[]): AgentView => ({ intervals, work: true });
+  const agentsOf = (events: NovaEvent[]): NovaEvent[] => events.filter((e) => e.kind === 'agent-run');
+
+  it('an ended run gives one event with exactly kind, id, runId, jobId, step, model, effort, start and end', () => {
+    const before = seen(job({ stage: 'building' }));
+    const r = eventsOf(job({ stage: 'building' }), [run(4, { startedAt: T1, endedAt: T2 })], before, T3, work(machine(4, T1, T2)));
+    const [e] = agentsOf(r.events);
+    expect(agentsOf(r.events)).toHaveLength(1);
+    expect(Object.keys(e ?? {})).toEqual(['kind', 'id', 'runId', 'jobId', 'step', 'model', 'effort', 'start', 'end']);
+    expect(e).toEqual({ kind: 'agent-run', id: `j1:4:${T1}`, runId: `j1:4:${T1}`, jobId: 'j1', step: 'build', model: 'sonnet', effort: 'high', start: T1, end: T2 });
+    // Nothing of the job's words, its cost or its tokens is in it.
+    const text = JSON.stringify(e);
+    for (const secret of ['Fix the login page', 'Fix login', 'ND-1', '0.5', 'inputTokens', 'costUsd', 'C:/r/demo']) expect(text).not.toContain(secret);
+  });
+
+  it('the run id is the same on every calculation and on a replay: a second pass over the same record gives nothing', () => {
+    const j = job({ stage: 'building' });
+    const runs = [run(4)];
+    const a = eventsOf(j, runs, seen(j), T3, work(machine(4, T1, T2)));
+    const b = eventsOf(j, runs, seen(j), '2027-01-01T00:00:00.000Z', work(machine(4, T1, T2)));
+    expect(agentsOf(a.events)[0]).toEqual(agentsOf(b.events)[0]);
+    const again = eventsOf(j, runs, a.next ?? undefined, T3, work(machine(4, T1, T2)));
+    expect(agentsOf(again.events)).toEqual([]);
+    expect(a.next?.agentRuns).toEqual([4]);
+  });
+
+  it('a different session of the same job and run row has a different run id (the start is part of it)', () => {
+    const j = job({ stage: 'building' });
+    const a = agentsOf(eventsOf(j, [run(4, { startedAt: T0 })], seen(j), T3, work(machine(4, T0, T2))).events)[0];
+    const b = agentsOf(eventsOf(j, [run(4, { startedAt: T1 })], seen(j), T3, work(machine(4, T1, T2))).events)[0];
+    expect(a?.id).not.toBe(b?.id);
+  });
+
+  it('a stopped, a failed and a cancelled run each give their interval', () => {
+    const j = job({ stage: 'building' });
+    const runs = [run(1, { outcome: 'stopped' }), run(2, { outcome: 'failed' }), run(3, { outcome: 'cancelled' })];
+    const view = work(machine(1, T0, T1), machine(2, T1, T2), machine(3, T2, T3));
+    const got = agentsOf(eventsOf(j, runs, seen(j), T3, view).events);
+    expect(got.map((e) => (e.kind === 'agent-run' ? [e.start, e.end] : null))).toEqual([
+      [T0, T1],
+      [T1, T2],
+      [T2, T3],
+    ]);
+  });
+
+  it('start and end are the machine interval, not the run: a run cut off ends where it was last seen, never at endedAt', () => {
+    const j = job({ stage: 'building' });
+    const lastSeen = '2026-12-19T10:02:00.000Z';
+    const [e] = agentsOf(eventsOf(j, [run(4, { startedAt: T1, endedAt: '2026-12-20T07:00:00.000Z', outcome: 'interrupted' })], seen(j), T3, work(machine(4, T1, lastSeen))).events);
+    expect(e).toMatchObject({ start: T1, end: lastSeen });
+  });
+
+  it('a run split by waits on Nick spans its first machine start to its last machine end', () => {
+    const j = job({ stage: 'building' });
+    const view = work(machine(4, '2026-12-19T10:20:00.000Z', T3), machine(4, T1, '2026-12-19T10:10:00.000Z'));
+    const [e] = agentsOf(eventsOf(j, [run(4, { endedAt: T3 })], seen(j), T3, view).events);
+    expect(e).toMatchObject({ start: T1, end: T3 });
+  });
+
+  it('only the run\'s own machine intervals count: not another run, another job, another clock or one still open', () => {
+    const j = job({ stage: 'building' });
+    const view = work(
+      machine(5, T0, T3),
+      machine(4, T0, T3, { jobId: 'j2' }),
+      machine(4, T0, T3, { clock: 'waiting' }),
+      machine(4, T0, null),
+      machine(4, T1, T2),
+    );
+    const [e] = agentsOf(eventsOf(j, [run(4)], seen(j), T3, view).events);
+    expect(e).toMatchObject({ start: T1, end: T2 });
+  });
+
+  it('a run with no machine interval (all of it spent waiting on Nick) sends nothing, and is not looked at again', () => {
+    const j = job({ stage: 'building' });
+    const r = eventsOf(j, [run(4)], seen(j), T3, work());
+    expect(agentsOf(r.events)).toEqual([]);
+    expect(r.next?.agentRuns).toEqual([4]);
+  });
+
+  it('a run on a personal repo, or a job with no repo, is never an event, and is decided so it is not reconsidered', () => {
+    const j = job({ stage: 'building' });
+    const r = eventsOf(j, [run(4)], seen(j), T3, { intervals: [machine(4, T1, T2)], work: false });
+    expect(agentsOf(r.events)).toEqual([]);
+    expect(r.next?.agentRuns).toEqual([4]);
+    // Flipping the repo to a work one later doesn't send what ran while it was personal.
+    expect(agentsOf(eventsOf(j, [run(4)], r.next ?? undefined, T3, work(machine(4, T1, T2))).events)).toEqual([]);
+  });
+
+  it('when work can\'t be told (null) nothing is sent or decided, and the run is sent once it can', () => {
+    const j = job({ stage: 'building' });
+    const before = seen(j);
+    const unsure = eventsOf(j, [run(4)], before, T3, null);
+    expect(agentsOf(unsure.events)).toEqual([]);
+    expect(unsure.next?.agentRuns).toEqual([]);
+    expect(agentsOf(eventsOf(j, [run(4)], unsure.next ?? undefined, T3, work(machine(4, T1, T2))).events)).toHaveLength(1);
+  });
+
+  it('a run still going gives nothing; a run that ended before the job was first seen is marked, not sent', () => {
+    const j = job({ stage: 'building' });
+    expect(agentsOf(eventsOf(j, [run(4, { endedAt: null })], seen(j), T3, work(machine(4, T1, null))).events)).toEqual([]);
+    const first = eventsOf(j, [run(4)], undefined, T3, work(machine(4, T1, T2)));
+    expect(agentsOf(first.events)).toEqual([]);
+    expect(first.next?.agentRuns).toEqual([4]);
+  });
+
+  it('a record saved before agent events (no agentRuns) loads: the runs it already reported are not sent, a newer one is', () => {
+    const old: Reported = { stage: 'building', question: null, runs: [1] };
+    const j = job({ stage: 'building' });
+    const r = eventsOf(j, [run(1), run(2)], old, T3, work(machine(1, T0, T1), machine(2, T1, T2)));
+    expect(agentsOf(r.events).map((e) => e.kind === 'agent-run' && e.runId)).toEqual([`j1:2:${T1}`]);
+    expect(r.next?.agentRuns).toEqual([1, 2]);
+  });
+
+  it('with no agent argument nothing changes: no agent event and the record has no agentRuns', () => {
+    const before = seen(job({ stage: 'building' }));
+    const r = eventsOf(job({ stage: 'building' }), [run(4)], before, T3);
+    expect(agentsOf(r.events)).toEqual([]);
+    expect(r.next).toEqual({ stage: 'building', question: null, runs: [4] });
+  });
+
+  it('a quiet pass returns the record it was given (nothing to write)', () => {
+    const j = job({ stage: 'building' });
+    const done = eventsOf(j, [run(4)], seen(j), T3, work(machine(4, T1, T2)));
+    const quiet = eventsOf(j, [run(4)], done.next ?? undefined, T3, work(machine(4, T1, T2)));
+    expect(quiet.events).toEqual([]);
+    expect(quiet.next).toBe(done.next);
+  });
+});
+
 describe('queue helpers', () => {
-  const ev = (n: number): NovaEvent => ({ kind: 'question', id: `e${n}`, jobId: 'j1', text: `q${n}`, at: T1 });
+  const ev =(n: number): NovaEvent => ({ kind: 'question', id: `e${n}`, jobId: 'j1', text: `q${n}`, at: T1 });
 
   it('keeps order: enqueue appends, nextBatch takes the oldest, ack drops exactly those', () => {
     let q = enqueue(emptyQueue(), [ev(1), ev(2), ev(3), ev(4)]);

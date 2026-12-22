@@ -28,7 +28,7 @@ import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, copyIdOf, readDestinations, watchDestinations } from '../runner/destinations.js';
-import { NovaSync } from '../runner/novasync.js';
+import { NovaSync, agentViewFor } from '../runner/novasync.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
 import { type ReviewItem, checkInput, sentLineOf } from '../core/feedback.js';
@@ -400,7 +400,10 @@ const nova = new NovaSync({
   onChange: () => changed(),
 });
 /** What NOVA is told is worked out from the jobs as they stand, at most once a second (never per tool call). */
-const novaReport = life.debounced(1000, () => nova.report(store.allJobs(), (id) => store.runsFor(id)));
+const novaRepos = reposJson(dataDir);
+const novaReport = life.debounced(1000, () =>
+  nova.report(store.allJobs(), (id) => store.runsFor(id), (job) => agentViewFor(job, novaRepos, (id) => store.intervalsFor(id))),
+);
 /** Closes the destinations.json watch. */
 let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */

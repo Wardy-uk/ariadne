@@ -18,6 +18,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import type { Job } from '../core/job.js';
 import {
+  type AgentView,
   BATCH_MAX,
   CALL_TIMEOUT_MS,
   EVENTS_PATH,
@@ -40,7 +41,10 @@ import {
   signInUrl,
 } from '../core/novasync.js';
 import { maskSecrets } from '../core/secrets.js';
+import type { Interval } from '../core/time.js';
 import type { StepRun } from '../store/store.js';
+import type { RepoSource } from './ports.js';
+import { guardrailsOf, repoKey } from './repos.js';
 
 export const QUEUE_FILE = 'nova-queue.json';
 export const TOKEN_FILE = 'nova-token.bin';
@@ -83,6 +87,36 @@ interface TokenMeta {
 }
 
 export const NO_VAULT = "Windows can't encrypt the NOVA sign-in here: sync stays off.";
+
+/** `agentOf(job)`, or null when it throws: a failure to tell must never queue a run, nor stop the report. */
+function agentViewOf(agentOf: (job: Job) => AgentView | null, job: Job): AgentView | null {
+  try {
+    return agentOf(job);
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The agent view the app gives `report` (AG1). A job is on a work repo only when it has a repo, repos.json lists it, and
+ * its entry keeps the trunk protected, which is the business/personal switch (a missing field counts as business). A job
+ * with no repo, on a repo repos.json doesn't list (removed since, or never added: not known to be work, and for privacy
+ * unknown means not sent), or on a personal one, is `work: false`: its runs are never queued. A repos.json that doesn't
+ * read gives null.
+ */
+export function agentViewFor(job: Job, repos: Pick<RepoSource, 'list' | 'config'>, intervalsFor: (jobId: string) => Interval[]): AgentView | null {
+  let work = false;
+  if (typeof job.repoPath === 'string' && job.repoPath !== '') {
+    try {
+      const key = repoKey(job.repoPath);
+      const listed = repos.list().some((r) => repoKey(r.path) === key);
+      work = listed && guardrailsOf(repos.config(job.repoPath)).protectTrunk;
+    } catch {
+      return null;
+    }
+  }
+  return { work, intervals: work ? intervalsFor(job.id) : [] };
+}
 
 type CallResult = { kind: 'ok'; json: unknown } | { kind: 'refused' } | { kind: 'failed'; why: string };
 
@@ -153,10 +187,12 @@ export class NovaSync {
   }
 
   /**
-   * The jobs as they stand now: queues what is new since the last report (stage, question, a finished run's usage), saves
-   * it, and tries to send. Returns at once; sending is not waited for. With no address nothing is queued or written.
+   * The jobs as they stand now: queues what is new since the last report (stage, question, a finished run's usage, and,
+   * with `agentOf`, one agent-run event per ended run), saves it, and tries to send. Returns at once; sending is not
+   * waited for. With no address nothing is queued or written. `agentOf` gives a job's T1 intervals and whether it is on a
+   * work repo, or null when that can't be told now; without it no agent event is made.
    */
-  report(jobs: Job[], runsOf: (jobId: string) => StepRun[]): void {
+  report(jobs: Job[], runsOf: (jobId: string) => StepRun[], agentOf?: (job: Job) => AgentView | null): void {
     if (this.stopped) return;
     const address = this.ports.address();
     if (address === null) return;
@@ -169,7 +205,8 @@ export class NovaSync {
       const fresh: NovaEvent[] = [];
       let touched = switched;
       for (const job of jobs) {
-        const { events, next } = eventsOf(job, job.cleared === null ? runsOf(job.id) : [], reported[job.id], at);
+        const agent = agentOf === undefined || job.cleared !== null ? undefined : agentViewOf(agentOf, job);
+        const { events, next } = eventsOf(job, job.cleared === null ? runsOf(job.id) : [], reported[job.id], at, agent);
         if (next !== null && next !== reported[job.id]) {
           reported[job.id] = next;
           touched = true;
