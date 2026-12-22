@@ -507,6 +507,67 @@ describe('old saved jobs (check 13)', () => {
   });
 });
 
+describe('a wrong-repo stop is a question on a ticket job, not an end', () => {
+  const hub = { repo: 'hub', why: 'the member page lives there' };
+  const web = { repo: 'web', why: 'the API call is there' };
+  const stopped = (repos: { repo: string; why: string }[], overrides: Parameters<typeof newJob>[0] = {}): Job =>
+    drive(newJob(overrides), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { stopReason: 'belongs elsewhere', stopRepos: repos })).job;
+  const handOn = (jobId: string, repoName: string, repo?: string): JobEvent => ({ type: 'InvestigationHandedOn', jobId, repoName, ...(repo ? { repo } : {}) });
+
+  it('raises the repo-found card with the first repo and its why, and waits on Nick with nothing closed or started', () => {
+    const { job, effects } = drive(newJob(), { type: 'SlotGranted' }, claimed, started('understand', 'A'), finished('understand', { stopReason: 'belongs elsewhere', stopRepos: [hub] }));
+    expect(job.waiting).toEqual({ kind: 'repo-found', repo: 'hub', why: 'the member page lives there', repos: [hub], finding: 'belongs elsewhere', forget: null, started: [] });
+    expect(waitsOnYou(job)).toBe(true);
+    expect(job.closed).toBeNull();
+    expect(types(effects)).not.toContain('CloseJob');
+    expect(types(effects)).not.toContain('RemoveWorktrees');
+    expect(types(effects)).not.toContain('AddJob');
+    expect(waitItems(job)[0]).toMatchObject({ kind: 'repo-found', repo: 'hub' });
+  });
+
+  it('a stop with no repo named closes as before, and an investigation or a job with no ticket is unchanged', () => {
+    expect(stopped([]).closed).toEqual({ reason: 'understand stopped it: belongs elsewhere' });
+    expect(stopped([hub], { ticketKey: null, kind: 'build' }).closed).toEqual({ reason: 'understand stopped it: belongs elsewhere' });
+    const inv = drive(newJob({ kind: 'investigate', repoPath: '', baseBranch: '' }), { type: 'SlotGranted' }, started('understand', 'A'), finished('understand', { stopReason: 'x', stopRepos: [hub] })).job;
+    expect(inv.closed).toEqual({ reason: 'understand stopped it: x' });
+  });
+
+  it('carries the Remember mapping the job started with in `forget`, and nothing when it had none', () => {
+    const remembered = { product: 'Members Hub', repoPath: 'C:/r/ndc' };
+    expect(stopped([hub], { remembered }).waiting).toMatchObject({ kind: 'repo-found', forget: remembered });
+    expect(stopped([hub]).waiting).toMatchObject({ kind: 'repo-found', forget: null });
+    expect(newJob({ remembered }).remembered).toEqual(remembered);
+    expect(newJob().remembered ?? null).toBeNull();
+  });
+
+  it('one repo: Start there closes the first job at once with a pointer naming the new job', () => {
+    const t = drive(stopped([hub]), handOn('nd-123-abc', 'hub'));
+    expect(t.job.closed?.reason).toBe("wrong repo: it's in hub; carried on as nd-123-abc");
+    expect(types(t.effects)).toContain('CloseJob');
+  });
+
+  it('several repos: each Start there is recorded and the card keeps waiting until every repo has a job', () => {
+    const two = stopped([hub, web]);
+    expect(describeWait(two.waiting as never)).toContain('hub and web');
+    const first = drive(two, handOn('nd-123-b', 'web', 'web'));
+    expect(first.job.closed).toBeNull();
+    expect(first.job.waiting).toMatchObject({ kind: 'repo-found', started: [{ repo: 'web', jobId: 'nd-123-b' }] });
+    expect(waitsOnYou(first.job)).toBe(true);
+    const second = drive(first.job, handOn('nd-123-a', 'hub', 'hub'));
+    expect(second.job.closed?.reason).toBe('wrong repo: carried on as nd-123-a (hub), nd-123-b (web)');
+  });
+
+  it('refuses a repo already started, or one the stop never named, and Close at any point closes with nothing started', () => {
+    const two = stopped([hub, web]);
+    const first = drive(two, handOn('nd-123-a', 'hub', 'hub')).job;
+    expect(transition(first, handOn('x', 'hub', 'hub'), T1).rejected).toContain('already started in hub');
+    expect(transition(first, handOn('x', 'api', 'api'), T1).rejected).toContain("isn't one of the repos");
+    expect(transition(first, handOn('x', 'api'), T1).rejected).toContain("isn't one of the repos");
+    const closed = drive(two, { type: 'Cancel' }).job;
+    expect(closed.stage).toBe('done');
+  });
+});
+
 describe("a bypass project's job never raises the size card (bypassHandoff)", () => {
   const bypassJob = (overrides: Partial<Parameters<typeof createJob>[0]> = {}): Job =>
     newJob({ sizeBypass: true, project: { project: 'Big Bang', plannedId: 'D1' }, ...overrides });

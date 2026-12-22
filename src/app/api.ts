@@ -258,8 +258,14 @@ export interface WorkLoopApi {
    * serving the ticket's product. Returns why not, or null.
    */
   upNextStart(key: string, repoPath: string, remember: boolean): Promise<string | null>;
-  /** An investigation found the ticket's repo: start the ticket there as a new job, and end the investigation. */
-  investigateStart(jobId: string, repoPath: string): Promise<string | null>;
+  /**
+   * An investigation found the ticket's repo: start the ticket there as a new job, and end the investigation. Also the
+   * wrong-repo card of a ticket job (understand's stop named another repo): `listedRepo` is the card's row pressed (the
+   * repo as the stop named it), and `forget` takes back the Remember mapping the job's start added (only the wait's own).
+   */
+  investigateStart(jobId: string, repoPath: string, listedRepo?: string | null, forget?: boolean): Promise<string | null>;
+  /** The wrong-repo card's Close with its Forget tick on: take back the product mapping that job's start remembered, nothing else. */
+  forgetGuess?(jobId: string): Promise<string | null>;
   /** A folder Nick picks in the system's folder dialog, or null if he cancels. */
   pickFolder(): Promise<string | null>;
   /**
@@ -454,6 +460,7 @@ export const CHANNELS = {
   upNextAllowOthers: 'work-loop:up-next-allow-others',
   addRepo: 'work-loop:add-repo',
   investigateStart: 'work-loop:investigate-start',
+  forgetGuess: 'work-loop:forget-guess',
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
   openRepoTerminal: 'work-loop:open-repo-terminal',

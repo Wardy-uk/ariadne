@@ -2,6 +2,9 @@
 // further in only asks whether the work is on that ticket ("…investigating ND-615…" is about something else). The
 // repo is the one picked, or the one the text names. Pure, so it is tested without a window.
 
+import type { Job } from '../core/job.js';
+import { STOP_FINDING_LEAD } from '../core/machine.js';
+import { partLabel } from '../core/project.js';
 import { oneLine, ticketTitle } from '../core/title.js';
 import { type JobInput, newJobId, planPhaseJobOf } from '../runner/planning.js';
 import { NO_REPOS_YET } from './box.js';
@@ -145,6 +148,37 @@ export function investigationOf(
     ticketKey,
     repoPath: '',
     baseBranch: '',
+  };
+}
+
+/**
+ * The job Start there makes from a ticket job's wrong-repo card: the same ticket in the repo picked, its request the
+ * first job's with understand's finding after it (`STOP_FINDING_LEAD`, then that repo's why, or the whole stop text when
+ * it has none). With two or more repos on the card each job is one part of the ticket: titled `<KEY>, part n of m ·
+ * <first line of the request>`, n being the listed repo's place on the card, whatever order they are pressed in. With
+ * one it keeps the first job's title. `listedRepo` is the card's row pressed (null on a one-repo card). Returns what is
+ * wrong when the job isn't waiting on that card, the repo isn't on it, or it already has a job.
+ */
+export function handOnOf(job: Job, listedRepo: string | null, repoPath: string, repos: KnownRepo[], id: (ticketKey: string | null) => string = newJobId): JobInput | string {
+  const found = job.waiting;
+  if (job.kind === 'investigate' || found?.kind !== 'repo-found' || !found.repos || !job.ticketKey) return 'That job is no longer waiting on a repo to start in.';
+  if (!repoPath) return 'Pick the repo.';
+  if (!repos.some((r) => r.path === repoPath)) return `The app doesn't know ${repoPath} yet: add it, or pick one it knows.`;
+  const place = found.repos.length > 1 ? found.repos.findIndex((r) => r.repo === listedRepo) : 0;
+  if (place < 0) return `${listedRepo ?? 'That repo'} isn't one of the repos the first try named.`;
+  const entry = found.repos[place];
+  if ((found.started ?? []).some((s) => s.repo === entry?.repo)) return `A job is already started in ${entry?.repo}.`;
+  const finding = entry?.why || found.finding || found.why;
+  const parts = found.repos.length > 1;
+  const first = job.request.trim().split(/\r?\n/)[0] ?? '';
+  return {
+    id: id(job.ticketKey),
+    request: `${job.request.trimEnd()}\n\n${STOP_FINDING_LEAD}\n${finding}`,
+    title: parts ? ticketTitle(partLabel(job.ticketKey, { n: place + 1, of: found.repos.length }), first) : (job.title ?? null),
+    summary: job.summary ?? null,
+    kind: 'ticket',
+    ticketKey: job.ticketKey,
+    repoPath,
   };
 }
 

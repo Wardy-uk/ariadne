@@ -24,6 +24,7 @@ import {
   type PrDraft,
   type PrMerge,
   type PrState,
+  type RepoFinding,
   type Stage,
   type StepName,
   type Triage,
@@ -177,6 +178,11 @@ export interface StepCheck {
   summary?: string | null;
   /** From stop.md: understand found the request doesn't belong in this repo, or Nick told it to stop. */
   stopReason?: string | null;
+  /**
+   * From stop.md's `Repo:` / `Why:` pairs: the repos understand says the change belongs in, in order. Empty or missing for
+   * any other stop. Only a ticket job's stop turns them into a question; an investigation's stop closes as it did.
+   */
+  stopRepos?: RepoFinding[] | null;
   /** From found.md: the repo an investigation found the ticket is in, and why it thinks so. */
   foundRepo?: { repo: string; why: string } | null;
   /** From finding.md: understand answered the ticket (a non-code ticket). Its `Summary:` line. */
@@ -309,7 +315,8 @@ export type JobEvent =
   /** Nick leaves a Bring up to date that asked or stopped: its merge is undone in the worktree, and nothing is pushed. */
   | { type: 'LeaveUpdate' }
   /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
-  | { type: 'InvestigationHandedOn'; jobId: string; repoName: string }
+  /** `repo` is the listed repo pressed, as the stop named it: only a ticket job's card with several repos reads it. */
+  | { type: 'InvestigationHandedOn'; jobId: string; repoName: string; repo?: string }
   | { type: 'BaseChanged'; branch: string }
   | { type: 'Resume' }
   /** Nick ends the job from its card or `ctl cancel`. */
@@ -724,9 +731,25 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // The job is back at the PR only once the branch is back where it was: nothing else runs on it meanwhile.
       return startAppStep({ ...job, approvals: [] }, 'leave-update', { type: 'AbortMerge' }, at);
 
-    case 'InvestigationHandedOn':
-      if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
-      return close(job, `investigated: it's in ${event.repoName}; carried on as ${event.jobId}`, at);
+    case 'InvestigationHandedOn': {
+      const found = job.waiting;
+      if (found?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
+      // An investigation's card has no list. A ticket job's stop names one repo or several: with one it ends at once, as
+      // an investigation does; with several each Start there is one part of the ticket, and the card waits for them all.
+      if (found.repos === undefined) return close(job, `investigated: it's in ${event.repoName}; carried on as ${event.jobId}`, at);
+      if (found.repos.length <= 1) return close(job, `wrong repo: it's in ${event.repoName}; carried on as ${event.jobId}`, at);
+      const listed = found.repos.find((r) => r.repo === event.repo);
+      if (!listed) return reject(job, `${event.repo ?? 'that repo'} isn't one of the repos the stop named`);
+      const before = found.started ?? [];
+      if (before.some((s) => s.repo === listed.repo)) return reject(job, `a job is already started in ${listed.repo}`);
+      const started = [...before, { repo: listed.repo, jobId: event.jobId }];
+      const pointers = found.repos.flatMap((r) => {
+        const s = started.find((x) => x.repo === r.repo);
+        return s ? [`${s.jobId} (${r.repo})`] : [];
+      });
+      if (pointers.length < found.repos.length) return ok({ ...job, waiting: { ...found, started } }, []);
+      return close(job, `wrong repo: carried on as ${pointers.join(', ')}`, at);
+    }
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
@@ -1144,6 +1167,9 @@ const LIMIT_NAME: Record<LimitKey, string> = { cost: 'the job cost limit', retri
 
 export const ANSWERS_LEAD = "Nick's answers before the start:";
 
+/** What goes before understand's finding in the request of a job started from a wrong-repo stop's card. */
+export const STOP_FINDING_LEAD = 'Found by the first try:';
+
 /** What understand is told when Nick carried on past its hand-off: there is still no brief, so it writes one. */
 export function carryOnMessage(reason?: { summary: string; limit: string }): string {
   return (
@@ -1193,7 +1219,24 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
     case 'understand': {
       // stop.md is the engineer saying stop (or "not this repo"): the only bare end. A non-code ticket is an Answer, a too
       // big one a hand-off card for Nick to answer: each a result the job shows, or a question.
-      if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
+      if (check.stopReason) {
+        // "Wrong repo": a ticket job's stop that names the repo (or repos) it belongs in is a question, not an end. The
+        // card is an investigation's, Start there per repo; only the press starts a job. Any other stop closes the job.
+        const named = check.stopRepos ?? [];
+        const first = named[0];
+        if (first && job.kind !== 'investigate' && job.ticketKey && job.repoPath !== '') {
+          return wait(job, {
+            kind: 'repo-found',
+            repo: first.repo,
+            why: first.why,
+            repos: named,
+            finding: check.stopReason,
+            forget: job.remembered ?? null,
+            started: [],
+          });
+        }
+        return close(job, `understand stopped it: ${check.stopReason}`, at);
+      }
       if (check.finding) return answered(job, check.finding.summary, at);
       // A hand-off is a question, never an end: the card asks Nick, and only Hand off ends the job.
       // A bypass project carries on past it once; a second hand-off from the rerun raises the card, so it can't loop.
@@ -1518,6 +1561,7 @@ export function describeWait(waiting: Wait): string {
     case 'claim-first':
       return 'make or skip the claim writes to Jira, then the build starts';
     case 'repo-found':
+      if ((waiting.repos?.length ?? 0) > 1) return `it's in ${waiting.repos?.map((r) => r.repo).join(' and ')}: start in each?`;
       return `it's in ${waiting.repo}: start there?`;
     case 'create-remote':
       if (waiting.state === 'creating') return `making ${waiting.owner}/${waiting.name} on ${hostName(waiting.host)}`;

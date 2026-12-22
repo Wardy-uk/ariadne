@@ -99,6 +99,35 @@ export interface Planning {
   brief: string;
 }
 
+/** A repo a ticket job's stop.md named, and what belongs in it. */
+export interface RepoFinding {
+  repo: string;
+  why: string;
+}
+
+/** "Remember: <product> is in this repo": the mapping a job's start added to repos.json, so Nick can take it back. */
+export interface RememberedProduct {
+  product: string;
+  repoPath: string;
+}
+
+/**
+ * An investigation found the repo the ticket is in, or a ticket job's understand found its change belongs elsewhere:
+ * Start there, or Add a repo first if it isn't cloned. The rest is only on a ticket job's (the investigation's stays
+ * as it was): `repos` every repo the stop named with what belongs in it (`repo`/`why` are the first), `finding` the
+ * whole stop text, `forget` the Remember mapping this job's start added (Nick can take it back), `started` the jobs
+ * Start there has made so far, one per listed repo.
+ */
+export interface RepoFoundWait {
+  kind: 'repo-found';
+  repo: string;
+  why: string;
+  repos?: RepoFinding[];
+  finding?: string;
+  forget?: RememberedProduct | null;
+  started?: { repo: string; jobId: string }[];
+}
+
 /** Something only Nick can settle. While a job has one, it waits on him. */
 export type Wait =
   | { kind: 'question'; text: string }
@@ -109,8 +138,7 @@ export type Wait =
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   /** The build is ready, but the claim's Jira writes come first, so colleagues see the ticket picked up before work starts. */
   | { kind: 'claim-first' }
-  /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
-  | { kind: 'repo-found'; repo: string; why: string }
+  | RepoFoundWait
   | CreateRemoteWait
   | ApprovePhaseWait
   | SizeLimitWait
@@ -369,6 +397,12 @@ export interface Job {
    * had pressed Carry on (each pass recorded on `sizeOverrides`). Read `?? false`; the machine never reads a project file.
    */
   sizeBypass?: boolean;
+  /**
+   * The product mapping this job's start newly added to repos.json ("Remember: <product> is in this repo" ticked, and
+   * the repo hadn't the product yet). Null otherwise, and in jobs saved before it: read `?? null`. A wrong-repo stop's
+   * card offers to forget exactly this.
+   */
+  remembered?: RememberedProduct | null;
   /**
    * The lean lane (D58; src/core/lean.ts): the app writes the brief itself, so no understand, plan or recheck runs, and the
    * review is on its own row. Set at launch from the project's or the planned job's `"lean"`, only where true; whether it
@@ -677,6 +711,8 @@ export interface NewJob {
   hard?: boolean;
   /** The project carries on past the size card for every job (`bypassHandoff`). */
   sizeBypass?: boolean;
+  /** The mapping this job's start newly remembered, if any (see `Job.remembered`). */
+  remembered?: RememberedProduct | null;
   /** The lean lane: see `Job.lean`. */
   lean?: boolean;
 }
@@ -720,6 +756,7 @@ export function createJob(input: NewJob, at: string): Job {
     signIn: [],
     hard: input.hard ?? false,
     ...(input.sizeBypass === true ? { sizeBypass: true } : {}),
+    ...(input.remembered ? { remembered: input.remembered } : {}),
     ...(input.lean === true ? { lean: true } : {}),
     opusSteps: [],
     stepFailures: [],

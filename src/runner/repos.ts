@@ -323,14 +323,33 @@ export function reposForProduct(dataDir: string, product: string): { name: strin
   return knownRepos(dataDir).filter((r) => (all[r.path]?.products ?? []).some((p) => p.toLowerCase() === product.toLowerCase()));
 }
 
-/** Notes that a repo serves a product, so its next ticket starts there without asking. */
-export function rememberProduct(dataDir: string, repoPath: string, product: string): void {
+/**
+ * Notes that a repo serves a product, so its next ticket starts there without asking. True only when it added the
+ * product: false when the repo already had it, or isn't in repos.json.
+ */
+export function rememberProduct(dataDir: string, repoPath: string, product: string): boolean {
   const all = loadAll(dataDir);
   const key = entryKey(all, repoPath);
   const entry = key === null ? null : all[key];
-  if (!entry || (entry.products ?? []).some((p) => p.toLowerCase() === product.toLowerCase())) return;
+  if (!entry || (entry.products ?? []).some((p) => p.toLowerCase() === product.toLowerCase())) return false;
   entry.products = [...(entry.products ?? []), product];
   saveAll(dataDir, all);
+  return true;
+}
+
+/**
+ * Takes back what `rememberProduct` added: only that product (case ignored) from only that repo's `products`. Writes
+ * only when something was there to remove, and says whether it did.
+ */
+export function forgetProduct(dataDir: string, repoPath: string, product: string): boolean {
+  const all = loadAll(dataDir);
+  const key = entryKey(all, repoPath);
+  const entry = key === null ? null : all[key];
+  const products = entry?.products ?? [];
+  if (!entry || !products.some((p) => p.toLowerCase() === product.toLowerCase())) return false;
+  entry.products = products.filter((p) => p.toLowerCase() !== product.toLowerCase());
+  saveAll(dataDir, all);
+  return true;
 }
 
 /** Adds a repo to repos.json. Refused if it is already there: an entry is changed by hand, not replaced. */

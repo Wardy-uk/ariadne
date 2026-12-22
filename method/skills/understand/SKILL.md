@@ -58,6 +58,11 @@ several files, or with real risk, gets more. Never a spec longer than the change
    **If the request doesn't belong in this repo**, or the engineer tells you to stop or cancel, write one or two lines
    to `.work-loop/stop.md` saying why, write nothing else, and end your turn. The app ends the job. If you aren't
    sure it doesn't belong, ask instead. A ticket that is not code is not a reason to stop: it is an answer (step 2).
+   **If it belongs in another repo and you can name it** (from the repos you can read, or a clone URL), stop.md says so
+   in this form, one pair of lines per repo, and the app asks the engineer to start the ticket there instead of ending
+   the job: `Repo: <its name from the list, or its clone URL if it isn't listed>`, then
+   `Why: <one line: what belongs in that repo>`. Name each repo the change needs. Any other stop is plain text with no
+   `Repo:` line, and ends the job as before.
 2. **Triage first.** Decide which of three things this job is, and say why. Every job ends as exactly one:
    - **Answer.** The ticket needs no code change: a question, a data check, an automated report, a support query,
      a "why did this happen". Do the investigation (read-only) and end with `.work-loop/finding.md`, below. Write

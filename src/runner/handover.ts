@@ -105,6 +105,40 @@ export function parseFound(found: string): { repo: string; why: string } | null 
 }
 
 /**
+ * A ticket job's stop.md when the change belongs in other repos: a `Repo: <name or clone URL>` line then a `Why: <what
+ * belongs there>` line, one pair per repo, in order. A `Repo:` line starts a pair and the next `Why:` before another
+ * `Repo:` completes it (`why: ''` when it never comes); a `Why:` with no repo before it is dropped. Markdown and
+ * backticks around labels and values are allowed, as `parseFound` does. No `Repo:` line gives `[]`: any other stop.
+ */
+export function parseStopRepos(stop: string): { repo: string; why: string }[] {
+  const out: { repo: string; why: string }[] = [];
+  let open = false;
+  let current: { repo: string; why: string } | null = null;
+  const value = (v: string): string => v.replace(/^[\s*_`]+|[\s*_`]+$/g, '');
+  for (const line of stop.split(/\r?\n/)) {
+    const repo = /^[\s*_>-]*repo[\s*_]*:[\s*_]*(.+?)[\s*_]*$/i.exec(line);
+    if (repo?.[1] && value(repo[1]) !== '') {
+      // Two changes can belong in the same repo: one entry per repo (case ignored), the whys joined.
+      const name = value(repo[1]);
+      current = out.find((e) => e.repo.toLowerCase() === name.toLowerCase()) ?? null;
+      if (!current) {
+        current = { repo: name, why: '' };
+        out.push(current);
+      }
+      open = true;
+      continue;
+    }
+    const why = /^[\s*_>-]*why[\s*_]*:[\s*_]*(.+?)[\s*_]*$/i.exec(line);
+    if (open && current && why?.[1]) {
+      const text = oneLine(value(why[1]));
+      current.why = current.why === '' ? text : `${current.why}; ${text}`;
+      open = false;
+    }
+  }
+  return out;
+}
+
+/**
  * brief.md's `Title: <under 60 characters>` and `Summary: <one line>`, allowing markdown around them. The first such
  * line wins: the skill puts them at the top, and a later line (code quoted in the brief) mustn't replace them. A title
  * is cut under 60 characters at a word, whatever was written; null where a line is missing or empty.
@@ -174,6 +208,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
         size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
         foundRepo: found === null ? null : parseFound(found),
         stopReason: stop === null ? null : stop.trim().replace(/\s+/g, ' ').slice(0, 300) || 'no reason given',
+        stopRepos: stop === null ? [] : parseStopRepos(stop),
         briefExists: brief !== null,
         doneWhenExists: readHandover(w.worktree, 'done-when.md') !== null,
         visibleChange: brief === null ? null : parseVisibleChange(brief),
