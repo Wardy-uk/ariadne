@@ -1,11 +1,13 @@
 // Reporting jobs to NOVA's /api/dev-jobs (C5), pure: no I/O, no clock (callers pass `at` and `now`), type-only imports
 // from outside core so the window can bundle it. What NOVA is sent is decided here: a job's stage change, a question
-// it raises, and a finished run's usage. Never a tool call, never activity. The routes are NOVA's (C3) and were not
-// built when this was written: each is one constant below, so C3 can change one line.
+// it raises, a finished run's usage, and (AG1) one small event per ended step run so NOVA can count the agents the team
+// had running. Never a tool call, never activity. The routes are NOVA's (C3) and were not built when this was written:
+// each is one constant below, so C3 can change one line.
 
 import type { Job, Stage } from './job.js';
 import { ownCostsOf } from './cost.js';
 import { maskSecrets } from './secrets.js';
+import type { Interval } from './time.js';
 import { itemTitle } from './title.js';
 import type { StepRun } from '../store/store.js';
 
@@ -45,6 +47,24 @@ export type NovaEvent =
       inputTokens: number | null;
       outputTokens: number | null;
       at: string;
+    }
+  | {
+      /**
+       * One ended step run (AG1): when an agent was working, for counting agents per day and week. Nothing but these
+       * fields: no cost, tokens, title, ticket or prompt text, file names or tool calls.
+       */
+      kind: 'agent-run';
+      /** The same string as `runId`: NOVA may use either to tell a replay from a new run. */
+      id: string;
+      /** Stable for the session: job, run row and the run's start. The same on a replay or after a restart. */
+      runId: string;
+      jobId: string;
+      step: string;
+      model: string | null;
+      effort: string | null;
+      /** The run's machine interval (T1): first start to last end, ISO. Never later than the last time ARIADNE saw it working. */
+      start: string;
+      end: string;
     };
 
 /** What NOVA has been told about one job already, so a restart or a repeat sends nothing twice. */
@@ -54,6 +74,20 @@ export interface Reported {
   question: string | null;
   /** Ids of the runs whose usage has been queued. */
   runs: number[];
+  /**
+   * Ids of the runs whose agent event has been decided (queued, or not for a work-repo reason). Missing in a record saved
+   * before agent events: read as the runs already usage-reported then, so history is never sent.
+   */
+  agentRuns?: number[];
+}
+
+/**
+ * What `eventsOf` needs to know of a job's agent runs: its stored T1 intervals, and whether it is on a work repo. Only a
+ * work repo (a business one, as repos.json says) is ever sent; a job with no repo, or on a personal one, is `work: false`.
+ */
+export interface AgentView {
+  intervals: readonly Interval[];
+  work: boolean;
 }
 
 const clean = (text: string, max: number): string => {
@@ -66,12 +100,26 @@ const clean = (text: string, max: number): string => {
  * First sight of a live job gives one stage event (where it is now) and a question if it waits on one; its runs that
  * ended already are marked as reported, not sent. A cleared job never seen, or one closed before it was seen, gives
  * nothing (`next` null). Nothing else makes an event: not a tool call, an approval or any other change.
+ *
+ * `agent` (AG1): left out, no agent events are made and the record is as it was. Given, each ended run not decided yet
+ * gives one `agent-run` event when the job is on a work repo and the run has a machine interval; start and end are that
+ * interval's own (never the run's `endedAt`, so a run the app left behind ends where ARIADNE last saw it working). A run
+ * with no machine interval (all of it spent waiting on Nick) or on a repo that isn't a work one is decided with no event.
+ * `null` is "can't tell now" (repos.json unreadable): nothing is sent or decided, and the run is looked at again next time.
  */
-export function eventsOf(job: Job, runs: StepRun[], reported: Reported | undefined, at: string): { events: NovaEvent[]; next: Reported | null } {
+export function eventsOf(
+  job: Job,
+  runs: StepRun[],
+  reported: Reported | undefined,
+  at: string,
+  agent?: AgentView | null,
+): { events: NovaEvent[]; next: Reported | null } {
   if (reported === undefined && (job.cleared !== null || job.closed !== null)) return { events: [], next: null };
   const events: NovaEvent[] = [];
   const ended = runs.filter((r) => r.endedAt !== null);
   let next: Reported = reported ?? { stage: null, question: null, runs: ended.map((r) => r.id) };
+  // What the record held before this call: a record saved before agent events reads as these runs, not as none.
+  const usageBefore = next.runs;
   if (job.cleared !== null) return { events, next };
   const title = clean(itemTitle(job), TITLE_MAX);
   if (next.stage !== job.stage) {
@@ -101,6 +149,25 @@ export function eventsOf(job: Job, runs: StepRun[], reported: Reported | undefin
     });
   }
   if (fresh.length > 0) next = { ...next, runs: [...next.runs, ...fresh.map((r) => r.id)] };
+  if (agent !== undefined) {
+    const known = next.agentRuns ?? usageBefore;
+    const decided: number[] = [];
+    if (agent !== null) {
+      for (const r of ended) {
+        if (known.includes(r.id)) continue;
+        decided.push(r.id);
+        if (!agent.work) continue;
+        const span = agent.intervals.filter((i) => i.clock === 'machine' && i.jobId === job.id && i.ref === String(r.id) && i.end !== null);
+        if (span.length === 0) continue;
+        const start = span.reduce((a, i) => (Date.parse(i.start) < Date.parse(a) ? i.start : a), span[0]!.start);
+        const end = span.reduce((a, i) => (Date.parse(i.end as string) > Date.parse(a) ? (i.end as string) : a), span[0]!.end as string);
+        const runId = `${job.id}:${r.id}:${r.startedAt}`;
+        events.push({ kind: 'agent-run', id: runId, runId, jobId: job.id, step: r.step, model: r.model, effort: r.effort, start, end });
+      }
+    }
+    // A new record only when something changed, so a quiet report writes nothing.
+    if (next.agentRuns === undefined || decided.length > 0) next = { ...next, agentRuns: [...known, ...decided] };
+  }
   return { events, next };
 }
 
