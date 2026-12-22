@@ -12,7 +12,13 @@ import { isSignInTool } from '../core/signin.js';
 import type { Clock, Interval, StoredInterval } from '../core/time.js';
 import type { Dismissal } from '../core/upnext.js';
 
-/** Where a job's work happens. The runner's business, not the machine's. */
+/** `creating`: the row is written before `git worktree add` (a crash leaves it for clean-up to find); `ready`: set up. */
+export type WorkspaceState = 'creating' | 'ready';
+
+/**
+ * Where a job's work happens. The runner's business, not the machine's. A job has one row per repo (D41, MR1): the
+ * primary's has no `repo` (it is the one `getWorkspace` returns, in the shape it always had), an extra's names its repo.
+ */
 export interface Workspace {
   jobId: string;
   worktree: string;
@@ -21,6 +27,41 @@ export interface Workspace {
   baseBranch: string;
   /** The commit the job started from: the reviewer's diff is against it. */
   baseCommit: string;
+  /** An extra repo's name (also its subfolder in the job folder). Missing: this is the primary's row. */
+  repo?: string;
+  /** An extra's checkout. Missing for the primary, whose path is the job's `repoPath`. */
+  repoPath?: string;
+  /** Missing reads as `ready`, as every row saved before this part (see `workspaceReady`). */
+  state?: WorkspaceState;
+  /** An extra's place after the primary (1, 2): `getWorkspaces` is in this order. Missing: the next free place. */
+  position?: number;
+}
+
+/** A row with no state is a ready one: every workspace saved before `state` existed was made and set up. */
+export function workspaceReady(w: Workspace): boolean {
+  return (w.state ?? 'ready') === 'ready';
+}
+
+interface WorkspaceRow {
+  job_id: string;
+  repo: string;
+  position: number;
+  repo_path: string | null;
+  worktree: string;
+  branch: string;
+  base_branch: string;
+  base_commit: string;
+  state: string | null;
+}
+
+function workspaceOf(r: WorkspaceRow): Workspace {
+  const w: Workspace = { jobId: r.job_id, worktree: r.worktree, branch: r.branch, baseBranch: r.base_branch, baseCommit: r.base_commit };
+  // Only what was saved: a primary saved before this part reads with exactly the five fields it had.
+  if (r.repo !== '') w.repo = r.repo;
+  if (r.repo_path !== null) w.repoPath = r.repo_path;
+  if (r.state === 'creating' || r.state === 'ready') w.state = r.state;
+  if (r.repo !== '') w.position = Number(r.position);
+  return w;
 }
 
 /** One run of `claude` for a step. Kept as proof of how it ran, and to measure time and usage. */
@@ -121,6 +162,34 @@ function feedbackOf(r: FeedbackRow): FeedbackRecord {
 }
 
 /**
+ * Multi-repo jobs (D41, MR1): `workspaces` is keyed by job and repo, not by job alone. A key can't be changed with ALTER
+ * TABLE, so a table that doesn't have the `repo` column yet (found by the same PRAGMA table_info the columns below use) is
+ * rebuilt in one transaction: each old row becomes the job's primary row (`repo` '', place 0, no path, no state), which
+ * `getWorkspace` reads back as the five fields it always had.
+ */
+function keyWorkspacesByRepo(db: DatabaseSync): void {
+  const have = (db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+  if (have.includes('repo')) return;
+  db.exec('BEGIN');
+  try {
+    db.exec(`
+      ALTER TABLE workspaces RENAME TO workspaces_before_repo;
+      CREATE TABLE workspaces (
+        job_id TEXT NOT NULL, repo TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0, repo_path TEXT,
+        worktree TEXT NOT NULL, branch TEXT NOT NULL, base_branch TEXT NOT NULL, base_commit TEXT NOT NULL, state TEXT,
+        PRIMARY KEY (job_id, repo));
+      INSERT INTO workspaces (job_id, worktree, branch, base_branch, base_commit)
+        SELECT job_id, worktree, branch, base_branch, base_commit FROM workspaces_before_repo;
+      DROP TABLE workspaces_before_repo;
+    `);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+}
+
+/**
  * After `close()` the store answers every call quietly: a read gives nothing (`[]`, null, false, 0), a write does
  * nothing, and `close()` again does nothing. Never "database is not open": a timer or handler still in flight while the
  * app quits must not throw an uncaught exception (13 Dec 2026, restart-self hung behind Electron's error box).
@@ -134,8 +203,9 @@ export class Store {
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS jobs (id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS workspaces (
-        job_id TEXT PRIMARY KEY, worktree TEXT NOT NULL, branch TEXT NOT NULL,
-        base_branch TEXT NOT NULL, base_commit TEXT NOT NULL);
+        job_id TEXT NOT NULL, repo TEXT NOT NULL DEFAULT '', position INTEGER NOT NULL DEFAULT 0, repo_path TEXT,
+        worktree TEXT NOT NULL, branch TEXT NOT NULL, base_branch TEXT NOT NULL, base_commit TEXT NOT NULL, state TEXT,
+        PRIMARY KEY (job_id, repo));
       CREATE TABLE IF NOT EXISTS step_runs (
         id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, step TEXT NOT NULL, session_id TEXT NOT NULL,
         pid INTEGER, started_at TEXT NOT NULL, ended_at TEXT, api_key_source TEXT, outcome TEXT,
@@ -165,6 +235,7 @@ export class Store {
       CREATE INDEX IF NOT EXISTS time_intervals_end ON time_intervals (end);
       CREATE TABLE IF NOT EXISTS time_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
+    keyWorkspacesByRepo(this.db);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
     if (!columns.includes('claude_version')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_version TEXT');
@@ -208,20 +279,42 @@ export class Store {
     return rows.map((r) => parseJob(r.json));
   }
 
+  /**
+   * Records one repo's workspace: the primary's (no `repo`) or an extra's, replacing that repo's row and no other. An extra
+   * with no `position` goes after the job's others.
+   */
   saveWorkspace(w: Workspace): void {
     if (this.closed) return;
+    const repo = w.repo ?? '';
+    let position = 0;
+    if (repo !== '') {
+      if (w.position !== undefined && w.position >= 1) position = w.position;
+      else {
+        // Saved again with no place: it keeps the one it had, else goes after the job's others.
+        const had = this.db.prepare('SELECT position FROM workspaces WHERE job_id = ? AND repo = ?').get(w.jobId, repo) as { position: number } | undefined;
+        const last = this.db.prepare('SELECT COALESCE(MAX(position), 0) AS p FROM workspaces WHERE job_id = ?').get(w.jobId) as { p: number };
+        position = had ? Number(had.position) : Number(last.p) + 1;
+      }
+    }
     this.db
-      .prepare('INSERT OR REPLACE INTO workspaces VALUES (?, ?, ?, ?, ?)')
-      .run(w.jobId, w.worktree, w.branch, w.baseBranch, w.baseCommit);
+      .prepare(
+        'INSERT OR REPLACE INTO workspaces (job_id, repo, position, repo_path, worktree, branch, base_branch, base_commit, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(w.jobId, repo, position, repo === '' ? null : (w.repoPath ?? null), w.worktree, w.branch, w.baseBranch, w.baseCommit, w.state ?? null);
   }
 
+  /** The job's primary workspace: the one a single-repo job has, in the shape it always had. */
   getWorkspace(jobId: string): Workspace | null {
     if (this.closed) return null;
-    const r = this.db.prepare('SELECT * FROM workspaces WHERE job_id = ?').get(jobId) as
-      | { job_id: string; worktree: string; branch: string; base_branch: string; base_commit: string }
-      | undefined;
-    if (!r) return null;
-    return { jobId: r.job_id, worktree: r.worktree, branch: r.branch, baseBranch: r.base_branch, baseCommit: r.base_commit };
+    const r = this.db.prepare("SELECT * FROM workspaces WHERE job_id = ? AND repo = ''").get(jobId) as WorkspaceRow | undefined;
+    return r ? workspaceOf(r) : null;
+  }
+
+  /** Every repo's workspace for the job: the primary first, then the extras by place. None for an unknown job. */
+  getWorkspaces(jobId: string): Workspace[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT * FROM workspaces WHERE job_id = ? ORDER BY position, rowid').all(jobId) as unknown as WorkspaceRow[];
+    return rows.map(workspaceOf);
   }
 
   startRun(jobId: string, step: StepName | 'chat', sessionId: string, startedAt: string): number {
