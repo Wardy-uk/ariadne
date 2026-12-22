@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, safeStorage, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
 import { frictionView } from '../core/friction.js';
+import type { GoalsView } from '../core/goals.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
@@ -367,8 +368,17 @@ const actions = windowActions({ runner, projects, who: () => store.confirmedAcco
  */
 const reporter = new Reporter({
   settings: () => readDestinations(dataDir),
-  report: (copy) =>
-    reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects, repos: repos().repos.map((r) => r.name) }),
+  report: (copy) => {
+    const jobs = store.allJobs();
+    // The goals are read from their folder each time; a read that throws sends none, never a failed report.
+    let goals: GoalsView | null = null;
+    try {
+      goals = projects.goalsView(jobs).view;
+    } catch {
+      goals = null;
+    }
+    return reportOf({ copy, jobs, runsOf: (id) => store.runsFor(id), projects: projects.views().projects, repos: repos().repos.map((r) => r.name), goals });
+  },
   waiting: () => store.allJobs().some(waitsOnYou),
   apply: (action) =>
     applyAction(action, {

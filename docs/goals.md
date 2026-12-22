@@ -8,8 +8,8 @@ out the rest from what it already knows (`dependsOn`, each job's state, MoSCoW),
 real backlog.
 
 This page covers the notes, the route, the rank, `ctl goals`, keep going following goal rank, and the Goals screens (the
-header's **Goals**: drag to re-rank, the route as a diagram, the folder field). Goals in the report to NEURO is a later
-job. You still make a goal by writing its note; the screens rank and confirm.
+header's **Goals**: drag to re-rank, the route as a diagram, the folder field), and goals in the report to NEURO (below).
+You still make a goal by writing its note; the screens rank and confirm.
 
 ## Where the notes live
 
@@ -127,6 +127,28 @@ is the only way the window confirms, and the goal stays open until you press it.
 
 The only file the window ever writes in the goals folder is `_index.md` (rank and confirm). It never writes a goal
 note, and nothing here runs version control.
+
+## Goals in the report to NEURO
+
+The report ARIADNE already sends NEURO carries a `goals` list (NEURO's contract: `docs/features/platform.md`, "ARIADNE's
+goals on the agents board"). It is read from the goals folder each time a report is built, so a re-rank, a confirmation
+or a job merging shows in the next report. It only reads.
+
+Each goal has exactly: `name`, `doneWhen`, `rank` (its place in your order, from 1), `merged`, `total`, `next`
+(`{ id: "<project>/<id>", title }` or `null`), `waiting` (the same count `ctl goals` prints) and `awaitingConfirmation`
+(all merged, not yet confirmed by you). What it leaves out or does:
+
+- **No goals** (no folder, an empty one, or notes that don't read) sends `goals: []`, never a failed report.
+- **A confirmed goal is not sent**; the contract has no "confirmed" field. Ranks of the others keep their place, so they
+  may skip a number.
+- **A job a goal names that doesn't exist** counts in `total` and never in `merged`, so the goal can't look finished and
+  is never awaiting confirmation. The contract has no field to name it: `ctl goals` and the Goals screen list it as
+  missing.
+- **Nothing but ids and titles leaves**: `next.title` is the planned job's title that the project's `nextOffered` already
+  sends (its request's first line, never the rest), and the name and done-when are from the note's frontmatter, scrubbed
+  and cut to NEURO's limits. No note body, project goal, path or repo name is added. A project name that isn't a plain id
+  (a space, say) has those characters sent as `-` in `next.id`.
+- Names are unique (a repeat gets its id after it) and at most 50 goals go.
 
 ## Up next is not ordered by goals
 

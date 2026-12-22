@@ -6,10 +6,11 @@
 // like a secret, because N1 refuses a report whole on any breach (`checkReport` is a copy of its rules, run before each
 // send). What waits on Nick comes only from `waitItems`, so `waitsOnYou` stays the one rule.
 
+import type { GoalsView } from '../core/goals.js';
 import type { Job } from '../core/job.js';
 import { type ProjectView, currentPhase, openProjectsOf } from '../core/project.js';
 import { maskSecrets } from '../core/secrets.js';
-import { cutToLine } from '../core/title.js';
+import { cutToLine, plannedTitle } from '../core/title.js';
 import type { StepRun } from '../store/store.js';
 import { COLUMNS, STEP_NAMES, type WaitItem, repoName, waitItems, waitLabel } from './board.js';
 import { projectLineOf } from './projectLine.js';
@@ -30,6 +31,9 @@ export const LIMITS = {
   /** The picker's repo names: per open project, and every repo ARIADNE knows (NEURO's `validateReport` must take these). */
   projectRepos: 50,
   repos: 100,
+  /** The goals list (NEURO's G3 contract): at most 50, each `doneWhen` at most 300 and `name` at most `short`. */
+  goals: 50,
+  doneWhen: 300,
 } as const;
 export const ID_RULE = /^[\w.:-]{1,64}$/;
 /** What N1 takes as an action's `ref` (a wait id, job id or project name): at most 60 characters. */
@@ -78,6 +82,24 @@ export interface ReportProject {
   repos: string[];
 }
 
+/**
+ * One goal as NEURO's G3 contract has it (every key present). `next` is the first offered job on the goal's route, by
+ * `<project>/<id>` and the title the project line already sends; a job the goal names that doesn't exist counts in `total`
+ * and never in `merged` (so the goal can't look finished) and is never the next.
+ */
+export interface ReportGoal {
+  name: string;
+  doneWhen: string;
+  /** ARIADNE's own order, from 1 (a confirmed goal is left out, so ranks may skip). */
+  rank: number;
+  merged: number;
+  total: number;
+  next: { id: string; title: string } | null;
+  waiting: number;
+  /** All merged and not yet confirmed by Nick. */
+  awaitingConfirmation: boolean;
+}
+
 export interface Report {
   copy: Copy;
   jobs: ReportJob[];
@@ -85,6 +107,8 @@ export interface Report {
   projects: ReportProject[];
   /** Every repo name ARIADNE knows, sorted: names only, never a path or anything of a repo's content. */
   repos: string[];
+  /** ARIADNE's goals in rank order, read from the goals folder each time; `[]` with none. A confirmed goal is not sent. */
+  goals: ReportGoal[];
 }
 
 /**
@@ -217,6 +241,52 @@ export interface ReportInput {
   projects: ProjectView[];
   /** The names of the repos ARIADNE knows (repos.json), nothing else about them. None given is none known. */
   repos?: string[];
+  /** The goals as they stand now (`goalsOf`, notes read fresh). None given, or null, sends `goals: []`. */
+  goals?: GoalsView | null;
+}
+
+/** A job id half as NEURO's `ID_RE` takes it: anything outside it becomes `-`, cut to 64; null when nothing is left. */
+function idHalf(text: string): string | null {
+  const half = text.replace(/[^\w.:-]/g, '-').slice(0, 64);
+  return half.replace(/-/g, '') === '' ? null : half;
+}
+
+/**
+ * The goals, as the contract has them: in rank order, a goal Nick has confirmed left out, names unique (a repeat gets its
+ * id after it) and at most `LIMITS.goals`. `next`'s title is the one `nextOffered` sends for that job, so no job text goes
+ * that the report doesn't already carry. A goal whose figures the contract would refuse (no route) is left out, never the report.
+ */
+function goalsOf(view: GoalsView | null | undefined, projects: ProjectView[]): ReportGoal[] {
+  if (!view) return [];
+  const titleOf = (project: string, id: string): string | null => {
+    const found = projects.find((p) => p.name.toLowerCase() === project.toLowerCase());
+    const row = found?.phases.flatMap((ph) => ph.jobs).find((j) => j.id === id);
+    return row ? plannedTitle(row) : null;
+  };
+  const names = new Set<string>();
+  const out: ReportGoal[] = [];
+  view.ranked.forEach((goal, i) => {
+    const s = view.summaries[i];
+    if (!s || s.state === 'confirmed' || s.total < 1) return;
+    let name = fit(goal.name, LIMITS.short, goal.id);
+    if (names.has(name)) name = fit(`${goal.name} (${goal.id})`, LIMITS.short, goal.id);
+    if (names.has(name)) return;
+    names.add(name);
+    const project = s.next ? idHalf(s.next.project) : null;
+    const id = s.next ? idHalf(s.next.id) : null;
+    const title = s.next ? titleOf(s.next.project, s.next.id) : null;
+    out.push({
+      name,
+      doneWhen: fit(goal.doneWhen, LIMITS.doneWhen, 'No done-when written yet'),
+      rank: i + 1,
+      merged: Math.min(s.merged, s.total),
+      total: s.total,
+      next: s.next && project && id ? { id: `${project}/${id}`, title: fit(title ?? s.next.id, LIMITS.title) } : null,
+      waiting: s.waiting,
+      awaitingConfirmation: s.state === 'all-merged',
+    });
+  });
+  return out.slice(0, LIMITS.goals);
 }
 
 /**
@@ -268,7 +338,7 @@ function projectOf(view: ProjectView, jobs: Job[]): ReportProject | null {
 }
 
 /** The report: N1's exact shape, cut and scrubbed. Jobs waiting on Nick first, then the newest; cleared jobs never. */
-export function reportOf({ copy, jobs, runsOf, projects, repos = [] }: ReportInput): Report {
+export function reportOf({ copy, jobs, runsOf, projects, repos = [], goals = null }: ReportInput): Report {
   const live = jobs
     .filter((j) => j.cleared === null && ID_RULE.test(j.id))
     .sort((a, b) => Number(waitItems(b).length > 0) - Number(waitItems(a).length > 0) || b.createdAt.localeCompare(a.createdAt))
@@ -291,18 +361,21 @@ export function reportOf({ copy, jobs, runsOf, projects, repos = [] }: ReportInp
     waits,
     projects: projectRows.slice(0, LIMITS.projects),
     repos: repoNamesOf(repos, LIMITS.repos),
+    goals: goalsOf(goals, projects),
   };
 }
 
 // ── N1's rules, copied (agents-board.js validateReport), so a report it would refuse is never sent ──
 
 const KEYS = {
-  report: ['copy', 'jobs', 'waits', 'projects', 'repos'],
+  report: ['copy', 'jobs', 'waits', 'projects', 'repos', 'goals'],
   copy: ['id', 'name'],
   job: ['id', 'title', 'stage', 'step', 'stepSince', 'prUrl', 'paused'],
   wait: ['id', 'jobId', 'kind', 'question', 'answers'],
   answer: ['id', 'label', 'note'],
   project: ['name', 'phase', 'merged', 'total', 'nextOffered', 'keepGoing', 'repos'],
+  goal: ['name', 'doneWhen', 'rank', 'merged', 'total', 'next', 'waiting', 'awaitingConfirmation'],
+  next: ['id', 'title'],
 } as const;
 
 class Refused extends Error {}
@@ -407,6 +480,34 @@ export function checkReport(report: unknown): string | null {
       names.add(p.name as string);
     });
     repoNames(r.repos, LIMITS.repos, 'repos');
+    const goalNames = new Set<string>();
+    const goalRanks = new Set<number>();
+    list(r.goals, LIMITS.goals, 'goals').forEach((v, i) => {
+      const at = `goals[${i}]`;
+      const g = keysExactly(v, KEYS.goal, at);
+      str(g.name, LIMITS.short, `${at}.name`);
+      str(g.doneWhen, LIMITS.doneWhen, `${at}.doneWhen`);
+      const rank = g.rank;
+      if (typeof rank !== 'number' || !Number.isInteger(rank) || rank < 1 || rank > 10000) no(`${at}.rank must be a whole number from 1`);
+      for (const k of ['merged', 'total', 'waiting'] as const) {
+        const n = g[k];
+        if (typeof n !== 'number' || !Number.isInteger(n) || n < 0 || n > 10000) no(`${at}.${k} must be a whole number from 0`);
+      }
+      if ((g.total as number) < 1) no(`${at}.total must be at least 1`);
+      if ((g.merged as number) > (g.total as number)) no(`${at}: merged is more than total`);
+      if (g.next !== null) {
+        const n = keysExactly(g.next, KEYS.next, `${at}.next`);
+        const parts = typeof n.id === 'string' ? n.id.split('/') : [];
+        if (parts.length < 1 || parts.length > 2 || parts.some((p) => !ID_RULE.test(p))) no(`${at}.next.id must be a job id, or <project>/<id>`);
+        str(n.title, LIMITS.title, `${at}.next.title`);
+      }
+      if (typeof g.awaitingConfirmation !== 'boolean') no(`${at}.awaitingConfirmation must be true or false`);
+      if (g.awaitingConfirmation && g.merged !== g.total) no(`${at}.awaitingConfirmation is true but merged is not total`);
+      if (goalNames.has(g.name as string)) no(`${at}.name ${String(g.name)} appears twice`);
+      if (goalRanks.has(rank as number)) no(`${at}.rank ${String(rank)} appears twice`);
+      goalNames.add(g.name as string);
+      goalRanks.add(rank as number);
+    });
     return null;
   } catch (err) {
     if (err instanceof Refused) return err.message;
