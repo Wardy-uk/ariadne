@@ -3,6 +3,7 @@
 // and refuses the drive root and the home folder.
 
 import { spawnSync } from '../helpers/proc.mjs';
+import { shortPathOf } from '../helpers/shortpath.js';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, rmdirSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { dirname, join, parse } from 'node:path';
@@ -131,11 +132,24 @@ describe('the shipped safe-remove', () => {
       expect(readFileSync(join(target, 'keep.txt'), 'utf8')).toBe('keep\n');
     });
 
-    it('refuses the main checkout', () => {
-      const r = safeRemove(join(scratch, 'repo'), '--worktree', '--force');
-      expect(r.status).toBe(1);
-      expect(r.stderr).toMatch(/main checkout/);
+    // The script's own guard refuses it ("refusing", its wording), not git's, whose message differs between versions.
+    const refusesMain = (path: string): void => {
+      const r = safeRemove(path, '--worktree', '--force');
+      expect(r.status, r.stderr).toBe(1);
+      expect(r.stderr).toMatch(/refusing/);
       expect(existsSync(join(scratch, 'repo', 'README.md'))).toBe(true);
+      expect(existsSync(join(scratch, 'repo', '.git'))).toBe(true);
+    };
+
+    it('refuses the main checkout', () => {
+      refusesMain(join(scratch, 'repo'));
+    });
+
+    it('refuses the main checkout given in another form: a different case, or an 8.3 short name', ({ skip }) => {
+      if (process.platform === 'win32') refusesMain(join(scratch, 'repo').toUpperCase());
+      const short = shortPathOf(join(scratch, 'repo'));
+      if (short === null) return skip();
+      refusesMain(short);
     });
   });
 });

@@ -2,6 +2,7 @@
 // and the effects the runner must carry out. No I/O, no clock (callers pass `at`), so every move is
 // unit-tested. This is the part Theseus spread across leads and duties.
 
+import { type LimitKey, budgetLine, limitWords } from './budget.js';
 import { type DataRequest, checkResult, dataMessage, dataWaitLine } from './datacard.js';
 import type { DraftWrite } from './jira.js';
 import { checksPending, mergeBlock, mergeGivesUp } from './merge.js';
@@ -9,12 +10,14 @@ import {
   type DataRun,
   type Deploy,
   type DeployStepRecord,
+  type HeldRun,
   type JiraMoment,
   type JiraWrite,
   type Job,
   type SizeLimitWait,
   type SizeOverride,
   type JobOutcome,
+  type MirrorIssue,
   type PendingApproval,
   type PlanSize,
   type PrChecks,
@@ -39,6 +42,9 @@ import {
   isSha,
   hostName,
   liftedLimits,
+  mirrorIssuesOf,
+  mirrorLine,
+  mirrorRetryable,
   nextJiraWrite,
   prStillOpen,
   restartHeld,
@@ -46,9 +52,10 @@ import {
   shortSha,
   stageOf,
 } from './job.js';
+import { leanOf } from './lean.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
-import { type Breach, type SizeLimits, type SizeMeasure, breachesOf, sizeWhyLine } from './size.js';
+import { type Breach, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, sizeWhyLine } from './size.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -145,6 +152,13 @@ export type Effect =
   | { type: 'DropHandoff' }
   /** The data card was answered (or refused): remove data-request.md, so the resumed run isn't read as asking again. */
   | { type: 'DropDataRequest' }
+  /**
+   * The PR merged: follow the trunk onto each of the repo's mirrors (repos.json `mirrors`), as a fast-forward only. Does
+   * nothing for a repo with no mirrors. Ends with MirrorFailed for a failed push or a diverged mirror, else nothing.
+   */
+  | { type: 'MirrorTrunk' }
+  /** Nick's Retry on a mirror card: push to that one mirror again (its branch, or its trunk). Ends with MirrorDone or MirrorFailed. */
+  | { type: 'RetryMirror'; remote: string; kind: 'push' | 'trunk'; branch?: string }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -222,6 +236,16 @@ export type JobEvent =
   /** Nick's Retry on Opus on a step stopped after two failures on another model: it runs again on Opus, high. */
   | { type: 'RetryOnOpus' }
   /** The size card's Hand off (the default): the job ends as handed off, its branch kept. */
+  /**
+   * The runner's, never the window's: a budget limit was reached as a run was about to start (runner `runStep`), so that run
+   * is held, not started. `held` is the run itself, kept so Continue can start it unchanged. No `stepFailures` entry: a pause
+   * is no failure of the step.
+   */
+  | { type: 'BudgetHit'; limit: LimitKey; spent: number; max: number; raiseBy: number; handoff: string; held: HeldRun }
+  /** Nick's: raises the limit that paused the job by the stated amount and starts the held run (the same session, if it resumes). */
+  | { type: 'BudgetContinue' }
+  /** Nick's: ends the job at its budget, as Cancel does. The record stays and its worktrees go through safe-remove. */
+  | { type: 'BudgetStop' }
   | { type: 'SizeHandOff' }
   /** The size card's Carry on anyway: recorded on the job (`by`: who, as the app knows them), those limits lifted. */
   | { type: 'SizeCarryOn'; by: string }
@@ -254,10 +278,15 @@ export type JobEvent =
    */
   | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string }
   /**
+   * The runner looked at the checkout while the card asks and found what would stop the deploy's first step (local
+   * changes, or commits origin lacks). It shows on the card; nothing else changes, and Deploy now still runs.
+   */
+  | { type: 'DeployChecked'; warning: string }
+  /**
    * Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. Not now on a
    * held restart (restart-self waiting for running steps) ends the hold: nothing restarts.
    */
-  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now' }
+  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now'; force?: boolean }
   /**
    * The recipe's steps so far, from the runner, how many steps restart-self is waiting on (0 once none is: restarting),
    * and the current attempt's log once it is made.
@@ -323,7 +352,15 @@ export type JobEvent =
   /** The app made the new repo's remote and pushed (ok), or couldn't (the card stays, with why). */
   | { type: 'RemoteCreated'; ok: boolean; error?: string }
   /** The app added an approved phase to the project's file (ok), or couldn't (the gate stays, with why). */
-  | { type: 'PhaseAdded'; ok: boolean; error?: string };
+  | { type: 'PhaseAdded'; ok: boolean; error?: string }
+  /** The runner's, never the window's: a mirror push failed, or its trunk has diverged. Adds or replaces the issue by remote and kind. */
+  | { type: 'MirrorFailed'; issue: MirrorIssue }
+  /** The runner's: a retry reached the mirror. Takes off its issue (`kind` missing: every issue of that remote). */
+  | { type: 'MirrorDone'; remote: string; kind?: MirrorIssue['kind'] }
+  /** Nick's Retry on a mirror's card (`kind` missing: every issue of that remote that can be retried). Never for a diverged trunk. */
+  | { type: 'MirrorRetry'; remote: string; kind?: MirrorIssue['kind'] }
+  /** Nick takes a mirror's card away without pushing (`kind` missing: every issue of that remote). */
+  | { type: 'MirrorDismiss'; remote: string; kind?: MirrorIssue['kind'] };
 
 export interface Transition {
   job: Job;
@@ -379,6 +416,30 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.kind === 'investigate' || job.kind === 'plan-phase') return reject(job, `a ${job.kind} job has no build or fix`);
       if ((job.hard ?? false) === event.hard) return ok(job);
       return ok({ ...job, hard: event.hard }, [notify(job, event.hard ? 'marked hard: build and fix run on Opus, high' : 'no longer hard: build and fix run as Options says')]);
+    }
+
+    case 'BudgetHit': {
+      if (!job.running || job.step === null || job.step !== event.held.step || !isClaudeStep(job.step)) return reject(job, 'no step is about to start');
+      const hits = { ...(job.budgetHits ?? {}) };
+      hits[event.limit] = (hits[event.limit] ?? 0) + 1;
+      const waiting: Wait = { kind: 'budget', limit: event.limit, spent: event.spent, max: event.max, raiseBy: event.raiseBy, handoff: event.handoff, held: event.held };
+      // Nothing ran, so nothing is lost: the held run waits on the card, and the session (if it resumes) is kept as it was.
+      return ok({ ...job, running: false, approvals: [], waiting, stopped: null, budgetHits: hits }, [notify(job, `paused at its budget: ${budgetLine(event)}`)]);
+    }
+
+    case 'BudgetContinue': {
+      const w = job.waiting;
+      if (w?.kind !== 'budget') return reject(job, 'no budget limit is waiting');
+      const extra = { ...(job.budgetExtra ?? {}), [w.limit]: (job.budgetExtra?.[w.limit] ?? 0) + w.raiseBy };
+      const t = runStep({ ...job, waiting: null, budgetExtra: extra }, w.held.step as ClaudeStep, w.held.session, w.held.message, at);
+      if (t.rejected !== null) return t;
+      return { ...t, effects: [notify(job, `carried on past its budget: ${LIMIT_NAME[w.limit]} raised by ${limitWords(w.limit, w.raiseBy)}`), ...t.effects] };
+    }
+
+    case 'BudgetStop': {
+      const w = job.waiting;
+      if (w?.kind !== 'budget') return reject(job, 'no budget limit is waiting');
+      return close(job, `stopped at its budget: ${budgetLine(w)}`, at);
     }
 
     case 'SizeHandOff': {
@@ -584,6 +645,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return startDeploy(job, base);
     }
 
+    case 'DeployChecked': {
+      const d = job.deploy ?? null;
+      if (d === null || (d.state !== 'asking' && d.state !== 'not-now') || job.cleared !== null) return reject(job, 'no deploy is waiting for a check');
+      return ok({ ...job, deploy: { ...d, warning: event.warning } });
+    }
+
     case 'DeployAnswered': {
       const d = job.deploy ?? null;
       if (d === null) return reject(job, 'no deploy is waiting');
@@ -601,7 +668,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         return reject(job, 'the deploy is already running');
       }
       if (d.state === 'done') return reject(job, 'it is already deployed');
-      if (event.choice === 'yes') return startDeploy(job, d);
+      if (event.choice === 'yes') return startDeploy(job, { ...d, force: event.force === true });
       if (d.state === 'not-now') return ok(job);
       return ok({ ...job, deploy: { ...d, state: 'not-now' } }, [notify(job, 'deploy put off: Deploy now on the job screen runs it')]);
     }
@@ -746,9 +813,43 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return clear(job, false, at);
     }
 
+    case 'MirrorFailed': {
+      if (job.cleared !== null) return reject(job, 'the job is cleared');
+      const issue = event.issue;
+      const same = (i: MirrorIssue): boolean => i.remote === issue.remote && i.kind === issue.kind;
+      const have = mirrorIssuesOf(job);
+      const issues = have.some(same) ? have.map((i) => (same(i) ? issue : i)) : [...have, issue];
+      return ok({ ...job, mirrorIssues: issues }, [notify(job, mirrorLine(issue))]);
+    }
+
+    case 'MirrorDone': {
+      const left = mirrorIssuesOf(job).filter((i) => !mirrorMatches(i, event));
+      if (left.length === mirrorIssuesOf(job).length) return reject(job, `no mirror issue for ${event.remote}`);
+      return ok({ ...job, mirrorIssues: left }, [notify(job, `mirrored to ${event.remote}`)]);
+    }
+
+    case 'MirrorRetry': {
+      const matching = mirrorIssuesOf(job).filter((i) => mirrorMatches(i, event));
+      if (matching.length === 0) return reject(job, `no mirror issue for ${event.remote}`);
+      const retry = matching.filter(mirrorRetryable);
+      if (retry.length === 0) return reject(job, `${event.remote}'s trunk has diverged: bring it back in line by hand, then dismiss the card`);
+      return ok(
+        job,
+        retry.map((i): Effect => ({ type: 'RetryMirror', remote: i.remote, kind: i.kind as 'push' | 'trunk', ...(i.branch === undefined ? {} : { branch: i.branch }) })),
+      );
+    }
+
+    case 'MirrorDismiss': {
+      const left = mirrorIssuesOf(job).filter((i) => !mirrorMatches(i, event));
+      if (left.length === mirrorIssuesOf(job).length) return reject(job, `no mirror issue for ${event.remote}`);
+      return ok({ ...job, mirrorIssues: left }, [notify(job, `dismissed the mirror card for ${event.remote}`)]);
+    }
+
     case 'AutoClear': {
       const refusal = clearRefusal(job);
       if (refusal !== null) return reject(job, refusal);
+      // A diverged mirror never disappears with the board's tidy-up: Nick sees it, or clears the job himself.
+      if (mirrorIssuesOf(job).length > 0) return reject(job, 'a mirror needs you: only Nick clears it');
       if (prStillOpen(job)) return reject(job, 'its PR is still open: only Nick clears it');
       // The hand off is the product: handoff.md lives only in the worktree, so no one but Nick clears it.
       if (isHandedOff(job)) return reject(job, 'it was handed off: only Nick clears it');
@@ -998,7 +1099,12 @@ function deployInterrupted(job: Job): Job {
 function merged(job: Job, sha: string | null, at: string): Transition {
   const done: Job = { ...moveStage(job, 'done', at), step: null, waiting: null, prMerge: null, merging: null, mergeWhenReady: null, mergeError: null };
   const t = withJira(ok(done), 'merged');
-  return { ...t, effects: [...t.effects, { type: 'PlanDeploy', sha }] };
+  return { ...t, effects: [...t.effects, { type: 'PlanDeploy', sha }, { type: 'MirrorTrunk' }] };
+}
+
+/** Whether a mirror issue is the one an event names: the remote, and the kind when it names one. */
+function mirrorMatches(issue: MirrorIssue, event: { remote: string; kind?: MirrorIssue['kind'] }): boolean {
+  return issue.remote === event.remote && (event.kind === undefined || issue.kind === event.kind);
 }
 
 /** The app merges the PR: Nick's Merge, or his Merge when checks pass once they have. The only way to the MergePr effect. */
@@ -1031,7 +1137,7 @@ function mergeInterrupted(job: Job): Job {
  */
 function startDeploy(job: Job, d: Deploy): Transition {
   const steps = d.steps.map((s) => ({ ...s, state: 'pending' as const, output: null }));
-  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null } }, [
+  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null, warning: null } }, [
     { type: 'Deploy', sha: d.sha },
   ]);
 }
@@ -1057,6 +1163,8 @@ function phaseInterrupted(job: Job): Job {
 }
 
 /** What goes before Nick's answer to a planned job's questions, at the end of its request. */
+const LIMIT_NAME: Record<LimitKey, string> = { cost: 'the job cost limit', retries: 'the rounds limit', runMinutes: 'the running time limit', stepCost: 'the step cost limit' };
+
 export const ANSWERS_LEAD = "Nick's answers before the start:";
 
 /** What goes before understand's finding in the request of a job started from a wrong-repo stop's card. */
@@ -1180,8 +1288,13 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       // The tripwire: a diff past a limit stops the job here, before review, whoever the builder is.
       return sizeCheck(job, check.size, 'build', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
 
-    case 'fix':
-      return sizeCheck(job, check.size, 'fix', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+    case 'fix': {
+      const tripped = sizeCheck(job, check.size, 'fix', false, at);
+      if (tripped) return tripped;
+      // A lean job has no recheck (D58): the fix's own tests are its evidence, and the PR is Nick's to read.
+      if (leanOf(job)) return wait(moveStage({ ...job, reviewPasses: job.reviewPasses + 1 }, 'pr', at), { kind: 'open-pr' });
+      return runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'recheck', { mode: 'new' }, null, at);
+    }
 
     case 'review':
     case 'recheck': {
@@ -1245,11 +1358,26 @@ function planSizeOf(size: StepCheck['size']): PlanSize | null {
  */
 function sizeCheck(job: Job, size: StepCheck['size'], after: 'plan' | 'build' | 'fix', estimated: boolean, at: string): Transition | null {
   if (!size) return null;
-  const breaches: Breach[] = breachesOf(size.measure, size.limits, liftedLimits(job));
+  const lifted = after === 'fix' ? liftedAfterFix(job, size.measure) : liftedLimits(job);
+  const breaches: Breach[] = breachesOf(size.measure, size.limits, lifted);
   if (breaches.length === 0) return null;
   const w: SizeLimitWait = { kind: 'size-limit', after, breaches, ...(estimated ? { estimated: true } : {}) };
   // A job of a bypass project carries on past it, each breach recorded, as if Nick had pressed Carry on.
   return job.sizeBypass === true ? carryOn(job, w, bypassBy(job), at) : wait(job, w);
+}
+
+/**
+ * The limits still lifted after a fix. A files or lines limit the engineer carried on past stays lifted only while the
+ * diff is at most `ceilingOf` the largest measure he saw for it (`GROWTH_MARGIN`); past that the ordinary breach shows
+ * and he is asked again. The never-small and other-repo kinds, which have no size, stay lifted as they were.
+ */
+function liftedAfterFix(job: Job, measure: SizeMeasure): LimitKind[] {
+  return liftedLimits(job).filter((kind) => {
+    if (kind !== 'files' && kind !== 'lines') return true;
+    const seen = (job.sizeOverrides ?? []).flatMap((o) => o.breaches.filter((b) => b.limit === kind).map((b) => b.measure));
+    const now = kind === 'files' ? measure.files : measure.lines;
+    return seen.length === 0 || now === null || now <= ceilingOf(Math.max(...seen));
+  });
 }
 
 /** Who a bypass is recorded as: the project, never a person. */
@@ -1401,7 +1529,8 @@ function clearRefusal(job: Job): string | null {
 
 /** Clears a done job from the board. Its stage, PR link, Jira writes and the rest of its record stay as they are. */
 function clear(job: Job, auto: boolean, at: string): Transition {
-  return ok({ ...job, cleared: { at, auto } }, [
+  // Clearing by hand drops a mirror's card with the rest: the job is off the board.
+  return ok({ ...job, cleared: { at, auto }, ...(mirrorIssuesOf(job).length > 0 ? { mirrorIssues: [] } : {}) }, [
     { type: 'RemoveWorktrees' },
     notify(job, auto ? 'cleared from the board after 7 days in Done' : 'cleared from the board'),
   ]);
@@ -1443,6 +1572,8 @@ export function describeWait(waiting: Wait): string {
       return `too big for ARIADNE after ${waiting.after}: ${sizeWhyLine(waiting.breaches, waiting.estimated === true, waiting.reason)}: hand off, or carry on?`;
     case 'data-request':
       return `${dataWaitLine(waiting)}, then paste the result`;
+    case 'budget':
+      return `${budgetLine(waiting)}: continue (+${limitWords(waiting.limit, waiting.raiseBy)}), or stop?`;
     case 'approve-phase':
       if (waiting.state === 'adding') return 'adding the phase to the project';
       return waiting.state === 'failed'

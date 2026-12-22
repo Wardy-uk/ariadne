@@ -83,7 +83,7 @@ describe('the merge ending (check 7)', () => {
     expect(ours.rejected).toBeNull();
     expect(ours).toEqual(seen);
     expect(ours.job).toMatchObject({ stage: 'done', step: null, prMerge: null, merging: null, mergeWhenReady: null, closed: null });
-    expect(ours.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }]);
+    expect(ours.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }, { type: 'MirrorTrunk' }]);
     // And as the PR watch's merge from a job that never merged itself.
     expect(transition(atPr(), { type: 'PrMerged', sha: SHA }, T1).effects).toEqual(ours.effects);
   });
@@ -195,12 +195,16 @@ describe('only Nick merges (check 9)', () => {
     PrFoundDecision: { type: 'PrFoundDecision', choice: 'carry-on' },
     PrMerged: { type: 'PrMerged', sha: SHA },
     RetryOnOpus: { type: 'RetryOnOpus' },
+    BudgetHit: { type: 'BudgetHit', limit: 'cost', spent: 5, max: 4, raiseBy: 2, handoff: 'h', held: { step: 'build', session: { mode: 'new' }, message: null, answering: false } },
+    BudgetContinue: { type: 'BudgetContinue' },
+    BudgetStop: { type: 'BudgetStop' },
     SizeHandOff: { type: 'SizeHandOff' },
     SizeCarryOn: { type: 'SizeCarryOn', by: 'you' },
     DataRan: { type: 'DataRan', result: 'a', by: 'you' },
     HandedOff: { type: 'HandedOff', branch: null },
     SetHard: { type: 'SetHard', hard: true },
     DeployPlanned: { type: 'DeployPlanned', mode: 'auto', repo: 'r', sha: SHA, restart: false, lines: [] },
+    DeployChecked: { type: 'DeployChecked', warning: 'w' },
     DeployAnswered: { type: 'DeployAnswered', choice: 'yes' },
     DeployProgress: { type: 'DeployProgress', steps: [], waitingFor: null, sha: SHA, log: null },
     DeployEnded: { type: 'DeployEnded', ok: true, steps: [], sha: SHA, log: null, error: null },
@@ -230,6 +234,10 @@ describe('only Nick merges (check 9)', () => {
     PhaseAdded: { type: 'PhaseAdded', ok: true },
     SignedIn: { type: 'SignedIn', tool: 'gh' },
     StoppedForRestart: { type: 'StoppedForRestart' },
+    MirrorFailed: { type: 'MirrorFailed', issue: { remote: 'gh', kind: 'push', why: 'x' } },
+    MirrorDone: { type: 'MirrorDone', remote: 'gh' },
+    MirrorRetry: { type: 'MirrorRetry', remote: 'gh' },
+    MirrorDismiss: { type: 'MirrorDismiss', remote: 'gh' },
   };
 
   /** Jobs a merge could start from: ready to merge; armed and waiting on checks; and mid-step at the PR, ready otherwise. */

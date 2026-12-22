@@ -247,11 +247,16 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
     }
 
     const shaRes = await git(['rev-parse', '--verify', '--quiet', `${given}^{commit}`]);
-    const sha = shaRes.stdout.trim();
-    if (shaRes.code !== 0 || !/^[0-9a-f]{40}$/.test(sha)) {
+    const asked = shaRes.stdout.trim();
+    if (shaRes.code !== 0 || !/^[0-9a-f]{40}$/.test(asked)) {
       line(`failed ${given.slice(0, 7)}: it isn't a commit in ${r.repoPath}${r.dryRun ? ' (a dry run doesn\'t fetch: git fetch, then try again)' : ''}`);
       return finish('stopped before step 1');
     }
+    // Two jobs merged close together: the other's deploy moved the trunk past this commit. What a deploy puts live is the
+    // trunk, so it goes on with the trunk's tip, which has this commit in it. Deploying the older commit would undo the
+    // other job's deploy.
+    const sha = trunk ? await trunkTipHaving(git, trunk, asked) : asked;
+    if (sha !== asked) line(`${trunk} is already at ${sha.slice(0, 7)}, which has ${asked.slice(0, 7)} in it: deploying ${sha.slice(0, 7)}`);
 
     // <from> is read once, now: pi5's HEAD moves during the deploy, and every `when` is decided against this answer.
     const fromRes = await runCommand(exec, r.repoPath, recipe.deployedSha).catch((err: unknown) => ({ code: -1, stdout: '', stderr: hide(messageOf(err)) }));
@@ -438,6 +443,19 @@ export async function runDeploy(t: DeployTools, r: DeployRun): Promise<DeployOut
 /** Why restart-self fails outside a merged job's deploy in the app. */
 export const RESTART_ONLY_IN_APP = "restart-self runs only in a merged job's deploy in the app, not ctl deploy or the dev host: restart ARIADNE by hand";
 
+/**
+ * The local trunk's tip when it is past `sha` with `sha` in its history and has nothing origin lacks (so the tip is on
+ * origin); otherwise `sha`, and ff-trunk judges it as it always has.
+ */
+async function trunkTipHaving(git: (args: string[]) => Promise<ExecResult>, trunk: string, sha: string): Promise<string> {
+  const local = `refs/heads/${trunk}`;
+  const tip = (await git(['rev-parse', '--verify', '--quiet', local])).stdout.trim();
+  if (!/^[0-9a-f]{40}$/.test(tip) || tip === sha) return sha;
+  if ((await git(['merge-base', '--is-ancestor', sha, local])).code !== 0) return sha;
+  if ((await git(['merge-base', '--is-ancestor', local, `refs/remotes/origin/${trunk}`])).code !== 0) return sha;
+  return tip;
+}
+
 /** ff-trunk's checks, then (not in a dry run) the fast-forward. The trunk was fetched before step 1. */
 async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: string, sha: string, dryRun: boolean): Promise<string | null> {
   const origin = `refs/remotes/origin/${trunk}`;
@@ -454,11 +472,63 @@ async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: stri
   if ((await git(['merge-base', '--is-ancestor', local, sha])).code !== 0) {
     return `the local ${trunk} is already past ${sha7}: to deploy an older commit, check it out by hand first`;
   }
+  const clash = await checkoutClash(git, sha);
+  if (clash !== null) return clash;
   if (dryRun) return null;
   const merged = await git(['merge', '--ff-only', sha]);
   if (merged.code !== 0) return mergeFailure(merged.stderr || merged.stdout);
   const now = (await git(['rev-parse', 'HEAD'])).stdout.trim();
   return now === sha ? null : `HEAD is ${now.slice(0, 7)} after the fast-forward, not ${sha7}`;
+}
+
+/**
+ * What the checkout holds that the fast-forward to `sha` would overwrite, in a line, or null. Reads only: a file the
+ * checkout has changed (or staged, or left untracked) that `sha` also changes is where git itself would refuse, so it is
+ * said before anything runs, with the same words as `mergeFailure`. Anything else in the checkout is left alone.
+ */
+async function checkoutClash(git: (args: string[]) => Promise<ExecResult>, sha: string): Promise<string | null> {
+  const status = await git(['status', '--porcelain', '-z', '--untracked-files=all']);
+  const diff = await git(['diff', '--name-only', '-z', 'HEAD', sha]);
+  if (status.code !== 0 || diff.code !== 0) return null;
+  const incoming = new Set(diff.stdout.split('\0').filter(Boolean));
+  const changed: string[] = [];
+  const untracked: string[] = [];
+  const entries = status.stdout.split('\0').filter(Boolean);
+  for (let i = 0; i < entries.length; i++) {
+    const code = entries[i]!.slice(0, 2);
+    const path = entries[i]!.slice(3);
+    // A rename or copy is followed by its source's path.
+    if (/[RC]/.test(code)) i++;
+    if (!incoming.has(path)) continue;
+    (code === '??' ? untracked : changed).push(path);
+  }
+  if (changed.length > 0) return `local changes in ${fileList(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
+  if (untracked.length > 0) return `untracked files in the way: ${fileList(untracked)}: move them out of the checkout, then Deploy now`;
+  return null;
+}
+
+/**
+ * What a deploy of `sha` would refuse in the checkout (ff-trunk's own checks, as a dry run makes them), or null: said
+ * while the deploy card asks, so it needn't be pressed to find out. Fetches the trunk first, as the deploy does. Null too
+ * when it can't tell (no fast-forward step, no network, a commit it doesn't know): only a certain refusal is worth saying.
+ */
+export async function preflightDeploy(exec: Exec, repoPath: string, config: RepoConfig, sha: string): Promise<string | null> {
+  if (!config.deploy?.steps.some((s) => s.type === 'ff-trunk')) return null;
+  const git = (args: string[]): Promise<ExecResult> => exec('git', args, { cwd: repoPath });
+  try {
+    const trunk = await resolveTrunk(exec, repoPath, config);
+    await fetchTrunk(exec, repoPath, trunk);
+    const asked = (await git(['rev-parse', '--verify', '--quiet', `${sha}^{commit}`])).stdout.trim();
+    if (!/^[0-9a-f]{40}$/.test(asked)) return null;
+    return await ffTrunk(git, trunk, await trunkTipHaving(git, trunk, asked), true);
+  } catch {
+    return null;
+  }
+}
+
+/** Up to five files by name, then a count. */
+function fileList(files: string[]): string {
+  return files.length > 5 ? `${files.slice(0, 5).join(', ')} and ${files.length - 5} more` : files.join(', ');
 }
 
 /**
@@ -478,11 +548,10 @@ export function mergeFailure(output: string): string {
     }
     return files;
   };
-  const list = (files: string[]): string => (files.length > 5 ? `${files.slice(0, 5).join(', ')} and ${files.length - 5} more` : files.join(', '));
   const changed = filesUnder(/local changes to the following files would be overwritten/i);
-  if (changed.length > 0) return `local changes in ${list(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
+  if (changed.length > 0) return `local changes in ${fileList(changed)}: commit, stash or undo them in the checkout, then Deploy now`;
   const untracked = filesUnder(/untracked working tree files would be (overwritten|removed)/i);
-  if (untracked.length > 0) return `untracked files in the way: ${list(untracked)}: move them out of the checkout, then Deploy now`;
+  if (untracked.length > 0) return `untracked files in the way: ${fileList(untracked)}: move them out of the checkout, then Deploy now`;
   const said = lines.map((l) => l.trim()).filter((l) => l && !/^aborting$/i.test(l));
   const error = said.find((l) => /^(error|fatal):/i.test(l)) ?? said[0] ?? '';
   return `git merge --ff-only failed${error ? `: ${error.replace(/^(error|fatal):\s*/i, '').slice(0, 200)}` : ''}`;

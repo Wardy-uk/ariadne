@@ -4,22 +4,27 @@
 import type { UpdateView } from '../core/appupdate.js';
 import type { ChatView } from '../core/chat.js';
 import type { CostView } from '../core/cost.js';
-import type { FeedbackInput } from '../core/feedback.js';
+import type { Budget } from '../core/budget.js';
+import type { ProjectSizeLimits } from '../core/size.js';
+import type { FrictionView } from '../core/friction.js';
+import type { FeedbackInput, ReviewItem } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
-import type { ProjectMove, SavedSearch } from '../core/project.js';
+import type { ProjectMove, QueueEntryView, SavedSearch } from '../core/project.js';
 import type { PlannedDraft, WorkItemFull, WorkItemQuery } from '../core/workitem.js';
 import type { FindOutcome, SavedSearchesView } from '../runner/workitems.js';
 import type { JobEvent } from '../core/machine.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
-import type { ProjectsView } from '../runner/projects.js';
+import type { ProjectsView, QueueMove } from '../runner/projects.js';
 import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.js';
-import type { RepoKind } from '../runner/repos.js';
+import type { RepoKind, RepoMirrorsRow } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
 import type { ApprovalRecord, StepRun } from '../store/store.js';
+import type { NovaState } from '../core/novasync.js';
 import type { ModelTag } from './board.js';
+import type { GoalsPanel } from './goals.js';
 import type { OptionsView } from './options.js';
 import type { KnownRepo, TicketAsk } from './request.js';
 
@@ -51,6 +56,8 @@ export interface AppState {
    * when nothing is kept. Missing in hosts with no feedback (NEURO's).
    */
   feedback?: string | null;
+  /** How many agent friction notes wait for review (the Review friction notes button). Missing in hosts with no feedback. */
+  feedbackToReview?: number;
   /**
    * ARIADNE's own updates (an installed copy's AppUpdater): the state, the source, the last check. Its state is `off`
    * in a checkout. Missing in other hosts.
@@ -67,6 +74,13 @@ export interface AppState {
    * job, Done ones too, which the banner's runs leave out. Missing in other hosts: nothing is drawn.
    */
   modelTags?: Record<string, ModelTag>;
+  /** The Goals screens' data (rows, routes, the goals each job serves, the folder in use). Missing in other hosts. */
+  goals?: GoalsPanel;
+  /**
+   * Nick's queued starts (Start on a planned job whose repo was busy), in the order they will run: the Up next area and
+   * the board's To do list them. Missing in other hosts. A queued start is no job, wait or card.
+   */
+  startQueue?: QueueEntryView[];
 }
 
 /** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */
@@ -85,6 +99,8 @@ export interface BannerData {
   usage: UsageReading | null;
   /** Each destination ARIADNE reports to (`reporter.status()`); empty with no destinations.json. */
   destinations: DestinationStatus[];
+  /** Where reporting to NOVA stands (state only: never the token); missing in hosts with no NOVA sync. */
+  nova?: NovaState;
 }
 
 export interface JobDetails {
@@ -118,6 +134,11 @@ export interface AboutInfo {
   claude: { file: string; version: string | null } | null;
 }
 
+export type { RepoMirrorsRow };
+
+/** The Cost screen's data: the cost figures and, beside them, the guardrail friction scorecard (src/core/friction.ts). */
+export type CostScreenView = CostView & { friction?: FrictionView };
+
 /** The events Nick may send from the window: his answers. Everything else the app or a session sends. */
 export const ANSWERS = [
   'QuestionAnswered',
@@ -128,6 +149,10 @@ export const ANSWERS = [
   'SizeCarryOn',
   // A data card's "I ran this": the pasted result goes to the step, the app says who ran it.
   'DataRan',
+  // The budget card: Continue raises the limit that paused the job by the stated amount and starts the held run; Stop
+  // ends the job. BudgetHit, which pauses it, is the runner's alone: not here.
+  'BudgetContinue',
+  'BudgetStop',
   'OpenPrApproved',
   'FindingsDecision',
   'PrFoundDecision',
@@ -155,6 +180,9 @@ export const ANSWERS = [
   'DeployAnswered',
   // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
   'Clear',
+  // A mirror card's Retry and Dismiss. MirrorFailed and MirrorDone are the runner's alone: not here.
+  'MirrorRetry',
+  'MirrorDismiss',
 ] as const;
 export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
@@ -167,6 +195,11 @@ export interface AddRepoResult {
   ok: boolean;
   text: string;
   login?: { path: string; lead: string; steps: string[] };
+  /**
+   * The repo was added and its checkout has other git remotes: Add a repo offers "also keep a copy in <remote>" for each,
+   * which sets the repo's `mirrors` (`setRepoMirrors`). Missing with one remote, and for a fresh clone.
+   */
+  mirrorOffer?: { path: string; remotes: string[] };
 }
 
 export interface WorkLoopApi {
@@ -247,6 +280,13 @@ export interface WorkLoopApi {
    * why not, or null. Missing in other hosts, which show no button.
    */
   openRepoTerminal?(path: string): Promise<string | null>;
+  /**
+   * Each repo's mirrors (repos.json `mirrors`): other git remotes that receive what its PR remote receives
+   * (docs/mirrors.md). Missing in other hosts, which show no Mirrors list.
+   */
+  repoMirrors?(): Promise<RepoMirrorsRow[]>;
+  /** Sets a repo's mirrors, changing only its `mirrors` key in repos.json. Returns why not, or null once saved. */
+  setRepoMirrors?(path: string, mirrors: string[]): Promise<string | null>;
   /** Up next: hide the ticket for 24 hours. */
   upNextSkip(key: string): Promise<void>;
   /** Up next: hide the ticket for good. */
@@ -257,8 +297,15 @@ export interface WorkLoopApi {
   addRepo(url: string, kind: RepoKind, parent: string | null): Promise<AddRepoResult>;
   /** The app's version and the claude it runs, for the About screen. */
   about(): Promise<AboutInfo>;
-  /** A project's Start, or with `anyway` Start anyway (before its dependencies merge). Returns why not, or null. */
+  /**
+   * A project's Start, or with `anyway` Start anyway (before its dependencies merge). A busy repo queues the start
+   * (null, the row says it waits). Returns why not (a true refusal only), or null.
+   */
   projectStart(project: string, plannedId: string, anyway: boolean): Promise<string | null>;
+  /** Take it off the queue: a queued start of a planned job. Returns why not, or null. Optional: missing in other hosts. */
+  projectUnqueue?(project: string, plannedId: string): Promise<string | null>;
+  /** Moves a queued start (Up, Down, or before another one: a drag). Returns why not, or null. Optional: missing in other hosts. */
+  projectQueueMove?(project: string, plannedId: string, to: QueueMove): Promise<string | null>;
   /** A project's Skip: hides the offer for 24 hours, and keep going doesn't start it. */
   projectSkip(project: string, plannedId: string): Promise<string | null>;
   /** Nick's keep going switch for a project. It is turned on only by Nick: here, or from the phone. */
@@ -300,6 +347,12 @@ export interface WorkLoopApi {
    * the form closes without it, or null when it couldn't be taken. Optional: a host with no feedback (NEURO's) leaves it out.
    */
   feedbackScreenshot?(): Promise<FeedbackShot | null>;
+  /**
+   * What the window is showing (`job` with the job's id, `board`, or another view's name), sent when it changes and on
+   * each redraw, for the attended clock (src/core/time.ts). The main process keeps the last value in memory only.
+   * Optional: a host with no clock leaves it out.
+   */
+  showing?(view: string, jobId: string | null): Promise<void>;
   /** The Feedback form closed: its screenshot is deleted, unless a kept item will still send it. */
   dropFeedbackScreenshot?(id: string): Promise<void>;
   /**
@@ -307,6 +360,12 @@ export interface WorkLoopApi {
    * retried. Returns the form's line: "Sent as ND-1234", "Added to ND-1201 (a similar item)" or "Kept: <why>…".
    */
   sendFeedback?(input: FeedbackInput): Promise<{ ok: boolean; text: string }>;
+  /** Review friction notes: the agents' notes held for a person's review, each as the exact text that would be posted. */
+  feedbackReview?(): Promise<ReviewItem[]>;
+  /** Send on one note: approves it, then sends it by the normal path (the cap still applies). The row's line. */
+  feedbackApprove?(id: number): Promise<{ ok: boolean; text: string }>;
+  /** Discard on one note: it is never sent. The row's line. */
+  feedbackDiscard?(id: number): Promise<{ ok: boolean; text: string }>;
   /**
    * The Chat screen (read-only in this slice): the saved conversation, whether a reply is coming, and why the last Send
    * couldn't run. Optional: a host with no chat (NEURO's) leaves the three out.
@@ -320,7 +379,7 @@ export interface WorkLoopApi {
    * The Cost screen's figures for a period (`today`, `7d`, `30d` or `all`), worked out by src/core/cost.ts from the step
    * runs the store already keeps. A read only: nothing asks a session for a figure. Optional: other hosts leave it out.
    */
-  costView?(period: string): Promise<CostView>;
+  costView?(period: string): Promise<CostScreenView>;
   /** About's Check now: looks for a newer release on the update source, through gh. The desktop app's only. */
   updateCheck?(): Promise<void>;
   /**
@@ -339,6 +398,33 @@ export interface WorkLoopApi {
   saveModels?(settings: Record<string, { model: string; effort: string }>): Promise<string | null>;
   /** Options' "Pause a step after a permission prompt waits": whole minutes, 5 to 120. Returns why not (nothing saved), or null. */
   savePause?(minutes: number): Promise<string | null>;
+  /** Options' Theme: `light`, `dark` or `system`, saved at once and applied to the window. Returns why not (nothing saved), or null. */
+  saveTheme?(theme: string): Promise<string | null>;
+  /** Options' NOVA address: https (or http on localhost), or empty for sync off. Returns why not (nothing saved), or null. */
+  novaSaveAddress?(address: string): Promise<string | null>;
+  /**
+   * "Sign in to NOVA" (Options and the banner): opens the browser on NOVA's sign-in and waits for the token to come back to
+   * a loopback address. Returns null once signed in, or a one-line why not. The token never reaches the window.
+   */
+  novaSignIn?(): Promise<string | null>;
+  /** Signs out of NOVA: deletes the token. Returns null. */
+  novaSignOut?(): Promise<string | null>;
+  /**
+   * Options' Budgets: the global limits (`cost`, `retries`, `runMinutes`, `stepCost`, `raiseBy`) into settings.json, other keys
+   * kept; null removes them. A bad value is refused in one line and nothing is written. Returns why not, or null.
+   */
+  saveBudget?(budget: Budget | null): Promise<string | null>;
+  /**
+   * Options' Size limits: each project's own `files`, `lines` and `repos` (a field left out inherits, null is no limit) into
+   * settings.json's `sizeLimits`, other keys kept. A bad value is refused in one line, naming the project, and nothing is written.
+   */
+  saveSizeLimits?(limits: Record<string, ProjectSizeLimits>): Promise<string | null>;
+  /** The Goals screen's drag: the goal ids best first. Changes only `order:` in the goals folder's _index.md. Returns why not, or null. */
+  goalsRank?(ids: string[]): Promise<string | null>;
+  /** "All merged: confirm?"'s Confirm: adds the goal to `confirmed:` in _index.md. Returns why not, or null. */
+  goalsConfirm?(id: string): Promise<string | null>;
+  /** The goals folder field: an absolute folder that exists, or empty for the default. Returns a one-line why not (nothing saved), or null. */
+  goalsSetDir?(path: string): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -378,8 +464,12 @@ export const CHANNELS = {
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
   openRepoTerminal: 'work-loop:open-repo-terminal',
+  repoMirrors: 'work-loop:repo-mirrors',
+  setRepoMirrors: 'work-loop:set-repo-mirrors',
   projectStart: 'work-loop:project-start',
   projectSkip: 'work-loop:project-skip',
+  projectUnqueue: 'work-loop:project-unqueue',
+  projectQueueMove: 'work-loop:project-queue-move',
   projectKeepGoing: 'work-loop:project-keep-going',
   projectMove: 'work-loop:project-move',
   projectAdd: 'work-loop:project-add',
@@ -398,16 +488,29 @@ export const CHANNELS = {
   setupSwitch: 'work-loop:setup-switch',
   showSetup: 'work-loop:show-setup',
   feedbackScreenshot: 'work-loop:feedback-screenshot',
+  showing: 'work-loop:showing',
   dropFeedbackScreenshot: 'work-loop:drop-feedback-screenshot',
   sendFeedback: 'work-loop:send-feedback',
+  feedbackReview: 'work-loop:feedback-review',
+  feedbackApprove: 'work-loop:feedback-approve',
+  feedbackDiscard: 'work-loop:feedback-discard',
   updateCheck: 'work-loop:update-check',
   updateRestart: 'work-loop:update-restart',
   openUpdateLog: 'work-loop:open-update-log',
   setLoginItem: 'work-loop:set-login-item',
   saveModels: 'work-loop:save-models',
   savePause: 'work-loop:save-pause',
+  saveTheme: 'work-loop:save-theme',
+  novaSaveAddress: 'work-loop:nova-save-address',
+  novaSignIn: 'work-loop:nova-sign-in',
+  novaSignOut: 'work-loop:nova-sign-out',
+  saveBudget: 'work-loop:save-budget',
+  saveSizeLimits: 'work-loop:save-size-limits',
   chatState: 'work-loop:chat-state',
   chatSend: 'work-loop:chat-send',
   chatNew: 'work-loop:chat-new',
   costView: 'work-loop:cost-view',
+  goalsRank: 'work-loop:goals-rank',
+  goalsConfirm: 'work-loop:goals-confirm',
+  goalsSetDir: 'work-loop:goals-set-dir',
 } as const;

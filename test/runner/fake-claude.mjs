@@ -50,7 +50,10 @@ const arg = (name) => {
 // A safety check on a step's prompt (src/runner/verdict.ts): one JSON result, its text from FAKE_VERDICT. Logged.
 if (argv.includes('--no-session-persistence')) {
   appendFileSync(join(process.env.FAKE_STATE, 'verdicts.log'), `${arg('-p')}\n`);
-  out({ type: 'result', subtype: 'success', is_error: false, result: process.env.FAKE_VERDICT ?? 'VERDICT: ASK\nWHY: fake' });
+  out({ type: 'result', subtype: 'success', is_error: false, result: process.env.FAKE_VERDICT ?? 'VERDICT: ASK\nWHY: fake',
+    // What a real check's result carries: its own tokens and cost (100 in, 20 out, $0.004 unless FAKE_VERDICT_COST says).
+    total_cost_usd: Number(process.env.FAKE_VERDICT_COST ?? '0.004'),
+    usage: { input_tokens: 100, output_tokens: 20, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } });
   process.exit(0);
 }
 

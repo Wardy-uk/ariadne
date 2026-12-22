@@ -24,11 +24,14 @@ import {
   tokens,
   usd,
 } from '../../core/cost.js';
+import { AVOIDABLE_AT, type FrictionView, NOT_RECORDED } from '../../core/friction.js';
 import type { Job } from '../../core/job.js';
 import type { StepRun } from '../../store/store.js';
+import type { CostScreenView } from '../api.js';
 import type { UsageView } from '../banner.js';
 import { useApi } from './apiContext.js';
 
+const TOO_FEW_TEXT_JOBS = 'too few jobs to tell';
 const dash = (s: string | null): string => s ?? '-';
 const rateText = (r: Rate | null, tooFew: boolean): string => (r === null ? '-' : tooFew ? TOO_FEW_TEXT : `${pct(r.pct)} (${r.count} of ${r.of})`);
 const statText = (s: Stat): string =>
@@ -101,10 +104,10 @@ export function JobCost({ job, runs }: { job: Job; runs: StepRun[] }) {
 }
 
 /** The Cost screen: four answers over a period, then cost to delivered and rework. */
-export function CostScreen({ usage, version = 0, initial }: { usage: UsageView | null; version?: number; initial?: CostView }) {
+export function CostScreen({ usage, version = 0, initial }: { usage: UsageView | null; version?: number; initial?: CostScreenView }) {
   const api = useApi();
   const [period, setPeriod] = useState<Period>(initial?.period ?? '7d');
-  const [view, setView] = useState<CostView | null>(initial ?? null);
+  const [view, setView] = useState<CostScreenView | null>(initial ?? null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -316,6 +319,12 @@ export function CostScreen({ usage, version = 0, initial }: { usage: UsageView |
               Project {x.project}: {statText(x.stat)}
             </li>
           ))}
+          {d.byLane.map((l) => (
+            <li key={`lane-${l.lane}`}>
+              {l.lane === 'lean' ? 'Lean' : 'Full'} jobs: {statText(l.stat)}; {l.fixRunsPerJob.toFixed(1)} fix runs and {l.sendBacksPerJob.toFixed(1)} send-backs a job
+              {l.tooFew && ` (${TOO_FEW_TEXT_JOBS})`}
+            </li>
+          ))}
         </ul>
       </section>
 
@@ -339,6 +348,109 @@ export function CostScreen({ usage, version = 0, initial }: { usage: UsageView |
           ))}
         </ul>
       </section>
+
+      {view.friction && <FrictionSection f={view.friction} />}
     </main>
+  );
+}
+
+const secs = (ms: number | null): string => (ms === null ? '-' : ms < 60_000 ? `${Math.round(ms / 1000)} s` : `${(ms / 60_000).toFixed(1)} min`);
+
+/**
+ * Guardrail friction (src/core/friction.ts, from the same stored rows as the rest of this screen): cards raised by kind,
+ * how many were approved with no change and how long they waited, the cards worth a rule (suggested, never applied), what
+ * the safety check costs, and whether it costs more than the cards it saved. A kind nothing stores says "not recorded".
+ */
+export function FrictionSection({ f }: { f: FrictionView }) {
+  const t = f.totals;
+  const c = f.checks;
+  return (
+    <section className="panel friction" aria-labelledby="cost-friction-h">
+      <h3 id="cost-friction-h">Guardrail friction</h3>
+      <p className="meta">{f.label}. {PERIOD_LABEL[f.period]}. Read from what ARIADNE already stores; it only reports and suggests.</p>
+      <table className="cost-table">
+        <thead>
+          <tr>
+            <th>Card kind</th>
+            <th>Raised</th>
+            <th>Median wait, raised to answered</th>
+          </tr>
+        </thead>
+        <tbody>
+          {f.kinds.map((k) => (
+            <tr key={k.kind}>
+              <td>{k.label}</td>
+              <td>{k.count === null ? NOT_RECORDED : k.count}</td>
+              <td>{k.waitRecorded ? `${secs(k.medianWaitMs)} (${k.waitN} answered)` : NOT_RECORDED}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>
+        Approved with no change:{' '}
+        <strong>{f.shares.unchangedShare === null ? 'no answered cards' : pct(f.shares.unchangedShare)}</strong>
+        {f.shares.unchangedShare !== null && ` (${f.shares.unchangedYes} of ${f.shares.answered} answered cards)`}.
+      </p>
+      <p>
+        Pauses {t.pauses} · budget hits {t.budgetHits} · send-backs {t.sendBacks} · review rounds that raised findings {t.reviewRoundsWithFindings} · rework{' '}
+        {pctStat(t.reworkPercent)} · reopened after merge {NOT_RECORDED}.
+      </p>
+      {f.jobs.length > 0 && (
+        <table className="cost-table">
+          <thead>
+            <tr>
+              <th>Job</th>
+              <th>Tool cards</th>
+              <th>Size exceptions</th>
+              <th>Unchanged yes</th>
+              <th>Pauses</th>
+              <th>Budget hits</th>
+              <th>Send-backs</th>
+              <th>Rework</th>
+            </tr>
+          </thead>
+          <tbody>
+            {f.jobs.map((j) => (
+              <tr key={j.jobId}>
+                <td title={j.title ?? ''}>{j.jobId}</td>
+                <td>{j.cards['tool-approval'] ?? NOT_RECORDED}</td>
+                <td>{j.cards['size-exception'] ?? NOT_RECORDED}</td>
+                <td>{pct(j.unchangedShare)}</td>
+                <td>{j.pauses}</td>
+                <td>{j.budgetHits}</td>
+                <td>{j.sendBacks}</td>
+                <td>{pct(j.reworkPercent)}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <h4>Cards that could be a rule</h4>
+      <p className="muted">
+        The same command approved unchanged {AVOIDABLE_AT} or more times in one repo. These are suggestions: ARIADNE never adds a rule by itself.
+      </p>
+      {f.avoidable.length === 0 ? (
+        <p className="muted">None.</p>
+      ) : (
+        <ul className="avoidable">
+          {f.avoidable.map((a) => (
+            <li key={`${a.repo}|${a.tool}|${a.command}`}>
+              <strong>{a.count} ×</strong> <code>{a.command}</code> <span className="muted">in {a.repo}</span>
+              <br />
+              <span className="muted">{a.suggestion}</span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      <h4>The safety check's cost</h4>
+      <p>
+        {c.count} check{c.count === 1 ? '' : 's'} · total {c.incomplete ? 'at least ' : ''}
+        <strong>{usd(c.totalUsd)}</strong> API-equivalent{c.incomplete && ` (${c.costlessChecks} reported no cost)`} · {pct(c.shareOfSpend)} of all spend · {c.savedCards}{' '}
+        saved a card ({pct(c.savedShare)}).
+      </p>
+      {f.checksVerdict ? <p className="error">{f.checksVerdict}</p> : <p className="muted">The cards saved are worth about {usd(c.savedValueUsd)} ({f.cardValueNote}).</p>}
+    </section>
   );
 }

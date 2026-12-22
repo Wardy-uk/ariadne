@@ -1366,11 +1366,11 @@ describe('deploying after the merge', () => {
     const before = drive(newJob({ kind: 'build', ticketKey: null }), ...prOpened).job;
     const seen = transition(before, { type: 'PrMerged', sha: SHA }, T2);
     expect(seen.job).toMatchObject({ stage: 'done', stageSince: T2, closed: null, deploy: null });
-    expect(seen.effects).toEqual([{ type: 'PlanDeploy', sha: SHA }]);
-    expect(transition(before, { type: 'PrMerged' }, T2).effects).toEqual([{ type: 'PlanDeploy', sha: null }]);
+    expect(seen.effects).toEqual([{ type: 'PlanDeploy', sha: SHA }, { type: 'MirrorTrunk' }]);
+    expect(transition(before, { type: 'PrMerged' }, T2).effects).toEqual([{ type: 'PlanDeploy', sha: null }, { type: 'MirrorTrunk' }]);
     // A ticket job's merged Jira read still comes, as before.
     const ticket = drive(newJob(), ...prOpened, { type: 'JiraWritesProposed', moment: 'pr', writes: [] }, { type: 'PrMerged', sha: SHA });
-    expect(ticket.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }]);
+    expect(ticket.effects).toEqual([{ type: 'ProposeJira', moment: 'merged' }, { type: 'PlanDeploy', sha: SHA }, { type: 'MirrorTrunk' }]);
   });
 
   it('takes nothing but a sha as the merge commit', () => {
@@ -1416,6 +1416,22 @@ describe('deploying after the merge', () => {
     expect(deployQuestion(t.job.deploy as Deploy)).toBe('Restart ARIADNE with 1a2b3c4?');
   });
 
+  it('Force restart now on the restart card runs the deploy with force; a plain Yes or Retry afterwards does not', () => {
+    const lines = ['ff-trunk main → 1a2b3c4', 'restart-self: restart ARIADNE with 1a2b3c4'];
+    const asking = transition(merged(), planned('card', { repo: 'ariadne', restart: true, lines }), T2).job;
+    expect(asking.deploy?.force ?? false).toBe(false);
+    const forced = drive(asking, { type: 'DeployAnswered', choice: 'yes', force: true });
+    expect(forced.job.deploy).toMatchObject({ state: 'running', force: true });
+    expect(forced.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    // The attempt fails and Nick retries with a plain Yes: the earlier force doesn't carry over.
+    const failed = drive(forced.job, ended(false)).job;
+    const retry = drive(failed, { type: 'DeployAnswered', choice: 'yes' });
+    expect(retry.job.deploy).toMatchObject({ state: 'running', force: false });
+    expect(retry.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
+    // A plain Yes on the asking card is not forced either.
+    expect(drive(asking, { type: 'DeployAnswered', choice: 'yes' }).job.deploy?.force).toBe(false);
+  });
+
   it('no recipe: says so on the job, runs nothing and waits on nobody', () => {
     const t = transition(merged(), planned('none', { sha: null, lines: [] }), T2);
     expect(t.job.deploy).toMatchObject({ state: 'none', steps: [] });
@@ -1453,6 +1469,26 @@ describe('deploying after the merge', () => {
     expect(t.job.deploy).toMatchObject({ state: 'running', waitingFor: 2, log: 'L', steps: [step('ok', 'a'), step('running', 'b')] });
     expect(t.effects).toEqual([]);
     expect(transition(drive(running, ended(true)).job, progress, T2).rejected).toBe('no deploy is running');
+  });
+
+  it('a warning from the checkout check shows on the card, and goes when the deploy starts', () => {
+    const asking = drive(merged(), planned('card')).job;
+    const warned = transition(asking, { type: 'DeployChecked', warning: 'local changes in a.md: undo them' }, T2);
+    expect(warned.job.deploy).toMatchObject({ state: 'asking', warning: 'local changes in a.md: undo them' });
+    expect(warned.effects).toEqual([]);
+    expect(waitsOnYou(warned.job)).toBe(true);
+    const started = drive(warned.job, { type: 'DeployAnswered', choice: 'yes' }).job;
+    expect(started.deploy?.warning ?? null).toBeNull();
+    // Put off, it keeps the warning for Deploy now.
+    expect(drive(warned.job, { type: 'DeployAnswered', choice: 'not-now' }).job.deploy?.warning).toBe('local changes in a.md: undo them');
+  });
+
+  it('a checkout warning that arrives late is refused: nothing is waiting, or the deploy has begun', () => {
+    const warn: JobEvent = { type: 'DeployChecked', warning: 'x' };
+    expect(transition(merged(), warn, T1).rejected).toBe('no deploy is waiting for a check');
+    const running = drive(merged(), planned('auto')).job;
+    expect(transition(running, warn, T1).rejected).toBe('no deploy is waiting for a check');
+    expect(transition(drive(running, ended(true)).job, warn, T1).rejected).toBe('no deploy is waiting for a check');
   });
 
   it('refuses answers that no longer apply', () => {

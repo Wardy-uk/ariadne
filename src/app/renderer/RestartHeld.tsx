@@ -1,6 +1,6 @@
 // A held restart: ARIADNE's restart-self waiting for other jobs' steps to end, with no queued job starting meanwhile.
 // It says what it waits for (each step, linked to its job, and how long it has run), how long it has waited, and
-// offers Not now and Restart now. The same block sits in the job's Deploy section and in Waiting on you.
+// offers Not now and Force restart now. The same block sits in the job's Deploy section and in Waiting on you.
 
 import { useState } from 'react';
 import type { Job } from '../../core/job.js';
@@ -10,14 +10,11 @@ import { useApi } from './apiContext.js';
 export function RestartHeld({
   job,
   held,
-  offerNow,
   open,
 }: {
   /** The job whose deploy holds the restart. */
   job: Job;
   held: HeldRestart;
-  /** Offer Restart now: always on the job screen, from 15 minutes on in Waiting on you (`held.offerNow`). */
-  offerNow: boolean;
   /** Opens a job's screen: each step it waits on links to its job. */
   open?: (jobId: string) => void;
 }) {
@@ -68,7 +65,7 @@ export function RestartHeld({
         </div>
       ) : (
         <div className="actions">
-          {offerNow && restartNow && held.steps.length > 0 && (
+          {restartNow && held.steps.length > 0 && (
             <button
               type="button"
               disabled={busy || held.blocked !== null}
@@ -83,7 +80,7 @@ export function RestartHeld({
           </button>
         </div>
       )}
-      {offerNow && held.blocked && <p className="muted small">{held.blocked}.</p>}
+      {held.blocked && <p className="muted small">{held.blocked}.</p>}
       {said && <p className="error">{said}</p>}
     </div>
   );

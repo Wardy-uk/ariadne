@@ -27,6 +27,24 @@ Then run the `ARIADNE-Setup-<version>.exe` it downloaded. It installs for you on
 admin prompt (Windows SmartScreen may ask once: choose **More info**, then **Run anyway**). It adds **ARIADNE** to your
 Start menu and your desktop, sets ARIADNE to start when you sign in to Windows, and opens it.
 
+### What you should see
+
+The installer is **unsigned**, so Windows will say so. On a first install, this is what is right:
+
+- **SmartScreen** says "Windows protected your PC" and names an unknown publisher. That is expected: choose
+  **More info**, then **Run anyway**. There is no admin (UAC) prompt; if there is, stop and tell us.
+- **The icon**: ARIADNE's red ball of thread, on the Start menu entry, on the desktop shortcut, and on the taskbar button
+  while ARIADNE is open. If the taskbar shows a plain Electron atom instead, tell us.
+- **Setup opens first**, with four rows: claude, git, gh and twg. Some say what they need: that is normal on a new machine.
+- **Add a repo** is the first thing the board offers, and the repo list is empty: ARIADNE starts with none of anyone's
+  repos, settings or jobs.
+- **Closing the window** leaves ARIADNE in the tray; **Quit** from the tray icon ends it.
+- **Uninstalling** (Windows Settings, Apps) keeps your data (`%LOCALAPPDATA%\work-loop`) unless you answer **Yes** to its
+  question.
+
+Every release is checked for this before it is published: CI installs the built installer, starts the installed ARIADNE
+on a first run, and fails the release if it doesn't reach Setup with those four rows and no repos.
+
 ## 3. Open ARIADNE
 
 Open the Start menu and choose **ARIADNE**, or double-click **ARIADNE** on your desktop. ARIADNE lives in the tray:
@@ -178,6 +196,39 @@ card an investigation ends on, **Start in the repo found?**:
 A stop for any other reason (the ticket needs a person's decision, it isn't a code change, you told it to stop) ends the
 job as before, with "understand stopped it" and the reason.
 
+### Start on a busy repo: the queue
+
+ARIADNE runs one job at a time on a repo (a job holds its repo until it is in **Done**, whoever started it). That rule
+stays. What **Start** does when the repo is busy is queue the job instead of refusing it, so you can line up what you
+want next without coming back at the right moment.
+
+- **Start** on a planned job whose repo has another job not in Done (or a start still being added) records a **queued
+  start**. Its row in the project says `Waiting for <repo> (behind <job id>)` and shows **queued** with **Take it off the
+  queue**. If you chose **Start anyway** (it waits on a dependency that hasn't merged), the row adds `· Start anyway`,
+  and that choice is remembered. A job that waits on a dependency and was queued without Start anyway stays queued until
+  the dependency merges; its row says what it waits on, and you can still choose **Start anyway** on it.
+- A queued start is only a note of what you asked for. It is not a job: nothing runs, nothing is spent, no card or
+  notification is raised for it, and it never counts under **Waiting on you**. It survives restarting ARIADNE.
+- **When the repo frees** (the job holding it reaches Done or is closed), the first queued start on that repo begins at
+  once, **even with keep going off for the project**, because you pressed Start. Then the next queued start on that repo
+  waits until that job is done. Queued starts on different repos begin together, one per repo. A queued start never
+  overtakes a start already being added, and keep going's own pass is unchanged: it never starts a job you didn't start
+  or switch it on for, and when both want the same repo on the same pass, keep going's pick goes first.
+- **The order** is the project's working order (phase, then Must, Should, Could, then list position) unless you change
+  it. The queued starts are listed in the order they will run under **Up next** and at the top of the board's first
+  column (**Queued**). Each has **Take it off the queue**, **▲ / ▼** (past the nearest queued start on the same repo) and
+  can be dragged onto another to go before it. **Take it off the queue** also works from the project row, at any time.
+- **When something changed.** If a queued job is removed from its project file, made Won't, done elsewhere, given a
+  problem, its repo is no longer added, or it was started some other way, it leaves the queue with a short grey note on
+  its row (`Taken off the queue: …`, kept until you start it again or restart ARIADNE) and a line in the app's relaunch
+  log. It never starts a job whose plan changed. A project file or `repos.json` that doesn't read leaves the queue
+  alone until it does. While a restart is waiting to happen, queued starts wait too.
+- Start still refuses what waiting can't cure: no such project or job, done outside the project, an Add a repo step, a
+  repo that isn't added, a job with a problem, one already running or already merged.
+- `ctl start <project> <item>` queues the same way (it prints `queued … behind <job>`); `ctl queue` lists the queue in
+  order (`nothing queued` when it is empty); `ctl unqueue <project> <item>` takes one off; `ctl project <name>` marks a
+  queued job `queued behind <job>`.
+
 ### What ARIADNE does with a ticket
 
 ARIADNE only takes the easier, smaller code changes. Big work and tickets that aren't code go somewhere better, so
@@ -207,6 +258,16 @@ each fix. That second check is a tripwire: when the diff is past a limit, the jo
 the review, and shows a card with the limit, the measure and two buttons. **Hand off** is the default. **Carry on
 anyway** is your decision: it is recorded on the job, with your name and the time, lifts only those limits for that job,
 and goes on to the review. A job marked Hard is held to the same limits.
+
+**What Carry on covers.** Every later step of that job (a build run again, the fix, the recheck and the review) is told
+in its context which limits you carried on past, the figures the card showed, and who and when. The build and fix steps
+then no longer hold themselves to the limits named (a limit you did not carry on past still holds), so a fix that needs more files than the build had is made, not declined with
+a "Builder:" note. They still fix only the findings, refactor no adjacent code, and never split the work or leave pieces
+out to get under a limit; the reviewer still checks every file. After a fix, the files and lines you carried on past stay
+lifted only up to **1.5 times** what the card showed (7 files allows up to 11; 589 lines allows up to 884). A fix that
+takes the diff past that raises the card again, with the new figures. The build's own check is not affected by this
+margin. A job you never carried on is unchanged: a fix past the limit still stops, with "Builder:" under the finding,
+and you decide.
 
 To change the limits for a repo, edit its entry in `repos.json` (in ARIADNE's data folder, `%LOCALAPPDATA%\work-loop`):
 
@@ -331,6 +392,43 @@ Claude sign-in, so if claude is missing or signed out the chat says so and keeps
 later reuse the same pieces (the snapshot, the read-only tools and the turn), sent through the same collect the phone's
 approvals use; it isn't built.
 
+## 9. Add a job from NEURO
+
+A task in NEURO (or the SAiM chat) can queue one action that **plans** a job in one of your projects: `target: "project"`,
+`verb: "add-job"`, `ref` the project's name, and a `job` field:
+
+```
+{ "repo": "<a repo name>", "request": "<what to do>", "doneWhen": "<optional>", "moscow": "<optional>",
+  "neuroTask": { "id": "<the NEURO task id>", "title": "<its title>" } }
+```
+
+It goes through the same code as **Add a job** on the project screen, so the same checks hold, and the job takes the
+next free id at the bottom of its rating in the project's **current phase**. `doneWhen` left blank becomes "The work in
+NEURO task "<title>" is done." (edit it in the project file); `moscow` left out is Should. `neuroTask.id` is 1 to 60
+letters, digits or `_ . : -`; its title is cut to 120 characters and anything that looks like a secret is hidden.
+
+**It only plans.** The new job appears on the project as *offered* (the NEURO task is kept on it in the project file), and you
+start it on the laptop when you choose. The action can add one planned job to a project and nothing else: it cannot
+start, change, skip, move or delete any job, and every existing job in the file is left exactly as written. (Keep going never starts a job planned from NEURO, even where it is on for the project and even if the phone switched it on:
+a job that carries a NEURO task is yours to start on the laptop.)
+
+**Refused, with the reason, and nothing written** (NEURO gets the reason back as the action's result, 300 characters at
+most):
+
+- no project of that name, or a project that is **closed** (every job in it has merged), or one with **no phase yet**
+  (plan its first phase on the laptop);
+- a repo that isn't in `repos.json` (the reason names it), a missing or non-text `repo` or `request`, or a missing or
+  malformed `neuroTask.id`, naming the field;
+- a NEURO task already added, in this project or any other, ignoring case: "NEURO task 41 is already in Phone as D4".
+
+The activity line is "added from NEURO: <title>" or "refused from NEURO (add-job): <reason>" (a planned job has no job
+of its own yet, so it is noted under its project's key, and shows in the activity of the job you later start from it; a refusal has no job and goes back to NEURO as the result).
+
+**What the picker gets.** The state ARIADNE already reports to NEURO also lists, for each **open** project, the repo
+names its jobs use (`repos`, `[]` for a closed one), and, on the report itself, every repo name ARIADNE knows (`repos`,
+sorted). Names only: never a path, a clone URL or anything of a repo's content. A name longer than 60 characters, or one
+that looks like a secret, is left out. NEURO's report check must accept both new `repos` keys before this is used.
+
 ## Updates
 
 ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the
@@ -349,6 +447,9 @@ When the update repo moves (for example to the company's GitHub Enterprise), you
 `HOST/OWNER/REPO`). Put `{ "source": "<the new repo>" }` in `update.json` in ARIADNE's data folder
 (`%LOCALAPPDATA%\work-loop`); the next check uses it, with no restart. For an Enterprise host, sign gh in to it first:
 `gh auth login --hostname <host>`.
+
+[`docs/updates.md`](updates.md) has the detail: what each About line means, how to see the running version and a
+waiting update, how to go back to the previous release, and what changes if the repo is public or moves.
 
 ## Uninstalling
 

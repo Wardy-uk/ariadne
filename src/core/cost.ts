@@ -4,6 +4,7 @@
 // estimate, not a bill, and every surface says so (`API_EQUIVALENT`). A figure a run lacks is null, shown "-", never 0.
 
 import type { Job } from './job.js';
+import { leanOf } from './lean.js';
 
 export const API_EQUIVALENT = "API-equivalent cost (Claude's list-price estimate; on a seat, not a bill)";
 export const TOO_FEW_RUNS = 10;
@@ -61,6 +62,8 @@ export interface CostJob {
   delivered: Delivered;
   /** When the job ended (done); null while it is still going. */
   endedAt: string | null;
+  /** The job ran the lean lane (D58): present, and true, only on one that did. */
+  lean?: boolean;
 }
 
 /** Merged is Done with nothing closed and no outcome; an answered job (a finding, no code) is neither delivered nor not. */
@@ -69,12 +72,12 @@ export function costJobOf(job: Job): CostJob {
   // A planning job ends in Done (not closed) when its phase is added: it opens no PR, so it is no delivered change.
   const noCode = job.outcome?.kind === 'answer' || job.kind === 'plan-phase';
   const delivered: Delivered = !done || job.closed !== null ? 'not-delivered' : noCode ? 'answered' : job.outcome ? 'not-delivered' : 'merged';
-  return { id: job.id, title: job.title, project: job.project?.project ?? null, delivered, endedAt: done ? job.stageSince : null };
+  return { id: job.id, title: job.title, project: job.project?.project ?? null, delivered, endedAt: done ? job.stageSince : null, ...(leanOf(job) ? { lean: true } : {}) };
 }
 
 // ---------------------------------------------------------------------------------------------------------- numbers
 
-const sum = (xs: (number | null | undefined)[]): number | null => {
+export const sum = (xs: (number | null | undefined)[]): number | null => {
   const known = xs.filter((x): x is number => typeof x === 'number');
   return known.length === 0 ? null : known.reduce((a, b) => a + b, 0);
 };
@@ -147,12 +150,12 @@ function modelLabel(r: CostRun, ownModel: Record<string, number> | null | undefi
   return r.modelUsed ?? r.model ?? null;
 }
 const effortOf = (r: CostRun): string | null => r.effort ?? null;
-const durationOf = (r: CostRun): number | null =>
+export const durationOf = (r: CostRun): number | null =>
   r.durationMs ?? (r.endedAt !== null ? Math.max(0, Date.parse(r.endedAt) - Date.parse(r.startedAt)) : null);
 
 /** The runs that cost something, in order: claude stages only. */
-const stageRuns = (runs: CostRun[]): CostRun[] => byId(runs).filter((r) => isStage(r.step));
-const jobRuns = (runs: CostRun[]): CostRun[] => stageRuns(runs).filter((r) => r.jobId !== 'chat');
+export const stageRuns = (runs: CostRun[]): CostRun[] => byId(runs).filter((r) => isStage(r.step));
+export const jobRuns = (runs: CostRun[]): CostRun[] => stageRuns(runs).filter((r) => r.jobId !== 'chat');
 
 // ---------------------------------------------------------------------------------------------------------- formatting
 
@@ -256,7 +259,7 @@ function isRerun(r: CostRun, all: CostRun[]): boolean {
   return all.some((p) => p.id < r.id && p.step === r.step && p.outcome === 'finished');
 }
 /** Send-backs: plan or build run again after one finished. */
-const sendBacksOf = (runs: CostRun[]): number => runs.filter((r) => (r.step === 'plan' || r.step === 'build') && isRerun(r, runs)).length;
+export const sendBacksOf = (runs: CostRun[]): number => runs.filter((r) => (r.step === 'plan' || r.step === 'build') && isRerun(r, runs)).length;
 
 export interface JobRework {
   jobId: string;
@@ -368,8 +371,24 @@ export interface JobCost {
   incomplete: boolean;
   runs: number;
   sendBacks: number;
+  /** Fix runs on the job: the rounds of fixing after a review. */
+  fixRuns: number;
   endedAt: string | null;
+  lean?: boolean;
 }
+
+/** One lane's cost to delivered (D58): the lean lane against the full process, over merged jobs. */
+export interface LaneStat {
+  lane: 'lean' | 'full';
+  stat: Stat;
+  /** Merged jobs in the lane, complete or not: what the figure is over. */
+  jobs: number;
+  fixRunsPerJob: number;
+  sendBacksPerJob: number;
+  /** Fewer than ten merged jobs: no lane is judged on that few. */
+  tooFew: boolean;
+}
+export const TOO_FEW_JOBS = 10;
 export interface DeliveredSummary {
   jobs: JobCost[];
   totalUsd: number;
@@ -381,6 +400,8 @@ export interface DeliveredSummary {
   incomplete: boolean;
   byProject: { project: string; stat: Stat }[];
   byPeriod: Record<Period, Stat>;
+  /** Lean against full, merged jobs only; a lane with none is left out. */
+  byLane: LaneStat[];
 }
 
 /** One job's cost to delivered: the sum of all its runs. Delivered is false for a job not merged. */
@@ -398,8 +419,28 @@ export function jobCostOf(job: CostJob, runs: CostRun[], own?: Map<number, numbe
     incomplete: costs.some((c) => c === null),
     runs: mine.length,
     sendBacks: sendBacksOf(mine),
+    fixRuns: mine.filter((r) => r.step === 'fix').length,
     endedAt: job.endedAt ?? last?.endedAt ?? last?.startedAt ?? null,
+    ...(job.lean === true ? { lean: true } : {}),
   };
+}
+
+/** Lean against full over merged jobs: each lane's average and median, its job count, and its fix runs and send-backs per job. */
+function laneStats(merged: JobCost[]): LaneStat[] {
+  const lane = (name: LaneStat['lane'], jobs: JobCost[]): LaneStat[] =>
+    jobs.length === 0
+      ? []
+      : [
+          {
+            lane: name,
+            stat: statOf(jobs.map((j) => (j.incomplete ? null : j.costUsd))),
+            jobs: jobs.length,
+            fixRunsPerJob: jobs.reduce((n, j) => n + j.fixRuns, 0) / jobs.length,
+            sendBacksPerJob: jobs.reduce((n, j) => n + j.sendBacks, 0) / jobs.length,
+            tooFew: jobs.length < TOO_FEW_JOBS,
+          },
+        ];
+  return [...lane('lean', merged.filter((j) => j.lean === true)), ...lane('full', merged.filter((j) => j.lean !== true))];
 }
 
 export function costToDelivered(jobs: CostJob[], runs: CostRun[], now: number): DeliveredSummary {
@@ -421,6 +462,7 @@ export function costToDelivered(jobs: CostJob[], runs: CostRun[], now: number): 
     incomplete: all.some((j) => j.incomplete),
     byProject: projects.map((p) => ({ project: p, stat: statOf(merged.filter((j) => (j.project ?? '(no project)') === p).map(figure)) })),
     byPeriod: Object.fromEntries(PERIODS.map((p) => [p, statOf(merged.filter(inPeriod(p)).map(figure))])) as Record<Period, Stat>,
+    byLane: laneStats(merged),
   };
 }
 
@@ -765,6 +807,10 @@ export function costText(v: CostView): string {
     `Cost to delivered (API-equivalent, all jobs): ${usd(v.delivered.totalUsd)} spent, ${usd(v.delivered.undeliveredUsd)} on jobs never delivered (${pct(v.delivered.undeliveredShare)} of spend)${v.delivered.incomplete ? ', incomplete: some runs have no cost' : ''}`,
     ...PERIODS.map((p) => `  ${PERIOD_LABEL[p]}: ${statWords(v.delivered.byPeriod[p])}`),
     ...v.delivered.byProject.map((p) => `  project ${p.project}: ${statWords(p.stat)}`),
+    ...v.delivered.byLane.map(
+      (l) =>
+        `  ${l.lane} jobs: ${statWords(l.stat)}; ${l.fixRunsPerJob.toFixed(1)} fix runs and ${l.sendBacksPerJob.toFixed(1)} send-backs a job${l.tooFew ? ' (too few jobs to tell)' : ''}`,
+    ),
     '',
     `Rework: ${REWORK_DEFINITION}`,
     `  all jobs: ${pctStatWords(v.rework.overall)}${v.rework.overall.excluded > 0 ? ` (${v.rework.overall.excluded} without a figure)` : ''}`,

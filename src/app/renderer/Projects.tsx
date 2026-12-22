@@ -6,10 +6,11 @@
 // Start / Skip, as Up next offers a ticket; one still waiting on others has Start anyway; a Won't has Start only. Keep
 // going only starts jobs: every gate after that stays on the job's own card.
 
+import { budgetWords } from '../../core/budget.js';
 import { type DragEvent, useState } from 'react';
 import type { Moscow, PlanShape, PlannedView, ProjectMove, ProjectView } from '../../core/project.js';
 import { MOSCOW_LABEL, MOSCOW_ORDER, doneCount, hideDone, phaseLine, progressLine, stepMove, stepTarget } from '../../core/project.js';
-import { plannedTitle } from '../../core/title.js';
+import { plannedLine, plannedTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { COLUMNS, type ModelTag } from '../board.js';
 import { type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../box.js';
@@ -148,6 +149,11 @@ export function ProjectBlock({ project, open, tags }: { project: ProjectView; op
           <h1>{project.name}</h1>
           <p className="muted">{project.goal}</p>
           <p>{phaseLine(project)}</p>
+          {project.budget && (
+            <p className="muted small">
+              Budget (set in {project.file}): {budgetWords(project.budget)}
+            </p>
+          )}
         </div>
         <label className="check" title={KEEP_GOING_WHY}>
           <input
@@ -314,6 +320,9 @@ export function ProjectPhases({
                           </span>
                         )}
                         {j.done !== null && <span className="muted small">· done: {j.done}</span>}
+                        {/* Start on a busy repo queued it: what it waits for. A dropped start says why, until it is started again. */}
+                        {j.queued && j.state !== 'running' && j.state !== 'merged' && <span className="queued-line small">· {j.queued.line}</span>}
+                        {!j.queued && j.queueNote && <span className="muted small queue-note">· {j.queueNote}</span>}
                         {said?.id === j.id && (
                           <RowSaid
                             said={said}
@@ -445,8 +454,9 @@ export function RowSaid({ said, yes, no }: { said: MoveSaid; yes: (move: Project
 }
 
 /**
- * A planned job's short title (`plannedTitle`). When that isn't the whole request, the request opens under it with a
- * click; a request already short enough is just its text.
+ * A planned job's summary: its request's first line (`plannedLine`), which the row cuts to the width it has. When the
+ * request is more than a short title, the whole request opens under it with a click; a request already short enough is
+ * just its text.
  */
 export function PlannedText({ job }: { job: Pick<PlannedView, 'request' | 'repo' | 'kind'> }) {
   const title = plannedTitle(job);
@@ -454,7 +464,7 @@ export function PlannedText({ job }: { job: Pick<PlannedView, 'request' | 'repo'
   if (title === whole) return <span className="planned-title">{title}</span>;
   return (
     <details className="planned-request">
-      <summary className="planned-title">{title}</summary>
+      <summary className="planned-title">{plannedLine(job)}</summary>
       <p className="request">{job.request.trim()}</p>
     </details>
   );
@@ -493,6 +503,23 @@ function PlannedActions({
       <span className="planned-actions">
         <span className="badge">offered</span>
         <AddRepo initialUrl={job.cloneUrl ?? ''} />
+      </span>
+    );
+  }
+  // Queued behind a busy repo: no Start or Skip. Take it off the queue; a start that waits on a dependency may still be
+  // made Start anyway (it stays queued, and then runs when the repo frees).
+  if (job.queued && job.state !== 'running' && job.state !== 'merged') {
+    return (
+      <span className="planned-actions">
+        <span className="badge">queued</span>
+        {job.state === 'waiting' && !job.queued.anyway && (
+          <button type="button" disabled={busy} onClick={() => void start(true)}>
+            Start anyway
+          </button>
+        )}
+        <button type="button" disabled={busy} onClick={() => void act(() => window.workLoop.projectUnqueue?.(project, job.id) ?? Promise.resolve(null))}>
+          Take it off the queue
+        </button>
       </span>
     );
   }

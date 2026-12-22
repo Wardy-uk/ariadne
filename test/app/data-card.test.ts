@@ -71,7 +71,7 @@ describe('"I ran this" through the window\'s actions (check 8)', () => {
   const actions = (who?: () => string) =>
     windowActions({
       runner: { dispatch: (id: string, event: JobEvent) => (sent.push({ id, event }), null), answerApproval: () => null, markMerged: () => null, mergeNow: () => null, mergeWhenReady: () => null } as never,
-      projects: { setKeepGoing: () => null },
+      projects: { setKeepGoing: () => null, start: async () => null, add: () => null, views: () => ({ projects: [], errors: [] }) },
       ...(who ? { who } : {}),
     });
 

@@ -7,9 +7,9 @@ across projects: one goal can need jobs in the ariadne project and the neuro pro
 out the rest from what it already knows (`dependsOn`, each job's state, MoSCoW), so a goal can never drift from the
 real backlog.
 
-This page covers the first slice: the notes, the route, the rank, `ctl goals`, and keep going following goal rank.
-The Goals screen (drag to re-rank, the route as a diagram), goals in the report to NEURO, and Up next's order are later
-jobs. Until the screen exists, you make and re-order goals by editing the notes.
+This page covers the notes, the route, the rank, `ctl goals`, keep going following goal rank, and the Goals screens (the
+header's **Goals**: drag to re-rank, the route as a diagram, the folder field). Goals in the report to NEURO is a later
+job. You still make a goal by writing its note; the screens rank and confirm.
 
 ## Where the notes live
 
@@ -103,15 +103,47 @@ example of its output (the numbers are made up):
 
 When every job on the route has merged, the line ends **All merged: confirm?** and the goal stays open. A goal is
 achieved only when you say so: confirming adds its id to `confirmed:` in the index note, and the line then ends
-`confirmed`. (A report is a claim until you confirm it.) The confirm button comes with the Goals screen; until then add
-the id to `confirmed:` by hand.
+`confirmed`. (A report is a claim until you confirm it.) On the Goals screen the same row has a **Confirm** button; it
+is the only way the window confirms, and the goal stays open until you press it.
+
+## The Goals screens
+
+- **Goals** (header, after Cost): one row per goal in rank order, each showing the name, a bar with "3 of 7 merged",
+  `next: project/id` (left out when nothing is offered), "N waiting on you" and "longest chain N". Drag a row to re-rank:
+  the new order is saved to `order:` in `_index.md` and nothing else in it changes. A goal whose whole route has merged
+  says **All merged: confirm?** with a Confirm button. With no goals the screen says where the folder is and points here.
+  Note problems and `_index.md` ids with no note are listed under the rows.
+- **A goal's screen** (click its name): the route as columns, left to right by dependency depth, so what a job needs is
+  to its left. Merged jobs are ticked, the longest unmerged chain is marked `chain`, and a blocker has a badge: **asks
+  first** (an offered job with questions) or **waiting on a card** (its job waits on you). A job that doesn't exist is
+  drawn dashed as "missing: not in any project file". A box whose planned job has a job opens it, as a card does.
+  Dependencies are the "needs …" text in each box and the column order; there are no drawn lines.
+- **Serves**: a job's card and screen show "Serves: A, B" (best rank first) when its planned job is on a goal's route.
+  A job on no goal shows nothing.
+- **The goals folder field** (foot of the Goals screen): the folder in use, the default beside it, Save and Use the
+  default. It must be an absolute path to a folder that exists, else it is refused with one line ("not an absolute
+  path", "no such folder", "that's a file, not a folder") and nothing is saved. An empty value removes the `goalsDir`
+  setting. It writes `settings.json` only, and never creates or touches the folder.
+
+The only file the window ever writes in the goals folder is `_index.md` (rank and confirm). It never writes a goal
+note, and nothing here runs version control.
+
+## Up next is not ordered by goals
+
+Up next ranks Jira tickets, and a ticket that is a planned job's `ticket` never reaches it: `busyKeys` (src/core/upnext.ts)
+is given every planned job's ticket (`projectTicketKeys`) and removes those before ranking. So a ticket linked to a
+goal's route is never in Up next, and there is nothing there to order by goal rank. Changing that would mean Up next
+suggesting tickets a project already holds, which is a separate decision. Goal rank reaches the work through keep going
+instead, which starts planned jobs in goal order.
 
 ## Goal rank and keep going
 
 A job's rank is the rank of the best-ranked goal whose route it is on; a job on no goal ranks after all that are. Keep
 going starts offered jobs in that order, so when two projects want the same repo, the better-ranked goal's job takes it.
-Within one goal rank the order is as before: oldest phase, then Must, Should, Could, then list position. There is no
-score: you rank, ARIADNE follows.
+Within one goal rank the order is as before: oldest phase, then Must, Should, Could, then list position. The bands
+are strict whatever the goals say: keep going starts no Should while a Must is waiting in the same project (in the same
+phase or an earlier one), and no Could while a Must or Should is. A goal puts a job first within what may start; it does not
+let a Could jump a waiting Must. There is no score: you rank, ARIADNE follows.
 
 ## Two worked examples
 
@@ -150,6 +182,7 @@ targets:
 (`CTL-START` and `ARIADNE-PAGE` are placeholders: use the ids of the real jobs.)
 
 Writing its done-when shows what is missing today. Of "add, start, pause, answer and merge", `ctl` has verbs to add a
-job, answer a card and merge, but **no verb to start a planned job and no pause**, so ARIADNE cannot be fully
-controlled from NEURO yet. This goal can't finish until jobs for those two exist and are targets or dependencies of it;
-until they do, `ctl goals` has nothing to show for them, which is the gap.
+job, start a planned job (`ctl start <project> <item>`, and NEURO's `project` action `start`, both the window's Start
+button's own `Projects.start`), answer a card and merge, but **no pause**, so ARIADNE cannot be fully controlled from
+NEURO yet. This goal can't finish until a job for pause exists and is a target or dependency of it; until it does,
+`ctl goals` has nothing to show for it, which is the gap.

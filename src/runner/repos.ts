@@ -3,8 +3,9 @@
 //     "commands": { "test": "bash scripts/pidev/quick-test.sh <base>..HEAD", "testFile": "node backend/scripts/run-tests.js" } } }
 // A job always starts from a fresh fetch of the trunk, never from what the local checkout has checked out.
 
-import { existsSync, readFileSync, watch, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, renameSync, watch, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
+import { type Budget, parseBudget } from '../core/budget.js';
 import { type DeployRecipe, checkRecipe } from '../core/deploy.js';
 import { GIT_NO_PROMPT, type RemoteCheck, type RemoteProblem, firstLine, gitVersionOf, isAuthFailure, loginMessage, remoteCheckOf, trunkOfLsRemote } from '../core/gitlogin.js';
 import type { DeployMode, RepoKind } from '../core/job.js';
@@ -53,6 +54,12 @@ export interface RepoConfig {
    */
   prRemote?: string;
   /**
+   * The names of other git remotes that receive what the PR remote receives (src/runner/mirrors.ts): a job's branch
+   * after it is pushed there, and the trunk after a merge, as a fast-forward only. Missing or empty: none, and nothing
+   * changes. Read through `mirrorsOf`, which refuses a bad value.
+   */
+  mirrors?: string[];
+  /**
    * What counts as a small change for ARIADNE (src/core/size.ts): more than `files` files or `lines` changed lines is
    * handed off to proper dev. Missing: 5 files and 200 lines. Read through `limitsOf`, which refuses a bad value.
    */
@@ -62,6 +69,18 @@ export interface RepoConfig {
    * `!` leaves a path out), added to the defaults (migrations, schema files, `.sql`).
    */
   neverSmall?: string[];
+  /**
+   * This repo's budget limits (src/core/budget.ts): `cost`, `retries`, `runMinutes`, `stepCost`, and `raiseBy`. They sit over
+   * Options' and the history default, under a project's. Read through `budgetOf`, which refuses a bad value.
+   */
+  budget?: Budget;
+}
+
+/** The repo's own budget, or null when it has none; `{ error }` (naming `budget`) for a value that isn't a limit. */
+export function budgetOf(config: RepoConfig, name: string): { budget: Budget | null } | { error: string } {
+  if (config.budget === undefined) return { budget: null };
+  const parsed = parseBudget(config.budget, `repos.json's entry for ${name}`);
+  return 'error' in parsed ? parsed : { budget: parsed.budget };
 }
 
 /** The repo's PR remote: `prRemote`, or `origin`. Throws on a name git could read as an option or a path. */
@@ -72,6 +91,99 @@ export function prRemoteOf(config: RepoConfig): string {
     throw new Error(`prRemote in repos.json is ${JSON.stringify(remote)}: it must be the name of one of the repo's git remotes, such as "origin"`);
   }
   return remote;
+}
+
+/**
+ * The repo's mirrors: `[]` when there are none. Throws, naming `mirrors`, on a value that isn't a list, a name git could
+ * read as an option or a path, a name twice, or the PR remote's own name (a remote can't mirror itself).
+ */
+export function mirrorsOf(config: RepoConfig): string[] {
+  const value: unknown = config.mirrors;
+  if (value === undefined) return [];
+  if (!Array.isArray(value)) {
+    throw new Error(`mirrors in repos.json is ${JSON.stringify(value)}: it must be a list of git remote names, such as ["github"]`);
+  }
+  const prRemote = prRemoteOf(config);
+  const seen = new Set<string>();
+  for (const name of value as unknown[]) {
+    if (typeof name !== 'string' || !isPlainRemoteName(name)) {
+      throw new Error(`mirrors in repos.json has ${JSON.stringify(name)}: each must be the name of one of the repo's git remotes, such as "github"`);
+    }
+    if (name === prRemote) throw new Error(`mirrors in repos.json has "${name}", which is the PR remote: a mirror is another remote`);
+    if (seen.has(name)) throw new Error(`mirrors in repos.json has "${name}" twice`);
+    seen.add(name);
+  }
+  return [...(value as string[])];
+}
+
+/**
+ * One repo as the window's Mirrors list shows it: its PR remote, its mirrors, and the checkout's other remotes (the ones a
+ * mirror can be chosen from). `error` is why its `mirrors` or `prRemote` doesn't read, with the mirrors then empty.
+ */
+export interface RepoMirrorsRow {
+  name: string;
+  path: string;
+  prRemote: string;
+  mirrors: string[];
+  otherRemotes: string[];
+  error: string | null;
+  /** The repo's own budget limits, when repos.json has them (shown read-only: the file is where they are edited). */
+  budget?: Budget;
+}
+
+/** Every repo in repos.json as a `RepoMirrorsRow`. Never throws: a repo whose settings don't read carries its `error`. */
+export async function repoMirrorRows(exec: Exec, dataDir: string): Promise<RepoMirrorsRow[]> {
+  const rows: RepoMirrorsRow[] = [];
+  for (const { name, path } of knownRepos(dataDir)) {
+    let prRemote = 'origin';
+    let mirrors: string[] = [];
+    let error: string | null = null;
+    let budget: Budget | null = null;
+    try {
+      const config = loadRepoConfig(dataDir, path);
+      prRemote = prRemoteOf(config);
+      mirrors = mirrorsOf(config);
+      const own = budgetOf(config, name);
+      if ('error' in own) error = own.error;
+      else budget = own.budget;
+    } catch (err) {
+      error = err instanceof Error ? err.message : String(err);
+    }
+    const remotes = existsSync(path) ? await remotesOf(exec, path) : [];
+    rows.push({ name, path, prRemote, mirrors, otherRemotes: remotes.filter((r) => r !== prRemote), error, ...(budget ? { budget } : {}) });
+  }
+  return rows;
+}
+
+/** The names of a checkout's git remotes, plain ones only. Empty when git can't say. Never throws. */
+export async function remotesOf(exec: Exec, repoPath: string): Promise<string[]> {
+  const out = await run(exec, 'git', ['remote'], repoPath).catch(() => '');
+  return out
+    .split(/\r?\n/)
+    .map((n) => n.trim())
+    .filter((n) => n !== '' && isPlainRemoteName(n));
+}
+
+/**
+ * Sets a repo's mirrors in repos.json, changing only that entry's `mirrors` key (an empty list removes it): every other
+ * key and every other repo is written back as it was, through a temporary file and a rename. Refused, writing nothing,
+ * for a list `mirrorsOf` refuses or one naming a remote the checkout doesn't have.
+ */
+export async function setMirrors(exec: Exec, dataDir: string, repoPath: string, mirrors: string[]): Promise<void> {
+  const all = loadAll(dataDir);
+  const key = entryKey(all, repoPath);
+  const entry = key === null ? null : all[key];
+  if (key === null || !entry) throw new Error(`${repoPath} isn't in repos.json`);
+  const checked = mirrorsOf({ ...entry, mirrors });
+  const have = await remotesOf(exec, repoPath);
+  const missing = checked.find((m) => !have.includes(m));
+  if (missing !== undefined) throw new Error(`the checkout at ${repoPath} has no remote called "${missing}" (it has ${have.join(', ') || 'none'})`);
+  if (checked.length === 0) delete entry.mirrors;
+  else entry.mirrors = checked;
+  const file = join(dataDir, 'repos.json');
+  const temp = `${file}.${process.pid}.tmp`;
+  writeFileSync(temp, `${JSON.stringify(all, null, 2)}\n`);
+  renameSync(temp, file);
 }
 
 /** When a merged PR deploys. Missing: `card` where the trunk is protected (a business repo, as `guardrailsOf` reads it), else `off`. */
@@ -177,6 +289,19 @@ export function isRepoCommandWithEnv(command: string, commands: RepoCommands): b
 export function repoKey(path: string): string {
   const p = resolve(path).replace(/\\/g, '/').replace(/\/$/, '');
   return process.platform === 'win32' ? p.toLowerCase() : p;
+}
+
+/**
+ * `repoKey` by the path's real form, for comparing a path with what git reports (`--show-toplevel` gives the long
+ * name, where a path may carry an 8.3 short one, as under C:\Users\RUNNER~1). A path that isn't there keeps `repoKey`.
+ * Never a key: repos.json and jobs stay keyed by the path as given.
+ */
+export function realKey(path: string): string {
+  try {
+    return repoKey(realpathSync.native(path));
+  } catch {
+    return repoKey(path);
+  }
 }
 
 function loadAll(dataDir: string): Record<string, RepoConfig> {
@@ -311,6 +436,11 @@ export interface AddedRepo {
   otherTfsRemote?: string;
   /** The trunk the remote named, recorded in its entry; missing when the remote answered but named no HEAD. */
   trunk?: string;
+  /**
+   * The checkout's other git remotes (not the PR remote), when it has any: Add a repo offers "also keep a copy in <remote>"
+   * for each, which sets `mirrors`. Missing with one remote, and for a fresh clone (which has only origin).
+   */
+  otherRemotes?: string[];
 }
 
 /**
@@ -350,15 +480,24 @@ export async function registerRepo(exec: Exec, dataDir: string, folder: string, 
   if (!existsSync(path)) throw new Error(`${path} isn't there`);
   if (entryKey(loadAll(dataDir), path) !== null) throw new Error(`${path} is already in repos.json`);
   const top = await run(exec, 'git', ['rev-parse', '--show-toplevel'], path).catch(() => '');
-  if (repoKey(top) !== repoKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
-  const name = path.split('/').pop() ?? path;
+  if (top === '' || realKey(top) !== realKey(path)) throw new Error(`${path} isn't the top of a git checkout`);
+  // Named from git's own (long) form of the top, so a folder given as an 8.3 short name isn't called MEMBER~1.
+  const name = top.replace(/\\/g, '/').replace(/\/$/, '').split('/').pop() || (path.split('/').pop() ?? path);
   const check = await checkRemoteLogin(exec, path, 'origin');
   if (check.kind !== 'ok') return { added: false, check, name, path };
   const tfs = await tfsRemotes(exec, path);
   const prRemote = tfs.includes('origin') ? 'origin' : undefined;
   const other = prRemote === undefined ? tfs[0] : undefined;
   addRepoEntry(dataDir, path, { name, ...guardrailsFor(kind), ...(prRemote ? { prRemote } : {}), ...(check.trunk ? { trunk: check.trunk } : {}) });
-  return { name, path, ...(prRemote ? { prRemote } : {}), ...(other ? { otherTfsRemote: other } : {}), ...(check.trunk ? { trunk: check.trunk } : {}) };
+  const otherRemotes = (await remotesOf(exec, path)).filter((r) => r !== (prRemote ?? 'origin'));
+  return {
+    name,
+    path,
+    ...(prRemote ? { prRemote } : {}),
+    ...(other ? { otherTfsRemote: other } : {}),
+    ...(check.trunk ? { trunk: check.trunk } : {}),
+    ...(otherRemotes.length > 0 ? { otherRemotes } : {}),
+  };
 }
 
 /**

@@ -8,6 +8,7 @@ import { addToProjectStep, openProjectsOf } from '../../core/project.js';
 import { signInLine } from '../../core/signin.js';
 import { INVESTIGATE } from '../board.js';
 import { NO_REPOS_YET } from '../box.js';
+import { QueuedStarts } from './QueuedStarts.js';
 import { SignInButton } from './Setup.js';
 import { useApi } from './apiContext.js';
 
@@ -165,6 +166,7 @@ export function UpNextColumn({
       ) : (
         <p className="muted">{reading ? 'Reading Jira…' : readAt ? 'Nothing to suggest.' : 'Not read yet.'}</p>
       )}
+      <QueuedStarts queue={state.startQueue} />
       {why && <p className="error">{why}</p>}
       {error && !signIn && !accountHold && <p className="error">{error}</p>}
       {readAt && <p className="muted small">Read {new Date(readAt).toLocaleTimeString()}</p>}

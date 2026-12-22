@@ -103,6 +103,41 @@ describe('a queued action goes through the window\'s own path', () => {
     expect(t.store.keepGoing('Phone')).toBe(false);
   });
 
+  it("start on a project is Projects.start's: done when it adds the job, refused with its reason, never Start anyway", async () => {
+    const t = setup();
+    expect(await applyAction(action('project', 'Phone', 'start', { answerId: 'P1' }), t.deps)).toEqual({ result: 'done', reason: null });
+    expect(t.spy.projectStart).toHaveBeenCalledWith('Phone', 'P1');
+    expect(t.projects.start).toHaveBeenCalledWith('Phone', 'P1', false);
+
+    expect(await applyAction(action('project', 'Phone', 'start', { answerId: 'P9' }), t.deps)).toEqual({
+      result: 'refused',
+      reason: 'Phone has no planned job P9',
+    });
+    expect(await applyAction(action('project', 'Nope', 'start', { answerId: 'P1' }), t.deps)).toEqual({ result: 'refused', reason: 'no project called Nope' });
+    expect(t.projects.start.mock.calls.every(([, , anyway]) => anyway === false)).toBe(true);
+  });
+
+  it('start with no item id is refused before anything is called, and keep-going still works beside it', async () => {
+    const t = setup();
+    expect(await applyAction(action('project', 'Phone', 'start'), t.deps)).toEqual({ result: 'refused', reason: 'start needs the item id' });
+    expect(await applyAction(action('project', 'Phone', 'start', { answerId: '  ' }), t.deps)).toMatchObject({ result: 'refused', reason: 'start needs the item id' });
+    expect(t.projects.start).not.toHaveBeenCalled();
+    expect(await applyAction(action('project', 'Phone', 'keep-going', { on: true }), t.deps)).toEqual({ result: 'done', reason: null });
+  });
+
+  it('ctl start, the phone and the window all reach Projects.start, and none holds its own canStart', () => {
+    const src = (...p: string[]): string => readFileSync(join(ROOT, ...p), 'utf8');
+    const control = src('src', 'control.ts');
+    expect(control).toMatch(/projects\.startRequest\(/);
+    for (const file of [control, src('src', 'app', 'phone.ts'), src('src', 'app', 'actions.ts'), src('src', 'app', 'main.ts')]) {
+      expect(file).not.toMatch(/canStart\(/);
+    }
+    expect(src('src', 'app', 'actions.ts')).toMatch(/projects\.start\(name, plannedId, false\)/);
+    expect(src('src', 'app', 'phone.ts')).toMatch(/deps\.actions\.projectStart\(/);
+    // The window's button calls it too, with Start anyway as the window sends it.
+    expect(src('src', 'app', 'main.ts')).toMatch(/CHANNELS\.projectStart,[\s\S]*?projects\.start\(/);
+  });
+
   it("main.ts's window handlers call the same shared actions, and the phone is given them", () => {
     const main = readFileSync(join(ROOT, 'src', 'app', 'main.ts'), 'utf8');
     expect(main).toMatch(/ipcMain\.handle\(CHANNELS\.answer,[^\n]*=> actions\.answer\(/);
@@ -183,7 +218,7 @@ describe('actions outside the allowed list are refused', () => {
       [action('job', 'job-c1', 'clear'), /clear isn't allowed/],
       [action('job', 'job-c1', 'cancel'), /cancel isn't allowed/],
       [action('project', 'Phone', 'skip'), /skip isn't allowed/],
-      [action('project', 'Phone', 'start'), /start isn't allowed/],
+      [action('project', 'Phone', 'start'), /start needs the item id/],
       [action('job', 'job-c1', 'deploy'), /deploy isn't allowed/],
       [action('job', 'job-c1', 'restart'), /restart isn't allowed/],
       [action('wait', 'approval-cccc0001', 'remember'), /remember isn't allowed/],

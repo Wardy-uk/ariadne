@@ -184,7 +184,7 @@ describe('the window and the app are joined (done-when 1)', () => {
 describe('the phone is unchanged (done-when 1)', () => {
   it('reports N1\'s exact keys and nothing about a chat', () => {
     const r = reportOf({ copy: { id: 'c', name: 'n' }, jobs: [], runsOf: () => [], projects: [] });
-    expect(Object.keys(r)).toEqual(['copy', 'jobs', 'waits', 'projects']);
+    expect(Object.keys(r)).toEqual(['copy', 'jobs', 'waits', 'projects', 'repos']);
     for (const file of ['report.ts', 'phone.ts', 'actions.ts']) expect(read('src', 'app', file), file).not.toMatch(/chat/i);
     expect(read('src', 'runner', 'destinations.ts')).not.toMatch(/chat/i);
   });

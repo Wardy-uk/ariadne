@@ -4,33 +4,39 @@
 
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, statSync, unlinkSync, watch, writeFileSync } from 'node:fs';
 import { homedir, hostname } from 'node:os';
 import { join } from 'node:path';
-import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, shell } from 'electron';
+import { BrowserWindow, Menu, Notification, Tray, app, dialog, ipcMain, nativeImage, nativeTheme, powerMonitor, safeStorage, shell } from 'electron';
 import { costJobOf, costView, parsePeriod } from '../core/cost.js';
+import { frictionView } from '../core/friction.js';
 import { type Job, waitsOnYou } from '../core/job.js';
 import { MERGE_FAILED, MERGE_GAVE_UP } from '../core/machine.js';
 import { PAUSE_NUDGE_TEXT } from '../core/pause.js';
-import { otherPartsOf, parseMove } from '../core/project.js';
+import { otherPartsOf, parseMove, skipKey } from '../core/project.js';
+import { SAMPLE_MS, type Showing, type Span, attendedJobs, nextAttended } from '../core/time.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
 import { control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readPauseSettings, savePauseMinutes, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readNovaAddress, saveNovaAddress, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
+import { budgetDefaults } from '../core/budget.js';
+import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
+import { goalsPanelOf } from './goals.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
-import { Reporter, readDestinations, watchDestinations } from '../runner/destinations.js';
+import { Reporter, copyIdOf, readDestinations, watchDestinations } from '../runner/destinations.js';
+import { NovaSync } from '../runner/novasync.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
-import { checkInput, sentLineOf } from '../core/feedback.js';
+import { type ReviewItem, checkInput, sentLineOf } from '../core/feedback.js';
 import { SHOWN_HANDOVER, readHandover } from '../runner/handover.js';
 import { ticketProduct, ticketSummary } from '../runner/jira.js';
 import { newRepoSpec } from '../runner/newrepo.js';
 import { loginParts, problemText } from '../core/gitlogin.js';
-import { type RepoCheckFailed, cloneRepo, forgetProduct, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, reposForProduct, tfsAddedLine, watchRepos } from '../runner/repos.js';
+import { type RepoCheckFailed, cloneRepo, forgetProduct, isCheckFailed, knownRepos, registerRepo, rememberProduct, repoKey, repoList, repoMirrorRows, reposForProduct, setMirrors, tfsAddedLine, watchRepos } from '../runner/repos.js';
 import { opensInBrowser } from '../core/tfs.js';
 // The engine, through its one entry and its ports (docs/engine.md). The app is one host of it; NEURO is another.
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
@@ -38,20 +44,23 @@ import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
 import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../runner/workitems.js';
 import { parseDrafts, parseQuery } from '../core/workitem.js';
+import { parseQueueMove } from '../runner/projects.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
-import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, updateLogFile } from '../runner/appupdate.js';
+import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, restartToInstall as restartToInstallWith, updateLogFile } from '../runner/appupdate.js';
 import { LoginItem } from '../runner/loginitem.js';
 import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
 import { TOOLS, type ToolName } from '../core/signin.js';
 import { jiraHoldOf, opensOnSetup } from './setup.js';
-import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip } from './about.js';
-import { registerAppId, removeAppId } from '../runner/appid.js';
+import { APP_ID, APP_NAME, ICONS, PREVIOUS_APP_ID, overlayOf, trayIconFiles, trayMenu, trayTooltip, windowBackground } from './about.js';
+import { TOAST_SHORTCUT, dropToastShortcut, registerAppId, removeAppId } from '../runner/appid.js';
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
 import { INVESTIGATE, type WaitItem, modelTagsOf, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
+import { openingMode } from './box.js';
+import { SMOKE_LIMIT_MS, SMOKE_TIMEOUT_LINE, isSmokeCheck, smokeLine, smokeVerdict } from './smoke.js';
 import { localMidnight } from './dashboard.js';
 import { type OptionsView, optionsRowsOf, todayCostOf } from './options.js';
 import { applyAction } from './phone.js';
@@ -112,7 +121,21 @@ mkdirSync(dataDir, { recursive: true });
  * quitting has begun a timer or handler that fires anyway does nothing. An uncaught error while quitting goes to the
  * relaunch log, never a dialog: Electron's box kept the old process alive and the relauncher gave up (13 Dec 2026).
  */
-const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => dialog.showErrorBox(title, text) });
+/** Started by the installer's smoke check (smoke.ts): the one place the flag is read. */
+const smoke = isSmokeCheck(process.argv);
+/**
+ * Under --smoke-check an error is a line in the relaunch log, where the check reads it, then exit 1: dialog.showErrorBox
+ * blocks the main process, so the check would see only a timeout with no cause.
+ */
+function smokeFailed(why: string): void {
+  smokeExit(`smoke-check: FAIL ${why.replace(/\s+/g, ' ').trim()}`);
+}
+/** A failed smoke check's one way out: its line in the relaunch log, then exit 1. */
+function smokeExit(line: string): void {
+  relaunchLog(line);
+  app.exit(1);
+}
+const life = new AppLife({ log: (line) => relaunchLog(line), showError: (title, text) => (smoke ? smokeFailed(`${title}: ${text}`) : dialog.showErrorBox(title, text)) });
 process.on('uncaughtException', (err) => life.uncaught(err, 'uncaught exception'));
 process.on('unhandledRejection', (reason) => life.uncaught(reason, 'unhandled rejection'));
 
@@ -172,7 +195,7 @@ const runner: Runner = new Runner({
   // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).
   onHoldEnded: () => void projects.tick(),
   notify: (jobId, text) => noteActivity(jobId, text),
-  // A job entered Done: its friction notes other than none go to Jira as one feedback item, with no card.
+  // A job entered Done: its friction notes other than none are kept as one feedback item, held until Nick reviews it.
   onJobEnded: (job) => void feedback.raiseFriction(job).catch(() => undefined),
   onChange: (job) => {
     // A step killed by quit still ends: nothing to notify, redraw or start then.
@@ -181,6 +204,7 @@ const runner: Runner = new Runner({
     changed();
     // A step started or ended, a card came or was answered, a job moved: NEURO hears of it (debounced).
     reporter.changed();
+    novaReport();
     // Keep going looks again whenever a job changes: one merged or ended may free a repo or offer the next.
     void projects.tick();
   },
@@ -212,7 +236,8 @@ const upNext = new UpNext({
 });
 /**
  * Feedback to Jira, from the header's form and from jobs' friction notes: sent through twg with no card (Nick's
- * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent.
+ * decision; the one Jira write that passes none), kept in the store and retried while it can't be sent. A person's
+ * form goes at once; an agent's friction note waits for Nick's review (Review friction notes) before it is sent.
  */
 const feedback: Feedback = new Feedback({
   store,
@@ -301,6 +326,8 @@ const projects: Projects = new Projects({
   },
   // No queued job starts while a restart is pending or held: keep going adds none either, and looks again after.
   held: () => runner.restartHeld(),
+  // A queued start taken off the queue (its job changed) is logged here as well as shown on its row.
+  log: (line) => relaunchLog(line),
 });
 /**
  * Each project's kept Jira search, read as twg (never while its account isn't confirmed): its new matches are offered
@@ -340,7 +367,8 @@ const actions = windowActions({ runner, projects, who: () => store.confirmedAcco
  */
 const reporter = new Reporter({
   settings: () => readDestinations(dataDir),
-  report: (copy) => reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects }),
+  report: (copy) =>
+    reportOf({ copy, jobs: store.allJobs(), runsOf: (id) => store.runsFor(id), projects: projects.views().projects, repos: repos().repos.map((r) => r.name) }),
   waiting: () => store.allJobs().some(waitsOnYou),
   apply: (action) =>
     applyAction(action, {
@@ -353,6 +381,26 @@ const reporter = new Reporter({
   readCredential: credentialReader(exec),
   onStatus: () => changed(),
 });
+/**
+ * Each job's stage changes, questions and finished runs' usage to NOVA's /api/dev-jobs, signed in as the engineer by a
+ * browser sign-in (src/runner/novasync.ts). The token is kept only through Electron's safeStorage: with no encryption
+ * available there is no sign-in at all. With no NOVA address in settings.json sync is off. The dev host has none.
+ */
+const nova = new NovaSync({
+  dataDir,
+  address: () => readNovaAddress(dataDir),
+  vault: {
+    available: () => safeStorage.isEncryptionAvailable(),
+    encrypt: (text) => safeStorage.encryptString(text),
+    decrypt: (data) => safeStorage.decryptString(data),
+  },
+  fetch,
+  openBrowser: (url) => shell.openExternal(url),
+  copyId: copyIdOf(hostname()),
+  onChange: () => changed(),
+});
+/** What NOVA is told is worked out from the jobs as they stand, at most once a second (never per tool call). */
+const novaReport = life.debounced(1000, () => nova.report(store.allJobs(), (id) => store.runsFor(id)));
 /** Closes the destinations.json watch. */
 let unwatchDestinations = (): void => {};
 /** Up next reads Jira at startup, on Refresh, when nothing is left, and every half hour. */
@@ -369,7 +417,7 @@ const loginItem: LoginItem | null = installed ? new LoginItem(exec, process.exec
 /** The switch as last read (reg query is a process, so the window's state reads this). */
 let loginOn: boolean | null = null;
 /** Restart to install has begun: it waits for running steps, then quits for the installer. */
-let restarting = false;
+const restartState = { restarting: false };
 /** `ctl upgrade`: the same calls the window's About and banner make. */
 const upgrade: UpgradeControl | undefined = updater
   ? { view: () => updater.view(), check: () => updater.check(), setSource: (t) => updater.setSource(t), restart: () => restartToInstall() }
@@ -410,31 +458,21 @@ function startInstaller(staged: StagedUpdate): Promise<string | null> {
 }
 
 /**
- * Restart to install, and Try again after a failed install (A2's rules, as restart-self): the queue is held, so no
- * queued job starts; while any step runs it waits, saying how many; once none runs, it quits for the installer. Never
- * mid-step. Returns why not, or null once it has begun.
+ * Restart to install, and Try again after a failed install: src/runner/appupdate.ts's restartToInstall (the runner's
+ * hold, so no step is running when the installer starts), given this app's pieces.
  */
 function restartToInstall(): string | null {
-  if (!updater) return 'ARIADNE updates itself only as an installed copy.';
-  if (restarting) return null;
-  if (updater.view().state.kind === 'install-failed') updater.forgetAttempt();
-  const staged = updater.staged();
-  if (!staged) return 'No update is ready: Check now looks for one.';
-  restarting = true;
-  const giveUp = (why: string): void => {
-    // Quit meanwhile (the tray's Quit): nothing installs now; the staged update installs at the next start.
-    if (life.isQuitting) return;
-    restarting = false;
-    runner.releaseHold('update');
-    updater.ready(staged.version);
-    if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why, icon: notifyIcon }).show();
-  };
-  void runner
-    .restartWhenIdle('update', (running) => updater.waiting(staged.version, running))
-    .then(() => startInstaller(staged))
-    .then((why) => (why === null ? quit() : giveUp(why)))
-    .catch((err: unknown) => giveUp(err instanceof Error ? err.message : String(err)));
-  return null;
+  return restartToInstallWith({
+    updater,
+    hold: runner,
+    startInstaller: (staged) => startInstaller(staged),
+    quit: () => quit(),
+    isQuitting: () => life.isQuitting,
+    notify: (why) => {
+      if (Notification.isSupported()) new Notification({ title: `${APP_NAME} couldn't install the update`, body: why, icon: notifyIcon }).show();
+    },
+    state: restartState,
+  });
 }
 
 /** The checkout's HEAD commit as the app starts (what it runs), or null when it can't be read. */
@@ -454,6 +492,18 @@ function findNode(): string {
   } catch {
     return 'node';
   }
+}
+
+/**
+ * The job's activity for its screen: its own lines, and those noted under the planned job it was started from (a job
+ * planned from NEURO has no job id until Nick starts it, so "added from NEURO" is noted under its project's key), by time.
+ */
+function activityOf(jobId: string): { at: string; text: string }[] {
+  const own = activity.get(jobId) ?? [];
+  const link = store.getJob(jobId)?.project;
+  if (!link) return own;
+  const planned = activity.get(skipKey(link.project, link.plannedId)) ?? [];
+  return planned.length ? [...planned, ...own].sort((a, b) => a.at.localeCompare(b.at)) : own;
 }
 
 /** A line in the job's activity (the job screen's), from the runner or from an answer that came from the phone. */
@@ -519,6 +569,7 @@ function waitKey(item: WaitItem): string {
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
+  if (item.kind === 'mirror') return `mirror:${item.issue.remote}:${item.issue.kind}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;
   // The same card after a step is news again; Carry on anyway into a different breach is too.
@@ -554,6 +605,48 @@ function waitingCount(jobs: Job[]): number {
   return jobs.filter(waitsOnYou).length;
 }
 
+/**
+ * What the window last said it is showing (the `showing` call), in memory only. The attended clock reads it every
+ * `SAMPLE_MS`; the stretch of each job being attended is the last one written for it, extended while samples run on.
+ */
+let showing: Showing | null = null;
+const attendedOpen = new Map<string, Span & { id: number }>();
+
+/**
+ * One sample of the attended clock (src/core/time.ts): the window in front, what it shows, and the machine's idle time
+ * are gathered here, and `attendedJobs` decides. Each attended job's stretch is written as an interval that ends at
+ * this sample, so a crash never leaves one open. Also the heartbeat the gap check reads at the next start.
+ */
+function sampleAttended(): void {
+  const at = Date.now();
+  runner.heartbeat();
+  const w = window;
+  const focused = w !== null && !w.isDestroyed() && w.isVisible() && !w.isMinimized() && w.isFocused();
+  const jobs = store.allJobs().filter((j) => j.cleared === null);
+  const now = attendedJobs({
+    focused,
+    showing,
+    idleSeconds: powerMonitor.getSystemIdleTime(),
+    jobIds: jobs.map((j) => j.id),
+    waitingJobIds: jobs.flatMap((j) => (waitsOnYou(j) ? [j.id] : [])),
+  });
+  for (const id of [...attendedOpen.keys()]) if (!now.includes(id)) attendedOpen.delete(id);
+  for (const jobId of now) {
+    const job = jobs.find((j) => j.id === jobId);
+    const r = nextAttended(attendedOpen.get(jobId) ?? null, { at, on: true }, SAMPLE_MS);
+    if (r.span === null || job === undefined) continue;
+    const end = new Date(at).toISOString();
+    const open = attendedOpen.get(jobId);
+    if (r.extend && open !== undefined) {
+      store.closeInterval(open.id, end);
+      attendedOpen.set(jobId, { ...r.span, id: open.id });
+    } else {
+      const id = store.addInterval({ jobId, step: job.step, stage: job.stage, clock: 'attended', start: new Date(r.span.start).toISOString(), end, kind: showing?.view ?? null, ref: null });
+      attendedOpen.set(jobId, { ...r.span, id });
+    }
+  }
+}
+
 const overlayImages = new Map<string, Electron.NativeImage>();
 
 /**
@@ -587,6 +680,39 @@ function updateTray(): void {
   tray.setToolTip(trayTooltip(running, waiting));
 }
 
+/**
+ * A notification makes Electron write Start menu\Programs\Electron.lnk (ARIADNE's id, electron.exe's atom), and the taskbar
+ * button turns into the atom soon after. It is removed once now and whenever it appears, when it is provably ARIADNE's own
+ * (appid.ts's dropToastShortcut). A checkout only: an installed copy's exe is ARIADNE.exe.
+ */
+function watchToastShortcut(): void {
+  const programs = join(app.getPath('appData'), 'Microsoft', 'Windows', 'Start Menu', 'Programs');
+  const drop = (): void => {
+    dropToastShortcut(programs, process.execPath, APP_ID, {
+      read: (path) => {
+        try {
+          const link = shell.readShortcutLink(path);
+          return { target: link.target ?? '', appUserModelId: link.appUserModelId ?? '' };
+        } catch {
+          return null;
+        }
+      },
+      remove: (path) => unlinkSync(path),
+    });
+  };
+  drop();
+  try {
+    const dropSoon = life.debounced(500, drop);
+    const watcher = watch(programs, (_event, name) => {
+      if (name === TOAST_SHORTCUT) dropSoon();
+    });
+    watcher.on('error', () => undefined);
+    watcher.unref();
+  } catch {
+    // Without the watch the shortcut is removed at each start only.
+  }
+}
+
 /** The window's icon, from the app's own files (`root` is app.getAppPath(), never the working directory), made once. */
 let windowIconImage: Electron.NativeImage | null = null;
 function windowIcon(): Electron.NativeImage {
@@ -610,7 +736,7 @@ function showWindow(): BrowserWindow {
     title: APP_NAME,
     // The window's icon: ARIADNE's, not electron.exe's atom (a checkout runs electron.exe).
     icon: windowIcon(),
-    backgroundColor: '#0e1217',
+    backgroundColor: windowBackground(nativeTheme.shouldUseDarkColors),
     autoHideMenuBar: true,
     webPreferences: { preload: join(root, 'dist', 'app', 'preload.cjs'), contextIsolation: true, sandbox: true, nodeIntegration: false },
   });
@@ -662,6 +788,62 @@ function showSetup(): void {
   showAndSend(CHANNELS.showSetup);
 }
 
+/** How often the smoke check looks at the window, and how long it gives the window to draw once Setup's rows are known. */
+const SMOKE_POLL_MS = 500;
+const SMOKE_DRAW_MS = 10_000;
+
+/**
+ * --smoke-check (the installer's smoke check, scripts/installer-smoke-lib.mjs): the check of an installed copy on a first
+ * run. Returns what Setup's first check calls with the tools it lists and whether the window opens on Setup. Once the
+ * window has drawn Setup's rows (or SMOKE_DRAW_MS after, drawn or not), it asks smokeVerdict, writes its one line to the
+ * relaunch log and quits: 0 for ok, 1 (app.exit) after a failure. A watchdog writes the timeout line and exits 1 if Setup
+ * is never reached. It reads state and writes that one line; it starts no job and sends nothing.
+ */
+function smokeWatch(): (tools: string[], setupOpens: boolean) => void {
+  const began = Date.now();
+  let seen: { tools: string[]; setupOpens: boolean; at: number } | null = null;
+  let busy = false;
+  let done = false;
+  /** The one way out: the line, then a clean quit (exit 0) for ok, or app.exit(1) for a failure. */
+  const finish = (line: string, ok: boolean): void => {
+    done = true;
+    if (ok) {
+      relaunchLog(line);
+      quit();
+    } else smokeExit(line);
+  };
+  life.every(SMOKE_POLL_MS, () => {
+    if (done || busy) return;
+    if (Date.now() - began > SMOKE_LIMIT_MS) return finish(SMOKE_TIMEOUT_LINE, false);
+    if (!seen || !window || window.webContents.isLoading()) return;
+    const found = seen;
+    busy = true;
+    window.webContents
+      .executeJavaScript("document.querySelectorAll('.setup-row').length")
+      .then((count: unknown) => {
+        const drawn = typeof count === 'number' ? count : 0;
+        if (drawn === 0 && Date.now() - found.at < SMOKE_DRAW_MS) return;
+        const list = repos();
+        const verdict = smokeVerdict({
+          tools: found.tools,
+          repoCount: list.repos.length,
+          reposError: list.error,
+          setupOpens: found.setupOpens,
+          boxMode: openingMode('new-job', list.repos.length, list.error),
+          setupRows: drawn,
+        });
+        finish(smokeLine(verdict), verdict.ok);
+      })
+      .catch(() => undefined)
+      .finally(() => {
+        busy = false;
+      });
+  });
+  return (tools, setupOpens) => {
+    seen = { tools, setupOpens, at: Date.now() };
+  };
+}
+
 /**
  * Quits, and only quits: it never starts the installer, so quitting mid-step can't install anything. A staged update
  * installs at the next start, before any step starts or resumes. Only the first call does anything. Every timer is
@@ -678,6 +860,7 @@ function quit(): void {
       { name: 'the chat', stop: () => chat.stop() },
       { name: 'feedback', stop: () => feedback.stop() },
       { name: 'the reporter', stop: () => reporter.stop() },
+      { name: 'NOVA sync', stop: () => nova.stop() },
       { name: 'the destinations watch', stop: () => unwatchDestinations() },
       { name: 'projects', stop: () => projects.stop() },
       { name: 'the repos watch', stop: () => unwatchRepos() },
@@ -788,7 +971,15 @@ const acceptedModels = new Set<string>();
 function modelsView(): OptionsView {
   const read = readModelSettings(dataDir);
   const pause = readPauseSettings(dataDir);
-  return 'error' in read ? { rows: optionsRowsOf(null), error: read.error, pause } : { rows: optionsRowsOf(read), error: null, pause };
+  const saved = readBudgetSettings(dataDir);
+  const budget = { saved: saved.budget, note: saved.note, defaults: budgetDefaults(store.allJobs(), store.allRuns()) };
+  const sizes = readSizeLimits(dataDir);
+  const sizeLimits = { projects: projects.views().projects.map((p) => p.name), saved: sizes.limits, notes: sizes.notes };
+  const theme = readThemeSetting(dataDir);
+  const novaOptions = { address: readNovaAddress(dataDir), state: nova.state() };
+  return 'error' in read
+    ? { rows: optionsRowsOf(null), error: read.error, pause, budget, sizeLimits, theme, nova: novaOptions }
+    : { rows: optionsRowsOf(read), error: null, pause, budget, sizeLimits, theme, nova: novaOptions };
 }
 
 /** The settings the next step would run on: models.json, or the defaults when it doesn't read (as Options shows). */
@@ -822,8 +1013,10 @@ function handle(): void {
       activity: runner.activity(),
       usage: runner.usage(),
       destinations: reporter.status(),
+      nova: nova.state(),
     };
     const rows = setup.rows();
+    const goalsNow = projects.goalsView(jobs);
     return {
       jobs,
       repos: list.repos,
@@ -835,13 +1028,29 @@ function handle(): void {
       jiraHold: jiraHoldOf(rows),
       savedSearches: savedSearches.view(),
       feedback: feedback.status().line,
+      feedbackToReview: feedback.reviewList().length,
       update: updateView(),
       loginItem: loginOn,
       models: modelsView(),
       todayCostUsd: todayCost(),
       modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
+      goals: goalsPanelOf(goalsNow.view, jobs, goalsNow.dir, join(dataDir, 'goals'), goalsNow.note),
+      startQueue: projects.queueView(),
     };
   });
+
+  // The Goals screen. The only goals-folder file any of these writes is _index.md (`rankGoals`, `confirmGoal`); the folder
+  // field writes settings.json only. A rank or a new folder also feeds keep going, so the projects are ticked again.
+  const goalsDone = (why: string | null): string | null => {
+    changed();
+    if (why === null) void projects.tick();
+    return why;
+  };
+  ipcMain.handle(CHANNELS.goalsRank, (_e, ids: unknown): string | null =>
+    goalsDone(Array.isArray(ids) && ids.every((id) => typeof id === 'string') ? rankGoals(goalsDirOf(dataDir).dir, ids as string[]) : 'not a list of goal ids'),
+  );
+  ipcMain.handle(CHANNELS.goalsConfirm, (_e, id: unknown): string | null => goalsDone(confirmGoal(goalsDirOf(dataDir).dir, text(id))));
+  ipcMain.handle(CHANNELS.goalsSetDir, (_e, path: unknown): string | null => goalsDone(saveGoalsDir(dataDir, path)));
 
   // The chat: the saved conversation, Send (one reply at a time) and New chat.
   ipcMain.handle(CHANNELS.chatState, () => chat.view());
@@ -849,9 +1058,14 @@ function handle(): void {
   ipcMain.handle(CHANNELS.chatNew, (): string | null => chat.newChat());
 
   // The Cost screen: figures worked out from the runs already stored (src/core/cost.ts); nothing asks a session.
-  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) =>
-    costView(store.allJobs().map(costJobOf), store.allRuns(), parsePeriod(text(period)) ?? '7d', Date.now()),
-  );
+  ipcMain.handle(CHANNELS.costView, (_e, period: unknown) => {
+    const p = parsePeriod(text(period)) ?? '7d';
+    const jobs = store.allJobs();
+    const runs = store.allRuns();
+    const now = Date.now();
+    // The cost figures, and beside them the guardrail friction scorecard: both read what is already stored.
+    return { ...costView(jobs.map(costJobOf), runs, p, now), friction: frictionView({ jobs, approvals: store.allApprovals(), runs, checks: store.safetyChecks() }, p, now) };
+  });
 
   // Options' Save: every model that changed is asked of claude first; nothing is written on a refusal.
   ipcMain.handle(CHANNELS.saveModels, async (_e, settings: unknown): Promise<string | null> => {
@@ -867,6 +1081,54 @@ function handle(): void {
     const why = savePauseMinutes(dataDir, minutes);
     changed();
     return why;
+  });
+
+  // Options' Theme: light, dark or system. Applied through nativeTheme only once saved; a refusal changes nothing.
+  ipcMain.handle(CHANNELS.saveTheme, (_e, theme: unknown): string | null => {
+    const why = saveThemeSetting(dataDir, theme);
+    if (why === null) nativeTheme.themeSource = readThemeSetting(dataDir);
+    changed();
+    return why;
+  });
+
+  // Options' NOVA: the address (blank is sync off), the browser sign-in and sign-out. The window gets reasons and state, never the token.
+  ipcMain.handle(CHANNELS.novaSaveAddress, (_e, address: unknown): string | null => {
+    const why = saveNovaAddress(dataDir, address);
+    changed();
+    if (why === null) novaReport();
+    return why;
+  });
+  ipcMain.handle(CHANNELS.novaSignIn, async (): Promise<string | null> => {
+    const why = await nova.signIn();
+    changed();
+    return why;
+  });
+  ipcMain.handle(CHANNELS.novaSignOut, (): null => {
+    nova.signOut();
+    changed();
+    return null;
+  });
+
+  // Options' Budgets: the global limits. Refused in one line (nothing written) for a value that isn't a limit; null removes them.
+  ipcMain.handle(CHANNELS.saveBudget, (_e, budget: unknown): string | null => {
+    const why = saveBudgetSettings(dataDir, budget);
+    changed();
+    return why;
+  });
+
+  // Options' Size limits: each project's own max files, lines and repos (null is no limit). Refused in one line (nothing
+  // written) for a value that isn't a limit. A project with no file isn't shown, so its saved entry is kept as it was.
+  ipcMain.handle(CHANNELS.saveSizeLimits, (_e, limits: unknown): string | null => {
+    const shown = new Set(projects.views().projects.map((p) => p.name.trim().toLowerCase()));
+    const kept = Object.fromEntries(Object.entries(readSizeLimits(dataDir).limits).filter(([name]) => !shown.has(name.trim().toLowerCase())));
+    const why = saveSizeLimits(dataDir, typeof limits === 'object' && limits !== null && !Array.isArray(limits) ? { ...kept, ...limits } : limits);
+    changed();
+    return why;
+  });
+
+  // What the window shows, for the attended clock: the last value only, never stored.
+  ipcMain.handle(CHANNELS.showing, (_e, view: unknown, jobId: unknown): void => {
+    showing = typeof view === 'string' && view !== '' ? { view, jobId: typeof jobId === 'string' ? jobId : null } : null;
   });
 
   // The Feedback button: the window as it is now, before the form draws over it. Deleted once sent, or when the form
@@ -896,6 +1158,22 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
+  });
+  // Review friction notes: the list, then Nick's Send (approve, then the normal send) or Discard on one note by its id.
+  ipcMain.handle(CHANNELS.feedbackReview, (): ReviewItem[] => feedback.reviewList());
+  ipcMain.handle(CHANNELS.feedbackApprove, async (_e, id: unknown): Promise<{ ok: boolean; text: string }> => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    try {
+      const r = await feedback.approve(id);
+      return 'refused' in r ? { ok: false, text: `Not sent: ${r.refused}` } : { ok: !('kept' in r), text: sentLineOf(r) };
+    } catch (err) {
+      return { ok: false, text: err instanceof Error ? err.message : String(err) };
+    }
+  });
+  ipcMain.handle(CHANNELS.feedbackDiscard, (_e, id: unknown): { ok: boolean; text: string } => {
+    if (typeof id !== 'number' || !Number.isInteger(id)) return { ok: false, text: 'no note was chosen' };
+    const r = feedback.discard(id);
+    return 'refused' in r ? { ok: false, text: `Not discarded: ${r.refused}` } : { ok: true, text: 'Discarded' };
   });
 
   // ARIADNE's own updates (an installed copy's): Check now, Restart to install (or Try again), the update's log.
@@ -944,6 +1222,12 @@ function handle(): void {
     projects.start(text(name), text(plannedId), anyway === true),
   );
   ipcMain.handle(CHANNELS.projectSkip, (_e, name: unknown, plannedId: unknown) => projects.skip(text(name), text(plannedId)));
+  // Queued starts (Start on a busy repo): Take it off the queue, and Up, Down or a drag. Neither starts anything.
+  ipcMain.handle(CHANNELS.projectUnqueue, (_e, name: unknown, plannedId: unknown) => projects.unqueue(text(name), text(plannedId)));
+  ipcMain.handle(CHANNELS.projectQueueMove, (_e, name: unknown, plannedId: unknown, to: unknown) => {
+    const checked = parseQueueMove(to);
+    return checked === null ? "That move wasn't understood." : projects.moveQueued(text(name), text(plannedId), checked);
+  });
   // Keep going is turned on only by Nick: his switch in the window, or his tap on the phone (both through `actions`).
   ipcMain.handle(CHANNELS.projectKeepGoing, (_e, name: unknown, on: unknown) => actions.keepGoing(text(name), on === true));
   // A drag, Up or Down, or a rating change: saved to the file, never a start.
@@ -1114,6 +1398,7 @@ function handle(): void {
       return {
         ok: true,
         text: `Added ${repo.name} (${repo.path}) as a ${kind} repo. A terminal tab has opened there: if Claude Code asks about folder trust, accept it, then close the tab.${tfs ? ` ${tfs}` : ''}`,
+        ...(repo.otherRemotes ? { mirrorOffer: { path: repo.path, remotes: repo.otherRemotes } } : {}),
       };
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
@@ -1130,6 +1415,19 @@ function handle(): void {
     tab.on('error', () => {});
     tab.unref();
     return null;
+  });
+
+  // Mirrors (docs/mirrors.md): each repo's list, and the one write, which touches only a repo's `mirrors` key.
+  ipcMain.handle(CHANNELS.repoMirrors, () => repoMirrorRows(exec, dataDir));
+  ipcMain.handle(CHANNELS.setRepoMirrors, async (_e, path: unknown, mirrors: unknown): Promise<string | null> => {
+    if (!Array.isArray(mirrors) || mirrors.some((m) => typeof m !== 'string')) return 'mirrors must be a list of remote names';
+    try {
+      await setMirrors(exec, dataDir, text(path), mirrors as string[]);
+      changed();
+      return null;
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
   });
 
   ipcMain.handle(CHANNELS.pickFolder, async (): Promise<string | null> => {
@@ -1205,7 +1503,7 @@ function handle(): void {
       handover,
       worktree,
       session: runner.sessionPlace(id),
-      activity: activity.get(id) ?? [],
+      activity: activityOf(id),
       claude: claudeInfo(),
       friction: feedback.jobLine(id),
     };
@@ -1249,7 +1547,9 @@ void app
   .whenReady()
   .then(startUp)
   .catch((err: unknown) => {
-    dialog.showErrorBox(APP_NAME, `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`);
+    const why = `${APP_NAME} couldn't start: ${err instanceof Error ? err.message : String(err)}`;
+    if (smoke) return smokeFailed(why);
+    dialog.showErrorBox(APP_NAME, why);
     quit();
   });
 
@@ -1277,6 +1577,7 @@ async function startUp(): Promise<void> {
       const written = await registerAppId(exec, APP_ID, APP_NAME, notifyIcon);
       if (written) relaunchLog(written);
     })().catch(() => undefined);
+    watchToastShortcut();
   }
   // An update staged before the last quit installs now, before the runner starts: no step is running and none has
   // resumed. The app quits for the installer, which starts the new ARIADNE. One that was tried and came back on this
@@ -1310,9 +1611,14 @@ async function startUp(): Promise<void> {
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
+  // The attended clock and the heartbeat: sampled every 30 s through life, so quitting clears the timer.
+  life.every(SAMPLE_MS, sampleAttended);
   void projects.tick();
   // Reports to NEURO from now on (a report at once, then each change and each minute); never from the dev host.
   reporter.start();
+  // NOVA: what is new is queued now, and what is queued is retried every minute (a down NOVA never stops anything).
+  novaReport();
+  life.every(60_000, () => void nova.flush());
   // Feedback kept from before (twg signed out, the app closed mid-send) is tried now, then every 5 minutes.
   feedback.start();
   // pid: npm run update waits for this process to be gone before it starts the app again.
@@ -1321,20 +1627,33 @@ async function startUp(): Promise<void> {
   tray.setContextMenu(Menu.buildFromTemplate(trayMenu({ open: () => showWindow(), about: () => showAbout(), quit: () => quit() })));
   tray.on('click', () => showWindow());
   updateTray();
+  // The saved Light / Dark / System choice decides what prefers-color-scheme reports to the page and what
+  // shouldUseDarkColors reads, so it is set before the window is made. The edge behind the page follows a switch
+  // (and Windows changing its own theme while on System).
+  nativeTheme.themeSource = readThemeSetting(dataDir);
+  nativeTheme.on('updated', () => {
+    if (life.isQuitting) return;
+    window?.setBackgroundColor(windowBackground(nativeTheme.shouldUseDarkColors));
+  });
   showWindow();
   // Every tool checked now (and daily after): any of claude, git, gh or twg not ticked opens the window on Setup, which
   // on a first run is always. Decided from this check, never a stored flag.
+  const smokeSetup = smoke ? smokeWatch() : null;
   void setup.start().then((rows) => {
     if (opensOnSetup(rows)) showSetup();
+    smokeSetup?.(rows.map((r) => r.tool), opensOnSetup(rows));
   });
-  void upNext.refresh();
-  life.every(UP_NEXT_EVERY_MS, () => void upNext.refresh());
-  // Each project's kept search: now, and as often as Up next reads.
-  void savedSearches.refresh();
-  life.every(UP_NEXT_EVERY_MS, () => void savedSearches.refresh());
-  // An installed copy: look for a newer release now and daily (through gh, from the update source), and read the
-  // start at login switch.
-  updater?.start();
+  // The installer's smoke check (--smoke-check) makes no Jira or GitHub call: a CI machine has no sign-ins to make one with.
+  if (!smoke) {
+    void upNext.refresh();
+    life.every(UP_NEXT_EVERY_MS, () => void upNext.refresh());
+    // Each project's kept search: now, and as often as Up next reads.
+    void savedSearches.refresh();
+    life.every(UP_NEXT_EVERY_MS, () => void savedSearches.refresh());
+    // An installed copy: look for a newer release now and daily (through gh, from the update source).
+    updater?.start();
+  }
+  // The start at login switch.
   if (loginItem) {
     void loginItem.get().then((on) => {
       loginOn = on;

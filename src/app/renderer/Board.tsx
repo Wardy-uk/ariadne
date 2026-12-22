@@ -5,11 +5,13 @@ import type { Job } from '../../core/job.js';
 import { itemTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { type BoardView, type CardView, boardOf, formatDuration } from '../board.js';
+import { servesLine } from '../goals.js';
 import { BOX_MODE_LABELS, BOX_MODES, type BoxMode, type ModeStorage, NEW_REPO, loadMode, openingMode, repoOptions, saveMode, sendNewJob } from '../box.js';
 import type { KnownRepo, TicketAsk } from '../request.js';
 import { type AccountWait, accountWaits } from '../setup.js';
 import { AddRepo } from './AddRepo.js';
 import { ClearAllDone, ClearButton, ClearedList } from './ClearButton.js';
+import { FeedbackReviewButton } from './Feedback.js';
 import { JobId } from './JobId.js';
 import { MergeControl } from './MergeControl.js';
 import { ModelTagLine } from './ModelTagLine.js';
@@ -17,6 +19,7 @@ import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { NewProject } from './NewProject.js';
 import { OpenProject } from './OpenProject.js';
+import { QueuedStarts } from './QueuedStarts.js';
 import { AccountButtons } from './Setup.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -56,6 +59,7 @@ export function Board({
       <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
 
       {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
+      <FeedbackReviewButton count={state.feedbackToReview} />
 
       <WaitingOnYou
         waiting={board.waiting}
@@ -76,6 +80,7 @@ export function Board({
             <h2>
               {c.label} <span className="count">{c.cards.length}</span>
             </h2>
+            {c.stage === 'queued' && <QueuedStarts queue={state.startQueue} />}
             {c.stage === 'done' && <ClearAllDone jobs={state.jobs} />}
             {c.cards.map((k) => (
               <JobCard key={k.id} card={k} state={state} done={c.stage === 'done'} open={open} />
@@ -156,7 +161,9 @@ export function WaitingOnYou({
  * time; the model it runs on; the wait. The id is in the tooltip. A Done card (`done`) carries Clear; an open PR's card
  * its Merge, found among `state.jobs`. Exported for other hosts as well as the board.
  */
-export function JobCard({ card: k, state, done = false, open }: { card: CardView; state: Pick<AppState, 'jobs'>; done?: boolean; open: (jobId: string) => void }) {
+export function JobCard({ card: k, state, done = false, open }: { card: CardView; state: Pick<AppState, 'jobs' | 'goals'>; done?: boolean; open: (jobId: string) => void }) {
+  // The goals this job's planned job serves: one small line, only for a job that serves one.
+  const serves = servesLine(state.goals?.serves[k.id]);
   return (
     <div className={`card ${k.state}`}>
       <button type="button" className="card-open" title={`${k.title}
@@ -164,6 +171,7 @@ Job ${k.id}`} onClick={() => open(k.id)}>
         <span className="card-line card-title">{k.title}</span>
         <span className="card-line card-meta">{[k.repo, k.now, formatDuration(k.inStageMs)].filter(Boolean).join(' · ')}</span>
         {k.model && <ModelTagLine tag={k.model} />}
+        {serves && <span className="card-line card-serves">{serves}</span>}
         {k.wait && <span className="card-line card-wait">{k.wait}</span>}
         {!k.wait && k.conflicts && k.conflicts.length > 0 && (
           <span className="card-line card-files">

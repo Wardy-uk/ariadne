@@ -5,8 +5,11 @@ import { DatabaseSync } from 'node:sqlite';
 import type { ConfirmedAccount } from '../core/account.js';
 import type { ModelUsage } from '../core/cost.js';
 import type { FeedbackItem } from '../core/feedback.js';
+import type { SafetyCheck } from '../core/friction.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
+import type { QueuedStart } from '../core/project.js';
 import { isSignInTool } from '../core/signin.js';
+import type { Clock, Interval, StoredInterval } from '../core/time.js';
 import type { Dismissal } from '../core/upnext.js';
 
 /** Where a job's work happens. The runner's business, not the machine's. */
@@ -55,6 +58,11 @@ export interface StepRun {
   cacheCreationTokens?: number | null;
   cacheReadTokens?: number | null;
   modelUsage?: ModelUsage | null;
+  /**
+   * The usage reading (the runner's `UsageReading`: when it came in, and its windows) as JSON text, taken as the run
+   * ended. Null when no step had sent one yet, and in runs saved before.
+   */
+  usage?: string | null;
 }
 
 /** An approval card, kept after it is answered: what asked, and what Nick said. */
@@ -74,7 +82,7 @@ export interface ApprovalRecord {
 export interface FeedbackRecord {
   id: number;
   item: FeedbackItem;
-  state: 'queued' | 'sent';
+  state: 'queued' | 'sent' | 'discarded';
   key: string | null;
   /** Sent as a comment on a similar open item (`key`), not a new one. */
   commented: boolean;
@@ -102,7 +110,7 @@ function feedbackOf(r: FeedbackRow): FeedbackRecord {
   return {
     id: Number(r.id),
     item: JSON.parse(r.json) as FeedbackItem,
-    state: r.state === 'sent' ? 'sent' : 'queued',
+    state: r.state === 'sent' ? 'sent' : r.state === 'discarded' ? 'discarded' : 'queued',
     key: r.key,
     commented: Number(r.commented) === 1,
     error: r.error,
@@ -137,11 +145,25 @@ export class Store {
         asked_at TEXT NOT NULL, answered_at TEXT, answer TEXT);
       CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_switches (name TEXT PRIMARY KEY, keep_going INTEGER NOT NULL, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS start_queue (
+        project TEXT NOT NULL, planned_id TEXT NOT NULL, anyway INTEGER NOT NULL, at TEXT NOT NULL,
+        wont INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL, PRIMARY KEY (project, planned_id));
       CREATE TABLE IF NOT EXISTS accounts (tool TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, login TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS feedback (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, job_id TEXT, json TEXT NOT NULL,
         state TEXT NOT NULL, key TEXT, commented INTEGER NOT NULL DEFAULT 0, error TEXT, tries INTEGER NOT NULL DEFAULT 0,
         created_at TEXT NOT NULL, sent_at TEXT);
+      CREATE TABLE IF NOT EXISTS safety_checks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT NOT NULL, step TEXT NOT NULL, at TEXT NOT NULL,
+        action_class TEXT NOT NULL, verdict TEXT NOT NULL, saved_card INTEGER NOT NULL,
+        input_tokens INTEGER, output_tokens INTEGER, cache_creation_tokens INTEGER, cache_read_tokens INTEGER,
+        cost_usd REAL, model_usage TEXT);
+      CREATE TABLE IF NOT EXISTS time_intervals (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, job_id TEXT, step TEXT, stage TEXT, clock TEXT NOT NULL,
+        start TEXT NOT NULL, end TEXT, kind TEXT, ref TEXT);
+      CREATE INDEX IF NOT EXISTS time_intervals_job ON time_intervals (job_id);
+      CREATE INDEX IF NOT EXISTS time_intervals_end ON time_intervals (end);
+      CREATE TABLE IF NOT EXISTS time_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
@@ -154,6 +176,8 @@ export class Store {
       if (!columns.includes(column)) this.db.exec(`ALTER TABLE step_runs ADD COLUMN ${column} INTEGER`);
     }
     if (!columns.includes('model_usage')) this.db.exec('ALTER TABLE step_runs ADD COLUMN model_usage TEXT');
+    // Time (18 Dec 2026): the usage reading at the run's end, as JSON text; null when none was read.
+    if (!columns.includes('usage')) this.db.exec('ALTER TABLE step_runs ADD COLUMN usage TEXT');
   }
 
   close(): void {
@@ -250,16 +274,60 @@ export class Store {
 
   approvalsFor(jobId: string): ApprovalRecord[] {
     if (this.closed) return [];
-    const rows = this.db.prepare('SELECT * FROM approvals WHERE job_id = ? ORDER BY asked_at').all(jobId) as Record<string, string | null>[];
+    return approvalsOf(this.db.prepare('SELECT * FROM approvals WHERE job_id = ? ORDER BY asked_at').all(jobId) as Record<string, string | null>[]);
+  }
+
+  /** Every approval of every job, oldest first: the friction scorecard's input. */
+  allApprovals(): ApprovalRecord[] {
+    if (this.closed) return [];
+    return approvalsOf(this.db.prepare('SELECT * FROM approvals ORDER BY asked_at').all() as Record<string, string | null>[]);
+  }
+
+  /**
+   * One row per safety check (the quick `claude -p` call that judges a prompt): its tokens and cost as the call reported
+   * them (null where it gave none, never 0), the action class, and whether it let the prompt through with no card. Never the
+   * command itself. The only thing the check stores.
+   */
+  recordSafetyCheck(c: Omit<SafetyCheck, 'id'>): void {
+    if (this.closed) return;
+    this.db
+      .prepare(
+        'INSERT INTO safety_checks (job_id, step, at, action_class, verdict, saved_card, input_tokens, output_tokens, cache_creation_tokens, cache_read_tokens, cost_usd, model_usage) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+      )
+      .run(
+        c.jobId,
+        c.step,
+        c.at,
+        c.actionClass,
+        c.verdict,
+        c.savedCard ? 1 : 0,
+        c.inputTokens,
+        c.outputTokens,
+        c.cacheCreationTokens,
+        c.cacheReadTokens,
+        c.costUsd,
+        c.modelUsage ? JSON.stringify(c.modelUsage) : null,
+      );
+  }
+
+  /** Every safety check, oldest first. */
+  safetyChecks(): SafetyCheck[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT * FROM safety_checks ORDER BY id').all() as Record<string, string | number | null>[];
     return rows.map((r) => ({
-      id: r.id as string,
+      id: r.id as number,
       jobId: r.job_id as string,
       step: r.step as string,
-      tool: r.tool as string,
-      summary: r.summary as string,
-      askedAt: r.asked_at as string,
-      answeredAt: r.answered_at ?? null,
-      answer: r.answer ?? null,
+      at: r.at as string,
+      actionClass: r.action_class as string,
+      verdict: r.verdict === 'allow-local' ? 'allow-local' : 'card',
+      savedCard: r.saved_card === 1,
+      inputTokens: (r.input_tokens as number | null) ?? null,
+      outputTokens: (r.output_tokens as number | null) ?? null,
+      cacheCreationTokens: (r.cache_creation_tokens as number | null) ?? null,
+      cacheReadTokens: (r.cache_read_tokens as number | null) ?? null,
+      costUsd: (r.cost_usd as number | null) ?? null,
+      modelUsage: parseModelUsage(r.model_usage),
     }));
   }
 
@@ -288,6 +356,60 @@ export class Store {
   setKeepGoing(project: string, on: boolean, at: string): void {
     if (this.closed) return;
     this.db.prepare('INSERT OR REPLACE INTO project_switches (name, keep_going, at) VALUES (?, ?, ?)').run(project, on ? 1 : 0, at);
+  }
+
+  /**
+   * Nick's queued starts (Start on a planned job whose repo was busy), in the order they run. A stored request, never a
+   * job: nothing but `Projects.pass` reads it to start anything.
+   */
+  queuedStarts(): QueuedStart[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT project, planned_id, anyway, at, wont, position FROM start_queue ORDER BY position, at').all() as {
+      project: string;
+      planned_id: string;
+      anyway: number;
+      at: string;
+      wont: number;
+      position: number;
+    }[];
+    return rows.map((r) => ({ project: r.project, plannedId: r.planned_id, anyway: r.anyway === 1, at: r.at, wont: r.wont === 1, position: r.position }));
+  }
+
+  /**
+   * Queues a start at the end of the queue. One already queued keeps its place and its first `at`; `anyway` is only ever
+   * raised (a plain Start after a Start anyway doesn't take it back).
+   */
+  queueStart(entry: { project: string; plannedId: string; anyway: boolean; at: string; wont: boolean }): void {
+    if (this.closed) return;
+    this.db
+      .prepare(
+        `INSERT INTO start_queue (project, planned_id, anyway, at, wont, position)
+         VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM start_queue))
+         ON CONFLICT (project, planned_id) DO UPDATE SET anyway = MAX(anyway, excluded.anyway)`,
+      )
+      .run(entry.project, entry.plannedId, entry.anyway ? 1 : 0, entry.at, entry.wont ? 1 : 0);
+  }
+
+  /** Takes a start off the queue. Returns whether one was there. */
+  unqueueStart(project: string, plannedId: string): boolean {
+    if (this.closed) return false;
+    return Number(this.db.prepare('DELETE FROM start_queue WHERE project = ? AND planned_id = ?').run(project, plannedId).changes) > 0;
+  }
+
+  /** Rewrites the queue's order: the entries named, in this order, take places 0 to n. Any other entry follows them. */
+  setQueueOrder(keys: { project: string; plannedId: string }[]): void {
+    if (this.closed) return;
+    const rest = this.queuedStarts().filter((e) => !keys.some((k) => k.project === e.project && k.plannedId === e.plannedId));
+    const all = [...keys, ...rest];
+    const update = this.db.prepare('UPDATE start_queue SET position = ? WHERE project = ? AND planned_id = ?');
+    this.db.exec('BEGIN');
+    try {
+      all.forEach((k, i) => update.run(i, k.project, k.plannedId));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   /** The account the engineer confirmed for each tool on Setup: its id, name, login and when. Never a token. */
@@ -342,6 +464,21 @@ export class Store {
   feedbackKept(id: number, why: string, tried: boolean): void {
     if (this.closed) return;
     this.db.prepare(`UPDATE feedback SET error = ?, tries = tries + ? WHERE id = ? AND state = 'queued'`).run(why, tried ? 1 : 0, id);
+  }
+
+  /** A queued item marked reviewed in its stored JSON; every other field is left as it was. False when nothing changed. */
+  feedbackApprove(id: number): boolean {
+    if (this.closed) return false;
+    const row = this.db.prepare("SELECT json FROM feedback WHERE id = ? AND state = 'queued'").get(id) as { json: string } | undefined;
+    if (!row) return false;
+    const json = JSON.stringify({ ...(JSON.parse(row.json) as FeedbackItem), reviewed: true });
+    return Number(this.db.prepare("UPDATE feedback SET json = ? WHERE id = ? AND state = 'queued'").run(json, id).changes) > 0;
+  }
+
+  /** A queued item set aside, never sent: `queuedFeedback` drops it, `agentFeedbackFor` still finds it. False when nothing changed. */
+  feedbackDiscard(id: number): boolean {
+    if (this.closed) return false;
+    return Number(this.db.prepare("UPDATE feedback SET state = 'discarded' WHERE id = ? AND state = 'queued'").run(id).changes) > 0;
   }
 
   /** Agent items sent since a time (an ISO string): the daily cap counts these. */
@@ -418,7 +555,7 @@ export class Store {
     return this.runs('WHERE model IS NOT NULL AND id IN (SELECT MAX(id) FROM step_runs WHERE model IS NOT NULL GROUP BY job_id)');
   }
 
-  private runs(where: string, ...params: string[]): StepRun[] {
+  private runs(where: string, ...params: (string | number)[]): StepRun[] {
     if (this.closed) return [];
     const rows = this.db.prepare(`SELECT * FROM step_runs ${where} ORDER BY id`).all(...params) as Record<
       string,
@@ -447,8 +584,91 @@ export class Store {
       cacheCreationTokens: (r.cache_creation_tokens as number | null) ?? null,
       cacheReadTokens: (r.cache_read_tokens as number | null) ?? null,
       modelUsage: parseModelUsage(r.model_usage),
+      usage: (r.usage as string | null) ?? null,
     }));
   }
+
+  /** The run with this id, or null. */
+  runOf(id: number): StepRun | null {
+    return this.runs('WHERE id = ?', id)[0] ?? null;
+  }
+
+  /** The usage reading at a run's end, as JSON text (null for none). */
+  setRunUsage(id: number, json: string | null): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE step_runs SET usage = ? WHERE id = ?').run(json, id);
+  }
+
+  /** Writes one interval (a clock's stretch) and gives its id. 0 once the store is closed. */
+  addInterval(i: Interval): number {
+    if (this.closed) return 0;
+    const r = this.db
+      .prepare('INSERT INTO time_intervals (job_id, step, stage, clock, start, end, kind, ref) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
+      .run(i.jobId, i.step, i.stage, i.clock, i.start, i.end, i.kind, i.ref);
+    return Number(r.lastInsertRowid);
+  }
+
+  /** Sets an interval's end: closes an open one, or moves the end of an attended stretch a sample later. */
+  closeInterval(id: number, end: string): void {
+    if (this.closed) return;
+    this.db.prepare('UPDATE time_intervals SET end = ? WHERE id = ?').run(end, id);
+  }
+
+  /** Every interval still open (no end), oldest first: after a crash these are the ones to close. */
+  openIntervals(): StoredInterval[] {
+    return this.intervals('WHERE end IS NULL');
+  }
+
+  /** A job's intervals of all three clocks (a gap is no job's), oldest first. Never summed: each stands on its own. */
+  intervalsFor(jobId: string): StoredInterval[] {
+    return this.intervals('WHERE job_id = ?', jobId);
+  }
+
+  /** Every interval of every clock, gaps included, oldest first. */
+  allIntervals(): StoredInterval[] {
+    return this.intervals('');
+  }
+
+  private intervals(where: string, ...params: string[]): StoredInterval[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare(`SELECT * FROM time_intervals ${where} ORDER BY start, id`).all(...params) as Record<string, string | number | null>[];
+    return rows.map((r) => ({
+      id: Number(r.id),
+      jobId: (r.job_id as string | null) ?? null,
+      step: (r.step as string | null) ?? null,
+      stage: (r.stage as string | null) ?? null,
+      clock: r.clock as Clock,
+      start: r.start as string,
+      end: (r.end as string | null) ?? null,
+      kind: (r.kind as string | null) ?? null,
+      ref: (r.ref as string | null) ?? null,
+    }));
+  }
+
+  /** The last time the app said it was running (ISO), or null before one. */
+  lastHeartbeat(): string | null {
+    if (this.closed) return null;
+    const row = this.db.prepare("SELECT value FROM time_state WHERE key = 'heartbeat'").get() as { value: string } | undefined;
+    return row?.value ?? null;
+  }
+
+  setHeartbeat(at: string): void {
+    if (this.closed) return;
+    this.db.prepare("INSERT OR REPLACE INTO time_state (key, value) VALUES ('heartbeat', ?)").run(at);
+  }
+}
+
+function approvalsOf(rows: Record<string, string | null>[]): ApprovalRecord[] {
+  return rows.map((r) => ({
+    id: r.id as string,
+    jobId: r.job_id as string,
+    step: r.step as string,
+    tool: r.tool as string,
+    summary: r.summary as string,
+    askedAt: r.asked_at as string,
+    answeredAt: r.answered_at ?? null,
+    answer: r.answer ?? null,
+  }));
 }
 
 /** A saved `model_usage` column: the parsed object, or null for none or text that doesn't parse as one. */

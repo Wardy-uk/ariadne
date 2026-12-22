@@ -3,9 +3,10 @@
 #
 # To release: set package.json's version, merge, then tag that commit `v<version>` and push the tag.
 #
-# The only credential anywhere in here is the workflow's own built-in token (github.token), given to gh for the one
-# step that publishes. No secret is configured, and none is needed on any laptop: nothing publishes from one
-# (npm run dist builds with --publish never). It works unchanged in a GitHub Enterprise org.
+# The only credential anywhere in here is the workflow's own built-in token (github.token), given to gh for the step
+# that publishes and for the step that reads the release back (read-only). No secret is configured, and none is needed
+# on any laptop: nothing publishes from one (npm run dist builds with --publish never). It works unchanged in a
+# GitHub Enterprise org. The update-from-previous job proves the second step: the previous release updates to this one.
 # test/scripts/release.test.ts holds this file to all of that.
 
 name: Release
@@ -68,3 +69,33 @@ jobs:
             "release/installer/ARIADNE-Setup-$version.exe" \
             "release/installer/ARIADNE-release.json" \
             --verify-tag --title "ARIADNE $version" --generate-notes
+
+  # Once the release is live: install the previous release, let it find this one through gh, and check it updates itself
+  # (scripts/update-e2e.mjs). It has to run after publishing, because gh skips drafts. A failure leaves the release
+  # published: delete it, or mark it a prerelease (installed copies skip those). With no previous release it passes.
+  update-from-previous:
+    needs: release
+    runs-on: windows-latest
+    permissions:
+      contents: read
+    env:
+      CI: 'true'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+
+      # An installed copy built before update-cli.mjs existed has none: the one from this tag stands in for it.
+      - name: Install
+        run: npm ci
+
+      - name: The update check's script
+        run: npm run app:build
+
+      - name: Update from the previous release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node scripts/update-e2e.mjs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY" dist/app/update-cli.mjs

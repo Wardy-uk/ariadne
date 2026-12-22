@@ -1,5 +1,6 @@
 // Feedback to Jira through twg, with no approval card: Nick's decision (13 Dec 2026), and the one Jira write that passes
-// none. It covers only these twg commands: `user get` (the owner's account), `jira workitem query` (the open
+// none. A person's own Send goes at once; an agent's friction note is held until a person reviews it (18 Dec 2026:
+// `reviewList`, `approve`, `discard`) and is sent only after `approve`. It covers only these twg commands: `user get` (the owner's account), `jira workitem query` (the open
 // `ariadne-feedback` items), `jira workitem create` (a new item), `jira workitem transition` (the new item only: a
 // listing, then "Ready for DevOps work" by its id), `jira workitem comment create` (on an open feedback item the query
 // found, never another key) and `jira workitem attachment upload` (the screenshot). Every job's own Jira writes
@@ -20,7 +21,9 @@ import {
   type FeedbackSettings,
   FEEDBACK_FILE,
   FEEDBACK_LABEL,
+  HELD_FOR_REVIEW,
   READY_TRANSITION,
+  type ReviewItem,
   WAITS_FOR_TOMORROW,
   agentCapLeft,
   defaultFeedbackSettings,
@@ -29,6 +32,7 @@ import {
   frictionLineOf,
   frictionOf,
   issueTypeOf,
+  needsReview,
   notMovedNote,
   parseFeedbackSettings,
   similarSummary,
@@ -226,8 +230,9 @@ export class Feedback {
   }
 
   /**
-   * A job that entered Done: its friction notes other than `none` become one agent item, saved, then sent (or kept).
-   * Nothing at all for a job whose notes are all `none`, or that has none, or whose notes were raised already.
+   * A job that entered Done: its friction notes other than `none` become one agent item, saved and held for a person to
+   * review: nothing is sent until `approve`. Nothing at all for a job whose notes are all `none`, or that has none, or
+   * whose notes were raised (or discarded) already.
    */
   async raiseFriction(job: Job): Promise<SendResult | null> {
     const text = frictionOf(frictionNotesOf(job));
@@ -244,31 +249,77 @@ export class Feedback {
       copy: this.opts.copy,
       screenshot: null,
     };
-    const id = this.store.saveFeedback(item, this.now().toISOString());
+    this.store.saveFeedback(item, this.now().toISOString());
     this.opts.onChange?.();
-    return this.send(id);
+    return { kept: HELD_FOR_REVIEW };
   }
 
-  /** Tries every queued item, oldest first. Agent items past the day's cap stay queued till tomorrow. */
+  /** Tries every queued item, oldest first. Notes no one has reviewed stay queued, whatever the day's count. */
   async retry(): Promise<void> {
     for (const r of this.store.queuedFeedback()) await this.send(r.id);
   }
 
-  /** The board's line: how many are kept and why, and how many friction notes wait for tomorrow. */
+  /** The queued agent notes no one has reviewed, each as the exact text that would be posted (masked). */
+  reviewList(): ReviewItem[] {
+    return this.store
+      .queuedFeedback()
+      .filter((r) => needsReview(r.item))
+      .map((r) => {
+        const t = textsOf(r.item);
+        return { id: r.id, jobId: r.item.jobId, jobTitle: r.item.jobTitle, summary: t.summary, description: t.description };
+      });
+  }
+
+  /** Why a note can't be approved or discarded here, or null: only a queued agent note no one has reviewed. */
+  private reviewRefusal(id: number): string | null {
+    const r = this.store.feedback(id);
+    if (r === null) return 'there is no such note';
+    if (r.item.source !== 'agent') return "a person's own feedback is not reviewed here";
+    if (r.state !== 'queued') return r.state === 'sent' ? 'that note was sent already' : 'that note was discarded already';
+    if (!needsReview(r.item)) return 'that note was reviewed already';
+    return null;
+  }
+
+  /** Marks a note reviewed, then sends it by the normal path (the cap, similar items and masking still apply). */
+  async approve(id: number): Promise<SendResult | { refused: string }> {
+    const refused = this.reviewRefusal(id);
+    if (refused !== null) return { refused };
+    if (!this.store.feedbackApprove(id)) return { refused: 'that note could not be approved' };
+    this.opts.onChange?.();
+    return this.send(id);
+  }
+
+  /** Sets a note aside: never sent, and its job raises no second note. */
+  discard(id: number): { ok: true } | { refused: string } {
+    const refused = this.reviewRefusal(id);
+    if (refused !== null) return { refused };
+    if (!this.store.feedbackDiscard(id)) return { refused: 'that note could not be discarded' };
+    this.opts.onChange?.();
+    return { ok: true };
+  }
+
+  /**
+   * The board's line: notes to review, how many are kept and why, and how many reviewed friction notes wait for
+   * tomorrow. Notes to review are counted apart, and never as waiting for tomorrow.
+   */
   status(): FeedbackStatus {
     const queued = this.store.queuedFeedback();
-    const waiting = queued.filter((r) => r.error === WAITS_FOR_TOMORROW);
-    const kept = queued.filter((r) => r.error !== WAITS_FOR_TOMORROW);
+    const toReview = queued.filter((r) => needsReview(r.item));
+    const rest = queued.filter((r) => !needsReview(r.item));
+    const waiting = rest.filter((r) => r.error === WAITS_FOR_TOMORROW);
+    const kept = rest.filter((r) => r.error !== WAITS_FOR_TOMORROW);
     const why = kept.length > 0 ? (kept[kept.length - 1]?.error ?? null) : null;
     return {
-      line: feedbackLineOf({ kept: kept.length, why, waitingForTomorrow: waiting.length, sentToday: this.sentToday() }),
+      line: feedbackLineOf({ kept: kept.length, why, waitingForTomorrow: waiting.length, sentToday: this.sentToday(), toReview: toReview.length }),
     };
   }
 
   /** The job screen's line for a job's friction note: its key, or why it is kept; null when none was raised. */
   jobLine(jobId: string): string | null {
     const r = this.store.agentFeedbackFor(jobId);
-    return r === null ? null : frictionLineOf({ key: r.state === 'sent' ? r.key : null, why: r.error });
+    if (r === null) return null;
+    if (r.state === 'discarded') return 'Friction note discarded';
+    return frictionLineOf({ key: r.state === 'sent' ? r.key : null, why: r.error ?? (needsReview(r.item) ? HELD_FOR_REVIEW : null) });
   }
 
   private sentToday(): number {
@@ -292,6 +343,9 @@ export class Feedback {
     const r = this.store.feedback(id);
     if (r === null) return { kept: 'the item is gone' };
     if (r.state === 'sent' && r.key !== null) return { key: r.key, commented: r.commented };
+    if (r.state === 'discarded') return { kept: 'the note was discarded' };
+    // A note no one has reviewed is never sent: before the hold, the settings, the cap and any twg call.
+    if (needsReview(r.item)) return r.error === HELD_FOR_REVIEW ? { kept: HELD_FOR_REVIEW } : this.keep(r, HELD_FOR_REVIEW, false);
     const hold = this.opts.accountHold?.() ?? null;
     if (hold !== null) return this.keep(r, hold, false);
     const settings = readFeedbackSettings(this.opts.dataDir);

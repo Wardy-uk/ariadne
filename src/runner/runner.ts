@@ -24,6 +24,7 @@ import {
   holdsOf,
   isGitHubPr,
   isSha,
+  mirrorIssuesOf,
   nextJiraWrite,
   restartHeld,
 } from '../core/job.js';
@@ -38,6 +39,8 @@ import {
   transition,
 } from '../core/machine.js';
 import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
+import { type EffectiveBudget, budgetDefaults, budgetHandoff, budgetHit, effectiveBudget } from '../core/budget.js';
+import { leanBrief, leanOf } from '../core/lean.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
 import { type RevisedText, reviseArgs, revisePrompt, reviseReply, reviseSettings } from '../core/revise.js';
 import { type TicketPart, partsPlan, plannedState } from '../core/project.js';
@@ -45,18 +48,21 @@ import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
 import { itemTitle } from '../core/title.js';
+import { approvalIntervals, blocksStep, closeAtOf, gapOf, machineIntervals, waitCardOf } from '../core/time.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
 import { cardReason, readOnlyWhy } from './readonly.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
-import { copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff } from './handover.js';
+import { projectSizeLimits, readBudgetSettings } from './settings.js';
+import { type HandoverFile, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
+import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { stepPermissions } from './permissions.js';
-import { type DeployTools, runDeploy } from './deploy.js';
+import { type DeployTools, preflightDeploy, runDeploy } from './deploy.js';
 import { type Approver, type ApproverAnswer, type RepoSource, reposJson } from './ports.js';
 import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import {
@@ -65,6 +71,8 @@ import {
   deployModeOf,
   guardrailsOf,
   isRepoCommandWithEnv,
+  budgetOf,
+  mirrorsOf,
   prRemoteOf,
   recipeOf,
   remoteUrlOf,
@@ -76,8 +84,9 @@ import {
 } from './repos.js';
 import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, tfsMergeOf } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
-import { METHOD_DIR, type PlanningContext, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
-import { VERDICT_TIMEOUT_MS, assess } from './verdict.js';
+import { METHOD_DIR, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
+import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
+import { actionClassOf } from '../core/friction.js';
 import {
   HANDOVER_DIR,
   type WorktreeTools,
@@ -267,6 +276,8 @@ const MERGE_WATCH_EVERY_MS = 30_000;
 const MERGE_SHA_TRIES = 3;
 const MERGE_SHA_RETRY_MS = 2000;
 const RESTART_POLL_MS = 2000;
+/** The holder id Restart to install passes to `restartWhenIdle` (main.ts); a job id is never this. */
+const UPDATE_HOLDER = 'update';
 /** Why restart-self stopped waiting when Nick chose Not now: written to the deploy's log. */
 export const RESTART_PUT_OFF = 'Not now: the restart is put off, and Deploy now runs it later';
 
@@ -340,6 +351,10 @@ export class Runner {
   private readonly wakers = new Set<() => void>();
   /** The deploy running or queued last for each checkout (by `repoKey`): the next one waits for it. */
   private readonly deploys = new Map<string, Promise<void>>();
+  /** The mirror trunk follow running or queued last for each checkout (by `repoKey`): the next waits for it, so two fetches never meet. */
+  private readonly mirrorRuns = new Map<string, Promise<void>>();
+  /** Mirror retries in flight (`<job>:<remote>:<kind>`), so a double click pushes once. */
+  private readonly mirrorRetries = new Set<string>();
   /** Processes interrupted jobs left running at startup, by job, until Nick resumes or cancels the job. */
   private readonly leftovers = new Map<string, { pid: number; identity: string }[]>();
   /** Who twg is signed in as: the owner named in notes, and the account a claim assigns to. Read once. */
@@ -469,13 +484,26 @@ export class Runner {
       return job !== null && guardrailsOf(this.repos.config(job.repoPath)).askOnStartup;
     };
     const claudeFile = this.claude()?.file ?? null;
+    // Time (18 Dec 2026): what the last run of the app left open ends where its last heartbeat was, and the stretch
+    // since is a gap when it is long enough to be the app being off.
+    const lastBeat = this.store.lastHeartbeat();
+    for (const open of this.store.openIntervals()) this.store.closeInterval(open.id, closeAtOf(open.start, lastBeat));
+    const gap = gapOf(lastBeat, this.now());
+    if (gap !== null) this.store.addInterval(gap);
+    this.store.setHeartbeat(this.now());
+    // A tool card still up when the app stopped can't be answered now (its hook is gone): it ends where the app did, so it
+    // neither reads as waiting for ever nor takes every later run's machine time out.
+    for (const a of this.store.allApprovals()) {
+      if (a.answeredAt === null) this.store.approvalAnswered(a.id, closeAtOf(a.askedAt, lastBeat), 'denied: the app stopped');
+    }
     for (const run of this.store.unfinishedRuns()) {
       // With no claude found, a left-behind process can't be told from another program: it is left alone.
       if (run.pid !== null && claudeFile !== null) {
         if (!asks(run.jobId)) killIfStill(run.pid, claudeFile);
         else this.noteLeftover(run.jobId, run.pid, claudeFile);
       }
-      this.store.endRun(run.id, this.now(), 'interrupted');
+      // Its machine time stops where the app last said it was running, not at this start.
+      this.endRun(run.id, 'interrupted', {}, { machineEnd: closeAtOf(run.startedAt, lastBeat) });
     }
     for (const job of this.store.allJobs()) {
       // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
@@ -487,6 +515,8 @@ export class Runner {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
     }
+    // A card still waiting on Nick starts a new waiting interval now: the old one ended where the app did.
+    for (const job of this.store.allJobs()) this.syncWait(job);
     this.schedule();
     // Done jobs older than 7 days clear themselves: now, and every hour while the app is up.
     this.autoClear();
@@ -661,13 +691,19 @@ export class Runner {
       const result = await running.done;
       if (this.halted) return { ok: false, reason: 'the app is stopping' };
       const reply = reviseReply(result.result, result.stderrTail);
-      this.store.endRun(runId, this.now(), refused === null && reply.ok ? 'finished' : 'failed', {
-        durationMs: result.result?.durationMs ?? null,
-        numTurns: result.result?.numTurns ?? null,
-        costUsd: result.result?.costUsd ?? null,
-        usage: result.result?.usage,
-        modelUsage: result.result?.modelUsage ?? null,
-      });
+      // The card it revises is Nick's to answer meanwhile, but the revision itself is the machine working: no wait is taken out.
+      this.endRun(
+        runId,
+        refused === null && reply.ok ? 'finished' : 'failed',
+        {
+          durationMs: result.result?.durationMs ?? null,
+          numTurns: result.result?.numTurns ?? null,
+          costUsd: result.result?.costUsd ?? null,
+          usage: result.result?.usage,
+          modelUsage: result.result?.modelUsage ?? null,
+        },
+        { ignoreWaits: true },
+      );
       return refused !== null ? { ok: false, reason: refused } : reply;
     };
     let outcome: RevisedText;
@@ -696,6 +732,13 @@ export class Runner {
 
   /** Quits: ends running steps. They carry on from their sessions when the app starts again. */
   stop(): void {
+    // Time: quitting closes what is open at this moment, and is the last heartbeat. A card still waiting opens a new
+    // interval when the app starts again; the stretch between is a gap.
+    if (!this.halted) {
+      const at = this.now();
+      for (const open of this.store.openIntervals()) this.store.closeInterval(open.id, closeAtOf(open.start, at));
+      this.store.setHeartbeat(at);
+    }
     this.halted = true;
     this.stopClearTimer();
     for (const live of this.live.values()) live.claude?.kill();
@@ -731,6 +774,8 @@ export class Runner {
     const baseBranch = input.baseBranch ?? (config === null ? '' : await resolveTrunk(this.exec, input.repoPath, config, prRemoteOf(config)));
     const job = createJob({ ...input, baseBranch }, this.now());
     this.store.saveJob(job);
+    // A job that starts with a card (a new repo's, a planned job's questions) waits from now.
+    this.syncWait(job);
     if (job.waiting) this.opts.notify?.(job.id, `waits on you: ${describeWait(job.waiting)}`);
     this.opts.onChange?.(job);
     this.schedule();
@@ -766,6 +811,7 @@ export class Runner {
     const t = transition(before, event, this.now());
     if (t.rejected !== null) return t.rejected;
     this.store.saveJob(t.job);
+    this.syncWait(t.job);
     this.opts.onChange?.(t.job);
     if (before.stage !== 'done' && t.job.stage === 'done') {
       try {
@@ -868,6 +914,49 @@ export class Runner {
     return all;
   }
 
+  /**
+   * Keeps the job's waiting interval true to the card it waits on (src/core/time.ts): one row opens when a card is raised
+   * and closes when it ends, a card of another kind (or another write) closes the first and opens the second. Tool
+   * approvals are not here: the approvals record holds their times. ARIADNE's own clock only; nothing is asked of a session.
+   */
+  private syncWait(job: Job): void {
+    const card = waitCardOf(job);
+    const open = this.store.openIntervals().find((i) => i.clock === 'waiting' && i.jobId === job.id);
+    if (open !== undefined && card !== null && open.kind === card.kind && open.ref === card.ref) return;
+    const at = this.now();
+    if (open !== undefined) this.store.closeInterval(open.id, closeAtOf(open.start, at));
+    if (card !== null) {
+      this.store.addInterval({ jobId: job.id, step: job.step, stage: job.stage, clock: 'waiting', start: at, end: null, kind: card.kind, ref: card.ref });
+    }
+  }
+
+  /** The app is running: the main process writes this every 30 s, and quitting writes the last one. */
+  heartbeat(): void {
+    if (!this.halted) this.store.setHeartbeat(this.now());
+  }
+
+  /**
+   * Ends a step run and writes what ARIADNE knows of its time: the usage reading as it stands (null when none came in
+   * yet) and the machine intervals, the run's span minus the waiting intervals of the job that overlap it (tool approvals
+   * from the approvals record, every other card that holds a step from the waiting rows: a Jira write, a deploy or a mirror
+   * issue stands beside a step that carries on, so it takes nothing out). `machineEnd` ends the span early (a run the app
+   * left behind); `ignoreWaits` keeps the whole span (a revision that runs beside a card). No session is ever asked.
+   */
+  private endRun(id: number, outcome: string, result: Parameters<Store['endRun']>[3] = {}, opts: { machineEnd?: string; ignoreWaits?: boolean } = {}): void {
+    const endedAt = this.now();
+    this.store.endRun(id, endedAt, outcome, result);
+    const run = this.store.runOf(id);
+    if (run === null) return;
+    const usage = this.usage();
+    this.store.setRunUsage(id, usage === null ? null : JSON.stringify(usage));
+    if (run.jobId === 'chat') return;
+    const waits = opts.ignoreWaits
+      ? []
+      : [...this.store.intervalsFor(run.jobId).filter((i) => i.clock === 'waiting' && blocksStep(i.kind)), ...approvalIntervals(this.store.approvalsFor(run.jobId))];
+    const span = { id, jobId: run.jobId, step: run.step, startedAt: run.startedAt, endedAt: opts.machineEnd ?? endedAt };
+    for (const interval of machineIntervals(span, waits)) this.store.addInterval(interval);
+  }
+
   /** The latest usage reading a step's stream gave, a copy; null when none has since the app started. */
   usage(): UsageReading | null {
     const r = this.usageReading;
@@ -909,13 +998,24 @@ export class Runner {
         this.server.answer(effect.id, effect.allow);
         return;
       case 'RunStep':
-        this.track(after.id, this.runStep(after.id, effect, before.waiting?.kind === 'question'));
+        // A lean job's understand is the app writing the brief from the request: no Claude session (D58).
+        if (effect.step === 'understand' && leanOf(after)) {
+          this.track(after.id, this.leanUnderstand(after.id));
+          return;
+        }
+        // A run held on a budget card was an answer to a question too, if it was: Continue gives it the same prompt.
+        this.track(after.id, this.runStep(after.id, effect, before.waiting?.kind === 'question' || (before.waiting?.kind === 'budget' && before.waiting.held.answering)));
         return;
       case 'OpenPr':
         this.track(
           after.id,
           this.appStep(after.id, 'open-pr', async (w, job) => {
+            // The mirrors are read first: a bad setting stops the step before anything is pushed.
+            const mirrors = mirrorsOf(this.repos.config(job.repoPath));
             const { prUrl, fallbackWhy } = await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings, this.prRemote(job));
+            // The PR remote has the branch (a failed push threw above, so no mirror was tried). Now each mirror, each its own
+            // result: a failure is a card on the job, never a failed step.
+            if (effect.pushBranch) await this.pushToMirrors(job.id, w, mirrors);
             // On TFS the app makes the PR itself. Only when it couldn't is the link its create-PR page: the title and
             // description are then kept for Nick to paste there, with why.
             return fallbackWhy !== undefined ? { prUrl, prDraft: { ...prText(w, job, effect.openFindings), why: fallbackWhy } } : { prUrl };
@@ -985,6 +1085,12 @@ export class Runner {
       case 'EndHold':
         this.endHold(after.id);
         return;
+      case 'MirrorTrunk':
+        this.followMirrors(after);
+        return;
+      case 'RetryMirror':
+        void this.retryMirror(after.id, effect);
+        return;
       case 'AddPhase':
         // After this dispatch has saved the job as adding: PhaseAdded comes back as its own dispatch.
         setImmediate(() => this.addPhase(after.id));
@@ -1032,7 +1138,7 @@ export class Runner {
       return;
     }
     const steps = recipe.steps;
-    const plan = (known: string | null, error?: string): void =>
+    const plan = (known: string | null, error?: string): void => {
       this.sendPlan(job.id, {
         type: 'DeployPlanned',
         mode,
@@ -1042,6 +1148,8 @@ export class Runner {
         lines: steps.map((s) => s.name),
         ...(error === undefined ? {} : { error }),
       });
+      if (known !== null && error === undefined && mode === 'card') void this.warnOfCheckout(job, config, known);
+    };
     if (sha !== null) {
       plan(sha);
       return;
@@ -1069,6 +1177,15 @@ export class Runner {
     if (sha !== null && running !== null && running.toLowerCase().startsWith(sha.toLowerCase())) return false;
     this.restartHeldBy ??= jobId;
     return this.restartHeldBy === jobId;
+  }
+
+  /**
+   * While the card asks: if the checkout would stop the deploy's first step, says so on the card now, so Nick needn't
+   * press Deploy now to find out. Reads only, and says nothing it isn't sure of (`preflightDeploy`).
+   */
+  private async warnOfCheckout(job: Job, config: RepoConfig, sha: string): Promise<void> {
+    const warning = await preflightDeploy(this.exec, job.repoPath, config, sha).catch(() => null);
+    if (warning !== null && !this.halted) this.dispatch(job.id, { type: 'DeployChecked', warning });
   }
 
   private sendPlan(jobId: string, event: Extract<JobEvent, { type: 'DeployPlanned' }>): void {
@@ -1185,6 +1302,146 @@ export class Runner {
     this.deploys.set(key, tracked);
   }
 
+  /**
+   * Pushes the job's branch to each mirror and tells the machine of every result: a failure is a mirror card on the job
+   * (never a failed step), a success clears an earlier card for that mirror and notes it. Never throws. With no mirrors it
+   * does nothing, and makes no git call.
+   */
+  private async pushToMirrors(jobId: string, w: Pick<Workspace, 'worktree' | 'branch'>, mirrors: string[]): Promise<void> {
+    if (mirrors.length === 0) return;
+    const results = await mirrorBranch(this.exec, w, mirrors);
+    if (this.halted) return;
+    for (const r of results) this.reportMirrorPush(jobId, w.branch, r);
+  }
+
+  private reportMirrorPush(jobId: string, branch: string, r: MirrorPush): void {
+    if (!r.ok) {
+      this.dispatch(jobId, { type: 'MirrorFailed', issue: { remote: r.remote, kind: 'push', why: r.why ?? 'no reason given', branch } });
+      return;
+    }
+    const job = this.store.getJob(jobId);
+    if (job && mirrorIssuesOf(job).some((i) => i.remote === r.remote && i.kind === 'push')) {
+      this.dispatch(jobId, { type: 'MirrorDone', remote: r.remote, kind: 'push' });
+    } else {
+      this.opts.notify?.(jobId, `mirrored to ${r.remote}`);
+    }
+  }
+
+  /**
+   * The PR merged: each mirror's trunk follows the PR remote's, as a fast-forward only (`followTrunk`). Queued behind any
+   * other follow of the same checkout. A repo with no mirrors makes no git call. A setting that doesn't read is a card.
+   */
+  private followMirrors(job: Job): void {
+    let mirrors: string[];
+    let prRemote: string;
+    try {
+      const config = this.repos.config(job.repoPath);
+      mirrors = mirrorsOf(config);
+      prRemote = prRemoteOf(config);
+    } catch (err) {
+      setImmediate(() => this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote: 'mirrors', kind: 'trunk', why: err instanceof Error ? err.message : String(err) } }));
+      return;
+    }
+    if (mirrors.length === 0) return;
+    this.queueMirrors(job.repoPath, async () => {
+      if (!existsSync(job.repoPath)) {
+        for (const remote of mirrors) this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote, kind: 'trunk', why: `the checkout is gone: ${job.repoPath}` } });
+        return;
+      }
+      const results = await followTrunk(this.exec, job.repoPath, prRemote, job.baseBranch, mirrors);
+      if (this.halted) return;
+      for (const r of results) {
+        if (r.state === 'failed') {
+          this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote: r.remote, kind: 'trunk', why: r.why ?? 'no reason given' } });
+        } else if (r.state === 'diverged') {
+          const why = `${r.remote}'s ${job.baseBranch} has diverged from ${prRemote}'s: nothing was pushed. Bring it back in line by hand`;
+          this.dispatch(job.id, { type: 'MirrorFailed', issue: { remote: r.remote, kind: 'diverged', why } });
+        } else {
+          this.clearMirrorIssues(job.id, r.remote, ['trunk', 'diverged']);
+          if (r.state === 'pushed') this.opts.notify?.(job.id, `mirrored ${job.baseBranch} to ${r.remote}`);
+        }
+      }
+    });
+  }
+
+  /** Runs one mirror task for a checkout once the one before it has ended. */
+  private queueMirrors(repoPath: string, task: () => Promise<void>): Promise<void> {
+    const key = repoKey(repoPath);
+    const before = this.mirrorRuns.get(key) ?? Promise.resolve();
+    const tracked: Promise<void> = before
+      .catch(() => {})
+      .then(() => (this.halted ? undefined : task()))
+      // A task answers for its own failures with a card; one that still throws must never be an unhandled rejection.
+      .catch(() => {})
+      .finally(() => {
+        if (this.mirrorRuns.get(key) === tracked) this.mirrorRuns.delete(key);
+      });
+    this.mirrorRuns.set(key, tracked);
+    return tracked;
+  }
+
+  /** Takes off the job's mirror issues of these kinds for a remote that now has what it should. */
+  private clearMirrorIssues(jobId: string, remote: string, kinds: ('push' | 'trunk' | 'diverged')[]): void {
+    for (const kind of kinds) {
+      const job = this.store.getJob(jobId);
+      if (job && mirrorIssuesOf(job).some((i) => i.remote === remote && i.kind === kind)) this.dispatch(jobId, { type: 'MirrorDone', remote, kind });
+    }
+  }
+
+  /**
+   * Nick's Retry on a mirror's card: that one push again, the job's branch (from its worktree, or the checkout while the
+   * worktree is gone: the branch is in both) or the trunk. The answer is MirrorDone (the card goes) or MirrorFailed (the
+   * card stays, with the new reason). A mirror no longer in the repo's `mirrors` isn't pushed to.
+   */
+  private async retryMirror(jobId: string, e: { remote: string; kind: 'push' | 'trunk'; branch?: string }): Promise<void> {
+    const key = `${jobId}:${e.remote}:${e.kind}`;
+    if (this.mirrorRetries.has(key)) return;
+    this.mirrorRetries.add(key);
+    const failed = (why: string): void => {
+      if (!this.halted) this.dispatch(jobId, { type: 'MirrorFailed', issue: { remote: e.remote, kind: e.kind, why, ...(e.branch === undefined ? {} : { branch: e.branch }) } });
+    };
+    try {
+      const job = this.mustGetJob(jobId);
+      let mirrors: string[];
+      let prRemote: string;
+      try {
+        const config = this.repos.config(job.repoPath);
+        mirrors = mirrorsOf(config);
+        prRemote = prRemoteOf(config);
+      } catch (err) {
+        failed(err instanceof Error ? err.message : String(err));
+        return;
+      }
+      if (!mirrors.includes(e.remote)) {
+        failed(`${e.remote} is no longer one of this repo's mirrors in repos.json`);
+        return;
+      }
+      if (e.kind === 'push') {
+        const w = this.store.getWorkspace(jobId);
+        const branch = e.branch ?? w?.branch ?? '';
+        const worktree = w && existsSync(w.worktree) ? w.worktree : job.repoPath;
+        const [r] = await mirrorBranch(this.exec, { worktree, branch }, [e.remote]);
+        if (this.halted) return;
+        if (r) this.reportMirrorPush(jobId, branch, r);
+        return;
+      }
+      await this.queueMirrors(job.repoPath, async () => {
+        const [r] = await followTrunk(this.exec, job.repoPath, prRemote, job.baseBranch, [e.remote]);
+        if (this.halted || !r) return;
+        if (r.state === 'failed') failed(r.why ?? 'no reason given');
+        else if (r.state === 'diverged') {
+          this.dispatch(jobId, { type: 'MirrorFailed', issue: { remote: e.remote, kind: 'diverged', why: `${e.remote}'s ${job.baseBranch} has diverged from ${prRemote}'s: nothing was pushed. Bring it back in line by hand` } });
+          this.clearMirrorIssues(jobId, e.remote, ['trunk']);
+        } else {
+          this.clearMirrorIssues(jobId, e.remote, ['trunk', 'diverged']);
+          if (r.state === 'pushed') this.opts.notify?.(jobId, `mirrored ${job.baseBranch} to ${e.remote}`);
+        }
+      });
+    } finally {
+      this.mirrorRetries.delete(key);
+    }
+  }
+
   /** Ends restart-self's hold on the queue, if this job's deploy is the one holding it. */
   private releaseRestart(jobId: string): void {
     this.releaseHold(jobId);
@@ -1198,7 +1455,15 @@ export class Runner {
   private async holdForRestart(jobId: string, sha: string, checkout: string, waiting: (count: number) => void): Promise<void | 'not-needed'> {
     if (!this.opts.restartApp) throw new Error('restart-self runs only in the app run from its checkout, not the dev host or an installed copy: restart ARIADNE by hand');
     if (await this.alreadyRuns(sha, checkout)) return 'not-needed';
-    await this.restartWhenIdle(jobId, waiting);
+    // restartWhenIdle runs synchronously up to its first await: the hold is taken and the count reported, so the deploy
+    // is already held when Force restart now looks. With nothing running nothing is held, and nothing is stopped.
+    const waited = this.restartWhenIdle(jobId, waiting);
+    if (this.store.getJob(jobId)?.deploy?.force === true && restartHeld(this.store.getJob(jobId)?.deploy)) {
+      const why = this.restartNow(jobId);
+      // A refusal (a PR being opened) leaves the restart waiting as normal; the held block's button stays available.
+      if (why !== null) this.opts.notify?.(jobId, `Force restart now: ${why}`);
+    }
+    await waited;
     waiting(0);
   }
 
@@ -1272,13 +1537,18 @@ export class Runner {
    * Restart now, on a held restart (`jobId`'s deploy, waiting for running steps): every running step is stopped as a
    * stop does (its job stopped with Resume, its session and worktree kept, its run ended, its claude ended), then the
    * restart goes ahead as it would once the steps had ended. Refused while a PR is being opened. The window asks first,
-   * naming each step; this is called only on Yes. Returns why not, or null.
+   * naming each step; this is called only on Yes. Returns why not, or null. `update` is Restart to install's hold: the
+   * same stop, with no job or deploy behind it.
    */
   restartNow(jobId: string): string | null {
     if (this.halted) return 'the app is stopping';
-    const job = this.store.getJob(jobId);
-    if (!job) return `no job ${jobId}`;
-    if (!restartHeld(job.deploy) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
+    if (jobId === UPDATE_HOLDER) {
+      if (this.restartHeldBy !== UPDATE_HOLDER) return "Restart to install isn't waiting for running steps";
+    } else {
+      const job = this.store.getJob(jobId);
+      if (!job) return `no job ${jobId}`;
+      if (!restartHeld(job.deploy) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
+    }
     const running = this.store.allJobs().filter((j) => j.running && j.id !== jobId);
     if (running.some((j) => j.step === 'open-pr')) return OPENING_PR_REFUSAL;
     for (const j of running) {
@@ -1288,7 +1558,7 @@ export class Runner {
         this.server.answer(id, false);
         this.store.approvalAnswered(id, this.now(), "denied: stopped for ARIADNE's restart");
       }
-      for (const run of this.store.unfinishedRuns()) if (run.jobId === j.id) this.store.endRun(run.id, this.now(), 'stopped');
+      for (const run of this.store.unfinishedRuns()) if (run.jobId === j.id) this.endRun(run.id, 'stopped');
       const live = this.live.get(j.id);
       if (live) {
         live.stoppedForRestart = true;
@@ -1601,6 +1871,10 @@ export class Runner {
         await hold.released;
         if (this.halted) return;
       }
+      // A budget limit reached holds this run on a card instead of starting it (never mid-run: nothing is killed). Checked
+      // here, as a run is about to start, so every way a step starts (the machine's next step, an answer, Resume, a restart)
+      // meets it. No model call: the check reads what is stored.
+      if (this.pauseForBudget(jobId, e, answering)) return;
       const claude = this.claude();
       if (claude === null) {
         throw new SignInError({ tool: 'claude', missing: true }, "claude isn't installed: install it from the Setup screen, and the step carries on");
@@ -1650,7 +1924,8 @@ export class Runner {
       const repo = plain ? {} : this.repos.config(job.repoPath);
       // The size limits, read fresh like every repo setting: a bad value stops the step, never silently the default.
       const sized = ['understand', 'plan', 'build', 'fix'].includes(e.step) && !plain;
-      const limits = sized ? limitsOf(repo) : null;
+      // A project job's own limits (Options) go over the repo's; a settings.json that doesn't read gives the repo's alone.
+      const limits = sized ? limitsOf(repo, job.project ? projectSizeLimits(this.opts.dataDir, job.project.project) : null) : null;
       if (limits !== null && 'error' in limits) {
         throw new Error(`repos.json's size limits for ${repoNameOf(job.repoPath, repo)}: ${limits.error}. Fix it, then Resume`);
       }
@@ -1670,6 +1945,8 @@ export class Runner {
           investigate: searchRepos ? { repos: searchRepos } : null,
           planning,
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
+          carriedOn: carriedOnLines(job.sizeOverrides),
+          limits: limits !== null && !('error' in limits) ? limits : null,
         },
         e.message,
         answering ? question : null,
@@ -1739,7 +2016,7 @@ export class Runner {
       if (this.halted) return;
       if (resume && !live.cancelled && !live.stoppedForRestart && result.init === null && /no conversation found/i.test(result.stderrTail)) {
         // The app stopped before the session was first written. Start it under the same id.
-        this.store.endRun(attempt.id, this.now(), 'no-session');
+        this.endRun(attempt.id, 'no-session');
         resume = false;
         attempt = runOnce();
         runId = attempt.id;
@@ -1760,7 +2037,9 @@ export class Runner {
       if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled && !live.stoppedForRestart) {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
+        const mirrors = mirrorsOf(this.repos.config(job.repoPath));
         await pushJobBranch(this.exec, w, this.prRemote(job));
+        await this.pushToMirrors(jobId, w, mirrors);
         await endUpdate(this.exec, w);
         this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
         outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
@@ -1791,11 +2070,51 @@ export class Runner {
     if (this.halted) return;
     if (runId !== null) {
       const r = result?.result;
-      this.store.endRun(runId, this.now(), live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd, usage: r?.usage, modelUsage: r?.modelUsage });
+      this.endRun(runId, live.cancelled ? 'cancelled' : outcome.kind, { durationMs: r?.durationMs, numTurns: r?.numTurns, costUsd: r?.costUsd, usage: r?.usage, modelUsage: r?.modelUsage });
     }
     // A cancelled run is no failure of its step: the job has ended anyway.
     const model = chosen !== null && !live.cancelled ? { model: chosen.model } : {};
     this.dispatch(jobId, { type: 'StepEnded', step: e.step, outcome, ...(friction === null ? {} : { friction }), ...model });
+  }
+
+  /**
+   * The budget (src/core/budget.ts) for the job, per limit: its project's, else its repo's, else Options', else the history
+   * default; plus what Continue has added. A repo's budget that doesn't read throws (the step stops: fix it, then Resume).
+   */
+  private budgetFor(job: Job): EffectiveBudget {
+    const plain = job.kind === 'investigate' || job.kind === 'plan-phase';
+    const repos = this.repos.list();
+    const config = plain ? {} : this.repos.config(job.repoPath);
+    const repo = budgetOf(config, repoNameOf(job.repoPath, config));
+    if ('error' in repo) throw new Error(`${repo.error}. Fix it, then Resume`);
+    const projectName = job.project?.project ?? job.planning?.project ?? null;
+    const project = projectName === null ? null : (readProjects(this.opts.dataDir, repos).projects.find((p) => p.name.toLowerCase() === projectName.toLowerCase())?.budget ?? null);
+    return effectiveBudget({
+      defaults: budgetDefaults(this.store.allJobs(), this.store.allRuns()),
+      settings: readBudgetSettings(this.opts.dataDir).budget,
+      repo: repo.budget,
+      project,
+      extra: job.budgetExtra ?? null,
+    });
+  }
+
+  /** Holds the run about to start on a budget card when a limit is reached. True when it did: the caller starts nothing. */
+  private pauseForBudget(jobId: string, e: Extract<Effect, { type: 'RunStep' }>, answering: boolean): boolean {
+    const job = this.mustGetJob(jobId);
+    const hit = budgetHit(this.store.runsFor(jobId), this.budgetFor(job), e.step, e.session.mode === 'resume' ? e.session.sessionId : null);
+    if (hit === null) return false;
+    const folder = this.store.getWorkspace(jobId)?.worktree ?? null;
+    const read = (file: HandoverFile): string | null => {
+      try {
+        return folder === null ? null : readHandover(folder, file);
+      } catch {
+        return null;
+      }
+    };
+    const steps = [...new Set(this.store.runsFor(jobId).map((r) => r.step as string))];
+    const handoff = budgetHandoff(steps, { summary: read('summary.md'), doneWhen: read('done-when.md'), plan: read('plan.md'), findings: read('findings.md') });
+    this.dispatch(jobId, { type: 'BudgetHit', ...hit, handoff, held: { step: e.step, session: e.session, message: e.message, answering } });
+    return true;
   }
 
   /** The settings for the next run: the host's port, else models.json. */
@@ -1864,6 +2183,27 @@ export class Runner {
     if (typeof project === 'string') return project;
     const checked = parsePhasePlan(planMd, project, repos);
     return typeof checked === 'string' ? checked : null;
+  }
+
+  /**
+   * A lean job's understand (D58): the worktree is made, and brief.md and done-when.md are written from the request, with
+   * no Claude run and no cost. It ends as understand does, saying nothing is to be planned, so the job goes to build.
+   */
+  private async leanUnderstand(jobId: string): Promise<void> {
+    let outcome: StepOutcome;
+    try {
+      await this.moving.get(jobId);
+      const job = this.mustGetJob(jobId);
+      const w = await this.workspace(job);
+      const lean = leanBrief(job.request);
+      writeHandover(w.worktree, 'brief.md', lean.brief);
+      writeHandover(w.worktree, 'done-when.md', `${lean.doneWhen}\n`);
+      outcome = { kind: 'finished', check: { briefExists: true, doneWhenExists: true, visibleChange: false, title: lean.title, summary: lean.summary } };
+    } catch (err) {
+      outcome = { kind: 'failed', reason: err instanceof Error ? err.message : String(err) };
+    }
+    if (this.halted) return;
+    this.dispatch(jobId, { type: 'StepEnded', step: 'understand', outcome });
   }
 
   private async appStep(
@@ -1980,7 +2320,7 @@ export class Runner {
     if (!this.opts.assessApprovals || claude === null) return { ...approval, reason: must ?? hostWhy ?? "this step's rules don't let it through on their own" };
     const git = async (args: string[]): Promise<string> =>
       (await this.exec('git', ['-C', live.folder ?? '', ...args]).catch(() => null))?.stdout ?? '';
-    const verdict = await assess(this.exec, claude, this.env, this.opts.dataDir, {
+    const assessed = await assess(this.exec, claude, this.env, this.opts.dataDir, {
       step: job.step ?? 'unknown',
       folder: live.folder,
       request: job.request,
@@ -1989,10 +2329,32 @@ export class Runner {
       recent: [...live.recent],
       changes: `${await git(['status', '--short'])}\n${await git(['diff', 'HEAD'])}`,
     });
-    if (must === null && hostWhy === null && verdict.call === 'allow' && verdict.local) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
+    const { verdict } = assessed;
+    const letThrough = must === null && hostWhy === null && verdict.call === 'allow' && verdict.local;
+    // One row per check, with what the call consumed: the scorecard's measure of whether the checks pay their way. The
+    // command itself is never kept, only its class. No other claude call is made here.
+    this.recordCheck(jobId, job, approval, assessed, letThrough);
+    if (letThrough) return this.ranWithoutAsking(jobId, job, approval, verdict.why);
     // The why must agree with what the command does: a command that only reads is never put down as an install or change.
     const why = cardReason(must, verdict.call === 'allow' && verdict.local, command ?? '');
     return { ...approval, reason: why ?? hostWhy ?? checkReason(verdict), verdict };
+  }
+
+  private recordCheck(jobId: string, job: Job, approval: PendingApproval, a: Assessed, letThrough: boolean): void {
+    this.store.recordSafetyCheck({
+      jobId,
+      step: job.step ?? 'unknown',
+      at: this.now(),
+      actionClass: actionClassOf(approval.tool, approval.summary),
+      verdict: letThrough ? 'allow-local' : 'card',
+      savedCard: letThrough,
+      inputTokens: a.usage?.input ?? null,
+      outputTokens: a.usage?.output ?? null,
+      cacheCreationTokens: a.usage?.cacheCreation ?? null,
+      cacheReadTokens: a.usage?.cacheRead ?? null,
+      costUsd: a.costUsd,
+      modelUsage: a.modelUsage,
+    });
   }
 
   /** The host's approver's answer; one that throws or answers something else is taken as ask, so a card shows. */

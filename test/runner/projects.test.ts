@@ -860,3 +860,75 @@ describe('a hard planned job (check 10)', () => {
     expect(errors[0]?.reason).toContain('"hard" is true or false');
   });
 });
+
+describe('a lean project and lean planned jobs (D58)', () => {
+  const leanOn = (body: ReturnType<typeof testProject>, id: string, lean: unknown): void => {
+    (body.phases[0]!.jobs.find((j) => j.id === id) as { lean?: unknown }).lean = lean;
+  };
+
+  it('"lean": true on the project or a planned job resolves with the flag; missing or false resolves with no such field', () => {
+    writeProject('test.json', { ...testProject(), lean: true });
+    expect(readProjects(dir, REPOS).projects[0]!.lean).toBe(true);
+    writeProject('test.json', { ...testProject(), lean: false });
+    expect('lean' in readProjects(dir, REPOS).projects[0]!).toBe(false);
+    writeProject('test.json', testProject());
+    expect('lean' in readProjects(dir, REPOS).projects[0]!).toBe(false);
+    const body = testProject();
+    leanOn(body, 'A', true);
+    leanOn(body, 'C', false);
+    writeProject('test.json', body);
+    expect(readProjects(dir, REPOS).projects[0]!.phases[0]!.jobs.map((j) => [j.id, j.lean])).toEqual([
+      ['A', true],
+      ['C', false],
+    ]);
+  });
+
+  it('refuses a "lean" that is not true or false, on the project or a job, naming it', () => {
+    writeProject('test.json', { ...testProject(), lean: 'yes' });
+    expect(readProjects(dir, REPOS).errors[0]?.reason).toContain('"lean" is true or false');
+    const body = testProject();
+    leanOn(body, 'A', 'yes');
+    writeProject('test.json', body);
+    expect(readProjects(dir, REPOS).errors[0]?.reason).toContain('"lean" is true or false');
+  });
+
+  it('every job of a lean project starts lean; a job saying false starts full; nothing set starts full', async () => {
+    const body = { ...testProject(), lean: true };
+    leanOn(body, 'C', false);
+    writeProject('test.json', body);
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    expect(await p.start('Test', 'A', false)).toBeNull();
+    expect(await p.start('Test', 'C', false)).toBeNull();
+    expect(calls.map((c) => [c.project?.plannedId, c.lean])).toEqual([
+      ['A', true],
+      ['C', undefined],
+    ]);
+    expect(jobOf('A').lean).toBe(true);
+    expect('lean' in jobOf('C')).toBe(false);
+  });
+
+  it('a project that says nothing starts its jobs full', async () => {
+    writeProject('test.json', testProject());
+    const { add, calls } = fakeAdd();
+    expect(await projects(add).start('Test', 'A', false)).toBeNull();
+    expect('lean' in calls[0]!).toBe(false);
+    expect('lean' in jobOf('A')).toBe(false);
+  });
+
+  it('a planned job saying true is lean in a project that says nothing, and a hard job is never started lean', async () => {
+    const body = testProject();
+    leanOn(body, 'A', true);
+    (body.phases[0]!.jobs.find((j) => j.id === 'C') as { lean?: boolean; hard?: boolean }).lean = true;
+    (body.phases[0]!.jobs.find((j) => j.id === 'C') as { hard?: boolean }).hard = true;
+    writeProject('test.json', body);
+    const { add, calls } = fakeAdd();
+    const p = projects(add);
+    expect(await p.start('Test', 'A', false)).toBeNull();
+    expect(await p.start('Test', 'C', false)).toBeNull();
+    expect(calls.map((c) => [c.project?.plannedId, c.lean, c.hard])).toEqual([
+      ['A', true, undefined],
+      ['C', undefined, true],
+    ]);
+  });
+});

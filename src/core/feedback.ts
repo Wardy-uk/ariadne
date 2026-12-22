@@ -45,7 +45,7 @@ export const FEEDBACK_TYPE_LABEL: Record<FeedbackType | 'friction', string> = {
 };
 
 /** The screens a person may send from: the header's views, and a job's or a project's screen. */
-export const FEEDBACK_SCREENS = ['agents', 'happening', 'plans', 'chat', 'cost', 'setup', 'options', 'about', 'job', 'project'] as const;
+export const FEEDBACK_SCREENS = ['agents', 'happening', 'plans', 'goals', 'chat', 'cost', 'setup', 'options', 'about', 'job', 'project'] as const;
 export type FeedbackScreen = (typeof FEEDBACK_SCREENS)[number];
 
 /** What the window's form sends. The version and the copy are added by the app, never taken from the window. */
@@ -73,6 +73,28 @@ export interface FeedbackItem {
   copy: string;
   /** A PNG of the window, kept in the data folder until sent; null when none. */
   screenshot: string | null;
+  /**
+   * An agent's note a person has read and approved for sending. Missing (every note saved before review existed) is not
+   * reviewed. Kept in the stored JSON, so no table changes.
+   */
+  reviewed?: boolean;
+}
+
+/** An agent's note that no one has approved yet: it is never sent. A person's own item is never held. */
+export function needsReview(item: Pick<FeedbackItem, 'source' | 'reviewed'>): boolean {
+  return item.source === 'agent' && item.reviewed !== true;
+}
+
+/** Why an unreviewed note stays queued. */
+export const HELD_FOR_REVIEW = 'held for review: send it from Review friction notes';
+
+/** One note for the review list: the exact text that would be posted (masked, as `textsOf` makes it). */
+export interface ReviewItem {
+  id: number;
+  jobId: string | null;
+  jobTitle: string | null;
+  summary: string;
+  description: string;
 }
 
 export interface FeedbackSettings {
@@ -352,13 +374,16 @@ export interface FeedbackLineInput {
   /** Items kept for a reason other than the cap, with the newest why. */
   kept: number;
   why: string | null;
-  /** Agent items held by the cap until tomorrow. */
+  /** Agent items held by the cap until tomorrow (reviewed ones only). */
   waitingForTomorrow: number;
   sentToday: number;
+  /** Agent notes no one has reviewed yet. */
+  toReview: number;
 }
 
 export function feedbackLineOf(s: FeedbackLineInput): string | null {
   const parts: string[] = [];
+  if (s.toReview > 0) parts.push(`${s.toReview} friction ${s.toReview === 1 ? 'note' : 'notes'} to review`);
   if (s.kept > 0) parts.push(`${s.kept} feedback ${s.kept === 1 ? 'item' : 'items'} kept: ${s.why ?? 'not sent yet'}. ARIADNE will send ${s.kept === 1 ? 'it' : 'them'} when it can`);
   if (s.waitingForTomorrow > 0) {
     parts.push(`${s.waitingForTomorrow} friction ${s.waitingForTomorrow === 1 ? 'note waits' : 'notes wait'} for tomorrow (${s.sentToday} sent today, ${AGENT_DAILY_CAP} a day at most)`);

@@ -1,8 +1,8 @@
 // The handover files in a job's worktree, and what the runner reads from them when a step ends.
 // The machine decides whether what it found is enough; this only reports.
 
-import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
 import { type DataGuards, NO_GUARDS, assessDataRequest, fixOffered, parseGuards } from '../core/datacard.js';
 import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
@@ -66,6 +66,13 @@ export function handoverPath(worktree: string, file: HandoverFile): string {
 export function readHandover(worktree: string, file: HandoverFile): string | null {
   const path = handoverPath(worktree, file);
   return existsSync(path) ? readFileSync(path, 'utf8') : null;
+}
+
+/** Writes a handover file the app makes itself (a lean job's brief), making the folder if the worktree has none yet. */
+export function writeHandover(worktree: string, file: HandoverFile, text: string): void {
+  const path = handoverPath(worktree, file);
+  mkdirSync(dirname(path), { recursive: true });
+  writeFileSync(path, text);
 }
 
 export function removeHandover(worktree: string, file: HandoverFile): void {

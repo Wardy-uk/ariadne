@@ -6,7 +6,9 @@
 //   no job: offered once every job it depends on has merged (and it isn't skipped), else waiting;
 //   its newest job not in Done: running; in Done through PrMerged (`closed` null): merged; closed: ended.
 
+import type { Budget } from './budget.js';
 import type { Job, Stage } from './job.js';
+import { maskSecrets } from './secrets.js';
 import type { Dismissal } from './upnext.js';
 
 /**
@@ -43,6 +45,16 @@ export interface PlannedJob {
   ticket?: string;
   /** `"hard": true`: its job runs build and fix on Opus, high (src/core/models.ts). Kept only where true. */
   hard?: boolean;
+  /** `"lean": true|false`: the lean lane for this job (src/core/lean.ts), over its project's setting. Kept where given. */
+  lean?: boolean;
+  /** The NEURO task it was added from (the phone's add-job): kept only where given, so a file without it reads as it did. */
+  neuroTask?: NeuroTask;
+}
+
+/** A NEURO task a planned job came from: its id (`neuroTaskOf`'s rule) and its title, cut and scrubbed. */
+export interface NeuroTask {
+  id: string;
+  title: string;
 }
 
 /**
@@ -115,6 +127,10 @@ export interface ResolvedProject {
   search?: SavedSearch;
   /** `"bypassHandoff": true` in the file: its jobs never raise the "Too big for ARIADNE?" card. Only where true. */
   bypassHandoff?: boolean;
+  /** `"lean": true` in the file: its jobs run the lean lane (src/core/lean.ts) unless a planned job says `"lean": false`. Only where true. */
+  lean?: boolean;
+  /** `"budget": { ... }` in the file: this project's limits (src/core/budget.ts), over the repo's and Options'. Only where given. */
+  budget?: Budget;
 }
 
 export type { ProjectLink } from './job.js';
@@ -236,7 +252,35 @@ export function offersOf(project: ResolvedProject, jobs: Job[], skipped: Set<str
  * Null if Nick may start the planned job now, or why not. `anyway` is Start anyway: it starts a job whose
  * dependencies haven't merged. An ended job may be started again; a skipped one may be started by hand.
  */
-export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[], anyway: boolean): string | null {
+export function canStart(
+  project: ResolvedProject,
+  plannedId: string,
+  jobs: Job[],
+  anyway: boolean,
+  inFlight: InFlight[] = [],
+): string | null {
+  const refusal = startRefusal(project, plannedId, jobs);
+  if (refusal !== null) return refusal;
+  const planned = findPlanned(project, plannedId);
+  if (!planned || planned.repoPath === null) return `${project.name} has no planned job ${plannedId}`;
+  // Start anyway overrides a dependency wait, never a busy repo: one job at a time on a repo, as keep going keeps it.
+  const busy = busyRepoJob(jobs, planned.repoPath, inFlight);
+  if (busy !== null) {
+    return `${plannedId} can't start: ${planned.repo} already has a job on it (${busy}): start it once that job is done`;
+  }
+  const waits = unmergedDeps(project, planned, jobs);
+  if (waits.length > 0 && !anyway) {
+    return `${plannedId} waits on ${waits.join(', ')} to merge first: choose Start anyway to start it before then`;
+  }
+  return null;
+}
+
+/**
+ * The true refusals of a Start, which no waiting can cure: no such planned job, done outside the project, an Add a repo
+ * step, a repo not added or unknown, a problem, already running, already merged. A busy repo and an unmerged dependency
+ * are not here: Start on a busy repo is queued (`Projects.startRequest`), and the dependency check follows.
+ */
+export function startRefusal(project: ResolvedProject, plannedId: string, jobs: Job[]): string | null {
   const planned = findPlanned(project, plannedId);
   if (!planned) return `${project.name} has no planned job ${plannedId}`;
   if (planned.done !== undefined) return `${plannedId} was done outside the project: ${planned.done}`;
@@ -250,10 +294,6 @@ export function canStart(project: ResolvedProject, plannedId: string, jobs: Job[
   const job = jobFor(project.name, plannedId, jobs);
   if (job !== null && jobState(job) === 'running') return `${plannedId} is already running as ${job.id}`;
   if (job !== null && jobState(job) === 'merged') return `${plannedId} has already merged (${job.id})`;
-  const waits = unmergedDeps(project, planned, jobs);
-  if (waits.length > 0 && !anyway) {
-    return `${plannedId} waits on ${waits.join(', ')} to merge first: choose Start anyway to start it before then`;
-  }
   return null;
 }
 
@@ -282,9 +322,32 @@ export interface InFlight {
   repoPath: string;
 }
 
+/** A job holds its repo until it is in Done. */
+function holdsRepo(job: Job): boolean {
+  return job.stage !== 'done' && job.repoPath !== '';
+}
+
+/**
+ * The job (or in-flight start, as `<project>/<id>`) that holds a repo, or null when it is free. A repo is busy while any
+ * job on it is not in Done, whoever started it, or while a start on it is in flight. The one rule behind keep going's
+ * `toAutoStart` and `canStart`.
+ */
+export function busyRepoJob(jobs: Job[], repoPath: string, inFlight: InFlight[] = []): string | null {
+  const key = repoKeyOf(repoPath);
+  const job = jobs.find((j) => holdsRepo(j) && repoKeyOf(j.repoPath) === key);
+  if (job) return job.id;
+  const flying = inFlight.find((f) => repoKeyOf(f.repoPath) === key);
+  return flying ? `${flying.project}/${flying.plannedId}, starting` : null;
+}
+
 /**
  * What keep going starts now: the offered jobs of projects with keep going on, in working order (oldest phase first,
  * then Must, Should, Could, then list position; never a Won't), at most one per repo. A repo is busy while any job on it is not in Done, whoever started it, or while a start on it is in flight.
+ * By band, strictly, per project: a Should or a Could is not started while a higher band has a job waiting in the same
+ * phase or an earlier one (a later phase's Must never holds back an earlier phase's job, the phase order stands).
+ * Waiting is an offered job keep going could start but did not (its repo is busy, or another job took it). An Add a repo
+ * step, a job whose start failed, one in flight, a skipped one and one that waits on an unmerged dependency are not
+ * waiting (a Must needing a Should must not hold that Should back). A job with no band counts as a Should.
  * `failed` holds planned jobs whose start failed since the app started: they wait for Nick.
  * `goalRank` (src/core/goals.ts), when given, puts the offered jobs of every project in goal order first (a stable
  * sort: within one goal rank the order above stands), so the better-ranked goal's job takes a contested repo.
@@ -298,27 +361,201 @@ export function toAutoStart(
   failed: Set<string> = new Set(),
   goalRank?: (project: string, plannedId: string) => number,
 ): { project: ResolvedProject; planned: ResolvedPlanned }[] {
-  const busy = new Set([
-    ...jobs.filter((j) => j.stage !== 'done' && j.repoPath !== '').map((j) => repoKeyOf(j.repoPath)),
-    ...inFlight.map((f) => repoKeyOf(f.repoPath)),
-  ]);
+  const busyAtStart = [...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)), ...inFlight.map((f) => repoKeyOf(f.repoPath))];
   const flying = new Set(inFlight.map((f) => skipKey(f.project, f.plannedId)));
-  const picks: { project: ResolvedProject; planned: ResolvedPlanned }[] = [];
   let offered = projects.filter((p) => keepGoing(p.name)).flatMap((project) => offersOf(project, jobs, skipped).map((planned) => ({ project, planned })));
   if (goalRank) {
     const ranked = offered.map((o) => ({ o, rank: goalRank(o.project.name, o.planned.id) }));
     offered = ranked.sort((a, b) => a.rank - b.rank).map((r) => r.o);
   }
-  for (const { project, planned } of offered) {
-    const key = skipKey(project.name, planned.id);
-    // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
-    if (isAddRepo(planned) || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+  type Offer = { project: ResolvedProject; planned: ResolvedPlanned };
+  /** The jobs keep going takes from `list`, one per free repo, in its order. */
+  const select = (list: Offer[]): Offer[] => {
+    const busy = new Set(busyAtStart);
+    const picks: Offer[] = [];
+    for (const { project, planned } of list) {
+      const key = skipKey(project.name, planned.id);
+      // Adding a repo (cloning, the trust tab) is Nick's: keep going never does it.
+      // A job planned from NEURO (the phone's add-job) is Nick's to start on the laptop: keep going never starts it.
+      if (isAddRepo(planned) || planned.neuroTask !== undefined || planned.repoPath === null || flying.has(key) || failed.has(key)) continue;
+      const repo = repoKeyOf(planned.repoPath);
+      if (busy.has(repo)) continue;
+      busy.add(repo);
+      picks.push({ project, planned });
+    }
+    return picks;
+  };
+  const BANDS = ['must', 'should', 'could'];
+  const bandOf = (o: Offer): number => BANDS.indexOf(moscowOf(o.planned));
+  const phaseOf = (o: Offer): number => o.project.phases.findIndex((ph) => ph.jobs.some((j) => j.id === o.planned.id));
+  const couldStart = (o: Offer): boolean => {
+    const key = skipKey(o.project.name, o.planned.id);
+    return !isAddRepo(o.planned) && o.planned.neuroTask === undefined && o.planned.repoPath !== null && !flying.has(key) && !failed.has(key);
+  };
+  let candidates = offered;
+  for (;;) {
+    const picks = select(candidates);
+    const taken = new Set(picks.map((o) => o.planned));
+    const waiting = offered.filter((o) => couldStart(o) && !taken.has(o.planned));
+    const held = new Set(picks.filter((o) => waiting.some((w) => w.project === o.project && bandOf(w) < bandOf(o) && phaseOf(w) <= phaseOf(o))).map((o) => o.planned));
+    if (held.size === 0) return picks;
+    // A held job takes no repo: the job that lost its repo to it gets another go.
+    candidates = candidates.filter((o) => !held.has(o.planned));
+  }
+}
+
+/**
+ * A queued start: Nick pressed Start on a planned job whose repo was busy. It is a stored request, never a job: it holds
+ * no repo, runs nothing and costs nothing, so one-job-per-repo (`busyRepoJob`) is untouched. `anyway` is whether it was
+ * Start anyway (a dependency wait is overridden when it runs), `at` when Nick first pressed Start, `wont` whether the
+ * planned job was a Won't then (a Won't is Nick's to start by hand, so only a later change to Won't drops it), and
+ * `position` its place in the queue's order.
+ */
+export interface QueuedStart {
+  project: string;
+  plannedId: string;
+  anyway: boolean;
+  at: string;
+  wont: boolean;
+  position: number;
+}
+
+/** A queued start as the window and `ctl queue` show it, in the order the queue runs. */
+export interface QueueEntryView {
+  project: string;
+  plannedId: string;
+  /** The planned job's short title. */
+  title: string;
+  repo: string;
+  /** The job (or in-flight start) holding the repo, or null once the repo is free. */
+  behind: string | null;
+  anyway: boolean;
+  /** The dependencies not merged yet (they hold it unless `anyway`). */
+  waitsOn: string[];
+  at: string;
+  /** Its place in the whole queue, from 1. */
+  place: number;
+  /** The row's words, `queuedLine`. */
+  line: string;
+}
+
+/** The key a queued start goes by, as `skipKey` makes it. */
+export const queueKey = (e: { project: string; plannedId: string }): string => skipKey(e.project, e.plannedId);
+
+/**
+ * Why a queued start can no longer run, or null. It is dropped, with this as its note, never started silently: the
+ * planned job was removed, is now a Won't (it wasn't when queued), was done outside the project, became an Add a repo
+ * step, has a problem, has no repo added, or was started some other way (running or merged).
+ */
+export function queueDropWhy(project: ResolvedProject | null, entry: QueuedStart, jobs: Job[]): string | null {
+  const id = entry.plannedId;
+  if (project === null) return `${id}'s project ${entry.project} is gone`;
+  const planned = findPlanned(project, id);
+  if (!planned) return `${id} was removed from ${project.name}`;
+  if (planned.done !== undefined) return `${id} was done outside the project: ${planned.done}`;
+  if (isAddRepo(planned)) return `${id} is now an Add a repo step`;
+  if (moscowOf(planned) === 'wont' && !entry.wont) return `${id} was made Won't`;
+  if (planned.problem !== null) return `${id} has a problem: ${planned.problem}`;
+  if (planned.repoPath === null) return `${planned.repo} is not added`;
+  const job = jobFor(project.name, id, jobs);
+  if (job !== null && jobState(job) === 'running') return `${id} is already running as ${job.id}`;
+  if (job !== null && jobState(job) === 'merged') return `${id} has already merged (${job.id})`;
+  return null;
+}
+
+/**
+ * Where a new queued start goes by default: before the first queued entry of the same project that comes later in
+ * the project's working order (phase, then Must, Should, Could, then list position), else at the end. `queue` is in
+ * run order. Nick's own moves override it.
+ */
+export function queueInsertIndex(queue: Pick<QueuedStart, 'project' | 'plannedId'>[], project: ResolvedProject, plannedId: string): number {
+  const order = inWorkingOrder(project.phases).map((j) => j.id);
+  const mine = order.indexOf(plannedId);
+  const at = queue.findIndex((e) => e.project === project.name && order.indexOf(e.plannedId) > mine);
+  return at === -1 ? queue.length : at;
+}
+
+/**
+ * What the queue does this pass. It walks `queue` in order (the order Nick sees). An entry that `queueDropWhy` rejects
+ * is dropped. Otherwise it waits while its repo is held by a job not in Done, by a start in flight, by a pick keep going
+ * made this pass (`taken`, repo keys) or by an earlier queued entry starting now: a queued start never overtakes
+ * another start. It also waits, without holding the repo for those behind it, on an unmerged dependency unless it was
+ * queued with Start anyway. Everything else starts. Pure: it starts nothing itself, and never reads keep going's switch.
+ */
+export function queuedToStart(
+  queue: QueuedStart[],
+  projects: ResolvedProject[],
+  jobs: Job[],
+  inFlight: InFlight[],
+  taken: Set<string> = new Set(),
+): { start: QueuedStart[]; drop: { entry: QueuedStart; why: string }[] } {
+  const busy = new Set([...jobs.filter(holdsRepo).map((j) => repoKeyOf(j.repoPath)), ...inFlight.map((f) => repoKeyOf(f.repoPath)), ...taken]);
+  const start: QueuedStart[] = [];
+  const drop: { entry: QueuedStart; why: string }[] = [];
+  for (const entry of queue) {
+    const project = projects.find((p) => p.name === entry.project) ?? null;
+    const why = queueDropWhy(project, entry, jobs);
+    if (why !== null) {
+      drop.push({ entry, why });
+      continue;
+    }
+    const planned = project ? findPlanned(project, entry.plannedId) : null;
+    if (!project || !planned || planned.repoPath === null) continue;
     const repo = repoKeyOf(planned.repoPath);
     if (busy.has(repo)) continue;
+    if (!entry.anyway && unmergedDeps(project, planned, jobs).length > 0) continue;
     busy.add(repo);
-    picks.push({ project, planned });
+    start.push(entry);
   }
-  return picks;
+  return { start, drop };
+}
+
+/**
+ * The row's words for a queued start. A busy repo: "Waiting for ariadne (behind job-abc123)", plus " · Start anyway" when
+ * it was. A free repo but an unmerged dependency (not Start anyway): what it waits on. Otherwise it starts in a moment.
+ */
+export function queuedLine(v: { repo: string; behind: string | null; anyway: boolean; waitsOn: string[] }): string {
+  if (v.behind !== null) return `Waiting for ${v.repo} (behind ${v.behind})${v.anyway ? ' · Start anyway' : ''}`;
+  if (!v.anyway && v.waitsOn.length > 0) return `Queued: starts once ${v.waitsOn.join(', ')} merge${v.waitsOn.length === 1 ? 's' : ''} (or choose Start anyway)`;
+  return 'Queued: starting…';
+}
+
+/**
+ * A queued start's view, or null if its planned job isn't there to show. `place` is from 1; `title` is the planned job's
+ * short title (`plannedTitle`, src/core/title.ts, which imports this file, so the caller makes it).
+ */
+export function queueEntryView(
+  project: ResolvedProject | null,
+  entry: QueuedStart,
+  jobs: Job[],
+  inFlight: InFlight[],
+  place: number,
+  title: (planned: ResolvedPlanned) => string,
+): QueueEntryView | null {
+  const planned = project ? findPlanned(project, entry.plannedId) : null;
+  if (!project || !planned) return null;
+  const behind = planned.repoPath === null ? null : busyRepoJob(jobs, planned.repoPath, inFlight);
+  const waitsOn = unmergedDeps(project, planned, jobs);
+  const words = { repo: planned.repo, behind, anyway: entry.anyway, waitsOn };
+  return { project: project.name, plannedId: entry.plannedId, title: title(planned), ...words, at: entry.at, place, line: queuedLine(words) };
+}
+
+/** A queued planned job in a project's view: its place, what holds it, and whether it was Start anyway. */
+export interface QueuedMark {
+  behind: string | null;
+  anyway: boolean;
+  /** Its place in the whole queue, from 1. */
+  place: number;
+  /** `queuedLine`. */
+  line: string;
+}
+
+/** What `viewOf` is given besides the jobs: the queue in run order, the notes of dropped entries, and starts in flight. */
+export interface ViewExtras {
+  queue?: QueuedStart[];
+  /** A dropped queued start's note, by skipKey: "D44 was made Won't". */
+  notes?: Map<string, string>;
+  inFlight?: InFlight[];
 }
 
 /** A planned job as the window and `ctl project` show it. */
@@ -357,6 +594,10 @@ export interface PlannedView {
   ticket?: string;
   /** Which part of its ticket it is, only when the project has two or more planned jobs with that ticket. */
   part?: PartOf;
+  /** Only while Nick's Start is queued behind a busy repo (or a dependency): a view without a queue is as it always was. */
+  queued?: QueuedMark;
+  /** Only after a queued start was dropped: why ("D44 was made Won't"), kept until Nick starts or queues it again. */
+  queueNote?: string;
 }
 
 export interface ProjectView {
@@ -367,6 +608,8 @@ export interface ProjectView {
   phases: { name: string; progress: PhaseProgress; jobs: PlannedView[] }[];
   /** Its kept Jira search, only when the file has one. */
   search?: SavedSearch;
+  /** Its own budget limits, only when the file has them: the project screen shows them (the file is where they are edited). */
+  budget?: Budget;
 }
 
 export function viewOf(
@@ -375,8 +618,10 @@ export function viewOf(
   skipped: Set<string>,
   keepGoing: boolean,
   errors: Map<string, string> = new Map(),
+  extras: ViewExtras = {},
 ): ProjectView {
   const progress = progressOf(project, jobs);
+  const queue = extras.queue ?? [];
   const partOf = (planned: ResolvedPlanned): PartOf | null => {
     if (planned.ticket === undefined) return null;
     const ids = ticketPartIds(project, planned.ticket);
@@ -388,6 +633,7 @@ export function viewOf(
     file: project.file,
     keepGoing,
     ...(project.search ? { search: project.search } : {}),
+    ...(project.budget ? { budget: project.budget } : {}),
     phases: project.phases.map((phase, i) => ({
       name: phase.name,
       progress: progress[i] ?? { name: phase.name, planned: 0, running: 0, merged: 0, wont: 0 },
@@ -395,6 +641,15 @@ export function viewOf(
         const job = jobFor(project.name, planned.id, jobs);
         const key = skipKey(project.name, planned.id);
         const part = partOf(planned);
+        const at = queue.findIndex((e) => e.project === project.name && e.plannedId === planned.id);
+        const waitsOn = unmergedDeps(project, planned, jobs);
+        const queuedMark = (): QueuedMark => {
+          const entry = queue[at]!;
+          const behind = planned.repoPath === null ? null : busyRepoJob(jobs, planned.repoPath, extras.inFlight ?? []);
+          const words = { repo: planned.repo, behind, anyway: entry.anyway, waitsOn };
+          return { behind, anyway: entry.anyway, place: at + 1, line: queuedLine(words) };
+        };
+        const note = extras.notes?.get(key);
         return {
           id: planned.id,
           request: planned.request,
@@ -406,7 +661,7 @@ export function viewOf(
           questions: planned.questions ?? [],
           done: planned.done ?? null,
           state: plannedState(project, planned, jobs, skipped),
-          waitsOn: unmergedDeps(project, planned, jobs),
+          waitsOn,
           skipped: skipped.has(key),
           problem: planned.problem,
           error: errors.get(key) ?? null,
@@ -417,6 +672,8 @@ export function viewOf(
           movable: unmovable(project, planned, jobs) === null,
           ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),
           ...(part !== null ? { part } : {}),
+          ...(at !== -1 ? { queued: queuedMark() } : {}),
+          ...(note !== undefined ? { queueNote: note } : {}),
         };
       }),
     })),
@@ -764,6 +1021,49 @@ export function ticketHomeLine(key: string, home: { project: string; id: string 
   return `${key.trim().toUpperCase()} is already in ${home.project} as ${home.id}`;
 }
 
+/** A NEURO task id: 1 to 60 plain characters (letters, digits, `_ . : -`). */
+export const NEURO_TASK_ID = /^[\w.:-]{1,60}$/;
+export const NEURO_TITLE_MAX = 120;
+
+/**
+ * A NEURO task as the phone's add-job or a project file gives it (`{ id, title }`), checked and cleaned: the id must
+ * match `NEURO_TASK_ID`; the title is one line, scrubbed of anything that looks like a secret and cut to
+ * `NEURO_TITLE_MAX` (`NEURO task <id>` when none is given). Returns the task, or why not, naming the field.
+ */
+export function neuroTaskOf(raw: unknown): NeuroTask | string {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'neuroTask should be { "id": …, "title": … }';
+  const { id, title } = raw as Record<string, unknown>;
+  if (typeof id !== 'string' || !NEURO_TASK_ID.test(id.trim())) return 'neuroTask.id should be 1 to 60 letters, digits or _ . : -';
+  if (title !== undefined && title !== null && typeof title !== 'string') return 'neuroTask.title should be text';
+  const whole = maskSecrets(typeof title === 'string' ? title : '', '[hidden]').text.replace(/\s+/g, ' ').trim();
+  // Cut at a word where there is one (title.ts does the same, but imports this file).
+  const room = whole.slice(0, NEURO_TITLE_MAX - 1);
+  const line = whole.length <= NEURO_TITLE_MAX ? whole : `${room.includes(' ') ? room.slice(0, room.lastIndexOf(' ')) : room}…`;
+  return { id: id.trim(), title: line || `NEURO task ${id.trim()}` };
+}
+
+/** What `neuroTaskHome` reads of a project: a resolved project or a view both fit. */
+export interface NeuroHolder {
+  name: string;
+  phases: { jobs: { id: string; neuroTask?: { id: string } | undefined }[] }[];
+}
+
+/** Where a NEURO task already is: the project and planned id whose `neuroTask` it is (case ignored), or null. */
+export function neuroTaskHome(projects: NeuroHolder[], id: string): { project: string; id: string } | null {
+  const want = id.trim().toLowerCase();
+  for (const p of projects) {
+    for (const j of p.phases.flatMap((ph) => ph.jobs)) {
+      if (j.neuroTask !== undefined && j.neuroTask.id.toLowerCase() === want) return { project: p.name, id: j.id };
+    }
+  }
+  return null;
+}
+
+/** "NEURO task 41 is already in Ariadne as D22". */
+export function neuroTaskLine(id: string, home: { project: string; id: string }): string {
+  return `NEURO task ${id.trim()} is already in ${home.project} as ${home.id}`;
+}
+
 // A ticket split across repos: several planned jobs of one project with the same `ticket`. Each is a "part", ordered by
 // the project's ordinary `dependsOn`; n and m come from list order, so nothing more is stored in the file.
 
@@ -901,6 +1201,8 @@ export function describeProject(view: ProjectView): string {
         ...(j.questions.length > 0 ? [`asks first: ${j.questions.length}`] : []),
         ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}`] : []),
         ...(j.skipped ? ['skipped'] : []),
+        ...(j.queued ? [j.queued.behind !== null ? `queued behind ${j.queued.behind}` : 'queued', ...(j.queued.anyway ? ['anyway'] : [])] : []),
+        ...(j.queueNote ? [`taken off the queue: ${j.queueNote}`] : []),
         ...(j.problem ? [`problem: ${j.problem}`] : []),
         ...(j.endedReason ? [`ended: ${j.endedReason}`] : []),
         ...(j.error ? [`start failed: ${j.error}`] : []),

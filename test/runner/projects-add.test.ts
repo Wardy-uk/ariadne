@@ -325,7 +325,11 @@ describe('a planned job with a ticket runs as a ticket job (check 8)', () => {
     });
     expect(await p.start('Ariadne', 'D18', false)).toBeNull();
     expect(calls[0]).toMatchObject({ kind: 'ticket', ticketKey: 'ND-9', title: 'ND-9 · Fix the export', project: { project: 'Ariadne', plannedId: 'D18' } });
+    // D19 is on the same repo: while D18's job is on it Start queues D19 (one job per repo), and it starts once that job ends.
     expect(await p.start('Ariadne', 'D19', false)).toBeNull();
+    expect(calls).toHaveLength(1);
+    for (const j of store.allJobs()) store.saveJob({ ...j, stage: 'done', closed: { reason: 'Nick cancelled it' } });
+    await p.tick();
     expect(calls[1]).toMatchObject({ kind: 'build', ticketKey: null });
     expect(calls[1]?.title).toBeUndefined();
   });

@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, 
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { confirmCall, rankCall } from '../../src/app/goals.js';
 import { control } from '../../src/control.js';
 import { createJob } from '../../src/core/job.js';
 import { goalsDirOf, confirmGoal, rankGoals, readGoals } from '../../src/runner/goals.js';
@@ -166,6 +167,68 @@ describe('no goal holds a job, and nothing is committed (check 16)', () => {
     expect(runner.match(/writeFileSync\(/g)).toHaveLength(1);
     expect(runner.match(/renameSync\(/g)).toHaveLength(1);
     expect(runner).toContain("join(dir, `.${INDEX_FILE}.");
+  });
+});
+
+describe('the Goals screen reaches the folder only through rankGoals and confirmGoal', () => {
+  const api = () => ({ goalsRank: async (ids: string[]) => rankGoals(goals, ids), goalsConfirm: async (id: string) => confirmGoal(goals, id) });
+
+  it('a drop re-ranks: the index differs only in its order list, no goal note changes (done-when 2)', async () => {
+    put(join(goals, 'a.md'), note('A', 'p/1'));
+    put(join(goals, 'b.md'), note('B', 'p/2'));
+    put(join(goals, '_index.md'), '---\ntitle: Goals index\norder:\n  - b\n  - a\nconfirmed:\n  - b\nkeep: me\n---\n\nFree text, kept.\n');
+    const before = snapshot(goals);
+    // Drop the second row on the first, then a drop on itself.
+    expect(await rankCall(api(), ['b', 'a'], 1, 0)).toBeNull();
+    const once = snapshot(goals);
+    expect(await rankCall(api(), ['a', 'b'], 0, 0)).toBeNull();
+    expect(snapshot(goals)).toEqual(once);
+    for (const file of Object.keys(before).filter((f) => !f.endsWith('_index.md'))) expect(once[file]).toBe(before[file]);
+    // Every other line (`confirmed:` and `keep:` included) is as it was: only the two order ids swapped.
+    expect(readFileSync(join(goals, '_index.md'), 'utf8')).toBe('---\ntitle: Goals index\norder:\n  - a\n  - b\nconfirmed:\n  - b\nkeep: me\n---\n\nFree text, kept.\n');
+    expect(readGoals(goals).index).toEqual({ order: ['a', 'b'], confirmed: ['b'] });
+  });
+
+  it('Confirm adds the id to confirmed only; the goal reads as confirmed afterwards', async () => {
+    put(join(goals, 'a.md'), note('A', 'p/1'));
+    put(join(goals, '_index.md'), '---\norder: [a]\n---\n');
+    const noteBefore = snapshot(goals)['/a.md'];
+    expect(await confirmCall(api(), 'a')).toBeNull();
+    expect(readGoals(goals).index).toEqual({ order: ['a'], confirmed: ['a'] });
+    expect(snapshot(goals)['/a.md']).toBe(noteBefore);
+  });
+});
+
+describe('the Goals screens and the folder setting touch no goal note and no version control (done-when 9)', () => {
+  const read = (file: string) => readFileSync(file, 'utf8');
+
+  it('the view and the screens are pure: no fs, no git, no child process, no write call', () => {
+    for (const file of ['src/app/goals.ts', 'src/app/renderer/Goals.tsx', 'src/app/renderer/GoalScreen.tsx']) {
+      const text = read(file);
+      expect(text, file).not.toMatch(/node:fs|node:child_process|\bgit\b|execFile|spawn|writeFile|renameSync|rmSync|mkdirSync/i);
+    }
+  });
+
+  it('settings.ts writes one file: settings.json, through a temporary file in the data folder', () => {
+    const text = read('src/runner/settings.ts');
+    expect(text.match(/writeFileSync\(/g)).toHaveLength(1);
+    expect(text.match(/renameSync\(/g)).toHaveLength(1);
+    expect(text).toContain('renameSync(tmp, settingsPath(dataDir))');
+    // saveGoalsDir only looks at the folder (statSync); it never reads or lists it.
+    const save = text.slice(text.indexOf('export function saveGoalsDir'), text.indexOf('/** The runner'));
+    expect(save).not.toMatch(/readdirSync|readFileSync|mkdirSync|writeFileSync|appendFileSync/);
+    expect(save).toContain('statSync(path)');
+  });
+
+  it("main.ts's goals calls reach the folder only through rankGoals and confirmGoal", () => {
+    const main = read('src/app/main.ts');
+    const block = main.slice(main.indexOf('const goalsDone'), main.indexOf('const goalsDone') + 900);
+    expect(block).toContain('rankGoals(');
+    expect(block).toContain('confirmGoal(');
+    expect(block).toContain('saveGoalsDir(');
+    expect(block).not.toMatch(/writeFile|renameSync|mkdirSync|git/);
+    // No other caller writes the goals folder.
+    for (const file of ['src/app/main.ts', 'src/runner/projects.ts']) expect(read(file), file).not.toMatch(/INDEX_FILE|_index\.md.*write/);
   });
 });
 

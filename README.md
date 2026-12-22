@@ -114,10 +114,22 @@ names the branch; run `git switch main`).
 | `npm run engine:build` | Builds the engine and screens packages into `release/` (git-ignored). |
 | `npm run dist` | Builds the Windows installer into `release/installer/`. CI does this from a `v*` tag. |
 
+## CI and releases
+
+**CI** (`.github/workflows/ci.yml`) runs on every pull request and every push to `main`, on `windows-latest`, the
+machine a release is built on: `npm ci`, Electron's files, `npm run typecheck` and `npm test`. A failure shows on the
+pull request, not when a release is cut. It reads the repo and uses no secret.
+
+**A release** is cut by tagging a commit whose CI is green: set `package.json`'s version, merge, check the CI run on
+that commit passed, then tag it `v<version>` and push the tag. `.github/workflows/release.yml` runs the typecheck and
+tests again as its guard, then builds the installer, checks it and publishes it.
+
 ## More
 
 - [`docs/pilot.md`](docs/pilot.md): the installer route, for people who aren't running from a clone, and the first job
   step by step.
+- [`docs/updates.md`](docs/updates.md): how an installed ARIADNE updates itself, when it installs, how to see what
+  version is running, and how to roll back.
 - [`docs/engine.md`](docs/engine.md): the engine's ports and how another host embeds it.
 - [`docs/feedback.md`](docs/feedback.md): how feedback reaches Jira (built-in settings, `feedback.json` an optional
   override).

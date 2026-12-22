@@ -1,6 +1,7 @@
 // The job model. A job is one card: one request, one worktree, several short sessions.
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
+import type { LimitKey, Limits } from './budget.js';
 import type { ModelStep } from './models.js';
 import type { SignInHold } from './signin.js';
 import type { Breach, LimitKind, SizeMeasure } from './size.js';
@@ -141,7 +142,25 @@ export type Wait =
   | CreateRemoteWait
   | ApprovePhaseWait
   | SizeLimitWait
-  | DataRequestWait;
+  | DataRequestWait
+  | BudgetWait;
+
+/** The run a budget pause held back: exactly what the machine was about to start, so Continue starts it unchanged. */
+export interface HeldRun {
+  step: StepName;
+  session: { mode: 'new' } | { mode: 'resume'; sessionId: string };
+  message: string | null;
+  /** The run answers a question (the runner reads question.md for it): kept so Continue gives it the same prompt. */
+  answering: boolean;
+}
+
+/**
+ * A budget limit was reached (src/core/budget.ts), so the run that was about to start is held, not killed: nothing is lost,
+ * and a held resume keeps its session. `spent` and `max` are in the limit's own unit (dollars, rounds, minutes), `raiseBy`
+ * is what Continue adds to that limit, and `handoff` is what has been done so far, from the job's work files. Continue
+ * starts the held run; Stop ends the job as Cancel does.
+ */
+export type BudgetWait = { kind: 'budget'; limit: LimitKey; spent: number; max: number; raiseBy: number; handoff: string; held: HeldRun };
 
 /** A data card's kind: a read (SELECT only) or a fix (a checked UPDATE or DELETE). Both are SQL for a person to run. */
 export type DataKind = 'read' | 'fix';
@@ -384,6 +403,12 @@ export interface Job {
    * card offers to forget exactly this.
    */
   remembered?: RememberedProduct | null;
+  /**
+   * The lean lane (D58; src/core/lean.ts): the app writes the brief itself, so no understand, plan or recheck runs, and the
+   * review is on its own row. Set at launch from the project's or the planned job's `"lean"`, only where true; whether it
+   * applies is `leanOf`. Read `?? false`.
+   */
+  lean?: boolean;
   /** The steps Nick chose Retry on Opus for: they run on Opus, high, on this job from then on. Read `?? []`. */
   opusSteps?: ModelStep[];
   /**
@@ -407,6 +432,43 @@ export interface Job {
   sizeOverrides?: SizeOverride[];
   /** Each data card answered ("I ran this"): a fix card is offered only once a read is here. The result is never kept. Read `?? []`. */
   dataRuns?: DataRun[];
+  /**
+   * A mirror (a repo's `mirrors` in repos.json) the app couldn't push to, or whose trunk has diverged: one card each, by
+   * remote and kind. They count in `waitsOnYou`. Read through `mirrorIssuesOf` (`?? []`).
+   */
+  mirrorIssues?: MirrorIssue[];
+  /** What Continue has added to each budget limit on this job (see `budget.ts`). Read `?? {}`. */
+  budgetExtra?: Limits;
+  /** How many times each budget limit has paused this job: the scorecard's budget hits. Read `?? {}`. */
+  budgetHits?: Partial<Record<LimitKey, number>>;
+}
+
+/**
+ * Something wrong with a mirror remote. `push`: the job's branch didn't reach it. `trunk`: the merged trunk couldn't be
+ * pushed to it. `diverged`: its trunk isn't behind the PR remote's, so nothing was pushed (never forced). `branch` is the
+ * branch of a failed `push`.
+ */
+export interface MirrorIssue {
+  remote: string;
+  kind: 'push' | 'trunk' | 'diverged';
+  why: string;
+  branch?: string;
+}
+
+/** The job's mirror issues, for a job saved before them. */
+export function mirrorIssuesOf(job: Job): MirrorIssue[] {
+  return job.mirrorIssues ?? [];
+}
+
+/** A mirror card's words: "Mirror to gh failed: <why>", or "Mirror gh's trunk has diverged: nothing was pushed". */
+export function mirrorLine(issue: MirrorIssue): string {
+  if (issue.kind === 'diverged') return `Mirror ${issue.remote}'s trunk has diverged: nothing was pushed`;
+  return `Mirror to ${issue.remote} failed: ${issue.why}`;
+}
+
+/** Retry is offered for a failed push, never for a diverged trunk (that needs Nick to bring it back in line by hand). */
+export function mirrorRetryable(issue: MirrorIssue): boolean {
+  return issue.kind !== 'diverged';
 }
 
 /** What triage decided: a code change small enough for ARIADNE, an answer, or a hand off to proper dev. */
@@ -419,8 +481,8 @@ export interface Triage {
 /** The plan card's measure of the plan's file list, with the limits it was held to. */
 export interface PlanSize {
   measure: SizeMeasure;
-  /** The limits it was held to (the repo's `small`, or the defaults). */
-  limits: { files: number; lines: number };
+  /** The limits it was held to (the project's Options setting, the repo's `small`, or the defaults); null is no limit. A job saved before holds numbers only. */
+  limits: { files: number | null; lines: number | null };
 }
 
 /**
@@ -534,6 +596,16 @@ export interface Deploy {
   heldSince?: string | null;
   /** restart-self found ARIADNE already runs this commit (or a later one), so it didn't restart. Read `?? false`. */
   alreadyRunning?: boolean;
+  /**
+   * Nick chose Force restart now on the card: when restart-self is reached, the runner stops any step still
+   * running instead of waiting for it. Set by a yes answer each time (a plain Yes or Retry clears it). Read `?? false`.
+   */
+  force?: boolean;
+  /**
+   * Said while the card asks, before Deploy now is pressed: the checkout has something that would stop the deploy's
+   * first step (the runner's preflight). Goes when the deploy starts. Read `?? null`.
+   */
+  warning?: string | null;
 }
 
 /** restart-self is waiting for running steps to end (the queue held meanwhile). */
@@ -641,6 +713,8 @@ export interface NewJob {
   sizeBypass?: boolean;
   /** The mapping this job's start newly remembered, if any (see `Job.remembered`). */
   remembered?: RememberedProduct | null;
+  /** The lean lane: see `Job.lean`. */
+  lean?: boolean;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -683,6 +757,7 @@ export function createJob(input: NewJob, at: string): Job {
     hard: input.hard ?? false,
     ...(input.sizeBypass === true ? { sizeBypass: true } : {}),
     ...(input.remembered ? { remembered: input.remembered } : {}),
+    ...(input.lean === true ? { lean: true } : {}),
     opusSteps: [],
     stepFailures: [],
   };
@@ -708,7 +783,8 @@ export function waitsOnYou(job: Job): boolean {
     job.approvals.length > 0 ||
     job.stopped !== null ||
     (write !== null && (write.state === 'proposed' || write.state === 'failed')) ||
-    deployWaits(job)
+    deployWaits(job) ||
+    mirrorIssuesOf(job).length > 0
   );
 }
 

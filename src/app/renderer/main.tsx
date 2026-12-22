@@ -15,6 +15,8 @@ import { Chat } from './Chat.js';
 import { CostScreen } from './CostScreen.js';
 import { usageOf } from '../banner.js';
 import { Dashboard } from './Dashboard.js';
+import { GoalScreen } from './GoalScreen.js';
+import { Goals } from './Goals.js';
 import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
 import { ProjectScreen } from './ProjectScreen.js';
@@ -30,7 +32,7 @@ import { AccountHoldContext } from './accountHold.js';
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
  * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'chat' | 'cost' | 'setup' | 'options' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'goals' | 'chat' | 'cost' | 'setup' | 'options' | 'about';
 
 declare global {
   interface Window {
@@ -49,6 +51,8 @@ function App() {
   // Opened from Up next's Add to project: those keys come ticked, not only listed.
   const [projectTick, setProjectTick] = useState(false);
   const [view, setView] = useState<View>('agents');
+  // A goal's screen, from the Goals list: a job opened from it goes Back to it.
+  const [goalId, setGoalId] = useState<string | null>(null);
   const setJobId = useCallback((id: string | null): void => {
     setProjectName(null);
     setJobIdOnly(id);
@@ -97,6 +101,14 @@ function App() {
     };
   }, [load, setJobId]);
 
+  // What the window is showing, for the attended clock: told to the main process when the view or job changes and on
+  // each redraw (`state` is new on every changed signal). Only the last value is kept there, in memory.
+  useEffect(() => {
+    const onJob = jobId !== null && (state?.jobs.some((j) => j.id === jobId) ?? false);
+    const shown = onJob ? 'job' : projectName ? 'project' : view === 'agents' ? 'board' : view;
+    void window.workLoop.showing?.(shown, onJob ? jobId : null)?.catch(() => undefined);
+  }, [state, jobId, projectName, view]);
+
   if (!state) return <p className="page">Loading…</p>;
   const board = boardOf(state.jobs, now);
   // Every job that waits on you, and each tool now signed in to another account than the one confirmed.
@@ -113,8 +125,10 @@ function App() {
   };
   const show = (v: View): void => {
     setJobId(null);
+    setGoalId(null);
     setView(v);
   };
+  const goal = goalId && state.goals ? state.goals.details[goalId] : undefined;
   // The screen the Feedback form says it came from: a job's or a project's over the view, else the view.
   const screen: FeedbackScreen = job ? 'job' : project ? 'project' : view;
   // The screenshot is taken first, so it shows the window as it was, not the form.
@@ -141,6 +155,11 @@ function App() {
         {window.workLoop.costView && (
           <button type="button" className="nav" aria-current={!job && !project && view === 'cost' ? 'page' : undefined} title="What the runs consumed, as API-equivalent cost (an estimate on a seat, not a bill)" onClick={() => show('cost')}>
             Cost
+          </button>
+        )}
+        {state.goals && (
+          <button type="button" className="nav" aria-current={!job && !project && view === 'goals' ? 'page' : undefined} title="Outcomes that point at planned jobs, ranked" onClick={() => show('goals')}>
+            Goals
           </button>
         )}
         <span className="grow" />
@@ -190,6 +209,7 @@ function App() {
           version={version}
           back={() => setJobId(null)}
           others={{ jobs: state.jobs, runs: state.banner.runs, now, open: setJobId }}
+          {...(state.goals?.serves[job.id] ? { serves: state.goals.serves[job.id] } : {})}
         />
       ) : project ? (
         <ProjectScreen
@@ -217,6 +237,12 @@ function App() {
         <Chat />
       ) : view === 'cost' ? (
         <CostScreen usage={usageOf(state.banner.usage, now)} version={version} />
+      ) : view === 'goals' && state.goals ? (
+        goal ? (
+          <GoalScreen goal={goal} back={() => setGoalId(null)} open={setJobId} />
+        ) : (
+          <Goals panel={state.goals} openGoal={setGoalId} />
+        )
       ) : view === 'plans' ? (
         <Plans projects={state.projects} open={setJobId} openProject={openProject} {...(state.modelTags ? { tags: state.modelTags } : {})} />
       ) : (

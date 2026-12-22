@@ -29,14 +29,36 @@ describe('the release workflow', () => {
     expect(steps.indexOf('The tag matches')).toBeLessThan(steps.indexOf('npm run dist'));
   });
 
-  it('names no secret: the one credential is the built-in token, given only to the publish step', () => {
+  it('names no secret: the one credential is the built-in token, given only to the publish step and the update check', () => {
     expect(steps).not.toMatch(/secrets\./);
-    expect(steps.match(/\$\{\{\s*github\.token\s*\}\}/g)).toHaveLength(1);
+    expect(steps.match(/\$\{\{\s*github\.token\s*\}\}/g)).toHaveLength(2);
     expect(steps).not.toMatch(/CSC_LINK|CSC_KEY_PASSWORD|WIN_CSC|NPM_TOKEN|_PASSWORD|_KEY\b/);
-    const publish = steps.slice(steps.indexOf('- name: Publish the release'));
+    const publishAt = steps.indexOf('- name: Publish the release');
+    const followOn = steps.indexOf('update-from-previous:');
+    const publish = steps.slice(publishAt, followOn);
     expect(publish).toContain('GH_TOKEN: ${{ github.token }}');
-    expect(steps.slice(0, steps.indexOf('- name: Publish the release'))).not.toContain('GH_TOKEN');
+    expect(steps.slice(0, publishAt)).not.toContain('GH_TOKEN');
+    // The second use: on the one step of the follow-on job that runs the update check, nowhere else in that job.
+    const after = steps.slice(followOn);
+    expect(after.match(/GH_TOKEN/g)).toHaveLength(1);
+    const checkStep = after.slice(after.indexOf('- name: Update from the previous release'));
+    expect(checkStep).toContain('GH_TOKEN: ${{ github.token }}');
+    expect(after.slice(0, after.indexOf('- name: Update from the previous release'))).not.toContain('GH_TOKEN');
     expect(steps).toMatch(/permissions:\s+contents: write/);
+  });
+
+  it('after publishing, a follow-on job installs the previous release and checks it updates to this one, with read access only', () => {
+    const job = steps.slice(steps.indexOf('update-from-previous:'));
+    expect(job).toMatch(/needs: release\b/);
+    expect(job).toContain('runs-on: windows-latest');
+    expect(job).toMatch(/permissions:\s+contents: read/);
+    expect(job).toMatch(/CI: 'true'/);
+    expect(job).toContain('node scripts/update-e2e.mjs "$GITHUB_REF_NAME" "$GITHUB_REPOSITORY"');
+    // Only this job and its step follow the publish: the release job's own steps are as they were, ending at the publish.
+    expect(steps.slice(0, steps.indexOf('update-from-previous:'))).toContain('gh release create');
+    const jobs = steps.slice(steps.indexOf('\njobs:'));
+    expect(jobs.match(/^  [a-z][\w-]*:$/gm)).toEqual(['  release:', '  update-from-previous:']);
+    expect(job).not.toContain('gh release create');
   });
 
   it('tests, builds, smoke-checks the installer, then publishes it with its manifest', () => {
@@ -57,8 +79,22 @@ describe('nothing publishes from a laptop', () => {
     expect(pkg.scripts['dist']).toContain('--publish never');
   });
 
+  it('the smoke check, which starts the installed app, can fail the run: nothing softens it', () => {
+    const smoke = steps.slice(steps.indexOf('- name: Installer smoke check'), steps.indexOf('- name: Publish the release'));
+    expect(smoke).toContain('node scripts/installer-smoke.mjs');
+    expect(steps).not.toMatch(/continue-on-error|\|\| true/);
+  });
+
   it('only the workflow creates a release', () => {
-    for (const file of ['scripts/release-manifest.mjs', 'scripts/installer-smoke.mjs', 'scripts/installer-smoke-lib.mjs', 'electron-builder.cjs']) {
+    for (const file of [
+      'scripts/release-manifest.mjs',
+      'scripts/installer-smoke.mjs',
+      'scripts/installer-smoke-lib.mjs',
+      'scripts/update-e2e.mjs',
+      'scripts/update-e2e-lib.mjs',
+      'src/app/update-cli.ts',
+      'electron-builder.cjs',
+    ]) {
       expect(readFileSync(file, 'utf8'), file).not.toMatch(/release create|GH_TOKEN|GITHUB_TOKEN/);
     }
   });

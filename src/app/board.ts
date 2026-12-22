@@ -3,11 +3,13 @@
 
 import {
   type ApprovePhaseWait,
+  type BudgetWait,
   type CreateRemoteWait,
   type DataRequestWait,
   type Deploy,
   type JiraWrite,
   type Job,
+  type MirrorIssue,
   type PendingApproval,
   type PrDraft,
   type RepoFoundWait,
@@ -21,16 +23,20 @@ import {
   isAnswered,
   isHandedOff,
   isGitHubPr,
+  mirrorIssuesOf,
+  mirrorLine,
   nextJiraWrite,
   prStillOpen,
   restartHeld,
   shortSha,
   waitsOnYou,
 } from '../core/job.js';
+import { budgetShort } from '../core/budget.js';
 import { ownCostsOf } from '../core/cost.js';
 import { dataWaitLine } from '../core/datacard.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
+import { leanOf, leanWhyNot } from '../core/lean.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
 import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
@@ -67,12 +73,16 @@ export type WaitItem =
   | SizeLimitWait
   /** A step needs live data: SQL for a person to run, the result pasted back. A fix card has `request: 'fix'` (its own colour). */
   | DataRequestWait
+  /** A budget limit paused the job: the card names it, what was spent and what is done; Continue (raises it) or Stop. */
+  | BudgetWait
   /** `retryOnOpus`: the step failed twice on another model, so Retry on Opus is offered beside Resume. */
   | { kind: 'stopped'; reason: string; retryOnOpus?: boolean }
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite }
   /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
   | { kind: 'deploy'; deploy: Deploy }
+  /** A mirror remote didn't get the job's branch or the merged trunk, or its trunk has diverged: Retry (not for a diverged one) and Dismiss. */
+  | { kind: 'mirror'; issue: MirrorIssue }
   /**
    * A tool's sign-in lapsed (or it isn't installed): "twg is signed out: sign in again", with Sign in. It stands in place
    * of the stop (claude, gh) or the failed Jira write (twg) it explains, which `on` holds for the panel's other answers.
@@ -100,6 +110,7 @@ export function waitItems(job: Job): WaitItem[] {
     items.push(hold !== null ? { kind: 'sign-in', hold, on: item } : item);
   }
   if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
+  for (const issue of mirrorIssuesOf(job)) items.push({ kind: 'mirror', issue });
   return items;
 }
 
@@ -109,9 +120,6 @@ export function waitItems(job: Job): WaitItem[] {
  * wait on Nick: not in `waitItems`, and never counted.
  */
 export type AtWorkItem = { kind: 'opening-pr' } | { kind: 'pr-opened'; prUrl: string } | { kind: 'restart-held'; held: HeldRestart };
-
-/** After this long held, Waiting on you offers Restart now too (the job's Deploy section offers it at once). */
-export const RESTART_NOW_AFTER_MS = 15 * 60_000;
 
 /** One running step a held restart waits on: its job (title and id, to open it), the step, and how long its run has run. */
 export interface HeldStep {
@@ -127,9 +135,7 @@ export interface HeldRestart {
   waitedMs: number;
   /** Every running step but the deploy's own job's, oldest job first. Live: a step that ends drops out. */
   steps: HeldStep[];
-  /** Waiting on you offers Restart now: held 15 minutes or more. */
-  offerNow: boolean;
-  /** Why Restart now can't go now (a PR being opened), or null. */
+  /** Why Force restart now can't go now (a PR being opened), or null. */
   blocked: string | null;
 }
 
@@ -151,15 +157,25 @@ export function heldRestartOf(job: Job, jobs: Job[], runs: StepRun[], now: numbe
     sha7: d.sha === null ? 'the merge' : shortSha(d.sha),
     waitedMs,
     steps,
-    offerNow: waitedMs >= RESTART_NOW_AFTER_MS,
     blocked: running.some((j) => j.step === 'open-pr') ? OPENING_PR_REFUSAL : null,
   };
 }
 
-/** "Restart now (stops 2 running steps)". */
+/** The button's name on every card that restarts ARIADNE. */
+export const FORCE_RESTART_LABEL = 'Force restart now';
+
+/** "Force restart now (stops 2 running steps)". */
 export function restartNowLabel(count: number): string {
-  return `Restart now (stops ${count} running step${count === 1 ? '' : 's'})`;
+  return `${FORCE_RESTART_LABEL} (stops ${count} running step${count === 1 ? '' : 's'})`;
 }
+
+/** The deploy card's Force restart now question: who will be running at restart isn't known yet, so no step is named. */
+export const forceRestartQuestion =
+  'Force restart now? The deploy runs, then ARIADNE stops any step still running (each comes back stopped with Resume, its work kept) and restarts.';
+
+/** Restart to install's Force restart now question. */
+export const forceInstallQuestion =
+  'Force restart now? This stops the running steps (each comes back stopped with Resume, its work kept), then installs the update.';
 
 /** Restart now's one question, naming every step it stops. */
 export function restartNowQuestion(steps: HeldStep[]): string {
@@ -232,6 +248,8 @@ export function waitLabel(item: StripItem): string {
       return 'Waiting on you: too big for ARIADNE?';
     case 'data-request':
       return `Waiting on you: ${dataWaitLine(item)}`;
+    case 'budget':
+      return `Waiting on you: budget reached (${budgetShort(item)})`;
     case 'approve-phase':
       if (item.state === 'adding') return 'Adding the phase…';
       return item.state === 'failed' ? 'Waiting on you: adding the phase failed' : 'Waiting on you: phase plan';
@@ -241,6 +259,8 @@ export function waitLabel(item: StripItem): string {
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
     case 'deploy':
       return item.deploy.state === 'failed' ? deployFailedLine(item.deploy) : `Waiting on you: ${deployQuestion(item.deploy)}`;
+    case 'mirror':
+      return mirrorLine(item.issue);
     case 'sign-in':
       return signInLine(item.hold);
   }
@@ -265,7 +285,7 @@ export function deployStatus(job: Job): string | null {
     case 'none':
       return `No deploy recipe for ${d.repo}: nothing deployed.`;
     case 'asking':
-      return `${deployQuestion(d)} Waiting on you.`;
+      return `${deployQuestion(d)} Waiting on you.${d.warning ? ` Heads up: ${d.warning}` : ''}`;
     case 'running':
       if (d.waitingFor === 0) return `Restarting ARIADNE with ${at}…`;
       if (d.waitingFor !== null) {
@@ -411,6 +431,8 @@ export interface ModelTag {
   next: boolean;
   /** A Hard job: build and fix run on Opus, high. */
   hard: boolean;
+  /** A lean job (D58): present, and true, only on one that is. */
+  lean?: boolean;
   /** Set when claude ran a model other than the one ARIADNE passed: what was asked and what ran. Else null. */
   title: string | null;
 }
@@ -443,9 +465,14 @@ export function modelTagOf(job: Job, run: StepRun | null, settings: ModelSetting
       tone,
       next,
       hard,
+      ...(leanOf(job) ? { lean: true } : {}),
       title: differs ? `ARIADNE asked for ${modelLine(m) ?? m.model}; claude ran ${used}` : null,
     };
   };
+  // A lean job has no understand run (the app writes its brief), so what it runs next is build.
+  if (leanOf(job) && run === null && (job.step === 'understand' || (job.stage === 'queued' && job.step === null))) {
+    return tag('build', modelFor('build', job, settings), 'muted', null, true);
+  }
   if (job.running && isModelStep(job.step)) {
     // The step's own unfinished run, or, in the gap before it is saved, what the app is passing it.
     if (run !== null && run.endedAt === null && run.step === job.step && run.model !== null) return tag(run.step, { model: run.model, effort: run.effort }, 'live', run.modelUsed);
@@ -762,6 +789,17 @@ export function stepRunLine(s: StepView): string {
   if (s.runs === 0) return '';
   const model = modelLine(s);
   return [formatDuration(s.ms), `${s.runs} run${s.runs > 1 ? 's' : ''}`, ...(model ? [model] : []), `$${s.costUsd.toFixed(2)}`].join(' · ');
+}
+
+/**
+ * The job screen's one line on the lean lane (D58): what a lean job skipped, or why a job marked lean is not. Null for a job
+ * not marked lean.
+ */
+export function leanViewOf(job: Job): { on: boolean; line: string } | null {
+  if (job.lean !== true) return null;
+  const why = leanWhyNot(job);
+  if (why !== null) return { on: false, line: `Not lean: ${why}` };
+  return { on: true, line: 'Lean: no understand, plan or recheck; the review runs on its own row (Options)' };
 }
 
 /** The job screen's Hard switch: on or off, and why it can't change now (null when it can). Null for a job with no build. */

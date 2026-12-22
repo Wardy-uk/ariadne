@@ -2,10 +2,12 @@
 // on the job screen, and answers through the same runner calls the dev host used.
 
 import { useState } from 'react';
+import { budgetLine, continueLabel, limitWords } from '../../core/budget.js';
+import { API_EQUIVALENT } from '../../core/cost.js';
 import { dataCardOf } from '../../core/datacard.js';
-import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName } from '../../core/job.js';
+import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName, mirrorLine, mirrorRetryable } from '../../core/job.js';
 import type { Answer } from '../api.js';
-import { RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
+import { FORCE_RESTART_LABEL, RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, forceRestartQuestion, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
 import { CancelButton } from './CancelButton.js';
 import { GitLoginTerminal } from './GitLoginTerminal.js';
@@ -36,6 +38,8 @@ export function WaitPanel({
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  // The deploy card's Force restart now, asked in place: nothing is sent until its Yes.
+  const [forcing, setForcing] = useState(false);
 
   const act = async (call: () => Promise<string | null>): Promise<void> => {
     setBusy(true);
@@ -143,6 +147,35 @@ export function WaitPanel({
       );
       break;
     }
+    case 'budget': {
+      // A budget limit paused the job before its next step: nothing was killed and nothing is lost. Continue raises exactly
+      // that limit by the stated amount and starts the held step as it would have started; Stop ends the job as Cancel does.
+      const money = item.limit === 'cost' || item.limit === 'stepCost';
+      const resumes = item.held.session.mode === 'resume' ? 'resumes its own session' : 'starts as it would have';
+      body = (
+        <>
+          <p className="ask">
+            <strong>{budgetLine(item)}.</strong> The next step ({item.held.step}) has not started, and nothing is lost.
+          </p>
+          {money && <p className="muted small">{API_EQUIVALENT}.</p>}
+          <p>
+            <strong>Done so far:</strong>
+          </p>
+          <pre className="quote budget-handoff">{item.handoff}</pre>
+          <p>
+            <strong>Continue:</strong> raises this limit by {limitWords(item.limit, item.raiseBy)}, and {item.held.step} {resumes}.
+          </p>
+          <p>
+            <strong>Stop:</strong> ends the job. Its record stays, and its worktree is removed.
+          </p>
+          <div className="actions">
+            {button(continueLabel(item), () => answer({ type: 'BudgetContinue' }), true)}
+            {button('Stop', () => answer({ type: 'BudgetStop' }))}
+          </div>
+        </>
+      );
+      break;
+    }
     case 'data-request':
       // Only a person runs the SQL; the pasted rows go to the step, masked, and who ran it is recorded by the app.
       body = <DataCard item={item} busy={busy} onRan={(result) => answer({ type: 'DataRan', result, by: '' })} />;
@@ -176,7 +209,7 @@ export function WaitPanel({
       break;
     // Not a wait on Nick either: the restart waits on other jobs' steps. Restart now from 15 minutes on.
     case 'restart-held':
-      body = <RestartHeld job={job} held={item.held} offerNow={item.held.offerNow} {...(openJob ? { open: openJob } : {})} />;
+      body = <RestartHeld job={job} held={item.held} {...(openJob ? { open: openJob } : {})} />;
       break;
     case 'findings-remain':
       body = (
@@ -310,6 +343,34 @@ export function WaitPanel({
       );
       break;
     }
+    case 'mirror': {
+      const issue = item.issue;
+      body = (
+        <>
+          <p className="ask">
+            <strong>{mirrorLine(issue)}</strong>
+          </p>
+          {issue.kind === 'diverged' ? (
+            <p>{issue.why}.</p>
+          ) : (
+            <>
+              <pre className="quote">{issue.why}</pre>
+              <p>
+                <strong>Retry:</strong> pushes {issue.kind === 'push' ? 'the job\'s branch' : 'the merged trunk'} to {issue.remote} again. It is never forced.
+              </p>
+            </>
+          )}
+          <p>
+            <strong>Dismiss:</strong> takes this card away and pushes nothing. The job itself carries on: the PR is what matters.
+          </p>
+          <div className="actions">
+            {mirrorRetryable(issue) && button('Retry', () => answer({ type: 'MirrorRetry', remote: issue.remote, kind: issue.kind }), true)}
+            {button('Dismiss', () => answer({ type: 'MirrorDismiss', remote: issue.remote, kind: issue.kind }))}
+          </div>
+        </>
+      );
+      break;
+    }
     case 'deploy': {
       // Only asking or failed reach here: while the recipe runs, nothing waits on Nick (waitsOnYou).
       const d = item.deploy;
@@ -320,6 +381,11 @@ export function WaitPanel({
             <strong>{failed ? deployFailedLine(d) : deployQuestion(d)}</strong>
           </p>
           {failed && d.error && <pre className="quote">{d.error}</pre>}
+          {!failed && d.warning && (
+            <p>
+              <strong>Heads up:</strong> {d.warning}
+            </p>
+          )}
           <DeploySteps deploy={d} />
           <p>
             <strong>{failed ? 'Deploy now' : 'Yes'}:</strong> the app runs {d.repo}'s deploy recipe from its first step, in {job.repoPath}
@@ -328,11 +394,28 @@ export function WaitPanel({
           <p>
             <strong>Not now:</strong> nothing runs and this stops waiting on you. Deploy now on the job screen runs it later.
           </p>
-          <div className="actions">
-            {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
-            {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
-            {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
-          </div>
+          {d.restart && (
+            <p>
+              <strong>{FORCE_RESTART_LABEL}:</strong> the same, but once the recipe reaches the restart, any step still running is stopped (each comes back stopped
+              with Resume, its work kept) instead of waited for.
+            </p>
+          )}
+          {forcing ? (
+            <div className="ask" role="group" aria-label={forceRestartQuestion}>
+              <strong>{forceRestartQuestion}</strong>
+              <div className="actions">
+                {button('Yes, force restart', () => void answer({ type: 'DeployAnswered', choice: 'yes', force: true }).then(() => setForcing(false)), true)}
+                {button('No', () => setForcing(false))}
+              </div>
+            </div>
+          ) : (
+            <div className="actions">
+              {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), true)}
+              {d.restart && button(FORCE_RESTART_LABEL, () => setForcing(true))}
+              {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
+              {button('Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
+            </div>
+          )}
         </>
       );
       break;

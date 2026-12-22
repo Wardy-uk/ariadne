@@ -6,6 +6,8 @@
 // laptop, or for a plan since sent back and asked again, is refused with its reason and never lands on what is there now.
 
 import type { Job } from '../core/job.js';
+import { isMoscow, neuroTaskOf, skipKey } from '../core/project.js';
+import type { PlannedDraft } from '../core/workitem.js';
 import type { WindowActions } from './actions.js';
 import { LIMITS, type PhoneWait } from './report.js';
 
@@ -18,6 +20,8 @@ export interface PhoneAction {
   answerId: string | null;
   note: string | null;
   on: boolean | null;
+  /** For add-job: the job to plan, `{ repo, request, doneWhen?, moscow?, neuroTask: { id, title } }`, checked by `addJobDraftOf`. */
+  job?: unknown;
   queuedAt?: string;
   via?: string;
 }
@@ -108,6 +112,27 @@ async function decideAndApply(action: PhoneAction, deps: PhoneDeps, onJob: (jobI
   }
 
   if (target === 'project') {
+    if (verb === 'start') {
+      // `ref` is the project's name, `answerId` the planned item's id. The same Start as the window's and `ctl start`.
+      const item = typeof action.answerId === 'string' ? action.answerId.trim() : '';
+      if (!item) return refused('start needs the item id');
+      const said = await deps.actions.projectStart(ref, item);
+      return said === null ? done() : refused(said);
+    }
+    if (verb === 'add-job') {
+      // Plans a job and nothing else: the draft goes to Add a job's code, which starts, changes and skips nothing.
+      const draft = addJobDraftOf(action.job);
+      if (typeof draft === 'string') return refused(draft);
+      const said = deps.actions.addJob(ref, draft);
+      // A planned job has no job of its own yet, so its line goes under its project's key (as a skip's does).
+      if ('added' in said) {
+        deps.note(skipKey(said.project, said.added), `added from NEURO: ${draft.neuroTask?.title ?? ''}`);
+        return done();
+      }
+      const why = refused(said.refused);
+      if (said.project !== null) deps.note(`project:${said.project}`, `refused from NEURO (add-job): ${why.reason}`);
+      return why;
+    }
     if (verb !== 'keep-going') return refused(`${verb} isn't allowed from the phone`);
     if (typeof action.on !== 'boolean') return refused('keep going needs on: true or false');
     const said = deps.actions.keepGoing(ref, action.on);
@@ -115,6 +140,34 @@ async function decideAndApply(action: PhoneAction, deps: PhoneDeps, onJob: (jobI
   }
 
   return refused(`${String(target)} isn't something the phone can act on`);
+}
+
+/**
+ * The add-job action's `job`, checked for shape and turned into Add a job's draft: a repo and a request as text, an
+ * optional done when (blank becomes a line naming the NEURO task, as `addPlanned` refuses a blank one), an optional
+ * rating (should when missing) and the NEURO task. The rules beyond shape (known repo, free id, task not already added)
+ * are `addPlanned`'s. Returns the draft, or why not, naming the field.
+ */
+function addJobDraftOf(raw: unknown): PlannedDraft | string {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return 'add-job needs a job: { repo, request, neuroTask }';
+  const job = raw as Record<string, unknown>;
+  for (const field of ['repo', 'request'] as const) {
+    const v = job[field];
+    if (typeof v !== 'string' || !v.trim()) return `add-job needs a ${field}`;
+  }
+  if (job.doneWhen !== undefined && job.doneWhen !== null && typeof job.doneWhen !== 'string') return 'add-job: doneWhen should be text';
+  if (job.moscow !== undefined && job.moscow !== null && !isMoscow(job.moscow)) return 'add-job: moscow is must, should, could or wont';
+  const task = neuroTaskOf(job.neuroTask);
+  if (typeof task === 'string') return `add-job: ${task}`;
+  const done = typeof job.doneWhen === 'string' ? job.doneWhen.trim() : '';
+  return {
+    request: String(job.request).trim(),
+    repo: String(job.repo).trim(),
+    doneWhen: done || `The work in NEURO task "${task.title}" is done.`,
+    moscow: isMoscow(job.moscow) ? job.moscow : 'should',
+    dependsOn: [],
+    neuroTask: task,
+  };
 }
 
 /** What each verb did, for the job's activity: "approved the prompt from the phone". */

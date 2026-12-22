@@ -6,8 +6,9 @@
 // away the step's uncommitted fix: Sonnet and Haiku both said DENY, naming the fix, in about 9 s. Sonnet's sentence was
 // tighter; about $0.014 a check at list price. No settings sources: Nick's hooks and settings play no part in it.
 
+import type { ModelUsage } from '../core/cost.js';
 import type { Verdict } from '../core/job.js';
-import type { ClaudeCommand } from './claude.js';
+import { type ClaudeCommand, resultUsageOf } from './claude.js';
 import type { Exec } from './exec.js';
 
 export interface VerdictInput {
@@ -95,17 +96,34 @@ export function parseVerdict(text: string): Verdict {
   return { ...call, why, ...(question ? { question } : {}), ...(yes ? { yes } : {}) };
 }
 
-/** Runs the check. Never throws: a failure is advice of `none`, with why. */
-export async function assess(exec: Exec, cmd: ClaudeCommand, env: NodeJS.ProcessEnv, cwd: string, input: VerdictInput): Promise<Verdict> {
-  const call = exec(cmd.file, [...cmd.args, ...verdictArgs(verdictPrompt(input))], { cwd, env }).then((r) => {
-    if (r.code !== 0) return none(`The safety check failed: ${(r.stderr || r.stdout).trim().slice(0, 150)}`);
-    const out = JSON.parse(r.stdout) as { result?: unknown; is_error?: boolean };
-    return out.is_error === true || typeof out.result !== 'string' ? UNCLEAR : parseVerdict(out.result);
+/**
+ * What one check returns: the advice, and what the call consumed (the result's `usage`, `total_cost_usd` and `modelUsage`,
+ * read as a step's result is: claude.ts `resultUsageOf`). Each is null when the call failed, timed out or gave no result
+ * object, never 0.
+ */
+export interface Assessed {
+  verdict: Verdict;
+  usage: { input: number | null; output: number | null; cacheCreation: number | null; cacheRead: number | null } | null;
+  costUsd: number | null;
+  modelUsage: ModelUsage | null;
+}
+
+const noFigures = (verdict: Verdict): Assessed => ({ verdict, usage: null, costUsd: null, modelUsage: null });
+
+/** Runs the check. Never throws: a failure is advice of `none`, with why, and no figures. */
+export async function assess(exec: Exec, cmd: ClaudeCommand, env: NodeJS.ProcessEnv, cwd: string, input: VerdictInput): Promise<Assessed> {
+  const call = exec(cmd.file, [...cmd.args, ...verdictArgs(verdictPrompt(input))], { cwd, env }).then((r): Assessed => {
+    if (r.code !== 0) return noFigures(none(`The safety check failed: ${(r.stderr || r.stdout).trim().slice(0, 150)}`));
+    const out = JSON.parse(r.stdout) as Record<string, unknown>;
+    const used = resultUsageOf(out);
+    const usage = Object.values(used.usage).every((v) => v === null) ? null : used.usage;
+    const verdict = out.is_error === true || typeof out.result !== 'string' ? UNCLEAR : parseVerdict(out.result);
+    return { verdict, usage, costUsd: used.costUsd, modelUsage: used.modelUsage };
   });
-  const late = new Promise<Verdict>((resolve) => {
-    setTimeout(() => resolve(none('The safety check took too long.')), VERDICT_TIMEOUT_MS).unref();
+  const late = new Promise<Assessed>((resolve) => {
+    setTimeout(() => resolve(noFigures(none('The safety check took too long.'))), VERDICT_TIMEOUT_MS).unref();
   });
   return Promise.race([call, late]).catch((err: unknown) =>
-    none(`The safety check failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200)),
+    noFigures(none(`The safety check failed: ${err instanceof Error ? err.message : String(err)}`.slice(0, 200))),
   );
 }

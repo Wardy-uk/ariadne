@@ -11,7 +11,7 @@ import { inflateRawSync } from 'node:zlib';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DeployRecipe, DeployStep } from '../../src/core/deploy.js';
 import { type Job, createJob } from '../../src/core/job.js';
-import { type DeployRun, type DeployTools, RESTART_ONLY_IN_APP, deployLogOf, deployer, deploysDir, runDeploy } from '../../src/runner/deploy.js';
+import { type DeployRun, type DeployTools, RESTART_ONLY_IN_APP, deployLogOf, deployer, deploysDir, preflightDeploy, runDeploy } from '../../src/runner/deploy.js';
 import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/exec.js';
 import { loadRepoConfig } from '../../src/runner/repos.js';
 
@@ -375,6 +375,45 @@ describe('ff-trunk', () => {
     expect(readFileSync(join(repo, '.claude/memory/mistakes.md'), 'utf8')).toBe('a note Nick has not committed\n');
   });
 
+  it("carries on when the local live already has the job's commit, because another merge was deployed first", async () => {
+    // Two jobs merge close together. The second one's deploy fast-forwarded live past the first's merge commit, so the
+    // first's own deploy finds live ahead of its sha. Its commit is in live, so there is nothing to fast-forward.
+    const first = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', first);
+    const second = landed(['frontend/y.js']);
+    git('merge', '-q', '--ff-only', second);
+    only();
+    const { lines } = await deploy(tools(fakeExec(pi5(first), [])), first);
+    expect(lines.slice(-2)).toEqual(['ran fast-forward live', 'ran after']);
+    expect(lines).toContain(`live is already at ${second.slice(0, 7)}, which has ${first.slice(0, 7)} in it: deploying ${second.slice(0, 7)}`);
+    expect(git('rev-parse', 'live')).toBe(second);
+  });
+
+  it("doesn't go on with the tip when the local live has a commit origin doesn't", async () => {
+    const first = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', first);
+    write('docs/mine.md', 'local\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'mine');
+    only();
+    const { lines } = await deploy(tools(fakeExec(pi5(first), [])), first);
+    expect(lines.at(-1)).toBe("failed fast-forward live: the local live has 1 commit origin/live doesn't: push or move it first");
+  });
+
+  it('still says a sha is not on origin/live when live is past it and it was never merged there', async () => {
+    git('checkout', '-q', '-b', 'side');
+    write('frontend/side.js', 'x\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'side');
+    const stray = git('rev-parse', 'HEAD');
+    git('checkout', '-q', 'live');
+    landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', 'origin/live');
+    only();
+    const { lines } = await deploy(tools(fakeExec(pi5(stray), [])), stray);
+    expect(lines.at(-1)).toBe(`failed fast-forward live: ${stray.slice(0, 7)} isn't on origin/live`);
+  });
+
   it('fetches first, so a commit merged on the remote since the last fetch is found', async () => {
     const sha = landed(['frontend/x.js']);
     git('update-ref', '-d', 'refs/remotes/origin/live');
@@ -567,7 +606,7 @@ describe('a dry run', () => {
     expect(s.hits).toHaveLength(0);
     expect(calls.filter((c) => c.file !== 'git').map((c) => c.command)).toEqual([NEURO.deployedSha.command]);
     const verbs = new Set(calls.filter((c) => c.file === 'git').map((c) => c.args[0]));
-    for (const v of verbs) expect(['rev-parse', 'cat-file', 'diff', 'merge-base', 'rev-list', 'symbolic-ref']).toContain(v);
+    for (const v of verbs) expect(['rev-parse', 'cat-file', 'diff', 'merge-base', 'rev-list', 'symbolic-ref', 'status']).toContain(v);
   });
 
   it('says what ff-trunk would refuse, and goes on listing', async () => {
@@ -579,12 +618,90 @@ describe('a dry run', () => {
     expect(lines.at(-1)).toBe('would run   check live version');
   });
 
+  it('says when local changes in the checkout would stop the fast-forward, and writes nothing', async () => {
+    landed(['.claude/memory/mistakes.md']);
+    git('merge', '-q', '--ff-only', 'origin/live');
+    const sha = landed(['.claude/memory/mistakes.md', 'frontend/x.js']);
+    write('.claude/memory/mistakes.md', 'a note Nick has not committed\n');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    const { lines } = await deploy(tools(fakeExec(pi5(sha), [])), sha, true);
+    expect(lines).toContain(
+      'would fail  fast-forward live: local changes in .claude/memory/mistakes.md: commit, stash or undo them in the checkout, then Deploy now (a real deploy stops here)',
+    );
+    expect(readFileSync(join(repo, '.claude/memory/mistakes.md'), 'utf8')).toBe('a note Nick has not committed\n');
+  });
+
+  it("is quiet about local changes the fast-forward doesn't touch", async () => {
+    const sha = landed(['frontend/x.js']);
+    write('docs/notes.md', 'mine\n');
+    git('add', 'docs/notes.md');
+    write('scratch.txt', 'untracked\n');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    const { lines } = await deploy(tools(fakeExec(pi5(sha), [])), sha, true);
+    expect(lines.filter((l) => l.startsWith('would fail'))).toEqual([]);
+  });
+
+  it('says when an untracked file is where the fast-forward would put one', async () => {
+    const sha = landed(['frontend/new.js']);
+    git('checkout', '-q', '--detach');
+    git('branch', '-q', '-f', 'live', base);
+    git('checkout', '-q', 'live');
+    write('frontend/new.js', 'untracked\n');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    const { lines } = await deploy(tools(fakeExec(pi5(sha), [])), sha, true);
+    expect(lines).toContain('would fail  fast-forward live: untracked files in the way: frontend/new.js: move them out of the checkout, then Deploy now (a real deploy stops here)');
+  });
+
   it("refuses a sha the repo hasn't fetched, without fetching it", async () => {
     setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
     const calls: Call[] = [];
     const { lines } = await deploy(tools(fakeExec(pi5(base), calls)), 'abcdef1', true);
     expect(lines.at(-1)).toContain("failed abcdef1: it isn't a commit in");
     expect(calls.some((c) => c.args[0] === 'fetch')).toBe(false);
+  });
+});
+
+describe('preflightDeploy', () => {
+  const preflight = (sha: string): Promise<string | null> => preflightDeploy(realExec, repo, loadRepoConfig(dataDir, repo), sha);
+
+  it('names the files a deploy would stop on, before anyone presses Deploy now', async () => {
+    landed(['.claude/memory/mistakes.md']);
+    git('merge', '-q', '--ff-only', 'origin/live');
+    const sha = landed(['.claude/memory/mistakes.md']);
+    write('.claude/memory/mistakes.md', 'uncommitted\n');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    expect(await preflight(sha)).toBe('local changes in .claude/memory/mistakes.md: commit, stash or undo them in the checkout, then Deploy now');
+  });
+
+  it('fetches first, so a commit only the remote has is judged too', async () => {
+    const sha = landed(['frontend/x.js']);
+    git('update-ref', '-d', 'refs/remotes/origin/live');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    expect(await preflight(sha)).toBeNull();
+  });
+
+  it('says when the local live has a commit origin lacks, which also stops the deploy', async () => {
+    const sha = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', sha);
+    write('docs/mine.md', 'local\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'mine');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    expect(await preflight(sha)).toBe("the local live has 1 commit origin/live doesn't: push or move it first");
+  });
+
+  it('has nothing to say for a clean checkout, or a recipe with no fast-forward step', async () => {
+    const sha = landed(['frontend/x.js']);
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    expect(await preflight(sha)).toBeNull();
+    write('frontend/x.js', 'dirty\n');
+    setRecipe(recipe({ name: 'one', type: 'run', command: 'echo one' }));
+    expect(await preflight(sha)).toBeNull();
+  });
+
+  it("doesn't say anything it can't be sure of: an unknown sha is no reason to hold a deploy", async () => {
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    expect(await preflight('abcdef1abcdef1abcdef1abcdef1abcdef1abcde')).toBeNull();
   });
 });
 

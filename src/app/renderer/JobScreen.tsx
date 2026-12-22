@@ -5,9 +5,10 @@ import { useEffect, useState } from 'react';
 import { type Job, hostName, ranWithoutAsking } from '../../core/job.js';
 import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
+import { servesLine } from '../goals.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
-import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, openingPr, outcomeLine, overrideLines, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
+import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, leanViewOf, openingPr, outcomeLine, overrideLines, repoName, stepRunLine, stepsOf, waitItems } from '../board.js';
 import { CancelButton } from './CancelButton.js';
 import { JobCost } from './CostScreen.js';
 import { JobId } from './JobId.js';
@@ -34,6 +35,7 @@ export function JobScreen({
   version,
   back,
   others,
+  serves,
 }: {
   job: Job;
   repos: KnownRepo[];
@@ -41,6 +43,8 @@ export function JobScreen({
   back: () => void;
   /** Missing in hosts that don't pass it: a held restart then lists no steps. */
   others?: Others;
+  /** The names of the goals this job's planned job serves (`AppState.goals.serves`), best rank first; none or missing says nothing. */
+  serves?: string[];
 }) {
   const api = useApi();
   const [details, setDetails] = useState<JobDetails | null>(null);
@@ -82,6 +86,7 @@ export function JobScreen({
         <div className="grow">
           <h1>{itemTitle(job)}</h1>
           {displaySummary(job) && <p className="muted job-summary">{displaySummary(job)}</p>}
+          {servesLine(serves) && <p className="muted job-serves">{servesLine(serves)}</p>}
           <JobId id={job.id} />
           <p className="meta">
             {job.kind === 'plan-phase'
@@ -103,6 +108,7 @@ export function JobScreen({
           </>
         )}
         <HardSwitch job={job} said={setOpened} />
+        <LeanLine job={job} />
         {job.stage !== 'done' && <CancelButton job={job} done={setOpened} />}
       </header>
       {opened && <p className="notice">{opened}</p>}
@@ -278,7 +284,7 @@ function DeploySection({ job, others }: { job: Job; others: Others }) {
     <>
       <h2>Deploy</h2>
       <p>{status}</p>
-      {held && <RestartHeld job={job} held={held} offerNow {...(others.open ? { open: others.open } : {})} />}
+      {held && <RestartHeld job={job} held={held} {...(others.open ? { open: others.open } : {})} />}
       <DeploySteps deploy={d} />
       <div className="actions">
         {(d.state === 'not-now' || d.state === 'failed') && job.cleared === null && (
@@ -334,6 +340,12 @@ function MessageBox({ job }: { job: Job }) {
       {result && <p className="meta">{result}</p>}
     </form>
   );
+}
+
+/** The lean lane's one line (D58): what the job skipped, or why a job marked lean is not. */
+function LeanLine({ job }: { job: Job }) {
+  const view = leanViewOf(job);
+  return view === null ? null : <span className="muted small lean-line">{view.line}</span>;
 }
 
 /** Hard: build and fix on Opus, high. Set while no step runs; greyed with why otherwise. */

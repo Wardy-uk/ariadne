@@ -6,6 +6,7 @@ import {
   type ResolvedPlanned,
   type ResolvedProject,
   beforePlanning,
+  busyRepoJob,
   canStart,
   currentPhase,
   describeProject,
@@ -158,10 +159,34 @@ describe('progress', () => {
 
 describe('starting by hand', () => {
   it("refuses a plain Start of B before A merges, with a reason; Start anyway is allowed", () => {
-    const jobs = [jobFor('A', { stage: 'pr', prUrl: 'https://x/pr/1' })];
-    expect(canStart(project(), 'B', jobs, false)).toMatch(/B waits on A to merge first.*Start anyway/);
-    expect(canStart(project(), 'B', jobs, true)).toBeNull();
+    // B depends on C, which is on another repo: Start anyway gets past the wait.
+    const p = project();
+    p.phases[1] = { name: 'Two', jobs: [planned('B', 'C:/r/r1', ['C'])] };
+    const jobs = [jobFor('C', { stage: 'pr', prUrl: 'https://x/pr/1' })];
+    expect(canStart(p, 'B', jobs, false)).toMatch(/B waits on C to merge first.*Start anyway/);
+    expect(canStart(p, 'B', jobs, true)).toBeNull();
+    expect(canStart(p, 'B', [jobFor('C', merged)], false)).toBeNull();
     expect(canStart(project(), 'B', [jobFor('A', merged)], false)).toBeNull();
+  });
+
+  it("refuses a start while another job not in Done holds the repo, even with Start anyway; Done or an in-flight start of another repo doesn't", () => {
+    const why = /can't start: r1 already has a job on it \(job-\d+\): start it once that job is done/;
+    // A's own open PR holds r1, so B (same repo) can't start, anyway or not.
+    const open = [jobFor('A', { stage: 'pr', prUrl: 'https://x/pr/1' })];
+    expect(canStart(project(), 'B', open, false)).toMatch(why);
+    expect(canStart(project(), 'B', open, true)).toMatch(why);
+    // Another planned job on r1, or a job not from any project, holds it as well; the path is compared like keep going's.
+    const stray = { ...createJob({ id: 'job-stray', request: 'x', kind: 'build', repoPath: 'c:\\R\\r1\\', baseBranch: 'main' }, T0), stage: 'building' as const };
+    expect(canStart(project(), 'A', [stray], false)).toMatch(/r1 already has a job on it \(job-stray\)/);
+    // Done (merged or ended) frees it; so does a job on another repo.
+    expect(canStart(project(), 'B', [jobFor('A', merged)], true)).toBeNull();
+    expect(canStart(project(), 'A', [jobFor('C', { stage: 'building' }), { ...stray, stage: 'done' }], false)).toBeNull();
+    expect(canStart(project(), 'A', [jobFor('A', cancelled)], false)).toBeNull();
+    // A start in flight on the repo holds it too.
+    const flying = [{ project: 'Test', plannedId: 'C', repoPath: 'C:/r/r1' }];
+    expect(canStart(project(), 'A', [], false, flying)).toMatch(/r1 already has a job on it \(Test\/C, starting\)/);
+    expect(canStart(project(), 'A', [], false, [{ ...flying[0]!, repoPath: 'C:/r/r2' }])).toBeNull();
+    expect(busyRepoJob([], 'C:/r/r1')).toBeNull();
   });
 
   it('refuses a job already running or merged, and allows one that ended to start again', () => {
@@ -385,8 +410,8 @@ describe('MoSCoW: bands, keep going and progress', () => {
     const p = banded();
     p.phases[0]!.jobs.push(planned('S2', 'C:/r/r2', [], { moscow: 'should' }));
     p.phases[0]!.jobs.unshift(planned('S1', 'C:/r/r2', [], { moscow: 'should' }));
-    // r2 has S1, Y and S2, all Should: S1 is listed first.
-    expect(picked(toAutoStart([p], [], none, () => true, []))).toEqual(['Z', 'S1', 'X']);
+    // r2 has S1, Y and S2, all Should: S1 is listed first. Y and S2 wait for r2, so the Could X, on a free repo, waits too.
+    expect(picked(toAutoStart([p], [], none, () => true, []))).toEqual(['Z', 'S1']);
     expect(ids(offersOf(p, [], none))).toEqual(['Z', 'S1', 'Y', 'S2', 'X']);
   });
 
