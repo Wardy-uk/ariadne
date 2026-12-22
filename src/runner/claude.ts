@@ -6,6 +6,7 @@ import { createInterface } from 'node:readline';
 import { summarise } from './approvals.js';
 import type { ModelUsage } from '../core/cost.js';
 import type { Effort } from '../core/models.js';
+import { MCP_SERVER_NAME } from '../core/reach.js';
 import type { Exec } from './exec.js';
 import { killTree } from './processes.js';
 
@@ -109,9 +110,11 @@ export function stepArgs(a: StepArgs): string[] {
     '--permission-mode',
     'acceptEdits',
     // No AskUserQuestion: a step asks through question.md. No PowerShell tool: every rule, the never-trust list
-    // included, is written and tested for Bash, so commands go through Bash only.
+    // included, is written and tested for Bash, so commands go through Bash only. No ARIADNE MCP server's tool
+    // (`mcp__<server>__*` is every tool of that server, per the permissions docs): it is Nick's own session's, never a
+    // job's, and `--strict-mcp-config` below already loads none of his configured servers.
     '--disallowedTools',
-    'AskUserQuestion,PowerShell',
+    `AskUserQuestion,PowerShell,mcp__${MCP_SERVER_NAME}__*`,
     '--settings',
     a.settingsFile,
     '--plugin-dir',

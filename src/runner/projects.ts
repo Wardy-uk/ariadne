@@ -37,6 +37,7 @@ import {
   busyRepoJob,
   canStart,
   findPlanned,
+  inWorkingOrder,
   isAddRepo,
   isMoscow,
   moscowOf,
@@ -72,6 +73,7 @@ import { plannedIsLean } from '../core/lean.js';
 import { plannedTitle, ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
 import type { PlannedDraft } from '../core/workitem.js';
+import { backupFile } from './backup.js';
 import { goalsDirOf, readGoals } from './goals.js';
 // Pure: the planning job the box made before projects could be created here, so both build it the same way.
 import { planPhaseJobOf } from './planning.js';
@@ -472,6 +474,91 @@ export function movePlanned(
   return null;
 }
 
+/** An edit of one planned item: only the fields given change. Its rating is a move (`Projects.edit` sends `{ rate }`). */
+export interface ItemEdit {
+  request?: string;
+  doneWhen?: string;
+  dependsOn?: string[];
+  moscow?: Moscow;
+}
+
+/**
+ * An item's request, done when or dependencies changed in the project's file, as Add a job's checks hold a new one: the
+ * file read afresh; refused, writing nothing, for an item that can't move (running, merged or done elsewhere, `unmovable`),
+ * an add-repo step, a blank request or done when, or dependencies the project then resolves with a problem (unknown,
+ * itself), a loop, or one placed after it in the working order (Won'ts aside). Only that item's three fields change;
+ * every other job and field stays as written. Returns why not, or null once saved (`writeWhole` keeps a backup).
+ */
+export function editPlanned(dataDir: string, project: string, plannedId: string, edit: ItemEdit, jobs: Job[], repos: KnownRepoName[]): string | null {
+  const dir = projectsDir(dataDir);
+  const found = existsSync(dir) ? findProjectFile(dir, project) : null;
+  if (!found) return `no project called ${project}`;
+  const parsed = parseProject(found.text, found.file, repos);
+  if (typeof parsed === 'string') return `${found.file} doesn't load (${parsed}): fix it first`;
+  const planned = findPlanned(parsed, plannedId);
+  if (!planned) return `${parsed.name} has no planned job ${plannedId}`;
+  if (isAddRepo(planned)) return `${plannedId} is an Add a repo step: it has no request to edit`;
+  const why = unmovable(parsed, planned, jobs);
+  if (why !== null) return `${why}: it can't be edited`;
+  const changes: Record<string, unknown> = {};
+  if (edit.request !== undefined) {
+    if (typeof edit.request !== 'string' || !edit.request.trim()) return `${plannedId}: write its request`;
+    changes.request = edit.request.trim();
+  }
+  if (edit.doneWhen !== undefined) {
+    if (typeof edit.doneWhen !== 'string' || !edit.doneWhen.trim()) return `${plannedId}: write what done looks like`;
+    changes.doneWhen = edit.doneWhen.trim();
+  }
+  if (edit.dependsOn !== undefined) {
+    if (!Array.isArray(edit.dependsOn) || !edit.dependsOn.every((d) => typeof d === 'string')) return `${plannedId}: its dependencies are a list of item ids`;
+    changes.dependsOn = [...new Set(edit.dependsOn.map((d) => d.trim()).filter(Boolean))];
+  }
+  if (Object.keys(changes).length === 0) return null;
+  const phases = (found.raw.phases as Record<string, unknown>[]).map((p) => ({
+    ...p,
+    jobs: (p.jobs as Record<string, unknown>[]).map((j) => (j.id === plannedId ? { ...j, ...changes } : j)),
+  }));
+  const body = { ...found.raw, phases };
+  const after = parseProject(`${JSON.stringify(body)}\n`, found.file, repos);
+  if (typeof after === 'string') return after;
+  const edited = findPlanned(after, plannedId);
+  if (!edited) return `${parsed.name} has no planned job ${plannedId}`;
+  if (edited.problem) return `${plannedId}: ${edited.problem}`;
+  if (changes.dependsOn !== undefined) {
+    const loop = loopThrough(after, plannedId);
+    if (loop !== null) return `${plannedId} would depend on itself through ${loop}: that's a loop`;
+    const order = inWorkingOrder(after.phases).map((j) => j.id);
+    const later = edited.dependsOn.find((d) => {
+      const dep = findPlanned(after, d);
+      return dep !== null && moscowOf(dep) !== 'wont' && moscowOf(edited) !== 'wont' && order.indexOf(d) > order.indexOf(plannedId);
+    });
+    if (later !== undefined) return `${plannedId} would need ${later}, which comes after it in the plan: move one of them first`;
+  }
+  try {
+    writeWhole(dir, found.file, body, repos);
+  } catch (err) {
+    return message(err);
+  }
+  return null;
+}
+
+/** The first dependency through which `id` reaches itself again, or null. */
+function loopThrough(project: ResolvedProject, id: string): string | null {
+  const start = findPlanned(project, id);
+  for (const first of start?.dependsOn ?? []) {
+    const seen = new Set<string>();
+    const stack = [first];
+    while (stack.length > 0) {
+      const at = stack.pop() ?? '';
+      if (at === id) return first;
+      if (seen.has(at)) continue;
+      seen.add(at);
+      stack.push(...(findPlanned(project, at)?.dependsOn ?? []));
+    }
+  }
+  return null;
+}
+
 /**
  * Add a job (by hand, or ticked work items from Jira): the drafts saved into the project's file, into `phase` (an
  * existing phase by name, or a new one put last). The file and every project are read afresh, and nothing is written
@@ -643,11 +730,15 @@ function toFilePhase(phase: Phase): Phase {
   return { name: phase.name, jobs: phase.jobs.map((j) => ({ ...j })) };
 }
 
-/** Writes the project file whole: checked as the app will read it, to a temporary file, then over the old one. */
+/**
+ * Writes the project file whole: checked as the app will read it, the old one copied to <data>/backups/projects/
+ * first (`backupFile`), then to a temporary file, then over the old one.
+ */
 function writeWhole(dir: string, file: string, body: object, repos: KnownRepoName[]): void {
   const text = `${JSON.stringify(body, null, 2)}\n`;
   const check = parseProject(text, file, repos);
   if (typeof check === 'string') throw new Error(`the new ${file} wouldn't load: ${check}`);
+  backupFile(join(dir, file), join(dir, '..', 'backups', 'projects'));
   // Not .json, so a read meanwhile never takes it for a project.
   const tmp = join(dir, `.${file}.${randomBytes(4).toString('hex')}.tmp`);
   writeFileSync(tmp, text);
@@ -955,6 +1046,26 @@ export class Projects {
     }
     if (said === null) this.opts.onChange?.();
     return said;
+  }
+
+  /**
+   * Edit an item (`editPlanned`): its request, done when and dependencies, then its rating as the rating button moves it
+   * (`move` with `{ rate }`, so a rating change asks and refuses exactly as the window's does). Returns null once saved,
+   * why not, or `{ ask }` for the rating, sent again `confirmed`. Never starts a job.
+   */
+  edit(name: string, plannedId: string, edit: ItemEdit, confirmed: boolean): MoveAnswer {
+    const project = this.find(name);
+    if (!project) return `no project called ${name}`;
+    if (edit.moscow !== undefined && !isMoscow(edit.moscow)) return 'its rating is must, should, could or wont';
+    let said: string | null;
+    try {
+      said = editPlanned(this.opts.dataDir, project.name, plannedId, edit, this.opts.store.allJobs(), this.repos());
+    } catch (err) {
+      return message(err);
+    }
+    if (said !== null) return said;
+    this.opts.onChange?.();
+    return edit.moscow === undefined ? null : this.move(project.name, plannedId, { rate: edit.moscow }, confirmed);
   }
 
   /**

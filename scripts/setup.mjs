@@ -6,6 +6,7 @@
 //   npm run app:build
 //   the shortcut "ARIADNE" in the Start menu and on the desktop (Windows), made again each run in case the checkout
 //   has moved
+//   prints the `claude mcp add` line for the ARIADNE MCP server, and at a terminal asks whether to run it
 //
 // The logic is in setup-lib.mjs. This file only wires in the real tools. Like setup-lib, it keeps to syntax an old
 // Node can parse.
@@ -13,6 +14,7 @@
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { SHORTCUT_SCRIPT, parseGitVersion, runSetup, shortcutEnv } from './setup-lib.mjs';
 
@@ -62,6 +64,25 @@ function makeShortcut() {
   return Promise.resolve(null);
 }
 
+/** A yes or no at the terminal. Only offered when setup runs at one (npm run update's setup has none, so asks nothing). */
+function ask(question) {
+  return new Promise((done) => {
+    const rl = createInterface({ input: process.stdin, output: process.stdout });
+    rl.question(question, (answer) => {
+      rl.close();
+      done(/^y(es)?$/i.test(String(answer).trim()));
+    });
+  });
+}
+
+/** claude itself, from PATH (an .exe or an npm .cmd on Windows, so through cmd there). */
+function claude(args) {
+  if (process.platform !== 'win32') return run('claude', args);
+  const line = ['claude'].concat(args.map((a) => (/[\s\\"]/.test(a) ? `"${a}"` : a))).join(' ');
+  return run('cmd.exe', ['/d', '/s', '/c', `"${line}"`], { windowsVerbatimArguments: true });
+}
+
+const interactive = Boolean(process.stdin.isTTY && process.stdout.isTTY);
 const engines = JSON.parse(readFileSync(join(checkout, 'package.json'), 'utf8')).engines;
 
 runSetup({
@@ -75,6 +96,10 @@ runSetup({
   fs: { existsSync, readFileSync },
   platform: process.platform,
   makeShortcut,
+  checkout,
+  nodePath: process.execPath,
+  ask: interactive ? ask : undefined,
+  claude: interactive ? claude : undefined,
 }).then(
   (code) => {
     process.exitCode = code;

@@ -17,7 +17,7 @@ import { otherPartsOf, parseMove, skipKey } from '../core/project.js';
 import { SAMPLE_MS, type Showing, type Span, attendedJobs, nextAttended } from '../core/time.js';
 import { itemTitle, oneLine, ticketTitle } from '../core/title.js';
 import { busyKeys, ticketRequest } from '../core/upnext.js';
-import { control, controlRoute } from '../control.js';
+import { type ControlExtras, control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
@@ -210,7 +210,7 @@ const runner: Runner = new Runner({
   },
   // A step's tool calls and events redraw What's happening; changed() sends at most one redraw per 100 ms.
   onActivity: () => changed(),
-  extraRoute: controlRoute(token, (line, say) => command(line, say)),
+  extraRoute: controlRoute(token, (line, say, from, tier) => command(line, say, from, tier)),
   // A new repo's remote is made and it is in repos.json: open it once for folder trust before its job starts.
   onRepoReady: (repo) => trustTab(repo),
 });
@@ -426,7 +426,13 @@ const upgrade: UpgradeControl | undefined = updater
   ? { view: () => updater.view(), check: () => updater.check(), setSource: (t) => updater.setSource(t), restart: () => restartToInstall() }
   : undefined;
 // `ctl deploy`: app code run here, not a step, so the step permission rules don't apply to it.
-const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }), setup, upgrade);
+/** Add a repo for `ctl add-repo` and the MCP server: the window's own two calls, set once the IPC handlers are made (`handle`). */
+let addRepoPort: ControlExtras['addRepo'] | null = null;
+const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }), setup, upgrade, {
+  dataDir,
+  exec,
+  addRepo: (source, kind) => (addRepoPort ? addRepoPort(source, kind) : Promise.resolve('Add a repo is not ready yet: try again in a moment')),
+});
 
 /** The update's view: the updater's in an installed copy; in a checkout, `off`, with the source as it reads. */
 function updateView(): UpdateView {
@@ -1370,7 +1376,15 @@ function handle(): void {
     return { ok: false, text: why, login: { path: failed.path, ...loginParts(url, remote, failed.name, onUrl ? 'url' : 'remote') } };
   };
 
-  ipcMain.handle(CHANNELS.addRepo, async (_e, url: unknown, kind: unknown, parent: unknown): Promise<AddRepoResult> => {
+  ipcMain.handle(CHANNELS.addRepo, (_e, url: unknown, kind: unknown, parent: unknown) => addByUrl(url, kind, parent));
+  ipcMain.handle(CHANNELS.registerRepo, (_e, folder: unknown, kind: unknown) => addByFolder(folder, kind));
+  // ctl's and the MCP server's add-repo: the same two calls, the answer's text only (a login problem's steps included).
+  addRepoPort = async (source, kind) => {
+    const r = 'url' in source ? await addByUrl(source.url, kind, undefined) : await addByFolder(source.folder, kind);
+    return r.login ? `${r.text}\n${r.login.lead}\n${r.login.steps.map((s, i) => `${i + 1}. ${s}`).join('\n')}` : r.text;
+  };
+
+  async function addByUrl(url: unknown, kind: unknown, parent: unknown): Promise<AddRepoResult> {
     if (kind !== 'business' && kind !== 'personal') return KIND_MISSING;
     try {
       const repo = await cloneRepo(exec, dataDir, text(url).trim(), kind, text(parent) || undefined);
@@ -1385,9 +1399,9 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
-  });
+  }
 
-  ipcMain.handle(CHANNELS.registerRepo, async (_e, folder: unknown, kind: unknown): Promise<AddRepoResult> => {
+  async function addByFolder(folder: unknown, kind: unknown): Promise<AddRepoResult> {
     if (kind !== 'business' && kind !== 'personal') return KIND_MISSING;
     try {
       const repo = await registerRepo(exec, dataDir, text(folder), kind);
@@ -1403,7 +1417,7 @@ function handle(): void {
     } catch (err) {
       return { ok: false, text: err instanceof Error ? err.message : String(err) };
     }
-  });
+  }
 
   // A terminal where git can ask for a login: only in a repo of repos.json, or a folder an Add a repo answer offered.
   ipcMain.handle(CHANNELS.openRepoTerminal, (_e, path: unknown): string | null => {

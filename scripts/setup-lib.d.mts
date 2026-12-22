@@ -39,5 +39,16 @@ export interface SetupTools {
   fs: SetupFs;
   platform: NodeJS.Platform;
   makeShortcut(): Promise<string | null>;
+  /** The checkout, for the MCP server's offer; none, no offer. */
+  checkout?: string;
+  /** The node that runs the MCP server (the Node running setup). Default `node`. */
+  nodePath?: string;
+  /** Asks a yes/no question; only at an interactive terminal. */
+  ask?(question: string): Promise<boolean>;
+  /** Runs claude with these arguments; resolves to its exit code. */
+  claude?(args: string[]): Promise<number>;
 }
 export function runSetup(tools: SetupTools): Promise<number>;
+export const MCP_NAME: string;
+export function mcpAddArgs(checkout: string, node: string, platform?: NodeJS.Platform): string[];
+export function mcpAddLine(checkout: string, node: string, platform?: NodeJS.Platform): string;

@@ -72,7 +72,7 @@ describe('claude runs', () => {
     // Commands only through Bash, where the step rules and the never-trust list apply.
     expect(fresh.slice(fresh.indexOf('--disallowedTools'), fresh.indexOf('--disallowedTools') + 2)).toEqual([
       '--disallowedTools',
-      'AskUserQuestion,PowerShell',
+      'AskUserQuestion,PowerShell,mcp__ariadne__*',
     ]);
     expect(stepArgs({ ...base, resume: true })).toEqual(expect.arrayContaining(['--resume', 'S']));
     expect(stepArgs({ ...base, resume: true, strictMcp: false })).not.toContain('--strict-mcp-config');

@@ -47,7 +47,7 @@ const engine = createEngine({
   },
   approvalTimeoutMs: approvalMinutes * 60_000,
   notify: (_jobId, text) => say(text),
-  extraRoute: controlRoute(token, (line, sayLine) => command(line, sayLine)),
+  extraRoute: controlRoute(token, (line, sayLine, from, tier) => command(line, sayLine, from, tier)),
   signInProbe: (tool) => setup.probe(tool),
 });
 const { runner, store, projects } = engine;
@@ -63,7 +63,7 @@ const setup: Setup = new Setup({
   },
 });
 const deploy = deployer({ exec, fetch, dataDir, appData: process.env.APPDATA });
-const command = control(runner, store, shutdown, undefined, projects, deploy, setup);
+const command = control(runner, store, shutdown, undefined, projects, deploy, setup, undefined, { dataDir, exec });
 const unwatchProjects = watchProjects(dataDir, () => void projects.tick());
 
 function shutdown(): void {

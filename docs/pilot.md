@@ -402,6 +402,74 @@ names its jobs use (`repos`, `[]` for a closed one), and, on the report itself, 
 sorted). Names only: never a path, a clone URL or anything of a repo's content. A name longer than 60 characters, or one
 that looks like a secret, is left out. NEURO's report check must accept both new `repos` keys before this is used.
 
+## 10. Drive ARIADNE from your own Claude Code session (the MCP server)
+
+ARIADNE comes with an MCP server, so a Claude Code session of your own (in your editor or a terminal) can read
+ARIADNE's state, change your backlog and press cards for you. It talks only to the running app, the same way
+`npm run ctl` does: on `127.0.0.1` with the app's own key, which it reads when it needs it and never shows. Nothing is
+opened to the network, and the server keeps nothing of its own. If ARIADNE isn't running, every tool says so and does
+nothing.
+
+**Adding it.** `npm run setup` prints the command at its end and, at a terminal, asks "Add it to Claude Code now?"; it
+runs the command only if you say yes. To add it yourself from a clone:
+
+```
+claude mcp add --transport stdio --scope user ariadne -- node "<checkout>\dist\app\mcp.mjs"
+```
+
+From an installed copy there is no separate Node, so ARIADNE's own program runs it:
+
+```
+claude mcp add --transport stdio --scope user --env ELECTRON_RUN_AS_NODE=1 ariadne -- "<install folder>\ARIADNE.exe" "<install folder>\resources\app\dist\app\mcp.mjs"
+```
+
+`<install folder>` is usually `%LOCALAPPDATA%\Programs\work-loop`. `--scope user` makes it available in every one of
+your projects. Start a new Claude Code session afterwards, and `/mcp` lists `ariadne`.
+
+**Three kinds of tool**, named so a read can never press a card:
+
+- **`read_…` change nothing.** The jobs, one job's steps and last tool calls, its runs, the cards waiting on you (each
+  with the `act_` tool that answers it), the projects and their items, the queue, the goals, a job's brief, done-when,
+  plan, findings, hand-off and summary files, its permission prompts and Jira writes, the costs, `repos.json` and
+  `feedback.json`.
+- **`plan_…` change the backlog or a settings file.** Add an item to a project (with Add a job's checks), edit an item's
+  request, done when, rating or dependencies, move it up or down, skip it, switch keep going, take a start off the
+  queue, add a repo (through Add a repo), and set one field of a repo's entry in `repos.json` or of `feedback.json`.
+  Each project file, `repos.json` and `feedback.json` is backed up before it changes, under `backups\` in ARIADNE's data
+  folder. None of them starts or presses anything.
+- **`act_…` press a card.** Each one's description starts "Presses …". Start (and Start again) on a planned item, answer
+  a question, approve a plan or send it back, Yes or No on a permission prompt, Open the PR, Fix again or Open the PR
+  anyway on findings, Merge, Deploy now or Not now, Hand off or Carry on on the too-big card, and Restart now. Each goes
+  through the same code and checks as the window's button.
+
+The same commands are `npm run ctl -- <command>`: `start`, `item-add`, `item-edit`, `item-move`, `skip`, `keep-going`,
+`job`, `waits`, `file`, `config`, `repo-set` and `feedback-set` are new. `findings <job>` no longer presses Fix again
+by itself: name `fix-again` or `open-pr-anyway`; to read the findings, use `file <job> findings`.
+
+**Permissions: Claude Code asks first.** Setup writes nothing to `.claude/settings.json`. In Claude Code's default permission
+mode, a tool you haven't allowed asks you before it runs. The reads are safe to allow outright. To do that, add this to the `allow`
+list in your own `.claude/settings.json` (or answer "don't ask again" the first time each one asks):
+
+```
+"permissions": { "allow": ["mcp__ariadne__read_*"] }
+```
+
+Add `"mcp__ariadne__plan_*"` too if you want backlog changes without a prompt. Leave the `act_` tools to ask each time,
+or allow only the ones you trust by full name, for example `"mcp__ariadne__act_approve_plan"`.
+
+**What it can't do.** Anything only the laptop's window does stays there: a new job from the box, Start anyway, Cancel,
+Clear, deploying a commit by hand, quitting, ARIADNE's own updates, and the dev commands. The server refuses these with
+the reason. **The sessions ARIADNE runs never get it**: they are started without your MCP servers and with
+`mcp__ariadne__*` disallowed, and the app refuses any call that comes from a job's session (from the server or from
+`ctl`), so no job can approve its own card or another job's. A job's session still holds files on your machine and could
+read ARIADNE's key from its data folder; the steps' permission rules, and the cards they raise, are what stop it. **Nothing
+secret comes back**: results are masked as the chat's are (keys, passwords and tokens `[hidden]`, emails `[email]`,
+phone numbers `[phone]`), and key-like fields in `repos.json` and `feedback.json` are left out.
+
+**What may be done from where** is one table (`src/core/reach.ts`) that ctl, this server, the chat and the phone all
+read. The phone's list is unchanged: it can answer a question, approve or send back a plan, approve or deny a prompt,
+merge, switch keep going, start a planned item and add one, and nothing else.
+
 ## Updates
 
 ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the

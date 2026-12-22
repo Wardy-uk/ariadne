@@ -243,10 +243,12 @@ describe('ctl project', () => {
     expect(await run('project')).toMatch(/^Projects in ARIADNE {2}keep going off {2}One: 2 planned/);
   });
 
-  it("can't turn keep going on", async () => {
+  it('only lists: keep going is turned on by its own verb (`keep-going <project> on`), never by `project`', async () => {
     const { run } = ctl();
     await run('project Projects in ARIADNE keep-going on');
-    await run('keep-going Projects in ARIADNE');
+    expect(await run('keep-going Projects in ARIADNE')).toBe('usage: keep-going <project> on|off');
     expect(store.keepGoing('Projects in ARIADNE')).toBe(false);
+    expect(await run('keep-going Projects in ARIADNE on')).toBe('keep going on for Projects in ARIADNE');
+    expect(store.keepGoing('Projects in ARIADNE')).toBe(true);
   });
 });

@@ -106,6 +106,8 @@ interface LoggedRun {
   prompt: string;
   pluginDir: string | null;
   apiKeyInEnv: boolean;
+  jobSession: string | null;
+  argv: string[];
   cwd: string;
   handover: string[];
   settings: string;
@@ -212,6 +214,14 @@ describe('a job through every step', () => {
 
     expect(logged().find((r) => r.decision)?.decision).toEqual({ behavior: 'allow' });
     expect(logged().every((r) => r.decision !== undefined || r.apiKeyInEnv === false)).toBe(true);
+    // Every step runs marked as job-1's own session (so ctl and the MCP server from inside it are refused), with
+    // --strict-mcp-config (no configured MCP server loads) and the ARIADNE server's tools disallowed.
+    for (const r of logged().filter((l) => l.decision === undefined && l.argv)) {
+      expect(r.jobSession).toBe('job-1');
+      expect(r.argv).toContain('--strict-mcp-config');
+      expect(r.argv[r.argv.indexOf('--disallowedTools') + 1]).toContain('mcp__ariadne__*');
+      expect(r.argv).not.toContain('--mcp-config');
+    }
 
     const runs = (stores[0] as Store).runsFor('job-1');
     expect(runs.map((r) => r.step)).toEqual(['understand', 'understand', 'plan', 'build', 'review', 'fix', 'recheck']);

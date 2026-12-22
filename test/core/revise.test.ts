@@ -45,12 +45,12 @@ describe('reviseArgs (check 7)', () => {
     for (const tool of ['Bash', 'Edit', 'Write', 'PowerShell']) expect(settings.permissions.deny).toContain(tool);
   });
 
-  it('leaves stepArgs as it was: no new option, the same two disallowed tools', () => {
+  it('leaves stepArgs as it was: no new option, the same disallowed tools (and never the ARIADNE MCP server)', () => {
     const step = stepArgs({ sessionId: 'S', resume: true, settingsFile: 'f.json', strictMcp: true, pluginDir: 'p', model: 'sonnet', effort: 'high' });
     expect(step).toEqual([
       '-p', '--input-format', 'stream-json', '--output-format', 'stream-json', '--verbose', '--replay-user-messages',
       '--resume', 'S', '--model', 'sonnet', '--effort', 'high', '--permission-mode', 'acceptEdits',
-      '--disallowedTools', 'AskUserQuestion,PowerShell', '--settings', 'f.json', '--plugin-dir', 'p', '--strict-mcp-config',
+      '--disallowedTools', 'AskUserQuestion,PowerShell,mcp__ariadne__*', '--settings', 'f.json', '--plugin-dir', 'p', '--strict-mcp-config',
     ]);
   });
 });
