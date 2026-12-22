@@ -105,7 +105,8 @@ export type Wait =
   | { kind: 'question'; text: string }
   | { kind: 'approve-plan' }
   | { kind: 'open-pr' }
-  | { kind: 'findings-remain'; openFindings: number }
+  /** `findingsText`: findings.md as it stood when the re-check ended (cut), for the card's list; missing in a wait saved before it. */
+  | { kind: 'findings-remain'; openFindings: number; findingsText?: string }
   /** A PR step stopped, and the check found its work already (partly) done: carry on, or start again? */
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   /** The build is ready, but the claim's Jira writes come first, so colleagues see the ticket picked up before work starts. */

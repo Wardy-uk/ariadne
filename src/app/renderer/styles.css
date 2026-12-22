@@ -418,6 +418,9 @@ span.moscow-tag { display: inline-block; }
 .notice.outcome { border-left: 4px solid #7b5cc4; }
 .panel.finding pre { white-space: pre-wrap; max-height: 28rem; overflow: auto; }
 .wait .breaches { margin: 0.25rem 0 0.5rem 1.25rem; }
+.wait .findings { list-style: none; margin: 0.25rem 0 0.5rem; padding: 0; }
+.wait .findings summary { cursor: pointer; }
+.wait .finding-text, .wait .findings-raw { white-space: pre-wrap; overflow-wrap: anywhere; }
 /* Data cards: SQL for a person to run. A fix changes live data, so it is drawn red, like a stop; a read stays amber. */
 .wait .data-sql { background: var(--panel); border: 1px solid var(--line); border-radius: 6px; padding: 8px 10px; max-height: 40vh; overflow: auto; }
 .wait.data-fix { background: var(--stop-bg); border-color: var(--stop-line); border-left: 6px solid var(--stop-text); }
