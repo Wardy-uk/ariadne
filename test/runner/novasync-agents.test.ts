@@ -82,7 +82,7 @@ afterEach(async () => {
 });
 
 /** The jobs' runs and intervals as the test holds them; `agentOf` reads them as main.ts does (repos.json decides work or not). */
-function world(repos: Pick<RepoSource, 'config'> = { config: () => ({}) }) {
+function world(repos: Pick<RepoSource, 'list' | 'config'> = { list: () => [{ name: 'work', path: REPO }], config: () => ({}) }) {
   const runs: StepRun[] = [];
   const intervals: Interval[] = [];
   const agentOf = (j: Job) => agentViewFor(j, repos, (id) => intervals.filter((i) => i.jobId === id));
@@ -233,6 +233,7 @@ describe('a session cut off by a quit (check 4)', () => {
     await w.signInWith(TOKEN);
     const dataDir = join(scratch, 'data');
     mkdirSync(dataDir, { recursive: true });
+    writeFileSync(join(dataDir, 'repos.json'), JSON.stringify({ [REPO]: { name: 'work' } }));
     const store = new Store(join(scratch, 'jobs.sqlite'));
     // The run started at 22:00 and the app quit with it going; the last heartbeat was 23:10.
     const runId = store.startRun('j1', 'build', 'S', '2026-12-18T22:00:00.000Z');
@@ -384,7 +385,7 @@ describe('only work repos are ever sent (check 7)', () => {
     expect(agentEvents(w.nova.received)).toEqual([]);
     expect(queueOf(w.dir).reported['j1']?.agentRuns).toEqual([]);
 
-    writeFileSync(join(dir, 'repos.json'), '{}');
+    writeFileSync(join(dir, 'repos.json'), JSON.stringify({ [REPO]: { name: 'work' } }));
     t.report(job('j1'));
     await w.sync.flush();
     expect(agentEvents(w.nova.received)).toHaveLength(1);

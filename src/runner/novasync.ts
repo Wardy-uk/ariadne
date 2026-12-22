@@ -43,7 +43,8 @@ import {
 import { maskSecrets } from '../core/secrets.js';
 import type { Interval } from '../core/time.js';
 import type { StepRun } from '../store/store.js';
-import { type RepoConfig, guardrailsOf } from './repos.js';
+import type { RepoSource } from './ports.js';
+import { guardrailsOf, repoKey } from './repos.js';
 
 export const QUEUE_FILE = 'nova-queue.json';
 export const TOKEN_FILE = 'nova-token.bin';
@@ -97,15 +98,19 @@ function agentViewOf(agentOf: (job: Job) => AgentView | null, job: Job): AgentVi
 }
 
 /**
- * The agent view the app gives `report` (AG1). A job is on a work repo when it has a repo and repos.json's entry for it
- * keeps the trunk protected, which is the business/personal switch (a missing field counts as business). A job with no
- * repo, or on a personal one, is `work: false`: its runs are never queued. A repos.json that doesn't read gives null.
+ * The agent view the app gives `report` (AG1). A job is on a work repo only when it has a repo, repos.json lists it, and
+ * its entry keeps the trunk protected, which is the business/personal switch (a missing field counts as business). A job
+ * with no repo, on a repo repos.json doesn't list (removed since, or never added: not known to be work, and for privacy
+ * unknown means not sent), or on a personal one, is `work: false`: its runs are never queued. A repos.json that doesn't
+ * read gives null.
  */
-export function agentViewFor(job: Job, repos: { config(repoPath: string): RepoConfig }, intervalsFor: (jobId: string) => Interval[]): AgentView | null {
+export function agentViewFor(job: Job, repos: Pick<RepoSource, 'list' | 'config'>, intervalsFor: (jobId: string) => Interval[]): AgentView | null {
   let work = false;
   if (typeof job.repoPath === 'string' && job.repoPath !== '') {
     try {
-      work = guardrailsOf(repos.config(job.repoPath)).protectTrunk;
+      const key = repoKey(job.repoPath);
+      const listed = repos.list().some((r) => repoKey(r.path) === key);
+      work = listed && guardrailsOf(repos.config(job.repoPath)).protectTrunk;
     } catch {
       return null;
     }
