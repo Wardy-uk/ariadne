@@ -11,6 +11,7 @@ export { ModelTagLine } from './renderer/ModelTagLine.js';
 export { JobScreen } from './renderer/JobScreen.js';
 export { WaitPanel } from './renderer/WaitPanel.js';
 export { AddJob } from './renderer/AddJob.js';
+export { QueuedStarts } from './renderer/QueuedStarts.js';
 export { GoalScreen } from './renderer/GoalScreen.js';
 export { Goals, GoalsDirField } from './renderer/Goals.js';
 export { type GoalsPanel, goalRowsOf, goalsPanelOf, reorderIds, routeLayoutOf, servesLine } from './goals.js';

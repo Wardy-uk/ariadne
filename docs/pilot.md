@@ -169,6 +169,39 @@ Up next doesn't suggest a ticket once any part of it is in a project. Parts are 
 (which Up next's **Add to project** opens); a ticket key typed into the box's **New job** still makes one ordinary
 ticket job.
 
+### Start on a busy repo: the queue
+
+ARIADNE runs one job at a time on a repo (a job holds its repo until it is in **Done**, whoever started it). That rule
+stays. What **Start** does when the repo is busy is queue the job instead of refusing it, so you can line up what you
+want next without coming back at the right moment.
+
+- **Start** on a planned job whose repo has another job not in Done (or a start still being added) records a **queued
+  start**. Its row in the project says `Waiting for <repo> (behind <job id>)` and shows **queued** with **Take it off the
+  queue**. If you chose **Start anyway** (it waits on a dependency that hasn't merged), the row adds `· Start anyway`,
+  and that choice is remembered. A job that waits on a dependency and was queued without Start anyway stays queued until
+  the dependency merges; its row says what it waits on, and you can still choose **Start anyway** on it.
+- A queued start is only a note of what you asked for. It is not a job: nothing runs, nothing is spent, no card or
+  notification is raised for it, and it never counts under **Waiting on you**. It survives restarting ARIADNE.
+- **When the repo frees** (the job holding it reaches Done or is closed), the first queued start on that repo begins at
+  once, **even with keep going off for the project**, because you pressed Start. Then the next queued start on that repo
+  waits until that job is done. Queued starts on different repos begin together, one per repo. A queued start never
+  overtakes a start already being added, and keep going's own pass is unchanged: it never starts a job you didn't start
+  or switch it on for, and when both want the same repo on the same pass, keep going's pick goes first.
+- **The order** is the project's working order (phase, then Must, Should, Could, then list position) unless you change
+  it. The queued starts are listed in the order they will run under **Up next** and at the top of the board's first
+  column (**Queued**). Each has **Take it off the queue**, **▲ / ▼** (past the nearest queued start on the same repo) and
+  can be dragged onto another to go before it. **Take it off the queue** also works from the project row, at any time.
+- **When something changed.** If a queued job is removed from its project file, made Won't, done elsewhere, given a
+  problem, its repo is no longer added, or it was started some other way, it leaves the queue with a short grey note on
+  its row (`Taken off the queue: …`, kept until you start it again or restart ARIADNE) and a line in the app's relaunch
+  log. It never starts a job whose plan changed. A project file or `repos.json` that doesn't read leaves the queue
+  alone until it does. While a restart is waiting to happen, queued starts wait too.
+- Start still refuses what waiting can't cure: no such project or job, done outside the project, an Add a repo step, a
+  repo that isn't added, a job with a problem, one already running or already merged.
+- `ctl start <project> <item>` queues the same way (it prints `queued … behind <job>`); `ctl queue` lists the queue in
+  order (`nothing queued` when it is empty); `ctl unqueue <project> <item>` takes one off; `ctl project <name>` marks a
+  queued job `queued behind <job>`.
+
 ### What ARIADNE does with a ticket
 
 ARIADNE only takes the easier, smaller code changes. Big work and tickets that aren't code go somewhere better, so

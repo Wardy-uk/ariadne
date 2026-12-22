@@ -7,6 +7,7 @@ import type { ModelUsage } from '../core/cost.js';
 import type { FeedbackItem } from '../core/feedback.js';
 import type { SafetyCheck } from '../core/friction.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
+import type { QueuedStart } from '../core/project.js';
 import { isSignInTool } from '../core/signin.js';
 import type { Clock, Interval, StoredInterval } from '../core/time.js';
 import type { Dismissal } from '../core/upnext.js';
@@ -144,6 +145,9 @@ export class Store {
         asked_at TEXT NOT NULL, answered_at TEXT, answer TEXT);
       CREATE TABLE IF NOT EXISTS dismissals (key TEXT PRIMARY KEY, kind TEXT NOT NULL, until TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS project_switches (name TEXT PRIMARY KEY, keep_going INTEGER NOT NULL, at TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS start_queue (
+        project TEXT NOT NULL, planned_id TEXT NOT NULL, anyway INTEGER NOT NULL, at TEXT NOT NULL,
+        wont INTEGER NOT NULL DEFAULT 0, position INTEGER NOT NULL, PRIMARY KEY (project, planned_id));
       CREATE TABLE IF NOT EXISTS accounts (tool TEXT PRIMARY KEY, account_id TEXT NOT NULL, name TEXT NOT NULL, login TEXT, at TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS feedback (
         id INTEGER PRIMARY KEY AUTOINCREMENT, source TEXT NOT NULL, job_id TEXT, json TEXT NOT NULL,
@@ -352,6 +356,60 @@ export class Store {
   setKeepGoing(project: string, on: boolean, at: string): void {
     if (this.closed) return;
     this.db.prepare('INSERT OR REPLACE INTO project_switches (name, keep_going, at) VALUES (?, ?, ?)').run(project, on ? 1 : 0, at);
+  }
+
+  /**
+   * Nick's queued starts (Start on a planned job whose repo was busy), in the order they run. A stored request, never a
+   * job: nothing but `Projects.pass` reads it to start anything.
+   */
+  queuedStarts(): QueuedStart[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT project, planned_id, anyway, at, wont, position FROM start_queue ORDER BY position, at').all() as {
+      project: string;
+      planned_id: string;
+      anyway: number;
+      at: string;
+      wont: number;
+      position: number;
+    }[];
+    return rows.map((r) => ({ project: r.project, plannedId: r.planned_id, anyway: r.anyway === 1, at: r.at, wont: r.wont === 1, position: r.position }));
+  }
+
+  /**
+   * Queues a start at the end of the queue. One already queued keeps its place and its first `at`; `anyway` is only ever
+   * raised (a plain Start after a Start anyway doesn't take it back).
+   */
+  queueStart(entry: { project: string; plannedId: string; anyway: boolean; at: string; wont: boolean }): void {
+    if (this.closed) return;
+    this.db
+      .prepare(
+        `INSERT INTO start_queue (project, planned_id, anyway, at, wont, position)
+         VALUES (?, ?, ?, ?, ?, (SELECT COALESCE(MAX(position) + 1, 0) FROM start_queue))
+         ON CONFLICT (project, planned_id) DO UPDATE SET anyway = MAX(anyway, excluded.anyway)`,
+      )
+      .run(entry.project, entry.plannedId, entry.anyway ? 1 : 0, entry.at, entry.wont ? 1 : 0);
+  }
+
+  /** Takes a start off the queue. Returns whether one was there. */
+  unqueueStart(project: string, plannedId: string): boolean {
+    if (this.closed) return false;
+    return Number(this.db.prepare('DELETE FROM start_queue WHERE project = ? AND planned_id = ?').run(project, plannedId).changes) > 0;
+  }
+
+  /** Rewrites the queue's order: the entries named, in this order, take places 0 to n. Any other entry follows them. */
+  setQueueOrder(keys: { project: string; plannedId: string }[]): void {
+    if (this.closed) return;
+    const rest = this.queuedStarts().filter((e) => !keys.some((k) => k.project === e.project && k.plannedId === e.plannedId));
+    const all = [...keys, ...rest];
+    const update = this.db.prepare('UPDATE start_queue SET position = ? WHERE project = ? AND planned_id = ?');
+    this.db.exec('BEGIN');
+    try {
+      all.forEach((k, i) => update.run(i, k.project, k.plannedId));
+      this.db.exec('COMMIT');
+    } catch (err) {
+      this.db.exec('ROLLBACK');
+      throw err;
+    }
   }
 
   /** The account the engineer confirmed for each tool on Setup: its id, name, login and when. Never a token. */

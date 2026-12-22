@@ -110,7 +110,32 @@ export function control(
           const name = rest.slice(0, -1).join(' ');
           if (!name || !item) return 'usage: start <project> <item>';
           if (!projects) return 'projects are not set up here';
-          return (await projects.start(name, item, false)) ?? `started ${item} of ${projects.view(name)?.name ?? name}: its job is added and runs on its own`;
+          // A busy repo queues the start (it runs when the repo frees, keep going or not); only a true refusal is refused.
+          const said = await projects.startRequest(name, item, false);
+          const shown = projects.view(name)?.name ?? name;
+          if ('refused' in said) return said.refused;
+          if ('queued' in said) {
+            const repo = projects.view(name)?.phases.flatMap((p) => p.jobs).find((j) => j.id === item)?.repo ?? 'its repo';
+            return `queued ${item} of ${shown}: waiting for ${repo} (behind ${said.behind}); it starts when the repo frees`;
+          }
+          return `started ${item} of ${shown}: its job is added and runs on its own`;
+        }
+        case 'queue': {
+          // The queued starts in the order they will run. It only reads.
+          if (!projects) return 'projects are not set up here';
+          const queue = projects.queueView();
+          if (queue.length === 0) return 'nothing queued';
+          return queue
+            .map((q) => `${q.place}. ${q.project}/${q.plannedId}  ${q.repo}  ${q.behind !== null ? `behind ${q.behind}` : q.line}${q.anyway ? '  [anyway]' : ''}  since ${q.at}  ${q.title}`)
+            .join('\n');
+        }
+        case 'unqueue': {
+          // `unqueue <project> <item>`: Take it off the queue, as the button does. The item is the last word.
+          const item = rest[rest.length - 1] ?? '';
+          const name = rest.slice(0, -1).join(' ');
+          if (!name || !item) return 'usage: unqueue <project> <item>';
+          if (!projects) return 'projects are not set up here';
+          return projects.unqueue(name, item) ?? `took ${item} of ${projects.view(name)?.name ?? name} off the queue`;
         }
         case 'goals':
           // Each goal's rank, progress, next job and waiting count. It only reads: goals are made and ranked in their notes.
@@ -304,7 +329,7 @@ export function control(
           setTimeout(quit, 100); // after this reply has gone
           return 'bye';
         default:
-          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, size, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, start, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
+          return 'commands: new, ticket, base, deploy, jobs, project, setup, upgrade, runs, approvals, approve, deny, answer, tell, plan-ok, plan-back, size, pr-ok, findings, pr-found, remote-yes, remote-no, resume, cancel, clear, start, queue, unqueue, merge, merge-when-checks-pass, merged, pr-state, update, leave-update, restart-now, hold, release, quit';
       }
     } catch (err) {
       return `error: ${err instanceof Error ? err.message : String(err)}`;

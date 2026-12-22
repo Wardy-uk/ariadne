@@ -128,7 +128,7 @@ describe('a queued action goes through the window\'s own path', () => {
   it('ctl start, the phone and the window all reach Projects.start, and none holds its own canStart', () => {
     const src = (...p: string[]): string => readFileSync(join(ROOT, ...p), 'utf8');
     const control = src('src', 'control.ts');
-    expect(control).toMatch(/projects\.start\(/);
+    expect(control).toMatch(/projects\.startRequest\(/);
     for (const file of [control, src('src', 'app', 'phone.ts'), src('src', 'app', 'actions.ts'), src('src', 'app', 'main.ts')]) {
       expect(file).not.toMatch(/canStart\(/);
     }

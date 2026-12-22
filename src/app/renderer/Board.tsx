@@ -19,6 +19,7 @@ import { Projects } from './Projects.js';
 import { EMPTY_DRAFT, type NewRepoDraft, NewRepoFields, specOf } from './NewRepoFields.js';
 import { NewProject } from './NewProject.js';
 import { OpenProject } from './OpenProject.js';
+import { QueuedStarts } from './QueuedStarts.js';
 import { AccountButtons } from './Setup.js';
 import { UpNextColumn } from './UpNextColumn.js';
 import { WaitPanel } from './WaitPanel.js';
@@ -79,6 +80,7 @@ export function Board({
             <h2>
               {c.label} <span className="count">{c.cards.length}</span>
             </h2>
+            {c.stage === 'queued' && <QueuedStarts queue={state.startQueue} />}
             {c.stage === 'done' && <ClearAllDone jobs={state.jobs} />}
             {c.cards.map((k) => (
               <JobCard key={k.id} card={k} state={state} done={c.stage === 'done'} open={open} />

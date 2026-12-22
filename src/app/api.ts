@@ -11,13 +11,13 @@ import type { FeedbackInput, ReviewItem } from '../core/feedback.js';
 import type { Job, NewRepoSpec } from '../core/job.js';
 import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
-import type { ProjectMove, SavedSearch } from '../core/project.js';
+import type { ProjectMove, QueueEntryView, SavedSearch } from '../core/project.js';
 import type { PlannedDraft, WorkItemFull, WorkItemQuery } from '../core/workitem.js';
 import type { FindOutcome, SavedSearchesView } from '../runner/workitems.js';
 import type { JobEvent } from '../core/machine.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
-import type { ProjectsView } from '../runner/projects.js';
+import type { ProjectsView, QueueMove } from '../runner/projects.js';
 import type { SessionPlace, StepActivity, UsageReading } from '../runner/runner.js';
 import type { RepoKind, RepoMirrorsRow } from '../runner/repos.js';
 import type { UpNextView } from '../runner/upnext.js';
@@ -76,6 +76,11 @@ export interface AppState {
   modelTags?: Record<string, ModelTag>;
   /** The Goals screens' data (rows, routes, the goals each job serves, the folder in use). Missing in other hosts. */
   goals?: GoalsPanel;
+  /**
+   * Nick's queued starts (Start on a planned job whose repo was busy), in the order they will run: the Up next area and
+   * the board's To do list them. Missing in other hosts. A queued start is no job, wait or card.
+   */
+  startQueue?: QueueEntryView[];
 }
 
 /** A screenshot of the window the app took for the Feedback form: its id (sent back with Send) and a preview. */
@@ -286,8 +291,15 @@ export interface WorkLoopApi {
   addRepo(url: string, kind: RepoKind, parent: string | null): Promise<AddRepoResult>;
   /** The app's version and the claude it runs, for the About screen. */
   about(): Promise<AboutInfo>;
-  /** A project's Start, or with `anyway` Start anyway (before its dependencies merge). Returns why not, or null. */
+  /**
+   * A project's Start, or with `anyway` Start anyway (before its dependencies merge). A busy repo queues the start
+   * (null, the row says it waits). Returns why not (a true refusal only), or null.
+   */
   projectStart(project: string, plannedId: string, anyway: boolean): Promise<string | null>;
+  /** Take it off the queue: a queued start of a planned job. Returns why not, or null. Optional: missing in other hosts. */
+  projectUnqueue?(project: string, plannedId: string): Promise<string | null>;
+  /** Moves a queued start (Up, Down, or before another one: a drag). Returns why not, or null. Optional: missing in other hosts. */
+  projectQueueMove?(project: string, plannedId: string, to: QueueMove): Promise<string | null>;
   /** A project's Skip: hides the offer for 24 hours, and keep going doesn't start it. */
   projectSkip(project: string, plannedId: string): Promise<string | null>;
   /** Nick's keep going switch for a project. It is turned on only by Nick: here, or from the phone. */
@@ -449,6 +461,8 @@ export const CHANNELS = {
   setRepoMirrors: 'work-loop:set-repo-mirrors',
   projectStart: 'work-loop:project-start',
   projectSkip: 'work-loop:project-skip',
+  projectUnqueue: 'work-loop:project-unqueue',
+  projectQueueMove: 'work-loop:project-queue-move',
   projectKeepGoing: 'work-loop:project-keep-going',
   projectMove: 'work-loop:project-move',
   projectAdd: 'work-loop:project-add',

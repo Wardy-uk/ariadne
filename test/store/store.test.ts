@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import type { FeedbackItem } from '../../src/core/feedback.js';
 import { createJob, waitsOnYou } from '../../src/core/job.js';
@@ -116,7 +119,9 @@ describe('the store', () => {
     // class and the verdict, never the command (asserted below).
     // time_intervals and time_state (18 Dec 2026) hold the clocks' intervals (a clock, a step or stage name, a card's kind,
     // times) and the heartbeat: no tool call text and nothing a step wrote.
-    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'step_runs', 'time_intervals', 'time_state', 'workspaces']);
+    // start_queue (21 Dec 2026) is Nick's queued Starts: a planned job's project and id, whether it was Start anyway, when, and its place.
+    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'start_queue', 'step_runs', 'time_intervals', 'time_state', 'workspaces']);
+    expect(columns('start_queue')).toEqual(['project', 'planned_id', 'anyway', 'at', 'wont', 'position']);
     expect(columns('time_intervals')).toEqual(['id', 'job_id', 'step', 'stage', 'clock', 'start', 'end', 'kind', 'ref']);
     expect(columns('safety_checks')).toEqual([
       'id', 'job_id', 'step', 'at', 'action_class', 'verdict', 'saved_card', 'input_tokens', 'output_tokens', 'cache_creation_tokens', 'cache_read_tokens', 'cost_usd', 'model_usage',
@@ -325,5 +330,70 @@ describe('reviewing feedback notes (18 Dec 2026)', () => {
     store.close();
     expect(store.feedbackApprove(id)).toBe(false);
     expect(store.feedbackDiscard(id)).toBe(false);
+  });
+});
+
+describe('the start queue (21 Dec 2026)', () => {
+  const entry = (plannedId: string, over: Partial<{ anyway: boolean; at: string; wont: boolean }> = {}) => ({
+    project: 'P',
+    plannedId,
+    anyway: false,
+    at: `T-${plannedId}`,
+    wont: false,
+    ...over,
+  });
+
+  it('keeps entries in the order queued, one per planned job, raising anyway but never lowering it, and keeping its first time', () => {
+    const store = new Store(':memory:');
+    store.queueStart(entry('B'));
+    store.queueStart(entry('A'));
+    store.queueStart(entry('B', { anyway: true, at: 'later' }));
+    store.queueStart(entry('B', { anyway: false, at: 'later still' }));
+    expect(store.queuedStarts().map((e) => [e.plannedId, e.anyway, e.at, e.position])).toEqual([
+      ['B', true, 'T-B', 0],
+      ['A', false, 'T-A', 1],
+    ]);
+  });
+
+  it('rewrites the order, puts entries not named after the named ones, and takes one off', () => {
+    const store = new Store(':memory:');
+    for (const id of ['A', 'B', 'C']) store.queueStart(entry(id));
+    store.setQueueOrder([{ project: 'P', plannedId: 'C' }, { project: 'P', plannedId: 'A' }]);
+    expect(store.queuedStarts().map((e) => e.plannedId)).toEqual(['C', 'A', 'B']);
+    expect(store.unqueueStart('P', 'A')).toBe(true);
+    expect(store.unqueueStart('P', 'A')).toBe(false);
+    expect(store.queuedStarts().map((e) => e.plannedId)).toEqual(['C', 'B']);
+    // A project's entries are its own: the same id in another project is another entry.
+    store.queueStart({ ...entry('C'), project: 'Q' });
+    expect(store.queuedStarts()).toHaveLength(3);
+  });
+
+  it('survives closing and reopening the file, in the same order', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'store-queue-'));
+    try {
+      const first = new Store(join(dir, 'jobs.sqlite'));
+      first.queueStart(entry('A', { wont: true }));
+      first.queueStart(entry('B', { anyway: true }));
+      first.setQueueOrder([{ project: 'P', plannedId: 'B' }, { project: 'P', plannedId: 'A' }]);
+      first.close();
+      const second = new Store(join(dir, 'jobs.sqlite'));
+      expect(second.queuedStarts()).toEqual([
+        { project: 'P', plannedId: 'B', anyway: true, at: 'T-B', wont: false, position: 0 },
+        { project: 'P', plannedId: 'A', anyway: false, at: 'T-A', wont: true, position: 1 },
+      ]);
+      second.close();
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('answers quietly after close', () => {
+    const store = new Store(':memory:');
+    store.queueStart(entry('A'));
+    store.close();
+    expect(store.queuedStarts()).toEqual([]);
+    expect(store.unqueueStart('P', 'A')).toBe(false);
+    expect(() => store.queueStart(entry('B'))).not.toThrow();
+    expect(() => store.setQueueOrder([{ project: 'P', plannedId: 'A' }])).not.toThrow();
   });
 });
