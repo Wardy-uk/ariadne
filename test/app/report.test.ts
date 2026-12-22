@@ -104,7 +104,8 @@ describe('the report holds only titles, states, waits and links', () => {
   });
 
   it('has exactly N1\'s keys at every level, every one present, null where empty', () => {
-    expect(Object.keys(r)).toEqual(['copy', 'jobs', 'waits', 'projects', 'repos']);
+    expect(Object.keys(r)).toEqual(['copy', 'jobs', 'waits', 'projects', 'repos', 'goals']);
+    expect(r.goals).toEqual([]);
     expect(Object.keys(r.copy)).toEqual(['id', 'name']);
     for (const j of r.jobs) expect(Object.keys(j)).toEqual(['id', 'title', 'stage', 'step', 'stepSince', 'prUrl', 'paused']);
     for (const w of r.waits) {
