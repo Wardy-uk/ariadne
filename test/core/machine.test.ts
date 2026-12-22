@@ -279,6 +279,20 @@ describe('fix and re-check', () => {
     expect(effects.some((e) => e.type === 'RunStep')).toBe(false);
   });
 
+  it("the findings card's wait keeps findings.md's text for its list, cut when very long; a check without it adds none", () => {
+    const text = '## 1. Gap (open)\nWhy: a whole requirement is missing.\nOpen findings: 1';
+    const { job } = drive(newJob(), ...fixed, started('recheck', 'D'), finished('recheck', { findingsExists: true, openFindings: 1, findingsText: text }));
+    expect(job.waiting).toEqual({ kind: 'findings-remain', openFindings: 1, findingsText: text });
+    const long = drive(newJob(), ...fixed, started('recheck', 'D'), finished('recheck', { findingsExists: true, openFindings: 1, findingsText: 'x'.repeat(40000) })).job;
+    expect(long.waiting?.kind === 'findings-remain' && long.waiting.findingsText?.length).toBeLessThan(31000);
+  });
+
+  it('a first review with open findings goes straight to a fix: there is no findings card for it', () => {
+    const { job } = drive(newJob(), ...built, started('review', 'C'), finished('review', { findingsExists: true, openFindings: 2, findingsText: '## 1. x (open)\nOpen findings: 2' }));
+    expect(job.waiting).toBeNull();
+    expect(job.step).toBe('fix');
+  });
+
   it('Nick can send it back to fix again', () => {
     const { job, effects } = drive(newJob(), ...fixed, started('recheck', 'D'),
       finished('recheck', { findingsExists: true, openFindings: 1 }), { type: 'FindingsDecision', choice: 'fix-again' });

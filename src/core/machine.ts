@@ -51,6 +51,7 @@ import {
   shortSha,
   stageOf,
 } from './job.js';
+import { cutFindings, stillOpenLine } from './findings.js';
 import { leanOf } from './lean.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
@@ -206,6 +207,8 @@ export interface StepCheck {
   findingsExists?: boolean;
   /** Parsed from findings.md. */
   openFindings?: number | null;
+  /** From review and recheck: findings.md's text, kept on the findings card's wait so the card can list them. */
+  findingsText?: string | null;
   /** From open-pr (the new PR) or check-pr (a PR already open from the branch, if any). */
   prUrl?: string | null;
   /** From open-pr on an on-premises TFS: the PR's title and description, for Nick to paste into TFS's create-PR page. */
@@ -1280,7 +1283,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       if (open === 0) return wait(moveStage(job, 'pr', at), { kind: 'open-pr' });
       // A fresh session: resuming the build's would re-read its whole history on every fix turn.
       if (step === 'review') return runStep(job, 'fix', { mode: 'new' }, FIX_MESSAGE, at);
-      return wait(job, { kind: 'findings-remain', openFindings: open });
+      return wait(job, { kind: 'findings-remain', openFindings: open, ...(check.findingsText ? { findingsText: cutFindings(check.findingsText) } : {}) });
     }
 
     case 'open-pr':
@@ -1527,7 +1530,7 @@ export function describeWait(waiting: Wait): string {
     case 'open-pr':
       return 'review passed: open the PR?';
     case 'findings-remain':
-      return `${waiting.openFindings} finding(s) still open after the re-check: fix again, or open the PR anyway?`;
+      return `${stillOpenLine(waiting.openFindings)}: fix again, or open the PR anyway?`;
     case 'pr-found':
       return waiting.prUrl !== null
         ? `a PR is already open (${waiting.prUrl}): carry on with it, or start again?`

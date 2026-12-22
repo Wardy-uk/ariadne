@@ -202,7 +202,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
     case 'review':
     case 'recheck': {
       const findings = readHandover(w.worktree, 'findings.md');
-      return { findingsExists: findings !== null, openFindings: findings === null ? null : parseOpenFindings(findings) };
+      return { findingsExists: findings !== null, openFindings: findings === null ? null : parseOpenFindings(findings), findingsText: findings };
     }
     case 'update':
       // The step's folder carries the trunk commit being merged as its base.

@@ -6,6 +6,7 @@ import { budgetLine, continueLabel, limitWords } from '../../core/budget.js';
 import { API_EQUIVALENT } from '../../core/cost.js';
 import { dataCardOf } from '../../core/datacard.js';
 import { type DataRequestWait, type Deploy, type Job, type PendingApproval, type Verdict, createRemoteQuestion, deployQuestion, hostName, mirrorLine, mirrorRetryable } from '../../core/job.js';
+import { FIX_AGAIN_LINE, OPEN_ANYWAY_LINE, clearedLine, findingsViewOf, stillOpenLine } from '../../core/findings.js';
 import type { Answer } from '../api.js';
 import { FORCE_RESTART_LABEL, RETRY_ON_OPUS_LINE, type StripItem, TFS_PUSHED_LINE, deployFailedLine, forceRestartQuestion, planCardLines, prLinkLabel, sizeCardOf, waitLabel } from '../board.js';
 import type { KnownRepo } from '../request.js';
@@ -214,11 +215,16 @@ export function WaitPanel({
     case 'findings-remain':
       body = (
         <>
-          <p>{item.openFindings} finding(s) are still open after the re-check.</p>
+          <p className="ask">
+            <strong>{stillOpenLine(item.openFindings)}.</strong>
+          </p>
+          <FindingsList text={item.findingsText} />
           <div className="actions">
             {button('Fix again', () => answer({ type: 'FindingsDecision', choice: 'fix-again' }), true)}
             {button('Open the PR anyway', () => answer({ type: 'FindingsDecision', choice: 'open-pr-anyway' }))}
           </div>
+          <p className="muted small">{FIX_AGAIN_LINE}</p>
+          <p className="muted small">{OPEN_ANYWAY_LINE}</p>
         </>
       );
       break;
@@ -428,6 +434,44 @@ export function WaitPanel({
       {body}
       {error && <p className="error">{error}</p>}
     </section>
+  );
+}
+
+/**
+ * The findings card's list: each open finding as its number, title and the first line of its Why, opening in place to the
+ * whole finding as text (never run); the cleared ones only counted. A findings.md that doesn't read as findings is shown
+ * whole, and a wait saved without its text says so: never nothing.
+ */
+export function FindingsList({ text }: { text: string | undefined }) {
+  const view = findingsViewOf(text);
+  if (view === null) return <p className="muted small">The findings text isn't on this card: read .work-loop/findings.md on the job screen.</p>;
+  if (!view.parsed) {
+    return (
+      <>
+        <p className="muted small">findings.md doesn't read as a list of findings, so here it is whole:</p>
+        <pre className="quote findings-raw">{view.raw}</pre>
+      </>
+    );
+  }
+  return (
+    <>
+      <ul className="findings">
+        {view.open.map((f) => (
+          <li key={f.number}>
+            <details>
+              <summary>
+                <strong>
+                  {f.number}. {f.title}
+                </strong>
+                {f.why ? <span className="muted"> · {f.why}</span> : null}
+              </summary>
+              <pre className="quote finding-text">{f.text}</pre>
+            </details>
+          </li>
+        ))}
+      </ul>
+      {view.cleared > 0 && <p className="muted small">{clearedLine(view.cleared)}</p>}
+    </>
   );
 }
 

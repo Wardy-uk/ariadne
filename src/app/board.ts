@@ -63,7 +63,8 @@ export type WaitItem =
   | { kind: 'question'; text: string }
   | { kind: 'approve-plan' }
   | { kind: 'open-pr' }
-  | { kind: 'findings-remain'; openFindings: number }
+  /** `findingsText`: findings.md as it stood when the re-check ended (cut), for the card's list; missing in a wait saved before it. */
+  | { kind: 'findings-remain'; openFindings: number; findingsText?: string }
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
