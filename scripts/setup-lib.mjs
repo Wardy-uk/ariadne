@@ -171,13 +171,59 @@ export function shortcutEnv(checkout, appData) {
   };
 }
 
+/** The name the ARIADNE MCP server is added under (src/core/reach.ts MCP_SERVER_NAME): its tools are mcp__ariadne__<tool>. */
+export const MCP_NAME = 'ariadne';
+
+/**
+ * `claude mcp add`'s arguments for the ARIADNE MCP server: stdio, user scope (every project of Nick's), the checkout's
+ * built dist/app/mcp.mjs run by `node` (the Node running setup). Options go before the name; the server's command after `--`.
+ */
+export function mcpAddArgs(checkout, node, platform) {
+  const path = (platform || process.platform) === 'win32' ? win32 : posix;
+  return ['mcp', 'add', '--transport', 'stdio', '--scope', 'user', MCP_NAME, '--', node, path.join(checkout, 'dist', 'app', 'mcp.mjs')];
+}
+
+/** The same as one line to type, each part with a space or a backslash in it quoted. */
+export function mcpAddLine(checkout, node, platform) {
+  return ['claude'].concat(mcpAddArgs(checkout, node, platform)).map((a) => (/[\s\\"]/.test(a) ? `"${a}"` : a)).join(' ');
+}
+
+/**
+ * Offers the MCP server: always prints the command; only with a yes from the person running setup (tools.ask, which
+ * there is only at an interactive terminal: npm run update's setup asks nothing) does it run it, through tools.claude.
+ * Never fails setup: a no, no claude or a failed add only says so. It writes nothing to .claude/settings.json: the
+ * docs (docs/pilot.md) say which tools to allow.
+ */
+async function offerMcp(tools) {
+  const say = tools.say;
+  const node = tools.nodePath || 'node';
+  say('');
+  say('ARIADNE MCP server (drive ARIADNE from your own Claude Code session): to add it, run');
+  say(`  ${mcpAddLine(tools.checkout, node, tools.platform)}`);
+  if (!tools.ask || !tools.claude) return;
+  const yes = await tools.ask('Add it to Claude Code now? [y/N] ');
+  if (!yes) {
+    say('Not added. Run the line above whenever you want it.');
+    return;
+  }
+  let code;
+  try {
+    code = await tools.claude(mcpAddArgs(tools.checkout, node, tools.platform));
+  } catch (err) {
+    say(`Couldn't run claude (${err && err.message ? err.message : String(err)}): run the line above yourself. Nothing else changed.`);
+    return;
+  }
+  say(code === 0 ? 'Added: start a new Claude Code session and its tools are mcp__ariadne__…' : `claude mcp add failed (exit code ${code}): its reason is above. Nothing else changed.`);
+}
+
 /**
  * npm run setup, stage by stage, stopping at the first that fails. Returns the exit code.
  *
  * tools: say(line); nodeVersion (process.version, or null); gitVersion (git's version, or null); engines
  * (package.json's engines.node); npm(args) and node(args), each resolving to an exit code, output shown as it comes;
  * electronDir (node_modules/electron); fs (existsSync, readFileSync); platform; makeShortcut(), resolving to null or
- * why it failed.
+ * why it failed. For the MCP server's offer: checkout (none: no offer), nodePath, and, only at an interactive terminal,
+ * ask(question) resolving to yes or no and claude(args) resolving to an exit code.
  */
 export async function runSetup(tools) {
   const say = tools.say;
@@ -224,6 +270,7 @@ export async function runSetup(tools) {
 
   if (tools.platform !== 'win32') {
     say('Not Windows, so no Start menu shortcut: start ARIADNE with npm run app.');
+    if (tools.checkout) await offerMcp(tools);
     say('ARIADNE is set up.');
     return 0;
   }
@@ -232,6 +279,7 @@ export async function runSetup(tools) {
     say(`Couldn't make the shortcuts: ${shortcut}. You can still start ARIADNE with npm run app.`);
     return 1;
   }
+  if (tools.checkout) await offerMcp(tools);
   say('ARIADNE is set up. Start it from the Start menu or the desktop: ARIADNE.');
   return 0;
 }

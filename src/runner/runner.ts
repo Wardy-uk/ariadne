@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { DeployRecipe } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
+import { JOB_SESSION_VAR } from '../core/reach.js';
 import { type SizeLimits, limitsOf } from '../core/size.js';
 import {
   type DeployMode,
@@ -423,6 +424,14 @@ export class Runner {
     return childEnv(this.opts.env ?? process.env);
   }
 
+  /**
+   * A job's session's environment: the steps' own, marked as that job's (`JOB_SESSION_VAR`), so ctl or the MCP server
+   * started from inside it is refused by the control endpoint (core/reach.ts).
+   */
+  private jobEnv(jobId: string): NodeJS.ProcessEnv {
+    return { ...this.env, [JOB_SESSION_VAR]: jobId };
+  }
+
   /** The claude steps run with now, or null while it isn't installed. */
   private claude(): ClaudeCommand | null {
     const c = this.opts.claude;
@@ -675,7 +684,7 @@ export class Runner {
       let refused: string | null = null;
       const running = startClaude(claude, reviseArgs({ sessionId: session, model: model.model, effort: model.effort, settingsFile }), {
         cwd: worktree,
-        env: this.env,
+        env: this.jobEnv(jobId),
         prompt: revisePrompt(write, e.text, e.instruction),
         onInit: (init) => {
           if (this.halted) return;
@@ -1968,7 +1977,7 @@ export class Runner {
         const args = stepArgs({ sessionId, resume, settingsFile, strictMcp: true, pluginDir: this.methodDir, model: model.model, effort: model.effort });
         const running = startClaude(claude, args, {
           cwd: dir,
-          env: this.env,
+          env: this.jobEnv(jobId),
           prompt,
           onMessageTaken: () => this.opts.notify?.(jobId, 'the running step took your message in'),
           onEvent: () => {

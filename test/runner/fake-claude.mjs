@@ -94,7 +94,7 @@ const merging =
         unmerged: spawnSync('git', ['diff', '--name-only', '--diff-filter=U'], { encoding: 'utf8' }).stdout.trim().split(/\r?\n/).filter(Boolean),
       }
     : {};
-log({ step, sessionId, resume: resumeId !== null, argv, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), model: arg('--model'), effort: arg('--effort'), ...merging });
+log({ step, sessionId, resume: resumeId !== null, argv, prompt, pluginDir, apiKeyInEnv: 'ANTHROPIC_API_KEY' in process.env, jobSession: process.env.ARIADNE_JOB_SESSION ?? null, runAsNodeInEnv: 'ELECTRON_RUN_AS_NODE' in process.env, cwd: process.cwd(), handover, settings: arg('--settings'), addDir: argv.includes('--add-dir'), model: arg('--model'), effort: arg('--effort'), ...merging });
 
 if (resumeId !== null && !existsSync(sessionFile)) {
   out({ type: 'result', subtype: 'error_during_execution', is_error: true, num_turns: 0, session_id: sessionId });

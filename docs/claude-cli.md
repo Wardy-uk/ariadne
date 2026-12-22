@@ -211,6 +211,11 @@ the command line is tested against the fake claude (`test/runner/chat.test.ts`).
   so it raised a card. The step rules and the never-trust list are written and tested for Bash only, so steps don't
   get the PowerShell tool. A comma-separated `--disallowedTools "AskUserQuestion,PowerShell"` removed both from
   init's `tools` and kept `Bash`.
+- Since 22 Dec 2026 the list is `AskUserQuestion,PowerShell,mcp__ariadne__*`: no step gets the ARIADNE MCP server's
+  tools (Nick's own session's: `docs/pilot.md`). `mcp__<server>__*` is every tool of a server, per the permissions docs
+  (code.claude.com, permissions, MCP rules); `--strict-mcp-config`, on for every step, already loads none of his
+  configured servers, so this is a second lock. Each step's environment also has `ARIADNE_JOB_SESSION=<job>`, which ctl
+  and the server send on as a header that the control endpoint refuses.
 
 ## Talking to a running step (the message box)
 

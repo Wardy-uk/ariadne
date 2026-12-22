@@ -7,6 +7,7 @@
 
 import type { Job } from '../core/job.js';
 import { isMoscow, neuroTaskOf, skipKey } from '../core/project.js';
+import { phoneAllows } from '../core/reach.js';
 import type { PlannedDraft } from '../core/workitem.js';
 import type { WindowActions } from './actions.js';
 import { LIMITS, type PhoneWait } from './report.js';
@@ -46,7 +47,6 @@ const WAIT_VERBS: Record<PhoneWait['does'], readonly string[]> = {
   question: ['answer'],
   plan: ['plan-ok', 'send-back'],
 };
-const ALL_WAIT_VERBS = ['approve', 'deny', 'answer', 'plan-ok', 'send-back'];
 
 const done = (): ActionResult => ({ result: 'done', reason: null });
 const refused = (why: string): ActionResult => {
@@ -78,7 +78,8 @@ async function decideAndApply(action: PhoneAction, deps: PhoneDeps, onJob: (jobI
   const note = typeof action.note === 'string' ? action.note.trim() : '';
 
   if (target === 'wait') {
-    if (!ALL_WAIT_VERBS.includes(verb)) return refused(`${verb} isn't allowed from the phone`);
+    // What the phone may do is the shared rule table's phone column (core/reach.ts), not a list of its own.
+    if (!phoneAllows('wait', verb)) return refused(`${verb} isn't allowed from the phone`);
     const wait = deps.waits().find((w) => w.id === ref);
     if (!wait) {
       // The refusal goes in the job's activity too, when the ref names a job still on the board.
@@ -100,7 +101,7 @@ async function decideAndApply(action: PhoneAction, deps: PhoneDeps, onJob: (jobI
 
   if (target === 'job') {
     if (verb === 'pause' || verb === 'resume') return refused(PAUSE_NOT_YET);
-    if (verb !== 'merge') return refused(`${verb} isn't allowed from the phone`);
+    if (!phoneAllows('job', verb)) return refused(`${verb} isn't allowed from the phone`);
     const job = deps.jobs().find((j) => j.id === ref && j.cleared === null);
     if (!job) return refused(`no job ${ref} on the board any more`);
     onJob(job.id);
@@ -112,6 +113,7 @@ async function decideAndApply(action: PhoneAction, deps: PhoneDeps, onJob: (jobI
   }
 
   if (target === 'project') {
+    if (!phoneAllows('project', verb)) return refused(`${verb} isn't allowed from the phone`);
     if (verb === 'start') {
       // `ref` is the project's name, `answerId` the planned item's id. The same Start as the window's and `ctl start`.
       const item = typeof action.answerId === 'string' ? action.answerId.trim() : '';

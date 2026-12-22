@@ -19,6 +19,8 @@ await Promise.all([
   build({ ...common, entryPoints: ['src/app/main.ts'], outfile: `${out}/main.mjs`, platform: 'node', format: 'esm', target: 'node24', external: ['electron'] }),
   // The update check without a window (CI's update-from-previous job): run with the app's exe as node.
   build({ ...common, entryPoints: ['src/app/update-cli.ts'], outfile: `${out}/update-cli.mjs`, platform: 'node', format: 'esm', target: 'node24' }),
+  // The ARIADNE MCP server for Nick's own Claude Code session (npm run setup prints its `claude mcp add`): plain node.
+  build({ ...common, entryPoints: ['src/mcp-main.ts'], outfile: `${out}/mcp.mjs`, platform: 'node', format: 'esm', target: 'node24' }),
   build({ ...common, entryPoints: ['src/app/preload.ts'], outfile: `${out}/preload.cjs`, platform: 'node', format: 'cjs', target: 'node24', external: ['electron'] }),
   build({ ...common, entryPoints: ['src/app/renderer/main.tsx'], outfile: `${out}/renderer.js`, platform: 'browser', format: 'iife', target: 'chrome140', jsx: 'automatic', define: { 'process.env.NODE_ENV': '"production"' } }),
 ]);

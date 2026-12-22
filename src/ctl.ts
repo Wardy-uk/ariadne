@@ -6,6 +6,7 @@ import { readFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { JOB_SESSION_HEADER, JOB_SESSION_VAR } from './core/reach.js';
 
 const args = process.argv.slice(2);
 let dataDir = join(process.env.LOCALAPPDATA ?? join(homedir(), '.local', 'share'), 'work-loop');
@@ -15,10 +16,13 @@ if (args[0] === '--data') {
 }
 const { port, token } = JSON.parse(readFileSync(join(dataDir, 'control.json'), 'utf8')) as { port: number; token: string };
 const body = Buffer.from(args.join(' '), 'utf8');
+// Inside a session ARIADNE runs, say so: the endpoint refuses every call from a job's own session.
+const jobSession = process.env[JOB_SESSION_VAR];
+const headers = { 'x-work-loop-token': token, 'content-length': body.length, ...(jobSession ? { [JOB_SESSION_HEADER]: jobSession } : {}) };
 
 await new Promise<void>((resolve, reject) => {
   const req = request(
-    { host: '127.0.0.1', port, path: '/control', method: 'POST', headers: { 'x-work-loop-token': token, 'content-length': body.length } },
+    { host: '127.0.0.1', port, path: '/control', method: 'POST', headers },
     (res) => {
       let last = '';
       res.setEncoding('utf8');

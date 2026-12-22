@@ -8,13 +8,17 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { APP_ID, PREVIOUS_APP_ID } from '../../src/app/about.js';
+import { MCP_SERVER_NAME } from '../../src/core/reach.js';
 import {
+  MCP_NAME,
   type SetupTools,
   SHORTCUT_SCRIPT,
   checkGit,
   checkNode,
   electronFilesProblem,
   launchOf,
+  mcpAddArgs,
+  mcpAddLine,
   parseGitVersion,
   requiredNode,
   runSetup,
@@ -237,6 +241,61 @@ describe('runSetup', () => {
     expect(await runSetup(t.tools)).toBe(0);
     expect(t.calls).toEqual(['npm ci', 'npm run app:build']);
     expect(t.said.join('\n')).toMatch(/no Start menu shortcut/);
+  });
+});
+
+describe('the MCP server offer', () => {
+  const CHECKOUT = 'C:\\Users\\someone\\ariadne';
+  const NODE = 'C:\\Program Files\\nodejs\\node.exe';
+
+  it('prints the claude mcp add line: stdio, user scope, the checkout\'s built server run by this Node', () => {
+    expect(mcpAddArgs(CHECKOUT, NODE, 'win32')).toEqual(['mcp', 'add', '--transport', 'stdio', '--scope', 'user', MCP_NAME, '--', NODE, 'C:\\Users\\someone\\ariadne\\dist\\app\\mcp.mjs']);
+    expect(MCP_NAME).toBe(MCP_SERVER_NAME);
+    expect(mcpAddLine(CHECKOUT, NODE, 'win32')).toBe(
+      'claude mcp add --transport stdio --scope user ariadne -- "C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\someone\\ariadne\\dist\\app\\mcp.mjs"',
+    );
+    expect(pkg.scripts['app:build']).toBeTruthy();
+    expect(read('scripts', 'build-app.mjs')).toContain("'src/mcp-main.ts'");
+  });
+
+  it('with no terminal to ask at, only prints the line and runs nothing', async () => {
+    const t = fakeTools({ checkout: CHECKOUT, nodePath: NODE });
+    expect(await runSetup(t.tools)).toBe(0);
+    expect(t.said.join('\n')).toContain(mcpAddLine(CHECKOUT, NODE, 'win32'));
+    expect(t.calls).toEqual(['npm ci', 'npm run app:build', 'shortcut']);
+    expect(t.said.at(-1)).toMatch(/^ARIADNE is set up/);
+  });
+
+  it('runs claude mcp add only after a yes', async () => {
+    const ran: string[][] = [];
+    const asked: string[] = [];
+    const yes = fakeTools({ checkout: CHECKOUT, nodePath: NODE, ask: async (q) => (asked.push(q), true), claude: async (args) => (ran.push(args), 0) });
+    expect(await runSetup(yes.tools)).toBe(0);
+    expect(asked).toEqual(['Add it to Claude Code now? [y/N] ']);
+    expect(ran).toEqual([mcpAddArgs(CHECKOUT, NODE, 'win32')]);
+    expect(yes.said.join('\n')).toMatch(/Added: start a new Claude Code session/);
+
+    const no = fakeTools({ checkout: CHECKOUT, nodePath: NODE, ask: async () => false, claude: async (args) => (ran.push(args), 0) });
+    ran.length = 0;
+    expect(await runSetup(no.tools)).toBe(0);
+    expect(ran).toEqual([]);
+    expect(no.said.join('\n')).toMatch(/Not added/);
+  });
+
+  it('never fails setup: a failed add, or no claude at all, only says so', async () => {
+    const failed = fakeTools({ checkout: CHECKOUT, ask: async () => true, claude: async () => 1 });
+    expect(await runSetup(failed.tools)).toBe(0);
+    expect(failed.said.join('\n')).toMatch(/claude mcp add failed \(exit code 1\)/);
+    const missing = fakeTools({ checkout: CHECKOUT, ask: async () => true, claude: async () => { throw new Error('spawn claude ENOENT'); } });
+    expect(await runSetup(missing.tools)).toBe(0);
+    expect(missing.said.join('\n')).toMatch(/Couldn't run claude/);
+  });
+
+  it('writes nothing to .claude/settings.json', () => {
+    for (const file of ['setup.mjs', 'setup-lib.mjs']) {
+      const code = read('scripts', file).replace(/^\s*(\/\/|\/\*\*?|\*).*$/gm, '');
+      expect(code, file).not.toMatch(/settings\.json/);
+    }
   });
 });
 
