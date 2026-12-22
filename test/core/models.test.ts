@@ -32,6 +32,8 @@ const TABLE: Record<string, [string, string]> = {
   chat: ['sonnet', 'medium'],
   // A lean job's review (D58).
   'review-lean': ['sonnet', 'medium'],
+  // A low-risk job's review (src/core/risk.ts): the same review, on the cheaper row.
+  'review-low-risk': ['sonnet', 'medium'],
 };
 
 describe('the defaults (check 1)', () => {

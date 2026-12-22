@@ -2982,8 +2982,79 @@ describe('data cards: SQL for a person to run, the result pasted back', () => {
   });
 });
 
+describe('the risk tier: low or normal, from the files the branch really changes', () => {
+  const steps = () => logged().filter((l) => l.decision === undefined).map((r) => [r.step, r.model, r.effort]);
+
+  it('a docs-only build is low: its review runs on the low-risk row (Sonnet, medium), its findings still go to fix and a recheck, and Nick still opens the PR', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF_NO }],
+      build: [{ write: { 'README.md': 'hello\n', 'docs/a.md': 'a\n' } }],
+      review: [{ write: findings(1) }],
+      fix: [{ write: { 'docs/a.md': 'b\n' } }],
+      recheck: [{ write: findings(0) }],
+    });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(steps()).toEqual([
+      ['understand', 'sonnet', 'medium'],
+      ['build', 'sonnet', 'high'],
+      ['review', 'sonnet', 'medium'],
+      ['fix', 'sonnet', 'high'],
+      ['recheck', 'sonnet', 'medium'],
+    ]);
+    expect(jobOf().risk?.decided).toMatchObject({ tier: 'low', file: null, after: 'fix' });
+    expect(jobOf().risk?.measures).toMatchObject({ findings: 1, fixRounds: 1 });
+    // The tier opened nothing and merged nothing: the PR gate is Nick's, as for any job.
+    expect(jobOf().prUrl).toBeNull();
+    expect(jobOf().stage).toBe('pr');
+  });
+
+  it('a build that touches code is normal whatever the plan said, on the full review row, and the job names the file', async () => {
+    const runner = await startRunner({
+      understand: [{ write: BRIEF }],
+      plan: [{ write: { '.work-loop/plan.md': '# Plan\n\nRisk: low, only the README changes\n' } }],
+      build: [{ write: { 'README.md': 'hello\n', 'src/a.txt': 'code\n' } }],
+      review: [{ write: findings(0) }],
+    });
+    await addJob(runner);
+    await until('the plan card', () => jobOf().waiting?.kind === 'approve-plan');
+    expect(jobOf().risk?.proposed).toEqual({ tier: 'low', why: 'only the README changes' });
+    expect(jobOf().risk?.decided ?? null).toBeNull();
+    runner.dispatch('job-1', { type: 'PlanApproved' });
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(jobOf().risk?.decided).toMatchObject({ tier: 'normal', file: 'src/a.txt' });
+    expect(runsOf('review')[0]).toMatchObject({ model: 'opus', effort: 'high' });
+  });
+
+  it("a repo's own lowRisk list replaces the default", async () => {
+    repoSettings({ lowRisk: ['notes/'] });
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'README.md': 'hello\n' } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    // README.md is on the default list, but this repo's list is only notes/.
+    expect(jobOf().risk?.decided).toMatchObject({ tier: 'normal', file: 'README.md' });
+    expect(runsOf('review')[0]).toMatchObject({ model: 'opus', effort: 'high' });
+  });
+
+  it('the files are read from git, not from the agent: a changed file the agent never mentioned counts', async () => {
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'docs/a.md': 'a\n', 'package.json': '{}\n', '.work-loop/summary.md': '# Only the docs\n' } }], review: [{ write: findings(0) }] });
+    await addJob(runner);
+    await until('the PR gate', () => jobOf().waiting?.kind === 'open-pr');
+    expect(jobOf().risk?.decided).toMatchObject({ tier: 'normal', file: 'package.json' });
+  });
+
+  it('a lowRisk list that does not read stops the build, saying so: fix it, then Resume', async () => {
+    repoSettings({ lowRisk: 'docs/' });
+    const runner = await startRunner({ understand: [{ write: BRIEF_NO }], build: [{ write: { 'README.md': 'x\n' } }] });
+    await addJob(runner);
+    await until('the stop', () => jobOf().stopped !== null);
+    expect(jobOf().stopped?.reason).toContain('lowRisk in repos.json');
+    expect(jobOf().stopped?.reason).toContain('Fix it, then Resume');
+  });
+});
+
 describe('a lean job (D58)', () => {
-  const LEAN_REQUEST = 'Add a greeting\n\nDone when: greet.txt says hello.';
+  const LEAN_REQUEST ='Add a greeting\n\nDone when: greet.txt says hello.';
 
   it('runs no understand, plan or recheck: the app writes the brief, build runs, a Sonnet review, fix, then the PR gate', async () => {
     const runner = await startRunner({

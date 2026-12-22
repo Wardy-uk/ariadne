@@ -192,7 +192,7 @@ export function optionsRowsOf(settings: ModelSettings | null): OptionsRow[] {
   const s = settings ?? MODEL_DEFAULTS;
   return MODEL_STEPS.map((step) => ({
     step,
-    name: step === 'chat' ? 'Chat' : step === 'review-lean' ? 'Review (lean job)' : STEP_NAMES[step],
+    name: step === 'chat' ? 'Chat' : step === 'review-lean' ? 'Review (lean job)' : step === 'review-low-risk' ? 'Review (low risk)' : STEP_NAMES[step],
     model: s[step].model,
     effort: s[step].effort,
     changed: s[step].model !== MODEL_DEFAULTS[step].model || s[step].effort !== MODEL_DEFAULTS[step].effort,

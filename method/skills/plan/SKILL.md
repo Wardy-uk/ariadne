@@ -39,4 +39,9 @@ You wrote the brief in this session. The job's context follows this skill.
      job for the engineer when it is past a limit (more than 5 files or about 200 changed lines, any migration or
      schema file, or more than one repo). Don't shrink the list to fit: if the honest list is past a limit, say so in
      the plan and the app hands it off.
+   - a `Risk:` line, `Risk: low, <why in one line>` or `Risk: normal, <why in one line>`: the tier you expect. Low means
+     every file you will change is documentation (README.md, CLAUDE.md, AGENTS.md, docs/, other Markdown outside `src/`);
+     tests, config and code are normal. The plan card shows it, and nothing more: after the build the app decides the
+     tier from the files the branch really changes, so a wrong guess costs nothing. Never decide it from how big the
+     change is.
 3. The engineer reads it before the build starts, so say plainly anything they should decide.

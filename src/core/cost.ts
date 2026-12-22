@@ -5,6 +5,7 @@
 
 import type { Job } from './job.js';
 import { leanOf } from './lean.js';
+import { README_REVIEW, type RiskMeasures, type RiskTier, tierOf } from './risk.js';
 
 export const API_EQUIVALENT = "API-equivalent cost (Claude's list-price estimate; on a seat, not a bill)";
 export const TOO_FEW_RUNS = 10;
@@ -64,6 +65,9 @@ export interface CostJob {
   endedAt: string | null;
   /** The job ran the lean lane (D58): present, and true, only on one that did. */
   lean?: boolean;
+  /** The risk tier ARIADNE decided from the changed files (src/core/risk.ts), and what happened after it: present only on a job that has one. */
+  risk?: RiskTier;
+  riskMeasures?: RiskMeasures;
 }
 
 /** Merged is Done with nothing closed and no outcome; an answered job (a finding, no code) is neither delivered nor not. */
@@ -72,7 +76,16 @@ export function costJobOf(job: Job): CostJob {
   // A planning job ends in Done (not closed) when its phase is added: it opens no PR, so it is no delivered change.
   const noCode = job.outcome?.kind === 'answer' || job.kind === 'plan-phase';
   const delivered: Delivered = !done || job.closed !== null ? 'not-delivered' : noCode ? 'answered' : job.outcome ? 'not-delivered' : 'merged';
-  return { id: job.id, title: job.title, project: job.project?.project ?? null, delivered, endedAt: done ? job.stageSince : null, ...(leanOf(job) ? { lean: true } : {}) };
+  const tier = tierOf(job);
+  return {
+    id: job.id,
+    title: job.title,
+    project: job.project?.project ?? null,
+    delivered,
+    endedAt: done ? job.stageSince : null,
+    ...(leanOf(job) ? { lean: true } : {}),
+    ...(tier !== null && job.risk ? { risk: tier, riskMeasures: { ...job.risk.measures } } : {}),
+  };
 }
 
 // ---------------------------------------------------------------------------------------------------------- numbers
@@ -375,6 +388,11 @@ export interface JobCost {
   fixRuns: number;
   endedAt: string | null;
   lean?: boolean;
+  /** The job's risk tier and its recorded outcome measures: present only where ARIADNE decided one. */
+  risk?: RiskTier;
+  riskMeasures?: RiskMeasures;
+  /** The job's review runs: how many, what they cost (null when any run reported none), how long they took, the first one's model. */
+  review?: { runs: number; costUsd: number | null; ms: number | null; model: string | null };
 }
 
 /** One lane's cost to delivered (D58): the lean lane against the full process, over merged jobs. */
@@ -402,6 +420,8 @@ export interface DeliveredSummary {
   byPeriod: Record<Period, Stat>;
   /** Lean against full, merged jobs only; a lane with none is left out. */
   byLane: LaneStat[];
+  /** Low risk against normal, merged jobs only, both tiers always (src/core/risk.ts). */
+  byRisk: RiskComparison;
 }
 
 /** One job's cost to delivered: the sum of all its runs. Delivered is false for a job not merged. */
@@ -410,6 +430,9 @@ export function jobCostOf(job: CostJob, runs: CostRun[], own?: Map<number, numbe
   const cost = own ?? ownCostsOf(runs);
   const costs = mine.map((r) => cost.get(r.id) ?? null);
   const last = mine.at(-1);
+  const reviews = mine.filter((r) => r.step === 'review');
+  const reviewCosts = reviews.map((r) => cost.get(r.id) ?? null);
+  const reviewTimes = reviews.map(durationOf);
   return {
     id: job.id,
     title: job.title,
@@ -422,7 +445,69 @@ export function jobCostOf(job: CostJob, runs: CostRun[], own?: Map<number, numbe
     fixRuns: mine.filter((r) => r.step === 'fix').length,
     endedAt: job.endedAt ?? last?.endedAt ?? last?.startedAt ?? null,
     ...(job.lean === true ? { lean: true } : {}),
+    ...(job.risk ? { risk: job.risk, riskMeasures: job.riskMeasures ?? { findings: 0, fixRounds: 0, sendBacks: 0, reopened: 0 } } : {}),
+    ...(reviews.length > 0
+      ? {
+          review: {
+            runs: reviews.length,
+            // A review run with no reported cost or time makes the figure unknown, never a partial sum shown as the whole.
+            costUsd: reviewCosts.some((c) => c === null) ? null : sum(reviewCosts),
+            ms: reviewTimes.some((t) => t === null) ? null : sum(reviewTimes),
+            model: reviews[0]?.model ?? null,
+          },
+        }
+      : {}),
   };
+}
+
+// ---------------------------------------------------------------------------------------------------------- risk tier
+
+/** One tier's merged jobs: what the review cost and took, and what happened after it. Every figure is over `jobs`. */
+export interface RiskStat {
+  tier: RiskTier;
+  /** Merged jobs of this tier: what every figure below is over. */
+  jobs: number;
+  /** Fewer than ten: "too few jobs to tell". */
+  tooFew: boolean;
+  /** The review's API-equivalent cost per job (jobs with a review cost only; the rest are `excluded`). */
+  reviewCost: Stat;
+  /** Average time the reviews took, over the jobs with a figure. */
+  avgReviewMs: number | null;
+  findingsPerJob: number | null;
+  fixRoundsPerJob: number | null;
+  sendBacksPerJob: number | null;
+  reopenedPerJob: number | null;
+}
+export interface RiskComparison {
+  /** Low then normal, always both, so the screen reads side by side; a tier with no merged job has `jobs: 0` and no figures. */
+  tiers: RiskStat[];
+  /** Merged jobs with no tier (built before the tier, or never built): in neither column. */
+  untiered: number;
+}
+
+/**
+ * Low against normal over merged jobs: the tier each job was decided as (from its changed files, never its size) and the
+ * outcome measures the machine recorded for it. Observational: jobs differ in size, and nothing here is a controlled trial.
+ */
+export function riskComparison(merged: JobCost[]): RiskComparison {
+  const per = (xs: number[]): number | null => (xs.length === 0 ? null : xs.reduce((a, b) => a + b, 0) / xs.length);
+  const tiers = (['low', 'normal'] as const).map((tier): RiskStat => {
+    const jobs = merged.filter((j) => j.risk === tier);
+    const m = (k: keyof RiskMeasures): number | null => per(jobs.map((j) => j.riskMeasures?.[k] ?? 0));
+    const times = jobs.flatMap((j) => (j.review?.ms == null ? [] : [j.review.ms]));
+    return {
+      tier,
+      jobs: jobs.length,
+      tooFew: jobs.length < TOO_FEW_JOBS,
+      reviewCost: statOf(jobs.map((j) => j.review?.costUsd ?? null)),
+      avgReviewMs: per(times),
+      findingsPerJob: m('findings'),
+      fixRoundsPerJob: m('fixRounds'),
+      sendBacksPerJob: m('sendBacks'),
+      reopenedPerJob: m('reopened'),
+    };
+  });
+  return { tiers, untiered: merged.filter((j) => j.risk === undefined).length };
 }
 
 /** Lean against full over merged jobs: each lane's average and median, its job count, and its fix runs and send-backs per job. */
@@ -463,6 +548,7 @@ export function costToDelivered(jobs: CostJob[], runs: CostRun[], now: number): 
     byProject: projects.map((p) => ({ project: p, stat: statOf(merged.filter((j) => (j.project ?? '(no project)') === p).map(figure)) })),
     byPeriod: Object.fromEntries(PERIODS.map((p) => [p, statOf(merged.filter(inPeriod(p)).map(figure))])) as Record<Period, Stat>,
     byLane: laneStats(merged),
+    byRisk: riskComparison(merged),
   };
 }
 
@@ -756,6 +842,47 @@ const statWords = (s: Stat): string =>
 const pctStatWords = (s: Stat): string =>
   s.n === 0 ? 'no figure' : `average ${pct(s.average)}, median ${pct(s.median)} over ${s.n} job${s.n === 1 ? '' : 's'}`;
 
+/**
+ * A job's own report lines on its tier: the tier, and for a low-risk job its review's cost and time set beside the README job's
+ * (the reference the request names). Nothing for a job with no tier; a normal job gets only its tier and review figures.
+ */
+export function riskJobLines(c: JobCost): string[] {
+  if (c.risk === undefined) return [];
+  const review = c.review;
+  const reviewWords = review === undefined ? 'no review ran' : `${familyOf(review.model)} review ${usd(review.costUsd)}, ${dur(review.ms)}`;
+  const lines = [`Risk tier: ${c.risk}. ${c.risk === 'low' ? 'Low-risk review' : 'Review'}: ${reviewWords}.`];
+  if (c.risk === 'low') lines.push(`  Beside the README job (${README_REVIEW.job}): its ${README_REVIEW.model} review cost ${usd(README_REVIEW.costUsd)}, ${README_REVIEW.minutes} min (a reference figure).`);
+  return lines;
+}
+
+export const RISK_NOTE =
+  "The tier is decided from which files changed (paths), never from the size of the diff or a model's view. Merged jobs only; jobs differ in size, so this is observational, not a controlled comparison.";
+export const README_REFERENCE = `The README job (${README_REVIEW.job}): its ${README_REVIEW.model} review cost ${usd(README_REVIEW.costUsd)} and took ${README_REVIEW.minutes} min (Nick's figures, a reference, not measured here).`;
+
+const perJob = (n: number | null): string => (n === null ? '-' : n.toFixed(1));
+
+/** One tier's figures in a line: the jobs behind them first, and "too few jobs to tell" under ten. */
+export function riskStatWords(s: RiskStat): string {
+  if (s.jobs === 0) return '0 jobs: no merged job of this tier yet';
+  return [
+    `${plural(s.jobs, 'job')}${s.tooFew ? ' (too few jobs to tell)' : ''}`,
+    `review ${s.reviewCost.n === 0 ? 'no cost figure' : `average ${usd(s.reviewCost.average)}, median ${usd(s.reviewCost.median)} over ${plural(s.reviewCost.n, 'job')}`}${s.reviewCost.excluded > 0 ? ` (${s.reviewCost.excluded} without a figure)` : ''}`,
+    `average review time ${dur(s.avgReviewMs)}`,
+    `a job: ${perJob(s.findingsPerJob)} findings, ${perJob(s.fixRoundsPerJob)} fix rounds, ${perJob(s.sendBacksPerJob)} send-backs, ${perJob(s.reopenedPerJob)} reopened`,
+  ].join('; ');
+}
+
+/** The risk comparison as `ctl cost` prints it: low then normal, the jobs behind each, then the reference and the note. */
+export function riskTierLines(c: RiskComparison): string[] {
+  return [
+    'Low risk against normal (merged jobs; API-equivalent cost):',
+    ...c.tiers.map((s) => `  ${s.tier} risk: ${riskStatWords(s)}`),
+    ...(c.untiered > 0 ? [`  ${plural(c.untiered, 'merged job')} with no tier (built before the tier, or never built) left out`] : []),
+    `  ${README_REFERENCE}`,
+    `  ${RISK_NOTE}`,
+  ];
+}
+
 /** `ctl cost <job>`: the job's table, then its cost to delivered and rework. Every line that has a cost says API-equivalent. */
 export function jobCostText(jobId: string, v: JobCostView): string {
   const row = (r: CostRow): string =>
@@ -772,6 +899,7 @@ export function jobCostText(jobId: string, v: JobCostView): string {
     'Stage | Model | Effort | Tokens in / out / cache | API-equivalent cost | Duration',
     ...(v.table.rows.length === 0 ? ['  no runs'] : v.table.rows.map(row)),
     row(v.table.total),
+    ...riskJobLines(v.cost),
     `Cost to delivered (API-equivalent): ${costWords(v.cost.costUsd, v.cost.incomplete)}, ${deliveredWords(v.cost)}${v.cost.sendBacks > 0 ? `, ${v.cost.sendBacks} send-back re-run${v.cost.sendBacks === 1 ? '' : 's'}` : ''}`,
     v.rework.percent === null ? `Rework: no figure (${v.rework.why ?? 'none'}). ${REWORK_DEFINITION}` : `Rework: ${pct(v.rework.percent)} of the first build (API-equivalent ${usd(v.rework.reworkUsd)} of ${usd(v.rework.firstBuildUsd)}). ${REWORK_DEFINITION}`,
   ].join('\n');
@@ -811,6 +939,8 @@ export function costText(v: CostView): string {
       (l) =>
         `  ${l.lane} jobs: ${statWords(l.stat)}; ${l.fixRunsPerJob.toFixed(1)} fix runs and ${l.sendBacksPerJob.toFixed(1)} send-backs a job${l.tooFew ? ' (too few jobs to tell)' : ''}`,
     ),
+    '',
+    ...riskTierLines(v.delivered.byRisk),
     '',
     `Rework: ${REWORK_DEFINITION}`,
     `  all jobs: ${pctStatWords(v.rework.overall)}${v.rework.overall.excluded > 0 ? ` (${v.rework.overall.excluded} without a figure)` : ''}`,
