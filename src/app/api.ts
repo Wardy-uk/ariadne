@@ -184,6 +184,9 @@ export const ANSWERS = [
   'CreateRemoteAnswered',
   // The deploy card's Yes / Not now; Yes is also Retry and Deploy now.
   'DeployAnswered',
+  // Realign on a failed deployedSha check (the same content under another commit id), after its confirmation.
+  // DeployRealigned, what the runner did, is the runner's alone: it isn't here.
+  'DeployRealign',
   // Clear a done job from the board. AutoClear is the app's own, so it isn't here.
   'Clear',
   // A mirror card's Retry and Dismiss. MirrorFailed and MirrorDone are the runner's alone: not here.

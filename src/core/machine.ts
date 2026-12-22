@@ -4,6 +4,7 @@
 
 import { type LimitKey, budgetLine, limitWords } from './budget.js';
 import { type DataRequest, checkResult, dataMessage, dataWaitLine } from './datacard.js';
+import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { DraftWrite } from './jira.js';
 import { checksPending, mergeBlock, mergeGivesUp } from './merge.js';
 import {
@@ -131,6 +132,12 @@ export type Effect =
    * with DeployProgress and ends with DeployEnded.
    */
   | { type: 'Deploy'; sha: string | null }
+  /**
+   * Nick's Realign on a failed deployedSha check (DeployRealign): re-read the host, and only if it still shows the same
+   * content under another commit id, push `to` to the host and move its one branch from `live` to `to`
+   * (`realignHost`, never forced). Ends with DeployRealigned.
+   */
+  | { type: 'Realign'; live: string; to: string }
   /**
    * A planning job's phase plan is approved: check plan.md again against the project's file as it is now, and add the
    * phase to it (a new file for a new project), all or nothing. Ends with PhaseAdded.
@@ -314,7 +321,27 @@ export type JobEvent =
    */
   | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null }
   /** `alreadyRunning`: restart-self found ARIADNE already runs the commit (or a later one), so it didn't restart. */
-  | { type: 'DeployEnded'; ok: boolean; steps: DeployStepRecord[]; sha: string | null; log: string | null; error: string | null; alreadyRunning?: boolean }
+  | {
+      type: 'DeployEnded';
+      ok: boolean;
+      steps: DeployStepRecord[];
+      sha: string | null;
+      log: string | null;
+      error: string | null;
+      alreadyRunning?: boolean;
+      /** The failed deployedSha check's diagnosis (the runner read the host): shown on the failed card. */
+      diagnosis?: LiveDiagnosis;
+    }
+  /**
+   * Nick's Realign, pressed on a failed deploy whose diagnosis is same-content with nothing refusing it. `to` is the
+   * commit the card showed: a click on a card that has since changed is refused.
+   */
+  | { type: 'DeployRealign'; to: string }
+  /**
+   * The runner's, never the window's (not in `ANSWERS`): what the Realign did. ok runs the deploy again from its first
+   * step (so the deployedSha check is made again); not ok fails the deploy with why, the diagnosis kept.
+   */
+  | { type: 'DeployRealigned'; ok: boolean; host: string; to: string; commands: string[]; result: string }
   /**
    * Restart now: ARIADNE is about to restart while this job's step runs. The step stops as any stop does (its session
    * and worktree kept), and the job waits for Resume. Never while the PR is being opened.
@@ -758,7 +785,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const d = job.deploy ?? null;
       if (d?.state !== 'running') return reject(job, 'no deploy is running');
       const sha = event.sha ?? d.sha;
-      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null, heldSince: null };
+      if (d.realigning === true) return reject(job, 'the host is being realigned: the deploy runs again once it has been');
+      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null, heldSince: null, diagnosis: event.ok ? null : (event.diagnosis ?? null) };
       const at = sha === null ? 'the merge' : shortSha(sha);
       if (event.ok && event.alreadyRunning === true) {
         return ok({ ...job, deploy: { ...ended, state: 'done', error: null, alreadyRunning: true } }, [notify(job, `ARIADNE already runs ${at}: no restart needed`)]);
@@ -766,6 +794,32 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (event.ok) return ok({ ...job, deploy: { ...ended, state: 'done', error: null } }, [notify(job, d.restart ? `restarting ARIADNE with ${at}` : `deployed ${at}`)]);
       const error = event.error ?? 'it failed, with no reason given';
       return ok({ ...job, deploy: { ...ended, state: 'failed', error } }, [notify(job, `deploy of ${at} failed: ${error}`)]);
+    }
+
+    case 'DeployRealign': {
+      const d = job.deploy ?? null;
+      const why = realignRefusal(job, event.to);
+      if (d === null || why !== null) return reject(job, why ?? 'no deploy is waiting');
+      const diagnosis = d.diagnosis as Extract<LiveDiagnosis, { case: 'same-content' }>;
+      return ok({ ...job, deploy: { ...d, state: 'running', realigning: true, warning: null } }, [
+        { type: 'Realign', live: diagnosis.live, to: diagnosis.match },
+        notify(job, `realigning ${diagnosis.host} to ${shortSha(diagnosis.match)}`),
+      ]);
+    }
+
+    case 'DeployRealigned': {
+      const d = job.deploy ?? null;
+      if (d?.realigning !== true) return reject(job, 'no realign is running');
+      const record: RealignRecord = { at, host: event.host, to: event.to, commands: event.commands, ok: event.ok, result: event.result };
+      const realigns = [...(d.realigns ?? []), record];
+      const where = `${event.host} to ${shortSha(event.to)}`;
+      if (event.ok) {
+        // The deploy runs again from its first step, so the deployedSha check is made again and the deploy carries on.
+        const again = startDeploy(job, { ...d, realigning: false, realigns, diagnosis: null });
+        return { ...again, effects: [notify(job, `realigned ${where}: deploying again`), ...again.effects] };
+      }
+      const error = `Realign ${where} failed: ${event.result.split(/\r?\n/)[0]?.trim() || 'no reason given'}`;
+      return ok({ ...job, deploy: { ...d, state: 'failed', realigning: false, realigns, error } }, [notify(job, error)]);
     }
 
     case 'PrMergeRead': {
@@ -1140,7 +1194,7 @@ function deployInterrupted(job: Job): Job {
   const d = job.deploy ?? null;
   if (d?.state !== 'running') return job;
   const steps = d.steps.map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
-  return { ...job, deploy: { ...d, state: 'failed', steps, error: DEPLOY_INTERRUPTED, waitingFor: null, heldSince: null } };
+  return { ...job, deploy: { ...d, state: 'failed', steps, error: DEPLOY_INTERRUPTED, waitingFor: null, heldSince: null, realigning: false } };
 }
 
 /**
@@ -1188,9 +1242,25 @@ function mergeInterrupted(job: Job): Job {
  */
 function startDeploy(job: Job, d: Deploy): Transition {
   const steps = d.steps.map((s) => ({ ...s, state: 'pending' as const, output: null }));
-  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null, warning: null } }, [
+  return ok({ ...job, deploy: { ...d, state: 'running', steps, error: null, waitingFor: null, heldSince: null, alreadyRunning: false, log: null, warning: null, diagnosis: null } }, [
     { type: 'Deploy', sha: d.sha },
   ]);
+}
+
+/**
+ * Why Realign can't be pressed now, or null: the deploy must have failed its deployedSha check as the same content under
+ * another commit id, with nothing refusing it, and `to` must be the commit the card showed.
+ */
+export function realignRefusal(job: Job, to: string): string | null {
+  const d = job.deploy ?? null;
+  if (d === null) return 'no deploy is waiting';
+  if (job.cleared !== null) return 'the job is cleared from the board';
+  if (d.state !== 'failed' || d.realigning === true) return 'Realign is only for a failed deploy that is not already realigning';
+  const diagnosis = d.diagnosis ?? null;
+  if (diagnosis?.case !== 'same-content') return 'there is nothing to realign: the failed check did not find the same content under another commit id';
+  if (diagnosis.refused !== null) return `Realign is refused: ${diagnosis.refused}`;
+  if (diagnosis.match !== to) return `the card has changed: it no longer offers ${to.slice(0, 7)}`;
+  return null;
 }
 
 /** Why a job stopped when Nick chose Restart now on a held restart. Resume carries on its session. */

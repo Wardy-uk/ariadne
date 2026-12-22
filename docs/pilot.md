@@ -353,6 +353,41 @@ A result is cut to the first 200 lines or 50 KB, whichever comes first, and says
 string, a password, a token or a key is refused whole: nothing is kept or sent, and the card says why. Paste only the rows.
 The result itself is not kept on the job; the job keeps only who ran it, when, which database and how many lines.
 
+### A failed deploy check: the live commit isn't here
+
+A merged job's deploy starts by asking the live machine which commit it runs (the recipe's `deployedSha`). If that commit
+isn't in your checkout, the deploy stops before step 1 and the card says "Deploy failed: deployedSha: the live commit
+1a2b3c4 isn't in …". ARIADNE has already fetched the trunk by then; if the commit is still missing it reads (only reads)
+the live machine and the trunk, and the card says which of three things it is:
+
+1. **The same content under another commit id.** The live machine's commit has the same file tree and the same parent as
+   a commit on the trunk: one change that was committed twice. The card shows **Realign `<host>` to `<sha>`** and, above
+   it, exactly what it runs: one `git push` from your checkout that puts the matching commit on the host (onto a new ref
+   named `refs/ariadne/realign-<sha7>`, never a branch, never forced), then one command on the host over ssh that moves
+   that checkout's branch to the matching commit with `git update-ref`. Nothing runs until you press the button and
+   answer its question. The host command refuses, moving nothing, unless the branch is checked out and still at the live
+   commit, both commits have the same tree, and no tracked file has an uncommitted change (untracked files are fine). No
+   file changes, and the old commit stays in the host's reflog. Then the deploy runs again from its first step, so the
+   check is made again. What ran and its result are on the job (and in the failed attempt's log). If the host refuses,
+   the card says why and you can press it again once that is put right. When the host has uncommitted changes to tracked
+   files the card says so and offers no button.
+2. **The host has commits the trunk doesn't.** A real difference. The card lists them (Open log has the whole list) and
+   offers no reset: bring them into the trunk with a pull request or by hand, then **Deploy now**. **Leave it** stops
+   the card waiting on you.
+3. **ARIADNE couldn't tell.** The card says why: ssh failed, the host didn't answer as a git checkout, the recipe has no
+   `checkout`, and so on.
+
+For the first two, ARIADNE needs the host's checkout path. Add `checkout` beside `host` and `command` in the recipe's
+`deployedSha` in `repos.json`:
+
+```
+"deployedSha": { "host": "<host>", "command": "git -C /srv/app rev-parse HEAD", "checkout": "/srv/app" }
+```
+
+It is optional (a recipe without it works as before, and a failed check is the third case). It must be an absolute path
+made of letters, digits and `. _ - @ +`, and it needs a `host`. The host is reached with your own ssh login, as the
+recipe's other host steps are: ARIADNE stores and shows no credential.
+
 ## 7. Feedback
 
 The **Feedback** button in the header, on every screen, sends what happened and what you expected (bug, confusing or
