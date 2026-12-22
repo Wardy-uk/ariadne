@@ -153,6 +153,7 @@ export type { ProjectsOptions };
 
 // The job model and the rules every host shows it by.
 export * from '../core/job.js';
+export * from '../core/multirepo.js';
 export {
   type ClaudeStep,
   type Effect,
@@ -179,7 +180,7 @@ export type { SignInHold, SignInTool } from '../core/signin.js';
 export { Runner, type RunnerOptions, type SessionPlace, type StepActivity, type UsageReading } from '../runner/runner.js';
 export { type ApprovalAsk, type Approver, type ApproverAnswer, type RepoEntry, type RepoSource, hostRepos, reposJson } from '../runner/ports.js';
 export { type RepoCommands, type RepoConfig, guardrailsOf, readKnownRepos, repoNameOf, watchRepos } from '../runner/repos.js';
-export { Store, type ApprovalRecord, type StepRun, type Workspace } from '../store/store.js';
+export { Store, type ApprovalRecord, type StepRun, type Workspace, type WorkspaceState } from '../store/store.js';
 export { Projects, type ProjectsView, readProjects, watchProjects } from '../runner/projects.js';
 export { type JobInput, planPhaseJobOf } from '../runner/planning.js';
 export { type ClaudeCommand, childEnv, resolveClaude } from '../runner/claude.js';

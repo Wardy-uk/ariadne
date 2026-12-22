@@ -6,8 +6,70 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Nothing here is built yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in the
-same change, and `CLAUDE.md`'s Layout table gets its row.
+Only MR1 is built (see "How it works", below): everything else on this page is still the approved design, and no
+multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
+the same change, and `CLAUDE.md`'s Layout table gets its row.
+
+## How it works
+
+### MR1: the data model and the store (built; no behaviour change)
+
+Nothing creates an extra repo yet. This part is the shape and the reads, and a job with no extras, or one saved before
+them, behaves and reads exactly as it did (`test/core/multirepo.test.ts`, `test/store/workspaces.test.ts`).
+
+- **`Job.extras`** (`src/core/multirepo.ts`, read through `extrasOf`, `?? []`; never defaulted into a stored job, so a
+  single-repo job's JSON is unchanged). Each `ExtraRepo` is `name` (also its subfolder in the job folder), `repoPath`,
+  `baseBranch` (its own trunk), `prRemote` (the git remote its PR goes to: repos.json's `prRemote`, `origin` unless set),
+  `after` (the repo that merges before it, or null: the owner's order) and `pr`. `MAX_REPOS` is 3.
+- **Per-repo PR state** is `RepoPr`: `url`, `state` (open, draft, closed, merged), `merge` (the merge read), `sha` (the
+  merge commit), `openedAt`, `prDraft`, `deploy`, `mergeWhenReady`, `merging`, `mergeError`. **The primary's stay the
+  job's own fields** (`prUrl`, `prMerge`, `prOpenedAt`, `prDraft`, `deploy`, `mergeWhenReady`, `merging`, `mergeError`:
+  nothing is copied or moved), and an extra keeps its own in `ExtraRepo.pr`. `reposOf(job, primaryName)` lists every repo,
+  primary first, with its `RepoPr` whichever way it is kept (`primaryPrOf` builds the primary's from the job's fields;
+  `emptyRepoPr()` is an extra's before it has a PR). Nothing writes `ExtraRepo.pr` yet: MR7 and MR8 do.
+- **`workspaces` is keyed by job and repo** (`PRIMARY KEY (job_id, repo)`), with `position`, `repo_path` and `state`
+  beside the old columns. The primary's row has `repo` `''` (its name is never stored twice: it is the job's own repo),
+  place 0, no path and no state; an extra's has its name, its path, and a place of 1 or 2. A key can't be changed with
+  `ALTER TABLE`, so where `PRAGMA table_info(workspaces)` shows no `repo` column the table is rebuilt once, in one
+  transaction, each old row becoming its job's primary row: the same five fields, nothing lost.
+- **`saveWorkspace(w)`** takes the old five fields and, for an extra, `repo`, `repoPath`, `position` (none: it keeps the
+  place it had, else goes after the job's others) and `state` (`creating` | `ready`; none reads as `ready` through
+  `workspaceReady`, as every row saved before did). It replaces that repo's row and no other.
+- **`getWorkspace(jobId)`** returns the primary's row, with exactly the fields it always had (a `state` only if one was
+  saved), so today's callers are unchanged. **`getWorkspaces(jobId)`** returns every repo's row, the primary first and
+  then the extras by place; `[]` for an unknown job. After `close()` both answer quietly (null, `[]`), as every call does.
+- `waitsOnYou` is untouched: it reads nothing of `extras`, and a test holds it to the same answer with none, an empty
+  list or two extras.
+
+### Fields that become per-repo
+
+Every `Job` field that has to become per-repo, found by reading the whole of the job model. The list is
+`PER_REPO_FIELDS` in `src/core/multirepo.ts`, and `test/core/multirepo.test.ts` holds this table to it. *Slot* says
+whether an extra already has its own (**now**, in `ExtraRepo` or `RepoPr`) or the field stays one field until the part
+named moves it (**later**). A job with no extras reads each of these exactly as it always did: the primary's value is the
+job's own field, unchanged.
+
+| Field | Slot | Part | Per repo because |
+|---|---|---|---|
+| `repoPath` | now | MR1 | each repo has its own checkout (`ExtraRepo.repoPath`) |
+| `baseBranch` | now | MR1 | each repo's own trunk (`ExtraRepo.baseBranch`) |
+| `prUrl` | now | MR7 | one PR per repo (`RepoPr.url`) |
+| `prMerge` | now | MR7 | each PR's own merge read (`RepoPr.merge`, and its `state`) |
+| `prOpenedAt` | now | MR7 | each PR is opened on its own (`RepoPr.openedAt`) |
+| `prDraft` | now | MR7 | an on-premises TFS repo's own fallback draft (`RepoPr.prDraft`) |
+| `deploy` | now | MR8 | each repo's own recipe, after its own merge (`RepoPr.deploy`, with the merge `sha`) |
+| `mergeWhenReady` | now | MR8 | armed for each repo, merging in order as each passes (`RepoPr.mergeWhenReady`) |
+| `merging` | now | MR8 | each repo's merge is its own `gh pr merge` (`RepoPr.merging`) |
+| `mergeError` | now | MR8 | each repo's own refusal (`RepoPr.mergeError`) |
+| `mirrorIssues` | later | MR7 | a mirror is a remote of one repo: `MirrorIssue` gains the repo's name |
+| `planSize` | later | MR5 | measured per repo and for the whole job |
+| `sizeOverrides` | later | MR5 | each breach names its repo, or "whole job" |
+| `outcome` | later | MR4 | a hand-off's branch is one per repo |
+
+Everything else on a `Job` stays the job's own, whatever its repos: one request, brief, plan, review, ticket and set of
+Jira writes (once), one set of sessions, one stage and step, sign-in holds by tool (not by repo), and one risk tier
+(decided from every repo's changed files, which MR5 qualifies by repo). Wait kinds that name a PR or a limit (`pr-found`,
+`size-limit`) gain a repo in the part that makes the thing they wait on per-repo (MR7, MR5).
 
 ## What a multi-repo job is
 
@@ -146,7 +208,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 
 | Part | What | Waits on |
 |---|---|---|
-| MR1 | Data model and store: extras, per-repo PR state, workspaces keyed by job and repo | |
+| MR1 | Data model and store: extras, per-repo PR state, workspaces keyed by job and repo (**built**: see "How it works") | |
 | MR2 | Job folder and a worktree per repo; review copies | MR1 |
 | MR3 | Edit limits and approvals (reviewed on its own, by the owner, before MR4) | MR2 |
 | MR4 | Clean-up of per-repo workspaces and branches | MR2, MR3 |

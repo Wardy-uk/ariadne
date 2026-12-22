@@ -4,6 +4,7 @@
 import type { LimitKey, Limits } from './budget.js';
 import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { ModelStep } from './models.js';
+import type { ExtraRepo } from './multirepo.js';
 import type { FindingQuestion } from './questions.js';
 import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
@@ -425,6 +426,11 @@ export interface Job {
    * remote and kind. They count in `waitsOnYou`. Read through `mirrorIssuesOf` (`?? []`).
    */
   mirrorIssues?: MirrorIssue[];
+  /**
+   * The extra repos of a multi-repo job (D41, docs/multi-repo.md): up to two, after the primary (`repoPath`, `baseBranch`
+   * and the PR fields above stay the primary's). Nothing adds one yet. Read through `extrasOf` (`?? []`).
+   */
+  extras?: ExtraRepo[];
   /** What Continue has added to each budget limit on this job (see `budget.ts`). Read `?? {}`. */
   budgetExtra?: Limits;
   /** How many times each budget limit has paused this job: the scorecard's budget hits. Read `?? {}`. */
