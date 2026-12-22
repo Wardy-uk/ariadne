@@ -288,6 +288,9 @@ input, select { height: 40px; box-sizing: border-box; }
 .cleared > button { align-self: flex-start; text-align: left; }
 
 .job-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+/* The title block keeps a width of its own and wraps below when the row is short; the lean and risk lines are rows of their own, so a long one never squeezes the title to a word a line. */
+.job-head > .grow { flex: 1 1 24rem; }
+.job-head > .lean-line, .job-head > .risk-line { flex: 1 1 100%; }
 .job-body { display: flex; flex-wrap: wrap; gap: 20px; align-items: flex-start; }
 .steps { flex: 999 1 560px; min-width: 0; }
 .steps ol { list-style: none; padding: 0; margin: 0 0 16px; display: flex; flex-direction: column; gap: 8px; }
