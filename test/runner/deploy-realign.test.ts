@@ -3,7 +3,7 @@
 // and lets the deploy run again. git runs for real in a scratch repo with an origin; the host (ssh) is in memory.
 
 import { execFileSync } from '../helpers/proc.mjs';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -29,7 +29,8 @@ let branches = 0;
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
 
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), 'work-loop-realign-'));
+  // The host's path goes through `isHostPath`, which refuses `~`: a runner's temp folder can come as `RUNNER~1`, so take the long form.
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'work-loop-realign-')));
   repo = join(root, 'repo');
   dataDir = join(root, 'data');
   mkdirSync(repo);
