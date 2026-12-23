@@ -295,7 +295,7 @@ describe('three lines, then "n more" (check 7)', () => {
     expect(PROJECTS_TSX).toContain('onClick={showOpenProject}');
     const board = read('src', 'app', 'renderer', 'Board.tsx');
     expect(board).toContain("showOpenProject={() => box.choose('open-project')}");
-    expect(board).toContain('<StartBox state={state} reload={reload} openProject={openProject} box={box} storage={storage} />');
+    expect(board).toContain('<StartBox state={state} reload={reload} openProject={openProject} box={box} storage={storage} onReorder={() => setLinesTick((t) => t + 1)} />');
     // box.choose is the tab's choose: it sets the mode and saves it.
     expect(board).toMatch(/const choose = \(m: BoxMode\): void => \{\s*setMode\(m\);\s*saveMode\(storage, m\);/);
     // And the box shows the mode Board holds: saved as Open project, its tab is selected.

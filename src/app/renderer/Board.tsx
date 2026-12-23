@@ -54,11 +54,13 @@ export function Board({
   const box = useBoxMode(storage, state);
   // A drop on a project line saves a new order; this redraws the box's Open project list (it reads the order as it draws).
   const [, setOrderTick] = useState(0);
+  // A drop in the box's Open project list saves a new order; this redraws the project lines from it.
+  const [linesTick, setLinesTick] = useState(0);
   return (
     <main className="page">
-      <StartBox state={state} reload={reload} openProject={openProject} box={box} storage={storage} />
+      <StartBox state={state} reload={reload} openProject={openProject} box={box} storage={storage} onReorder={() => setLinesTick((t) => t + 1)} />
 
-      <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} storage={storage} onReorder={() => setOrderTick((t) => t + 1)} />
+      <Projects key={linesTick} state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} storage={storage} onReorder={() => setOrderTick((t) => t + 1)} />
 
       {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
       <FeedbackReviewButton count={state.feedbackToReview} />
@@ -236,12 +238,15 @@ export function StartBox({
   openProject,
   storage = windowStorage,
   box,
+  onReorder,
 }: {
   state: BoxState;
   reload: () => void;
   openProject: (name: string, newKeys?: string[]) => void;
   storage?: () => ModeStorage | null;
   box?: { mode: BoxMode; choose: (m: BoxMode) => void };
+  /** Told after a drop in Open project has saved a new project order. */
+  onReorder?: (() => void) | undefined;
 }) {
   const own = useBoxMode(storage, state);
   const { mode, choose } = box ?? own;
@@ -269,7 +274,7 @@ export function StartBox({
         ) : mode === 'new-project' ? (
           <NewProject projects={state.projects.projects.map((p) => p.name)} />
         ) : mode === 'open-project' ? (
-          <OpenProject projects={state.projects} found={state.savedSearches?.projects ?? {}} open={openProject} storage={storage} />
+          <OpenProject projects={state.projects} found={state.savedSearches?.projects ?? {}} open={openProject} storage={storage} onReorder={onReorder} />
         ) : (
           <AddRepo inTab />
         )}
