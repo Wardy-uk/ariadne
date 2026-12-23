@@ -13,6 +13,9 @@ const release = stripped('.github/workflows/release.yml');
 /** CI's test line: one shard of three, with setup hooks given 60 s. */
 const SHARDED_TEST = 'npm test -- --shard=${{ matrix.shard }}/3 --testTimeout=30000 --hookTimeout=60000';
 
+/** The release's test line: the whole suite, with the same timeouts as CI (the default 10 s hook timeout failed the first release run). */
+const WHOLE_TEST = 'npm test -- --testTimeout=30000 --hookTimeout=60000';
+
 /** The `run:` lines of a workflow, in order. */
 const runs = (text: string): string[] => [...text.matchAll(/^\s+run: (.+)$/gm)].map((m) => (m[1] ?? '').trim());
 
@@ -33,7 +36,7 @@ describe('the CI workflow', () => {
 
   it("is the release's first half: the release runs the same four commands before it builds, the tests whole", () => {
     const before = runs(release).slice(0, runs(release).indexOf('npm run dist'));
-    const whole = runs(ci).map((r) => (r === SHARDED_TEST ? 'npm test' : r));
+    const whole = runs(ci).map((r) => (r === SHARDED_TEST ? WHOLE_TEST : r));
     expect(before.filter((r) => whole.includes(r))).toEqual(whole);
   });
 
