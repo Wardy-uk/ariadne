@@ -402,15 +402,26 @@ export function parseChecks(json: string): PrChecks {
 const NO_CHECKS = /no (?:required )?checks reported/i;
 
 /**
- * The PR's required checks: `gh pr checks --required --json name,bucket -- <url>`. gh exits 8 while checks are pending,
- * with the JSON all the same; with no required checks (as in a repo with no CI) it exits 1 saying so, which reads as
- * 0 of 0. Only reads. Throws with why on anything else.
+ * The PR's checks: `gh pr checks --required --json name,bucket -- <url>`. gh exits 8 while checks are pending, with the
+ * JSON all the same; with no required checks it exits 1 saying so. A repo with no branch protection never has any, so
+ * its red CI would read as 0 of 0, passed (PR #110, 23 Dec 2026): with none required, every check the PR has is read
+ * instead. A repo with no CI at all still reads 0 of 0. Only reads. Throws with why on anything else.
  */
 export async function readChecks(exec: Exec, cwd: string | undefined, prUrl: string): Promise<PrChecks> {
-  const r = await exec('gh', ['pr', 'checks', '--required', '--json', 'name,bucket', '--', prUrl], cwd === undefined ? {} : { cwd });
+  const required = await readChecksWith(exec, cwd, prUrl, true);
+  return required ?? (await readChecksWith(exec, cwd, prUrl, false)) ?? { total: 0, passed: 0, pending: [], failed: [] };
+}
+
+/** One `gh pr checks` read, of the required checks or of all of them; null when gh says there are none to read. */
+async function readChecksWith(exec: Exec, cwd: string | undefined, prUrl: string, requiredOnly: boolean): Promise<PrChecks | null> {
+  const args = ['pr', 'checks', ...(requiredOnly ? ['--required'] : []), '--json', 'name,bucket', '--', prUrl];
+  const r = await exec('gh', args, cwd === undefined ? {} : { cwd });
   const out = r.stdout.trim();
-  if (out.startsWith('[')) return parseChecks(out);
-  if (NO_CHECKS.test(`${r.stderr}\n${r.stdout}`)) return { total: 0, passed: 0, pending: [], failed: [] };
+  if (out.startsWith('[')) {
+    const checks = parseChecks(out);
+    return requiredOnly && checks.total === 0 ? null : checks;
+  }
+  if (NO_CHECKS.test(`${r.stderr}\n${r.stdout}`)) return null;
   throw new Error(`gh pr checks failed: ${(r.stderr || r.stdout).trim().slice(0, 300)}`);
 }
 
