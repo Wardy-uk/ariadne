@@ -339,6 +339,9 @@ input, select { height: 40px; box-sizing: border-box; }
 .project-lines { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .project-line { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 4px 12px 4px 4px; background: var(--panel); border: 1px solid var(--line); border-radius: 8px; white-space: nowrap; }
 .project-line:hover { border-color: var(--accent); }
+.project-line[draggable="true"] { cursor: grab; }
+.project-line.dragging { opacity: 0.5; }
+.project-line.drop-before { border-top: 3px solid var(--accent); }
 .project-open { flex: 1 1 auto; min-width: 0; display: flex; align-items: center; gap: 14px; min-height: 32px; padding: 0 8px; border: 0; background: none; color: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; }
 .project-open > * { flex: none; }
 .project-next { flex: 0 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px; }
