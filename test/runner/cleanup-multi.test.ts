@@ -2,7 +2,7 @@
 // rows, and delete a local branch only when the job made it, ARIADNE never pushed it and nothing else uses it. Real git against
 // scratch repos and the real safe-remove, through the real Runner. A single-repo job's removal is pinned at the end.
 
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve, sep } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -72,7 +72,7 @@ const tools = (): WorktreeTools => ({ exec: realExec, setup: undefined, safeRemo
 
 /** A runner that has not been started (no job runs): only what the test dispatches happens. `setupB` is beta's setup line. */
 function setUp(setupB?: string): void {
-  root = mkdtempSync(join(tmpdir(), 'work-loop-cleanup-'));
+  root = realpathSync.native(mkdtempSync(join(tmpdir(), 'work-loop-cleanup-')));
   a = scratchRepo('alpha');
   b = scratchRepo('beta');
   const data = join(root, 'data');
