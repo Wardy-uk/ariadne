@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 to MR4 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1 to MR5 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -133,8 +133,8 @@ repo>` still runs with no card, as it does for one repo.
 
 Not in this part, on purpose: the handover files read or written **outside** a step's run (the question and plan the job
 screen shows, a lean job's brief, the data request) still go to the primary row's worktree (the prompts and the method are MR6);
-a step's git-based checks (the size measure, the diff, the review's) still read one folder (MR5, MR6). Nothing can start a
-multi-repo job until MR10, so neither is reachable.
+a step's git-based checks that are not the size measure (the diff, the review's) still read one folder (MR6; the size measure and the
+risk tier's files are per repo since MR5). Nothing can start a multi-repo job until MR10, so neither is reachable.
 
 ### MR4: clean-up of per-repo workspaces and branches (built; nothing starts a multi-repo job yet)
 
@@ -178,6 +178,48 @@ the same order for Cancel and Clear, the branch kept, `markPushed` and the hand-
 - **Resume after a failed creation** is unchanged from MR2: a `creating` repo whose folder is still there is refused ("clean it
   up, then Resume"); Cancel or Clear is what removes it. Making it over on a Resume is not part of this.
 
+### MR5: size per repo and for the whole job, and each repo's tests (built; nothing starts a multi-repo job yet)
+
+A multi-repo job (`isMultiRepo(rows)`) is measured in each repo's own worktree and as a whole. A job with one repo takes none of
+these paths: `gatherCheck`'s new argument defaults to none, `breachesOf` is untouched, and `test/core/machine-size-multi.test.ts`
+("a single-repo job reads and behaves exactly as before") and `test/runner/gather-multi.test.ts` hold its breaches (no `repo`,
+no `wholeJob`), words, plan card, size card, PR body and check shape to what they were.
+
+- **Each repo against its own limits.** `gatherCheck(exec, step, w, limits, multi)` takes `multi` (`MultiCheck`: each repo's name,
+  workspace, `limitsOf` limits and `test` command, the primary first, and the whole-job limits; the runner's `multiCheckOf` reads
+  them fresh from repos.json, so a setting that doesn't read stops the step naming the repo). After build and fix, `measureWork`
+  runs in each repo's worktree against that repo's own base commit and limits (files, lines, never-small paths, lock and generated
+  files excluded), so a migration file in repo B breaches for B only. After understand and plan, the `## Files` list is split by
+  repo (`measureListByRepo`): a file with no repo is the primary's, `<repo>:<path>` is that repo's when the job has it (case
+  ignored). The handover files are still read from the job folder. `StepCheck.size` keeps `measure` and `limits` (now the whole
+  job's total and the primary's limits) and gains `job` (`JobMeasure`: every repo's `RepoMeasure`, the strays, the job limits).
+- **The `repos` breach** fires, for a multi-repo job, only for a repo that is not in the job's repo list: a plan or brief file
+  `<repo>:<path>` for a repo the job doesn't have (a stray), and it counts toward the whole job. A single-repo job's `repos` limit
+  and words are unchanged.
+- **The whole job.** At most **3 repos, 12 files and 450 changed lines in total** (`DEFAULT_JOB_LIMITS`), however many repos
+  there are; every repo's counted files and lines, and the strays', are added (`jobTotals`). A fourth repo (a stray, or more
+  repos than the limit) raises the card. The primary repo's `jobSmall` in repos.json (`{ "repos": 3, "files": 12, "lines": 450 }`, any
+  field, each a whole number above 0) replaces a default field by field (`jobLimitsOf`; a bad value stops the step, never the
+  default). It is Nick's, by hand: not among `repo-set`'s fields. The per-repo worktree limit (3) still holds underneath.
+- **Words.** `Breach` gains `repo` (a repo's own limit) or `wholeJob` (the job's). `breachLine` starts a multi-repo line with
+  `web: ` or `whole job: `, so the size card, the plan card, the carry-on notes, the override lines and the prompts say where.
+  The plan card shows `Plan touches <total> (whole job)` and one indented line per repo against its own limits
+  (`PlanSize.job`).
+- **Carry on** past a multi-repo breach lifts that limit in that place only (`jobBreachesOf`'s `lifted` matches kind, repo and
+  whole job): carrying on past B's files doesn't lift A's or the job's. After a fix the 1.5 growth margin is applied to the
+  same place (`jobLiftedAfterFix`).
+- **Tests per repo.** `gatherCheck` reads each repo's `test` command when a build or fix ends and the machine keeps them on the
+  job (`Job.repoTests`: repo and command, null for none; a single-repo job has none). The size card after a build or fix lists
+  each repo ("alpha: tests run with npm test", "beta: tests not run (no test command)"), and the PR body's Tests section has
+  one line per repo (`repoTestLines`): the reviewer's `Tests: <repo>: <command> <result>` line for that repo, or "not run (no
+  test command)", or "not run (the review recorded no test run)". "Not run" is only ever said for the repo it is true of. The
+  reviewer is taught to write that line by the method (MR6); one PR per repo is MR7, which calls `prBody` for each.
+- **The risk tier** reads every repo's changed files (`<repo>/<path>`) against every repo's own `lowRisk` patterns, qualified the
+  same way (`qualifyPattern`), so a multi-repo build no longer reads the job folder as a repo.
+
+Not in this part: the review's diff and its per-repo findings (MR6) and the PR text per repo (MR7). Nothing can start a multi-repo job until MR10, so none of it is reachable yet except from
+`test/runner/size-multi-runner.test.ts`, which saves a two-repo job by hand.
+
 ### Fields that become per-repo
 
 Every `Job` field that has to become per-repo, found by reading the whole of the job model. The list is
@@ -199,8 +241,8 @@ job's own field, unchanged.
 | `merging` | now | MR8 | each repo's merge is its own `gh pr merge` (`RepoPr.merging`) |
 | `mergeError` | now | MR8 | each repo's own refusal (`RepoPr.mergeError`) |
 | `mirrorIssues` | later | MR7 | a mirror is a remote of one repo: `MirrorIssue` gains the repo's name |
-| `planSize` | later | MR5 | measured per repo and for the whole job |
-| `sizeOverrides` | later | MR5 | each breach names its repo, or "whole job" |
+| `planSize` | now | MR5 | measured per repo and for the whole job (`PlanSize.job`) |
+| `sizeOverrides` | now | MR5 | each breach names its repo, or "whole job" (`Breach.repo`, `Breach.wholeJob`) |
 | `outcome` | later | MR4 | a hand-off's branch is one per repo |
 
 Everything else on a `Job` stays the job's own, whatever its repos: one request, brief, plan, review, ticket and set of
@@ -298,7 +340,7 @@ What must stay true, each pinned by a test in an adversarial set reviewed on its
   and deployed. A TFS repo that squash-merges cannot be chained until its merge commit can be read reliably: the chain
   stops there with that reason.
 
-## Size, tests and review
+## Size, tests and review (approved; built in MR5, see "How it works")
 
 - **Each repo** is measured against its own limits (`limitsOf`: files, lines, never-small paths, lock and generated
   files excluded), so a migration file in repo B breaches for B only, and the card names the repo. The `repos` breach
@@ -349,7 +391,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | MR2 | Job folder and a worktree per repo; review copies (**built**: see "How it works") | MR1 |
 | MR3 | Edit limits and approvals (**built**: see "How it works"; reviewed on its own, by the owner, before MR4) | MR2 |
 | MR4 | Clean-up of per-repo workspaces and branches (**built**: see "How it works") | MR2, MR3 |
-| MR5 | Size per repo and for the whole job; per-repo "not run" | MR1 |
+| MR5 | Size per repo and for the whole job; per-repo "not run" (**built**: see "How it works") | MR1 |
 | MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check | MR3, MR5 |
 | MR7 | One PR per repo, opened after review, with per-repo merge state | MR1, MR6 |
 | MR8 | Merge chain and deploys | MR7 |

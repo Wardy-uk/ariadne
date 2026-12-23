@@ -42,7 +42,8 @@ import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, mod
 import { answeredLine, decidedOf, firstOpen } from '../core/questions.js';
 import { type RiskTier, proposedLine, riskBadge, riskLine } from '../core/risk.js';
 import { type SignInHold, signInLine } from '../core/signin.js';
-import { breachLine, measureLine, sizeWhyLine } from '../core/size.js';
+import { repoTestsCardLines } from '../core/repotests.js';
+import { WHOLE_JOB, breachLine, measureLine, sizeWhyLine } from '../core/size.js';
 import { isOnPremTfs, isTfsCreatePrLink } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
 
@@ -629,7 +630,12 @@ export function planCardLines(job: Job): string[] {
   const triage = job.triage ?? null;
   if (triage !== null) lines.push(`Outcome: ${OUTCOME_NAMES[triage.outcome]}.${triage.why ? ` ${triage.why}` : ''}`);
   const size = job.planSize ?? null;
-  if (size !== null) lines.push(`Plan touches ${measureLine(size.measure, size.limits)}`);
+  // A multi-repo job: the whole job against its limits, then each repo against its own.
+  if (size !== null && size.job) {
+    lines.push(`Plan touches ${measureLine(size.measure, size.limits)} (${WHOLE_JOB})`);
+    for (const p of size.job.parts) lines.push(`  ${p.repo}: ${measureLine(p.measure, p.limits)}`);
+  }
+  else if (size !== null) lines.push(`Plan touches ${measureLine(size.measure, size.limits)}`);
   // The tier the plan expects, one line. Only what the plan said: the changed files decide it after the build.
   const expected = proposedLine(job);
   if (expected !== null) lines.push(expected);
@@ -707,6 +713,8 @@ export function sizeCardOf(job: Job, wait: SizeLimitWait): SizeCard {
   );
   if (wait.after !== 'understand' && job.visibleChange === true) done.push('The plan is written (plan.md)');
   if (wait.after === 'build' || wait.after === 'fix') done.push(`The work is on work-loop/${job.id}`);
+  // A multi-repo job: each repo's tests apart, so a repo with no test command says "not run" for itself only.
+  if (wait.after === 'build' || wait.after === 'fix') done.push(...repoTestsCardLines(job.repoTests ?? []));
   return { heading: SIZE_CARD_HEADING, why, basis, done };
 }
 

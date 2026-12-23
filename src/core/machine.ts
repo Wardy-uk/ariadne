@@ -59,7 +59,8 @@ import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
-import { type Breach, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, sizeWhyLine } from './size.js';
+import type { RepoTests } from './repotests.js';
+import { type Breach, type JobMeasure, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, jobBreachesOf, jobLiftedAfterFix, jobTotalMeasure, sizeWhyLine } from './size.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -202,7 +203,9 @@ export interface StepCheck {
    * What the work measures, with the limits it is held to, as the runner worked it out: understand's brief `## Files`
    * list, plan's plan.md `## Files` list, or build's and fix's real diff. The machine holds it to the limits itself.
    */
-  size?: { measure: SizeMeasure; limits: SizeLimits } | null;
+  size?: { measure: SizeMeasure; limits: SizeLimits; /** A multi-repo job: each repo and the whole job measured (`measure` and `limits` are then the whole job's, the primary's limits). */ job?: JobMeasure } | null;
+  /** A multi-repo job's build or fix: each repo and its `test` command (null: none, "not run"). Missing for a single-repo job. */
+  repoTests?: RepoTests[] | null;
   /** From plan.md's `Risk:` line: the tier the plan expects. Shown on the plan card and recorded; it decides nothing. */
   proposedRisk?: RiskProposal | null;
   /**
@@ -1391,6 +1394,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'build':
       if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
+      job = withRepoTests(job, check.repoTests);
       // The tier is decided from the changed files before anything else looks at the job, so the size card and the review
       // both see it. It changes the review's model row and nothing else: no card, step or merge depends on it.
       job = withDecision(job, check.risk, 'build', at);
@@ -1399,7 +1403,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'fix': {
       // The fix may have touched more (or fewer) files: the whole diff is read again.
-      job = bumped(withDecision(job, check.risk, 'fix', at), 'fixRounds');
+      job = withRepoTests(bumped(withDecision(job, check.risk, 'fix', at), 'fixRounds'), check.repoTests);
       const tripped = sizeCheck(job, check.size, 'fix', false, at);
       if (tripped) return tripped;
       // A lean job has no recheck (D58): the fix's own tests are its evidence, and the PR is Nick's to read.
@@ -1460,9 +1464,16 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
   }
 }
 
+/** A multi-repo job's repos and test commands as the build or fix left them; a single-repo job has none, and is left exactly as it was. */
+function withRepoTests(job: Job, repoTests: RepoTests[] | null | undefined): Job {
+  return repoTests && repoTests.length > 0 ? { ...job, repoTests } : job;
+}
+
 /** The plan card's measure: the file list's count with the limits it was held to; null when the step gave no list. */
 function planSizeOf(size: StepCheck['size']): PlanSize | null {
-  return size ? { measure: size.measure, limits: { files: size.limits.files, lines: size.limits.lines } } : null;
+  if (!size) return null;
+  if (size.job) return { measure: jobTotalMeasure(size.job), limits: { files: size.job.limits.files, lines: size.job.limits.lines }, job: size.job };
+  return { measure: size.measure, limits: { files: size.limits.files, lines: size.limits.lines } };
 }
 
 /**
@@ -1471,8 +1482,11 @@ function planSizeOf(size: StepCheck['size']): PlanSize | null {
  */
 function sizeCheck(job: Job, size: StepCheck['size'], after: 'plan' | 'build' | 'fix', estimated: boolean, at: string): Transition | null {
   if (!size) return null;
-  const lifted = after === 'fix' ? liftedAfterFix(job, size.measure) : liftedLimits(job);
-  const breaches: Breach[] = breachesOf(size.measure, size.limits, lifted);
+  // A multi-repo job is held repo by repo and as a whole; what was carried on past lifts the same limit in the same place only.
+  const past = (job.sizeOverrides ?? []).flatMap((o) => o.breaches);
+  const breaches: Breach[] = size.job
+    ? jobBreachesOf(size.job, after === 'fix' ? jobLiftedAfterFix(past, size.job) : past)
+    : breachesOf(size.measure, size.limits, after === 'fix' ? liftedAfterFix(job, size.measure) : liftedLimits(job));
   if (breaches.length === 0) return null;
   const w: SizeLimitWait = { kind: 'size-limit', after, breaches, ...(estimated ? { estimated: true } : {}) };
   // A job of a bypass project carries on past it, each breach recorded, as if Nick had pressed Carry on.

@@ -30,6 +30,40 @@ export const DEFAULT_NEVER_SMALL: readonly string[] = ['*migration*', '*Migratio
 
 export const DEFAULT_LIMITS: SizeLimits = { files: DEFAULT_FILES, lines: DEFAULT_LINES, repos: DEFAULT_REPOS, neverSmall: [...DEFAULT_NEVER_SMALL] };
 
+/**
+ * The limits of a multi-repo job as a whole (D41, approved 18 Dec 2026): five small diffs in five repos are not one small
+ * change. At most 3 repos, and 12 files and 450 changed lines in total, however many repos there are. The primary repo's
+ * `jobSmall` in repos.json overrides them, field by field. Each repo is still held to its own `small` limits as well.
+ */
+export interface JobLimits {
+  repos: number | null;
+  files: number | null;
+  lines: number | null;
+}
+
+export const DEFAULT_JOB_LIMITS: JobLimits = { repos: 3, files: 12, lines: 450 };
+
+/** What a multi-repo breach says it is about, in place of a repo's name. */
+export const WHOLE_JOB = 'whole job';
+
+/** The primary repo's whole-job limits as repos.json gives them (`"jobSmall": { "repos": 3, "files": 12, "lines": 450 }`) over the defaults, or why they can't be read. */
+export function jobLimitsOf(config: { jobSmall?: unknown }): JobLimits | { error: string } {
+  const limits: JobLimits = { ...DEFAULT_JOB_LIMITS };
+  if (config.jobSmall === undefined) return limits;
+  const small = config.jobSmall;
+  if (small === null || typeof small !== 'object' || Array.isArray(small)) {
+    return { error: `"jobSmall" is ${JSON.stringify(small)}: it should be { "repos": 3, "files": 12, "lines": 450 }` };
+  }
+  for (const [key, value] of Object.entries(small as Record<string, unknown>)) {
+    if (key !== 'repos' && key !== 'files' && key !== 'lines') return { error: `"jobSmall" has "${key}": only "repos", "files" and "lines" are read` };
+    if (typeof value !== 'number' || !Number.isInteger(value) || value < 1) {
+      return { error: `"jobSmall.${key}" is ${JSON.stringify(value)}: it should be a whole number above 0` };
+    }
+    limits[key] = value;
+  }
+  return limits;
+}
+
 /** A project's own limits (Options, settings.json's `sizeLimits`): a field missing inherits, `null` is no limit. */
 export interface ProjectSizeLimits {
   files?: number | null;
@@ -212,7 +246,10 @@ function neverSmallOf(paths: string[], limits: SizeLimits): string[] {
 
 export type LimitKind = 'files' | 'lines' | 'neverSmall' | 'repos';
 
-/** One limit a measure is past: which, by how much, and what it is about. */
+/**
+ * One limit a measure is past: which, by how much, and what it is about. A single-repo job's breach has neither `repo` nor
+ * `wholeJob` (and is stored exactly as it always was); a multi-repo job's is in one repo, or is about the whole job.
+ */
 export interface Breach {
   limit: LimitKind;
   /** The measure (files, lines, or how many paths). */
@@ -221,6 +258,10 @@ export interface Breach {
   max: number | null;
   /** The paths behind a never-small or other-repo breach. */
   paths: string[];
+  /** A multi-repo job: the repo (as Nick names it) whose own limit this is. Missing for a single-repo job and for a whole-job breach. */
+  repo?: string;
+  /** A multi-repo job: the job's limit as a whole, across every repo. */
+  wholeJob?: true;
 }
 
 /** How many repos a measure touches: the job's own, plus each other repo a plan names. */
@@ -264,8 +305,18 @@ function pathsLine(paths: string[]): string {
   return paths.length > SHOWN_PATHS ? `${shown} and ${paths.length - SHOWN_PATHS} more` : shown;
 }
 
-/** One breach in words: "9 files (limit 5)", "touches a migration or schema file: db/0042.sql". */
+/** Where a multi-repo breach is, in its line's first words: the repo, or "whole job"; null for a single-repo job's. */
+export function breachWhere(b: Breach): string | null {
+  return b.wholeJob === true ? WHOLE_JOB : (b.repo ?? null);
+}
+
+/** One breach in words: "9 files (limit 5)", "touches a migration or schema file: db/0042.sql"; a multi-repo job's starts "api: " or "whole job: ". */
 export function breachLine(b: Breach, estimated = false): string {
+  const where = breachWhere(b);
+  return where === null ? plainBreachLine(b, estimated) : `${where}: ${plainBreachLine(b, estimated)}`;
+}
+
+function plainBreachLine(b: Breach, estimated: boolean): string {
   switch (b.limit) {
     case 'files':
       return `${b.measure} files (limit ${b.max ?? '?'})`;
@@ -274,6 +325,12 @@ export function breachLine(b: Breach, estimated = false): string {
     case 'neverSmall':
       return `touches a migration or schema file: ${pathsLine(b.paths)}`;
     case 'repos':
+      // A multi-repo job: a repo the job doesn't have (the owner adds one, before the plan is approved), or too many in all.
+      if (b.wholeJob === true) {
+        return b.max !== null && b.measure > b.max
+          ? `touches ${b.measure} repos (limit ${b.max})${b.paths.length > 0 ? `: ${pathsLine(b.paths)}` : ''}`
+          : `touches a repo the job doesn't have: ${pathsLine(b.paths)}`;
+      }
       // The old wording stays for a limit of 1 (the default) and for a breach saved before the repos limit.
       return b.max === null || b.max === 1 ? `touches more than one repo: ${pathsLine(b.paths)}` : `touches ${b.measure} repos (limit ${b.max}): ${pathsLine(b.paths)}`;
   }
@@ -305,4 +362,121 @@ export function measureLine(measure: SizeMeasure, limits: { files: number | null
 export function limitsLine(limits: { files: number | null; lines: number | null; repos: number | null }): string {
   const one = (name: string, n: number | null): string => (n === null ? `${name}: no limit` : `${name}: ${n}`);
   return `The size limits for this job (the app measures against these, not the defaults): ${one('files', limits.files)}; ${one('lines', limits.lines)}; ${one('repos', limits.repos)}.`;
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// A multi-repo job (D41, MR5; docs/multi-repo.md, "Size, tests and review"). Each repo is measured against its own limits
+// and the job as a whole against `JobLimits`. A single-repo job never comes through here: it keeps `breachesOf` as it was.
+// ---------------------------------------------------------------------------------------------------------------------
+
+/** One repo's measure, held to that repo's own limits. */
+export interface RepoMeasure {
+  /** The repo as Nick names it (its folder in the job folder). */
+  repo: string;
+  measure: SizeMeasure;
+  limits: SizeLimits;
+}
+
+/** What a multi-repo job's diff, or its file list, adds up to: each repo apart, and what a list names in repos the job doesn't have. */
+export interface JobMeasure {
+  /** Every repo of the job, the primary first. */
+  parts: RepoMeasure[];
+  /** Files a list names in a repo that isn't in the job: `repos` is their repo names, `paths` each as `<repo>:<path>`, `files` and `lines` what counts of them. */
+  strays: { repos: string[]; paths: string[]; files: number; lines: number | null };
+  limits: JobLimits;
+}
+
+const NO_STRAYS: JobMeasure['strays'] = { repos: [], paths: [], files: 0, lines: null };
+
+/** A multi-repo job's real diff: each repo's measure (the diff of its own worktree), and nothing named elsewhere. */
+export function jobMeasureOf(parts: RepoMeasure[], limits: JobLimits): JobMeasure {
+  return { parts, strays: NO_STRAYS, limits };
+}
+
+/**
+ * A plan's or brief's file list for a multi-repo job: a file with no repo is the primary's (`repos[0]`), `<repo>:<path>` is in
+ * that repo when the job has it (case ignored) and is a stray when it doesn't. Each repo's own list is measured against its own limits.
+ */
+export function measureListByRepo(entries: FileEntry[], repos: { name: string; limits: SizeLimits }[], limits: JobLimits): JobMeasure {
+  const names = repos.map((r) => r.name.toLowerCase());
+  const buckets: FileEntry[][] = repos.map(() => []);
+  const stray: FileEntry[] = [];
+  for (const e of entries) {
+    const i = e.repo === null ? 0 : names.indexOf(e.repo.toLowerCase());
+    if (i >= 0) buckets[i]?.push({ ...e, repo: null });
+    else stray.push(e);
+  }
+  const counted = stray.filter((e) => !isExcluded(e.path));
+  const estimates = counted.flatMap((e) => (e.lines === null ? [] : [e.lines]));
+  return {
+    parts: repos.map((r, i) => ({ repo: r.name, limits: r.limits, measure: measureList(buckets[i] ?? [], r.limits) })),
+    strays: {
+      repos: [...new Set(stray.map((e) => e.repo ?? ''))],
+      paths: [...new Set(stray.map((e) => `${e.repo}:${e.path}`))],
+      files: counted.length,
+      lines: estimates.length > 0 ? estimates.reduce((a, b) => a + b, 0) : null,
+    },
+    limits,
+  };
+}
+
+/** The whole job's files and lines: every repo's counted files and lines, and the strays'. Lines are null only when nothing gave any. */
+export function jobTotals(j: JobMeasure): { files: number; lines: number | null } {
+  const lines = [...j.parts.map((p) => p.measure.lines), j.strays.lines].filter((n): n is number => n !== null);
+  return { files: j.parts.reduce((n, p) => n + p.measure.files, 0) + j.strays.files, lines: lines.length > 0 ? lines.reduce((a, b) => a + b, 0) : null };
+}
+
+/** The whole job as one `SizeMeasure`, for the plan card and the machine's old shape: the totals, every repo's never-small paths (as `<repo>:<path>`), the strays. */
+export function jobTotalMeasure(j: JobMeasure): SizeMeasure {
+  const { files, lines } = jobTotals(j);
+  return {
+    files,
+    lines,
+    estimated: j.parts.some((p) => p.measure.estimated),
+    neverSmall: j.parts.flatMap((p) => p.measure.neverSmall.map((path) => `${p.repo}:${path}`)),
+    otherRepos: j.strays.paths,
+  };
+}
+
+function sameWhere(a: Pick<Breach, 'limit' | 'repo' | 'wholeJob'>, b: Pick<Breach, 'limit' | 'repo' | 'wholeJob'>): boolean {
+  return a.limit === b.limit && a.repo === b.repo && (a.wholeJob === true) === (b.wholeJob === true);
+}
+
+/**
+ * A multi-repo job's breaches, in order: each repo's own (files, lines, never-small paths: a migration file in repo B breaches
+ * for B only, and says so), then the whole job's: a repo the job doesn't have or more repos than the limit, then files, then
+ * lines in total. `lifted` are the breaches Nick carried on past: one lifts the same limit in the same place and no other.
+ */
+export function jobBreachesOf(j: JobMeasure, lifted: readonly Breach[] = []): Breach[] {
+  const out: Breach[] = [];
+  for (const p of j.parts) {
+    for (const b of breachesOf(p.measure, { ...p.limits, repos: null })) out.push({ ...b, repo: p.repo });
+  }
+  const touched = j.parts.length + j.strays.repos.length;
+  if (j.strays.repos.length > 0 || (j.limits.repos !== null && touched > j.limits.repos)) {
+    out.push({ limit: 'repos', measure: touched, max: j.limits.repos, paths: j.strays.paths, wholeJob: true });
+  }
+  const total = jobTotals(j);
+  if (j.limits.files !== null && total.files > j.limits.files) out.push({ limit: 'files', measure: total.files, max: j.limits.files, paths: [], wholeJob: true });
+  if (j.limits.lines !== null && total.lines !== null && total.lines > j.limits.lines) {
+    out.push({ limit: 'lines', measure: total.lines, max: j.limits.lines, paths: [], wholeJob: true });
+  }
+  return out.filter((b) => !lifted.some((l) => sameWhere(l, b)));
+}
+
+/**
+ * Of the breaches Nick carried on past, those still lifted after a fix: as for one repo, a files or lines limit stays lifted only
+ * while that repo's (or the job's) measure is at most `ceilingOf` the largest he saw there. Other kinds stay lifted as they were.
+ */
+export function jobLiftedAfterFix(past: readonly Breach[], j: JobMeasure): Breach[] {
+  const total = jobTotals(j);
+  return past.filter((b) => {
+    if (b.limit !== 'files' && b.limit !== 'lines') return true;
+    const seen = past.filter((o) => sameWhere(o, b)).map((o) => o.measure);
+    const now = b.wholeJob === true ? total[b.limit] : (() => {
+      const part = j.parts.find((p) => p.repo === b.repo);
+      return part === undefined ? null : part.measure[b.limit];
+    })();
+    return seen.length === 0 || now === null || now <= ceilingOf(Math.max(...seen));
+  });
 }

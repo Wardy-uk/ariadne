@@ -41,6 +41,11 @@ export function isLowPath(patterns: readonly string[], file: string): boolean {
   return includes.some((p) => pathMatches(p, file)) && !excludes.some((p) => pathMatches(p, file));
 }
 
+/** A repo's low-risk pattern as it reads in a multi-repo job folder, where that repo's files are `<repo>/<path>` (MR5: the tier is decided from every repo's files, each against its own repo's patterns). */
+export function qualifyPattern(repo: string, pattern: string): string {
+  return pattern.startsWith('!') ? `!${repo}/${pattern.slice(1)}` : `${repo}/${pattern}`;
+}
+
 /** What the changed files say. `file` is the one that made it normal (the first not on the list), else null. */
 export interface RiskRead {
   tier: RiskTier;
