@@ -127,7 +127,7 @@ describe('workspaces keyed by job and repo (MR1)', () => {
     // An extra can now be added beside the old primary.
     store.saveWorkspace(extraWs('b'));
     expect(store.getWorkspaces('j').map((w) => w.repo)).toEqual([undefined, 'b']);
-    expect(columnsOf(store, 'workspaces')).toEqual(['job_id', 'repo', 'position', 'repo_path', 'worktree', 'branch', 'base_branch', 'base_commit', 'state']);
+    expect(columnsOf(store, 'workspaces')).toEqual(['job_id', 'repo', 'position', 'repo_path', 'worktree', 'branch', 'base_branch', 'base_commit', 'state', 'branch_made', 'pushed']);
     const tables = ((store as unknown as { db: { prepare(sql: string): { all(): { name: string }[] } } }).db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all()).map((t) => t.name);
     expect(tables).not.toContain('workspaces_before_repo');
     store.close();

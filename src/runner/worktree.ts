@@ -40,6 +40,8 @@ export interface WorktreeOptions {
    * caller can write the repo's row first: a crash mid-creation leaves a row for clean-up to find.
    */
   beforeAdd?: (w: Workspace) => void;
+  /** Told as soon as `git worktree add -b` has gone through, so the caller can record that the job made the branch (MR4). */
+  afterAdd?: (w: Workspace) => void;
   /** False: no `.work-loop/` inside this worktree (a multi-repo job's handover files are in the job folder). Default true. */
   handover?: boolean;
 }
@@ -60,6 +62,7 @@ export async function createWorktree(
   options.beforeAdd?.(made);
   mkdirSync(dirname(worktree), { recursive: true });
   await run(t.exec, 'git', ['worktree', 'add', '-b', branch, worktree, baseCommit], repo);
+  options.afterAdd?.(made);
   await excludeHandover(t.exec, worktree);
   if (options.handover !== false) mkdirSync(join(worktree, HANDOVER_DIR), { recursive: true });
   await runSetup(t, worktree);
@@ -132,7 +135,11 @@ export async function createJobWorktrees(
   mkdirSync(join(jobFolder, HANDOVER_DIR), { recursive: true });
   const made: Workspace[] = [];
   for (const r of repos) {
-    const row = (w: Workspace, state: WorkspaceState): Workspace => (r.primary ? { ...w, state } : { ...w, repo: r.name, repoPath: r.repoPath, state });
+    // `made` (the job made the branch) is set once `git worktree add -b` has gone through, so clean-up may delete it (MR4).
+    const row = (w: Workspace, state: WorkspaceState, made = false): Workspace => {
+      const base: Workspace = r.primary ? { ...w, state } : { ...w, repo: r.name, repoPath: r.repoPath, state };
+      return made ? { ...base, made: true } : base;
+    };
     const had = rows.find((x) => (r.primary ? x.repo === undefined : x.repo === r.name));
     if (had && workspaceReady(had)) {
       made.push(had);
@@ -143,8 +150,9 @@ export async function createJobWorktrees(
     const w = await createWorktree(r.tools, r.repoPath, worktree, jobId, r.trunk, r.remote, {
       handover: false,
       beforeAdd: (planned) => save(row(planned, 'creating')),
+      afterAdd: (planned) => save(row(planned, 'creating', true)),
     });
-    const ready = row(w, 'ready');
+    const ready = row(w, 'ready', true);
     save(ready);
     made.push(ready);
   }
@@ -166,6 +174,21 @@ export async function runSetup(t: WorktreeTools, worktree: string): Promise<void
 export async function removeWorktree(t: WorktreeTools, path: string): Promise<void> {
   const r = await t.exec(t.node, [t.safeRemove, path, '--worktree', '--force'], { env: t.nodeEnv ? { ...t.env, ...t.nodeEnv } : t.env });
   if (r.code !== 0) throw new Error(`safe-remove couldn't remove ${path}: ${(r.stderr || r.stdout).trim().slice(-500)}`);
+}
+
+/**
+ * Deletes ONE local branch of a multi-repo job, by its exact name (`work-loop/<job>`: nothing else is accepted), in the repo's
+ * own checkout. Nothing is looked for: no listing, no pattern, no prune. `git branch -D` itself refuses a branch a worktree
+ * still has checked out, which is the third of the design's conditions; its refusal comes back as `why`. A branch that is
+ * already gone is not an error and not a deletion.
+ */
+export async function deleteJobBranch(exec: Exec, repoPath: string, jobId: string, branch: string): Promise<{ deleted: boolean; why?: string }> {
+  if (branch !== `work-loop/${jobId}`) throw new Error(`won't delete ${branch}: only the job's own work-loop/${jobId} branch is deleted`);
+  const there = await exec('git', ['rev-parse', '--verify', '-q', `refs/heads/${branch}`], { cwd: repoPath });
+  if (there.code !== 0) return { deleted: false };
+  const r = await exec('git', ['branch', '-D', branch], { cwd: repoPath });
+  if (r.code === 0) return { deleted: true };
+  return { deleted: false, why: ((r.stderr || r.stdout).trim().split(/\r?\n/)[0] ?? '').slice(0, 300) };
 }
 
 /**

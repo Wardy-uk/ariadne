@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1, MR2 and MR3 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1 to MR4 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -73,8 +73,8 @@ worktree and its reviewer's `<worktree>-review`).
 - **Helpers** (pure, from the rows): `isMultiRepo(rows)` (any row names a repo), `folderNameOf(row)`, `jobFolderOf(primary)`,
   `reviewFolderOf(primary)` and `reviewCopyOf(primary, row)`.
 
-Not in this part, on purpose: Cancel, Clear and Done still remove only the primary's worktree and its review copy (every row's
-removal, and the branches, are MR4). Nothing can start a multi-repo job until MR10, so that is not reachable.
+Not in this part, on purpose: Cancel, Clear and Done removed only the primary's worktree and its review copy (every row's
+removal, and the branches, are MR4's: built, below). Nothing can start a multi-repo job until MR10, so that was not reachable.
 
 ### MR3: edit limits and approvals (built; reviewed on its own by the owner before MR4)
 
@@ -135,6 +135,48 @@ Not in this part, on purpose: the handover files read or written **outside** a s
 screen shows, a lean job's brief, the data request) still go to the primary row's worktree (the prompts and the method are MR6);
 a step's git-based checks (the size measure, the diff, the review's) still read one folder (MR5, MR6). Nothing can start a
 multi-repo job until MR10, so neither is reachable.
+
+### MR4: clean-up of per-repo workspaces and branches (built; nothing starts a multi-repo job yet)
+
+Cancel, Clear (and AutoClear) and a job that failed while its worktrees were being made now remove every repo of a multi-repo
+job, from the job's own rows and nothing else (`src/runner/cleanup.ts`, called by the runner's `removeWorktrees`; the Cancel path
+is `closeJob`, Clear's is the machine's `RemoveWorktrees` effect). A job with one repo takes none of it: `removeWorktrees` keeps
+its two-path removal line for line, deletes no branch, and its row keeps its five fields
+(`test/runner/cleanup-multi.test.ts`, "a single-repo job reads and behaves exactly as before": the same two safe-remove calls in
+the same order for Cancel and Clear, the branch kept, `markPushed` and the hand-off leaving the row and the repo alone).
+
+- **Worktrees.** For each row, the primary first: the review copy (`<job>-review/<repo>`), then the worktree
+  (`<job folder>/<repo>`), each through `removeWorktree` (safe-remove, one at a time, with that repo's own tools), then that repo's
+  branch. A path is removed only where MR2 puts it (`ours`): a row whose worktree isn't `<job folder>/<repo>`, or that resolves
+  to a main checkout, the job folder or the review folder, is refused with a note. A `creating` row is cleaned like any other
+  (what is not there is skipped). The job folder and the review folder are never removed: they are the record, with their
+  `.work-loop/`. A failed removal is told and never stops the next repo (as for one repo); the branch of a worktree that is
+  still there is kept.
+- **Records.** Two flags on the workspace row, both set only, never cleared, and kept by a save from an older copy of the row
+  (`Store.saveWorkspace`): `made` (`git worktree add -b` went through; `createJobWorktrees` saves it the moment it has, before
+  setup, through `WorktreeOptions.afterAdd`, so a setup that fails still leaves the branch recorded as the job's) and `pushed`
+  (`Runner.markPushed`, called BEFORE the push by open-pr and by Bring up to date, for a multi-repo job's primary row only).
+  Two columns on `workspaces` (`branch_made`, `pushed`, null in every row saved before); `getWorkspace` reads them back only
+  where set, so a single-repo row is unchanged.
+- **Branches** (`keepBranchWhy`, then `deleteJobBranch`). A repo's local branch is deleted only when the job made it
+  (`made`), ARIADNE never pushed it (`pushed` unset and no PR for that repo: the job's `prUrl` for the primary, the extra's
+  `pr.url` for an extra), the job was not handed off, its worktree is gone, and no other worktree has it checked out. That last
+  one is git's own: `git branch -D work-loop/<job>` refuses a branch a worktree uses, and the refusal is told, never forced.
+  The one name accepted is exactly `work-loop/<job id>`, read with `git rev-parse --verify` first (a branch already gone is
+  not an error). A pushed branch stays (its PR may be open); a handed-off job keeps every branch; a `creating` row whose
+  branch the job is not recorded as having made (a crash between `git worktree add` and the record) keeps it.
+- **Nothing is found by looking.** No `git worktree prune`, `git clean`, branch listing, `--list`, `for-each-ref`, `show-ref` or
+  pattern anywhere in `src`, `hook` or `scripts` (a test reads them all); the one `git branch` call is the exact-name delete.
+  A repo another job uses is never touched: the job's worktrees are separate folders, its branch name carries its id, and
+  removal works from its own rows (tested with a second two-repo job in the same repos, and with links in the first job's
+  `node_modules` pointing into the second job's worktree, the first job's own and a main checkout: safe-remove unlinks each
+  link first, and the targets are whole afterwards).
+- **Hand off.** A hand-off commits every repo's work (`handOff` now commits each extra's worktree as it did the primary's), so
+  clearing the job, which removes every worktree, loses none of it. Every branch stays. **Still open:** `JobOutcome`'s `branch`
+  and `handoff.md` name the primary's branch only; listing each repo's branch there is the per-repo `outcome` of the table
+  below, and is not built.
+- **Resume after a failed creation** is unchanged from MR2: a `creating` repo whose folder is still there is refused ("clean it
+  up, then Resume"); Cancel or Clear is what removes it. Making it over on a Resume is not part of this.
 
 ### Fields that become per-repo
 
@@ -280,7 +322,7 @@ listing every PR link in order. The merge moment (merged notes, the ticket to Do
 is merged and deployed, and nothing of it before. No per-repo cards. A chain that stops midway leaves the ticket
 where it was, with a note on the card, which is true. D36's parts logic is untouched: a multi-repo job is one part.
 
-## Clean-up
+## Clean-up (approved; built in MR4, see "How it works")
 
 - **Record first.** Before `git worktree add` for each repo, the app writes that repo's workspace row (job, repo name,
   repo path, worktree path, branch, base commit, state `creating`), `ready` after setup. A crash mid-creation leaves a
@@ -306,7 +348,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | MR1 | Data model and store: extras, per-repo PR state, workspaces keyed by job and repo (**built**: see "How it works") | |
 | MR2 | Job folder and a worktree per repo; review copies (**built**: see "How it works") | MR1 |
 | MR3 | Edit limits and approvals (**built**: see "How it works"; reviewed on its own, by the owner, before MR4) | MR2 |
-| MR4 | Clean-up of per-repo workspaces and branches | MR2, MR3 |
+| MR4 | Clean-up of per-repo workspaces and branches (**built**: see "How it works") | MR2, MR3 |
 | MR5 | Size per repo and for the whole job; per-repo "not run" | MR1 |
 | MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check | MR3, MR5 |
 | MR7 | One PR per repo, opened after review, with per-repo merge state | MR1, MR6 |
