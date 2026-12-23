@@ -291,12 +291,16 @@ export function isRepoCommandWithEnv(command: string, commands: RepoCommands): b
   if (!m?.[1] || !m[2]) return false;
   const names = m[1].trim().split(' ').map((a) => a.slice(0, a.indexOf('=')));
   if (names.some((n) => LOADER_VARIABLES.test(n))) return false;
-  const rest = m[2];
+  return isRepoCommand(m[2], commands);
+}
+
+/** Exactly one of the repo's commands, then plain arguments: no variable, operator, quote, substitution or redirect. */
+export function isRepoCommand(command: string, commands: RepoCommands): boolean {
   return COMMAND_KINDS.some((kind) => {
     const c = commands[kind]?.trim();
     if (!c) return false;
-    if (rest === c) return true;
-    return rest.startsWith(`${c} `) && /^(?: [\w.,:/@%+=-]+)+$/.test(rest.slice(c.length));
+    if (command === c) return true;
+    return command.startsWith(`${c} `) && /^(?: [\w.,:/@%+=-]+)+$/.test(command.slice(c.length));
   });
 }
 

@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 and MR2 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1, MR2 and MR3 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -73,10 +73,68 @@ worktree and its reviewer's `<worktree>-review`).
 - **Helpers** (pure, from the rows): `isMultiRepo(rows)` (any row names a repo), `folderNameOf(row)`, `jobFolderOf(primary)`,
   `reviewFolderOf(primary)` and `reviewCopyOf(primary, row)`.
 
-Not in this part, on purpose: a step's working folder and the handover files are still the primary row's `worktree` (the job
-folder becomes the working folder, with the permission rules, in MR3), and Cancel, Clear and Done still remove only the
-primary's worktree and its review copy (every row's removal, and the branches, are MR4). Nothing can start a multi-repo job
-until MR10, so neither is reachable.
+Not in this part, on purpose: Cancel, Clear and Done still remove only the primary's worktree and its review copy (every row's
+removal, and the branches, are MR4). Nothing can start a multi-repo job until MR10, so that is not reachable.
+
+### MR3: edit limits and approvals (built; reviewed on its own by the owner before MR4)
+
+What a step may edit, and what reaches the owner, for a job with extras. A job with one repo takes none of these paths: every
+function below that gained a parameter gains an optional one, and `test/runner/multi-edit-limits.test.ts` holds the single-repo
+answers to a fixture made from the code before this part (`test/runner/fixtures/single-repo-permissions.json`: a hash of each
+step's whole permission JSON for 288 inputs, two of them in full, and every `whyAsk`, `readOnlyWhy` and
+`isRepoCommandWithEnv` answer over 46 commands). The adversarial set was written first and is that file's other half: one
+describe per item of the list of seven below, then Windows case and drive letters.
+
+- **The working folder** of a multi-repo builder step (understand, plan, build, fix, update) is the job folder
+  (`jobFolderOf(primary)`): the runner's `runStep` passes it as the step's `cwd`, as `live.folder` (the folder `whyAsk` and
+  `readOnlyWhy` take) and as the place the handover files are read from and written to. The reviewer's is `<job>-review/`
+  (`reviewFolderOf`). Claude Code's own rule then does the work with no new idea: edits are allowed under the working folder and
+  nowhere else.
+- **`writeSettings` takes the job's workspaces** (`rows`, from `getWorkspaces`, the primary first), not one. For a multi-repo job
+  it builds a `RepoPermission` per row (name, worktree, main checkout, and that repo's own protected trunks from its own
+  repos.json entry) and passes `jobWorktree` = the job folder and `repos` to `stepPermissions`. With one row it passes what it always did.
+- **The places** (`src/runner/jobplaces.ts`) are `placesOf(rows, review, commandsOf)`: the step's folder and each repo's folder in
+  it (the builder's worktrees, or the reviewer's copies), **from the stored rows at every decision** (`Runner.placesNow` reads the
+  store each time; the commands come from repos.json at the start of the step). Null for a job with one repo. Nothing in a prompt,
+  a brief, a repos.json path or a command's arguments adds a place.
+- **Where a word really is** (`realOf`): each folder on the way that exists is replaced by its real path (a junction or symlink
+  by its target, an 8.3 name by the long one), and `..` is taken from there, as the kernel takes it: `link/..` is the parent of
+  the folder the link leads to. A word with a `..` is also judged by where its words alone put it (`lexOf`, what a shell's `cd`
+  follows) and must be inside in both. What is not there yet keeps its words after the last real folder; anything that can't be
+  resolved (a NUL, a loop, no permission) is outside. Drive letter, case, slashes, `/c/` and `//c/` spell one place.
+- **The hook stays path-blind.** `hook/permission-request.mjs` is unchanged and imports only `node:http` (a test holds it); the
+  decision is the app's, in `Runner.decide`.
+
+**Every deny and ask this part adds** (multi-repo jobs only; each is pinned by a test in `multi-edit-limits.test.ts`, named after it):
+
+| # | Kind | What | Where |
+|---|---|---|---|
+| D1 | deny | `Edit` on each repo's **main checkout**, from the rows' `repoPath`, even when the known-repo list lacks it (every step that edits) | `stepPermissions`, `repos` |
+| D2 | deny | the reviewer's `Read` and `Edit` on the builder's **job folder** (as for one repo, now the folder) and on each repo worktree the rows name | `baseRules` review and recheck |
+| D3 | deny | the trunk guard **per repo**: each protected repo's own trunks (and the job's base branch), the union over the job's repos. A push to B's trunk is denied when B is protected, whatever A is. `gh pr merge` stays denied to every step | `stepPermissions` |
+| A1 | ask | a Bash word whose **real** place (links followed, `..` taken from where a link leads) is outside the step's folder, wherever its words say it is | `whyAsk`, `whyAskPlaces` |
+| A2 | ask | `cd`, `pushd`, `chdir` to anywhere but the folder the step is in or inside one of the job's own repo folders; a bare `cd` (home); `cd -`; `popd` | `whyAskPlaces` |
+| A3 | ask | `git -C`, `--git-dir`, `--work-tree` (every one, the `=` form too) to anywhere else | `whyAskPlaces` |
+| A4 | ask | a relative path after a `cd` judged **from where the `cd` leaves the step** (after `&&`, `;`, a new line: that place; after a pipe, `||`, `&`, a subshell or a substitution: either), so `cd nuero && rm node_modules/link/x` asks | `whyAskPlaces` |
+| A5 | ask | a read-only command (`cat`, `git -C … log`, …) with a word whose real place is not the folder or a known repo: it no longer runs with no card, and goes on to A1 to A4 | `readOnlyWhy`, `places` |
+| A6 | ask | **no bare command rule** for the reviewer: a repo's `test`, `typecheck`… are not in its allow list, because an allow rule can't see which folder a command runs in; they go to the app | `baseRules` |
+| N1 | no card | the one thing let through that was not: `cd <one of the job's own repo folders> && <that repo's own command>` (plain arguments; plain `NAME=value` variables that don't change what a program loads), only when A1 to A4 found nothing; never another repo's command, never a folder that resolves elsewhere. It replaces the bare `isRepoCommandWithEnv` shortcut for a multi-repo job, which was not tied to a folder | `ownRepoCommand`, `Runner.decide` |
+
+What these asks reach: the app decides only the prompts Claude Code raises. A builder step has `Bash` allowed by rule, so a plain
+command there never reaches the app; what does (the never-trust list, deletes and resets, and every command of understand and
+the reviewers) is judged by A1 to A5, and a delete through a link is the case they exist for.
+
+What stays as it is, on purpose: `Edit`, `Write` and `MultiEdit` tool calls reach the hook only when Claude Code's own rules
+did not allow them, and `whyAsk` answers them all the same (a card), path or not. A link in a worktree that points out is
+caught on the Bash side by the app (A1) and on the edit side by Claude Code's own handling of links, which this part relies on
+as documented (code.claude.com/docs/en/permissions) and has not tried against a live session: the owner should look at that
+line first. `Read` of a known repo's main checkout stays allowed (every step reads the known repos). A read-only `git -C <known
+repo>` still runs with no card, as it does for one repo.
+
+Not in this part, on purpose: the handover files read or written **outside** a step's run (the question and plan the job
+screen shows, a lean job's brief, the data request) still go to the primary row's worktree (the prompts and the method are MR6);
+a step's git-based checks (the size measure, the diff, the review's) still read one folder (MR5, MR6). Nothing can start a
+multi-repo job until MR10, so neither is reachable.
 
 ### Fields that become per-repo
 
@@ -134,7 +192,7 @@ it has the smaller blast radius, and Understand can still say "these belong toge
   `Repo:` lines unticked. A planned job in a project may list extra repos (`repos`), validated like `repo`. Keep going
   counts a multi-repo job as busy on every repo it holds.
 
-## What may be edited (approved: option C)
+## What may be edited (approved: option C; built in MR3, see "How it works")
 
 The set of folders a step may edit is derived from the job's own stored workspace rows and nothing else: never from
 model text, a brief, a repos.json path or a command's arguments.
@@ -247,7 +305,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 |---|---|---|
 | MR1 | Data model and store: extras, per-repo PR state, workspaces keyed by job and repo (**built**: see "How it works") | |
 | MR2 | Job folder and a worktree per repo; review copies (**built**: see "How it works") | MR1 |
-| MR3 | Edit limits and approvals (reviewed on its own, by the owner, before MR4) | MR2 |
+| MR3 | Edit limits and approvals (**built**: see "How it works"; reviewed on its own, by the owner, before MR4) | MR2 |
 | MR4 | Clean-up of per-repo workspaces and branches | MR2, MR3 |
 | MR5 | Size per repo and for the whole job; per-repo "not run" | MR1 |
 | MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check | MR3, MR5 |

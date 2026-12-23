@@ -115,8 +115,26 @@ export function trunkGuard(trunks: string[]): string[] {
   ];
 }
 
+/**
+ * One repo of a multi-repo job (D41, MR3), from the job's stored workspace rows and repos.json: never from a prompt. Its
+ * folder is a worktree under the job folder.
+ */
+export interface RepoPermission {
+  /** The repo's name: its subfolder in the job folder. */
+  name: string;
+  /** The builder's worktree of it, under the job folder. */
+  worktree: string;
+  /** Its main checkout: a step edits none (an Edit deny, whether or not the known-repo list has it). */
+  repoPath: string;
+  /** The trunks to guard when this repo protects its trunk (repos.json `protectTrunk`), or null when it doesn't. */
+  protectedTrunks: string[] | null;
+}
+
 export interface StepPermissionInput {
-  /** The job's own worktree, with the brief and plan. The reviewer may not reach it. */
+  /**
+   * The job's own worktree, with the brief and plan. The reviewer may not reach it. For a multi-repo job (`repos`) it is the
+   * plain job folder, the builder's working folder, holding `.work-loop/` and a worktree per repo.
+   */
   jobWorktree: string;
   /** The repo's commands from repos.json: the only commands a reviewer may run beyond reading. */
   commands: RepoCommands;
@@ -130,6 +148,14 @@ export interface StepPermissionInput {
    * outright.
    */
   readRepos?: string[] | undefined;
+  /**
+   * Only for a multi-repo job: every repo of it, the primary first. The trunk guard is then built per repo from each one's own
+   * `protectedTrunks` (`protectedTrunks` above is the primary's and is not used), a repo's main checkout is denied edits even
+   * when `readRepos` lacks it, and the reviewer gets no bare command rule: an allow rule can't see which folder a command runs
+   * in, so a repo's commands are allowed only as `cd <its folder> && <its command>`, which the app recognises itself
+   * (jobplaces.ts `ownRepoCommand`). Missing for a single-repo job, whose permissions are exactly as they were.
+   */
+  repos?: RepoPermission[] | undefined;
 }
 
 export interface Permissions {
@@ -145,9 +171,14 @@ export interface Permissions {
  */
 export const NEVER_A_STEP = ['Bash(gh pr merge *)', 'Bash(gh pr merge)'];
 
-export function stepPermissions(step: ClaudeStep, input: StepPermissionInput): Permissions {
+export function stepPermissions(step: ClaudeStep, given: StepPermissionInput): Permissions {
+  const input = given.repos ? { ...given, readRepos: [...new Set([...(given.readRepos ?? []), ...given.repos.map((r) => r.repoPath)])] } : given;
   const base = baseRules(step, input);
-  const guard = input.protectedTrunks === null ? [] : trunkGuard(input.protectedTrunks);
+  const guard = input.repos
+    ? input.repos.flatMap((r) => (r.protectedTrunks === null ? [] : trunkGuard(r.protectedTrunks)))
+    : input.protectedTrunks === null
+      ? []
+      : trunkGuard(input.protectedTrunks);
   return { ...base, allow: [...base.allow, ...linkRules(input.request)], deny: [...new Set([...base.deny, ...NEVER_A_STEP, ...guard])] };
 }
 
@@ -190,10 +221,13 @@ function baseRules(step: ClaudeStep, input: StepPermissionInput): Permissions {
     case 'review':
     case 'recheck': {
       const job = `${absoluteRulePath(input.jobWorktree)}/**`;
+      // A multi-repo reviewer is denied the builder's job folder and each repo worktree (they are under it, but the rows say
+      // where they are), works in its own `<job>-review/`, and has no bare command rule (see `repos`).
+      const worktrees = (input.repos ?? []).map((r) => `${absoluteRulePath(r.worktree)}/**`).filter((w) => w !== job);
       return {
-        allow: [...READ_ONLY, ...repos.allow, ...commandRules(input.commands)],
+        allow: [...READ_ONLY, ...repos.allow, ...(input.repos ? [] : commandRules(input.commands))],
         ask: ASK,
-        deny: [`Read(${job})`, `Edit(${job})`, ...repos.deny],
+        deny: [...new Set([`Read(${job})`, `Edit(${job})`, ...worktrees.flatMap((w) => [`Read(${w})`, `Edit(${w})`]), ...repos.deny])],
         blockReadsOutsideWorkingDirectories: true,
       };
     }

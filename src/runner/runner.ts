@@ -55,6 +55,7 @@ import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
 import { checkReason, whyAsk } from './asking.js';
 import { cardReason, readOnlyWhy } from './readonly.js';
+import { type JobPlaces, ownRepoCommand, placesOf } from './jobplaces.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { projectSizeLimits, readBudgetSettings } from './settings.js';
@@ -63,7 +64,7 @@ import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
-import { stepPermissions } from './permissions.js';
+import { type RepoPermission, stepPermissions } from './permissions.js';
 import { type DeployTools, preflightDeploy, realignHost, runDeploy } from './deploy.js';
 import { type Approver, type ApproverAnswer, type RepoSource, reposJson } from './ports.js';
 import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
@@ -101,7 +102,9 @@ import {
   createJobWorktrees,
   createWorktree,
   endUpdate,
+  folderNameOf,
   isMultiRepo,
+  jobFolderOf,
   moveBase,
   prepareReviewWorktree,
   prepareReviewWorktrees,
@@ -321,6 +324,10 @@ interface Live {
   folder: string | null;
   /** The repo's commands as the step's rules have them (`<base>` filled in), once known. */
   commands: RepoCommands;
+  /** A multi-repo job's reviewer: its folder is `<job>-review/` with a copy per repo, not the builder's job folder. */
+  review: boolean;
+  /** A multi-repo job's repos' own commands by repo name (`<base>` filled in): each is allowed only in its own folder. */
+  repoCommands: Record<string, RepoCommands>;
 }
 
 export class Runner {
@@ -1910,6 +1917,8 @@ export class Runner {
       activity: { lastEventAt: null, calls: [] },
       folder: null,
       commands: {},
+      review: false,
+      repoCommands: {},
     };
     this.live.set(jobId, live);
     let outcome: StepOutcome;
@@ -1975,13 +1984,17 @@ export class Runner {
       const isReview = e.step === 'review' || e.step === 'recheck';
       const rows = this.store.getWorkspaces(jobId);
       const multi = isMultiRepo(rows);
-      const dir = isReview ? (multi ? reviewFolderOf(w) : reviewDirOf(w)) : w.worktree;
+      // A multi-repo builder's working folder is the plain job folder, which holds the handover files and a worktree per repo
+      // (D41, MR3: edits are allowed under it and nowhere else); the reviewer's is its own `<job>-review/`.
+      const dir = isReview ? (multi ? reviewFolderOf(w) : reviewDirOf(w)) : multi ? jobFolderOf(w) : w.worktree;
+      const handoverFrom = multi ? jobFolderOf(w) : w.worktree;
       live.folder = dir;
+      live.review = isReview;
       if (isReview) {
         if (multi) await prepareReviewWorktrees((x) => this.tools(job, x.repoPath ?? job.repoPath), rows, dir, !resume);
         else await prepareReviewWorktree(this.tools(job), w, dir, !resume);
-        copyHandover(w.worktree, dir, 'done-when.md');
-        if (e.step === 'recheck' && !resume) copyHandover(w.worktree, dir, 'findings.md');
+        copyHandover(handoverFrom, dir, 'done-when.md');
+        if (e.step === 'recheck' && !resume) copyHandover(handoverFrom, dir, 'findings.md');
       }
       const stepDir: Workspace = { ...w, worktree: dir };
 
@@ -2007,6 +2020,7 @@ export class Runner {
       }
       const commands = withBase(repo.commands ?? {}, w.baseCommit);
       live.commands = commands;
+      if (multi) live.repoCommands = Object.fromEntries(rows.map((row) => [folderNameOf(row), withBase(this.repos.config(row.repoPath ?? job.repoPath).commands ?? {}, row.baseCommit)]));
       const knownRepos = this.repos.list();
       const searchRepos = investigating ? knownRepos : null;
       const question = readHandover(dir, 'question.md');
@@ -2031,7 +2045,7 @@ export class Runner {
       const protectedTrunks = !plain && guardrailsOf(repo).protectTrunk ? [...new Set([repo.trunk ?? w.baseBranch, w.baseBranch])] : null;
       // What it may read beyond its own folder: the known repos in every step, and for planning the brief's folder (it links notes).
       const readable = planning ? [...planning.repos.map((r) => r.path), dirname(planning.brief)] : knownRepos.map((r) => r.path);
-      const settingsFile = this.writeSettings(job, e.step, w, commands, protectedTrunks, readable);
+      const settingsFile = this.writeSettings(job, e.step, rows, commands, protectedTrunks, readable);
       const model = modelFor(e.step, job, this.stepModels());
       chosen = model;
 
@@ -2126,7 +2140,7 @@ export class Runner {
         outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
       }
       if (isReview && outcome.kind === 'finished') {
-        copyHandover(dir, w.worktree, 'findings.md');
+        copyHandover(dir, handoverFrom, 'findings.md');
         // The reviewer's copy is thrown away once its findings are back, as the skill tells it. A question or a stop
         // keeps it, so the reviewer can carry on there.
         // A multi-repo reviewer's folder is no worktree: each copy goes through safe-remove, never the folder.
@@ -2378,11 +2392,14 @@ export class Runner {
     return w;
   }
 
-  /** The step's settings: the PermissionRequest hook, pointed at this run of the app. */
+  /**
+   * The step's settings: the PermissionRequest hook, pointed at this run of the app. `rows` are the job's workspaces (the primary
+   * first), read from the store: a multi-repo job's rules are built from them, one repo at a time (permissions.ts).
+   */
   private writeSettings(
     job: Job,
     step: ClaudeStep,
-    w: Workspace,
+    rows: Workspace[],
     commands: RepoCommands,
     protectedTrunks: string[] | null,
     readRepos?: string[],
@@ -2391,12 +2408,36 @@ export class Runner {
     mkdirSync(dir, { recursive: true });
     // The safety check runs before the card shows, so the hook may wait for both: it must outlast them.
     const timeout = Math.ceil((this.approvalTimeout() + VERDICT_TIMEOUT_MS) / 1000) + 60;
-    const permissions = stepPermissions(step, { jobWorktree: w.worktree, commands, protectedTrunks, request: job.request, readRepos });
+    const primary = rows[0];
+    if (!primary) throw new Error('the job has no workspace');
+    const multi = isMultiRepo(rows);
+    const repos = multi ? rows.map((row) => this.repoPermission(job, row)) : undefined;
+    const permissions = stepPermissions(step, {
+      jobWorktree: multi ? jobFolderOf(primary) : primary.worktree,
+      commands,
+      protectedTrunks,
+      request: job.request,
+      readRepos,
+      ...(repos ? { repos } : {}),
+    });
     const hook = hookCommand(this.opts.nodePath ?? process.execPath, this.opts.hookScript, `http://127.0.0.1:${this.port}/permission/${job.id}`, this.opts.nodeEnv);
     const settings = { permissions, hooks: { PermissionRequest: [{ matcher: '*', hooks: [{ type: 'command', ...hook, timeout }] }] } };
     const file = join(dir, `${job.id}-${step}.json`);
     writeFileSync(file, JSON.stringify(settings, null, 2));
     return file;
+  }
+
+  /** One repo of a multi-repo job for its permissions: its stored row, and its own repos.json settings, read fresh. */
+  private repoPermission(job: Job, row: Workspace): RepoPermission {
+    const repoPath = row.repoPath ?? job.repoPath;
+    const config = this.repos.config(repoPath);
+    const protectedTrunks = guardrailsOf(config).protectTrunk ? [...new Set([config.trunk ?? row.baseBranch, row.baseBranch])] : null;
+    return { name: folderNameOf(row), worktree: row.worktree, repoPath, protectedTrunks };
+  }
+
+  /** A multi-repo step's places, from the job's rows as stored now (never from a prompt); null for a job with one repo. */
+  private placesNow(jobId: string, live: Live): JobPlaces | null {
+    return placesOf(this.store.getWorkspaces(jobId), live.review, (row) => live.repoCommands[folderNameOf(row)] ?? {});
   }
 
   /**
@@ -2412,13 +2453,17 @@ export class Runner {
     // A listed read-only command on the job's copy or a known repo (13 Dec 2026: a review sat 30 min on one): no card, no
     // check. It runs before everything else, so the never-trust rules can't ask about a plain `winget search` either.
     const command = approval.tool === 'Bash' && typeof input['command'] === 'string' ? input['command'] : null;
-    const readOnly = command === null ? null : readOnlyWhy(command, live.folder, this.repos.list().map((r) => r.path));
+    const places = this.placesNow(jobId, live);
+    const readOnly = command === null ? null : readOnlyWhy(command, live.folder, this.repos.list().map((r) => r.path), places);
     if (readOnly !== null) return this.ranWithoutAsking(jobId, job, approval, readOnly);
-    const must = whyAsk(approval.tool, input, live.folder);
+    const must = whyAsk(approval.tool, input, live.folder, places);
     // One of the repo's own commands with variables set before it (`WALL_REPORT=1 node …`): the allow rules can't see
     // past the variables, so the app lets it through itself, with no need for the check.
-    if (must === null && approval.tool === 'Bash' && typeof input['command'] === 'string' && isRepoCommandWithEnv(input['command'], live.commands)) {
-      return this.ranWithoutAsking(jobId, job, approval, 'a repo command with variables set before it');
+    if (must === null && approval.tool === 'Bash' && typeof input['command'] === 'string') {
+      // A multi-repo job's repo commands are tied to their folders: only `cd <its own repo folder> && <its command>`.
+      if (places ? ownRepoCommand(input['command'], places) !== null : isRepoCommandWithEnv(input['command'], live.commands)) {
+        return this.ranWithoutAsking(jobId, job, approval, places ? "one of the job's repo commands, run in its own folder" : 'a repo command with variables set before it');
+      }
     }
     // The host's trust model, asked only about what asking.ts doesn't send to Nick whatever happens: it can let a prompt
     // through or refuse it with no card, or insist on one. With no approver (the desktop app), nothing here changes.
