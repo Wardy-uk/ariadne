@@ -190,7 +190,7 @@ const runner: Runner = new Runner({
   ...(nodeEnv ? { nodeEnv } : {}),
   // restart-self, the last step of ARIADNE's own deploy recipe: it starts ARIADNE again from its checkout, so only a
   // copy run from a checkout has it. An installed copy updates from releases instead (Restart to install).
-  ...(installed ? {} : { restartApp: (checkout: string) => restartFrom(checkout) }),
+  ...(installed ? { updatesByRelease: true } : { restartApp: (checkout: string) => restartFrom(checkout) }),
   // The commit this copy started on: restart-self for it (or an older one) is done at once, with no restart.
   runningCommit: installed ? null : checkoutHead(root),
   // A restart held the queue and didn't happen: keep going looks again (it added nothing meanwhile).

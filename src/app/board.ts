@@ -377,7 +377,9 @@ export function deployStatus(job: Job): string | null {
   }
   switch (d.state) {
     case 'none':
-      return `No deploy recipe for ${d.repo}: nothing deployed.`;
+      return d.byRelease === true
+        ? 'Merged. Ships in the next release: this app is installed, so it updates from releases, not from a restart.'
+        : `No deploy recipe for ${d.repo}: nothing deployed.`;
     case 'asking':
       return `${deployQuestion(d)} Waiting on you.${d.warning ? ` Heads up: ${d.warning}` : ''}`;
     case 'running':

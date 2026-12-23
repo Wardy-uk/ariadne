@@ -106,6 +106,9 @@ describe('the deploy after the merge', () => {
 
   it("says on the job screen what the deploy did, including no recipe and restart-self's wait", () => {
     expect(deployStatus(done(null))).toBeNull();
+    expect(deployStatus(done(deploy('none', { sha: null, steps: [], byRelease: true })))).toBe(
+      'Merged. Ships in the next release: this app is installed, so it updates from releases, not from a restart.',
+    );
     expect(deployStatus(done(deploy('none', { sha: null, steps: [] })))).toBe('No deploy recipe for neuro: nothing deployed.');
     expect(deployStatus(done(deploy('done')))).toBe('Deployed 1a2b3c4 of neuro.');
     expect(deployStatus(done(deploy('running', { restart: true, waitingFor: 2 })))).toBe(

@@ -27,6 +27,7 @@ import {
   STOPPED_FOR_RESTART,
   describeWait,
   noRecipe,
+  SHIPS_IN_NEXT_RELEASE,
   transition,
   updateMessage,
 } from '../../src/core/machine.js';
@@ -1444,6 +1445,15 @@ describe('deploying after the merge', () => {
     expect(retry.effects).toEqual([{ type: 'Deploy', sha: SHA }]);
     // A plain Yes on the asking card is not forced either.
     expect(drive(asking, { type: 'DeployAnswered', choice: 'yes' }).job.deploy?.force).toBe(false);
+  });
+
+  it('an installed copy: a restart recipe is not offered, and the job says it ships in the next release', () => {
+    const t = transition(merged(), planned('none', { sha: null, lines: [], restart: true, byRelease: true }), T2);
+    expect(t.job.deploy).toMatchObject({ state: 'none', steps: [], byRelease: true });
+    expect(t.effects).toHaveLength(1);
+    expect(t.effects[0]).toMatchObject({ type: 'Notify', text: expect.stringContaining('ships in the next release') });
+    expect(waitsOnYou(t.job)).toBe(false);
+    expect(transition(t.job, { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe(SHIPS_IN_NEXT_RELEASE);
   });
 
   it('no recipe: says so on the job, runs nothing and waits on nobody', () => {

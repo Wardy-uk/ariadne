@@ -304,7 +304,7 @@ export type JobEvent =
    * at once (`auto`), or nothing, as the repo has no recipe (`none`). `error`: the settings or the merge commit couldn't
    * be read, so the deploy fails with why and waits on Nick.
    */
-  | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string }
+  | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string; byRelease?: boolean }
   /**
    * The runner looked at the checkout while the card asks and found what would stop the deploy's first step (local
    * changes, or commits origin lacks). It shows on the card; nothing else changes, and Deploy now still runs.
@@ -729,7 +729,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         return ok({ ...job, deploy: failed }, [notify(job, `deploy failed before it started: ${event.error}`)]);
       }
       if (event.mode === 'none') {
-        return ok({ ...job, deploy: { ...base, state: 'none', steps: [] } }, [notify(job, noRecipe(event.repo))]);
+        const byRelease = event.byRelease === true;
+        return ok({ ...job, deploy: { ...base, state: 'none', steps: [], ...(byRelease ? { byRelease } : {}) } }, [notify(job, byRelease ? SHIPS_IN_NEXT_RELEASE : noRecipe(event.repo))]);
       }
       if (event.mode === 'card') {
         const asking: Deploy = { ...base, state: 'asking' };
@@ -748,7 +749,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       const d = job.deploy ?? null;
       if (d === null) return reject(job, 'no deploy is waiting');
       if (job.cleared !== null) return reject(job, 'the job is cleared from the board');
-      if (d.state === 'none') return reject(job, noRecipe(d.repo));
+      if (d.state === 'none') return reject(job, d.byRelease === true ? SHIPS_IN_NEXT_RELEASE : noRecipe(d.repo));
       if (d.state === 'running') {
         // Only a held restart can be put off: its recipe has run, and it waits only for other jobs' steps to end.
         if (event.choice === 'not-now' && restartHeld(d)) {
@@ -1267,6 +1268,9 @@ export function realignRefusal(job: Job, to: string): string | null {
 export const STOPPED_FOR_RESTART = "Stopped for ARIADNE's restart";
 /** Restart now (and StoppedForRestart) while a job's PR is being opened. */
 export const OPENING_PR_REFUSAL = 'the PR is being opened: Restart now once that ends';
+
+/** What the job says in an installed copy, where a merged ARIADNE job reaches the app in a release, not a restart. */
+export const SHIPS_IN_NEXT_RELEASE = 'merged: ships in the next release (this app is installed, so it updates from releases, not from a restart)';
 
 /** What the job says when its repo has no recipe. */
 export function noRecipe(repo: string): string {

@@ -584,6 +584,8 @@ export interface Deploy {
   repo: string;
   /** The recipe ends by restarting ARIADNE: the card asks "Restart ARIADNE with <sha>?". */
   restart: boolean;
+  /** State `none` because this app is an installed copy: ARIADNE's own jobs reach it in a release, not a restart. */
+  byRelease?: boolean;
   state: DeployState;
   steps: DeployStepRecord[];
   /** The log of the current attempt, under <data>/deploys/: null from a (re)start until the attempt has made its file. */

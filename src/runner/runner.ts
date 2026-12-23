@@ -246,6 +246,11 @@ export interface RunnerOptions {
    */
   restartApp?: (checkout: string) => void;
   /**
+   * An installed copy: ARIADNE's own changes reach it in a release (Restart to install), never by restart-self, so a merged
+   * job whose recipe ends in restart-self is not offered a deploy: it says it ships in the next release. Default: off.
+   */
+  updatesByRelease?: boolean;
+  /**
    * The commit the app is running (its checkout's HEAD when it started), or null when unknown. restart-self for a commit
    * this one already holds (the same, or a later one) is done at once, with no wait and no restart. Default: null.
    */
@@ -1172,6 +1177,10 @@ export class Runner {
       return;
     }
     const steps = recipe.steps;
+    if (this.opts.updatesByRelease === true && steps.some((s) => s.type === 'restart-self')) {
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: true, lines: [], byRelease: true });
+      return;
+    }
     const plan = (known: string | null, error?: string): void => {
       this.sendPlan(job.id, {
         type: 'DeployPlanned',
@@ -1736,7 +1745,9 @@ export class Runner {
       const recipe = recipeOf(config);
       const mode = deployModeOf(config);
       if (mode === 'off' || recipe === null) return { mode: 'none', repo, restart: false };
-      return { mode, repo, restart: recipe.steps.some((s) => s.type === 'restart-self') };
+      const restart = recipe.steps.some((s) => s.type === 'restart-self');
+      if (restart && this.opts.updatesByRelease === true) return { mode: 'none', repo, restart: false };
+      return { mode, repo, restart };
     } catch {
       // Settings that don't read: the deploy will fail on its card and wait on Nick, so it asks.
       return { mode: 'card', repo: repoNameOf(job.repoPath, config), restart: false };
