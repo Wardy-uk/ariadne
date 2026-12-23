@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Job, type PrChecks, type PrState, isSha } from '../core/job.js';
 import { GIT_NO_PROMPT } from '../core/gitlogin.js';
+import { repoTestLines } from '../core/repotests.js';
 import {
   type PrHost,
   chooseApiVersion,
@@ -129,8 +130,14 @@ export function prBody(job: Job, openFindings: number, h: PrHandover): string {
   if (meta.length > 0) parts.push(meta.join('\n'));
   parts.push(`## Done when\n\n${h.doneWhen ? withoutHeading(h.doneWhen) : 'done-when.md was missing.'}`);
   parts.push(`## Review\n\n${reviewSection(openFindings, h.findings)}`);
-  const tests = h.findings === null ? null : parseTests(h.findings);
-  parts.push(`## Tests\n\n${tests ?? 'The review recorded no test run.'}`);
+  // A multi-repo job: one line per repo, so a repo with no test command says "not run" for itself and no other. A single repo's is as it was.
+  const perRepo = job.repoTests ?? [];
+  if (perRepo.length > 0) {
+    parts.push(`## Tests\n\n${repoTestLines(perRepo, h.findings).map((l) => `- ${l}`).join('\n')}`);
+  } else {
+    const tests = h.findings === null ? null : parseTests(h.findings);
+    parts.push(`## Tests\n\n${tests ?? 'The review recorded no test run.'}`);
+  }
   parts.push('Opened by ARIADNE.');
   return parts.join('\n\n');
 }

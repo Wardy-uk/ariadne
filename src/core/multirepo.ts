@@ -143,7 +143,7 @@ export const PER_REPO_FIELDS: readonly PerRepoField[] = [
   { field: 'merging', slot: 'now', part: 'MR8', why: "each repo's merge is its own `gh pr merge` (`RepoPr.merging`)" },
   { field: 'mergeError', slot: 'now', part: 'MR8', why: "each repo's own refusal (`RepoPr.mergeError`)" },
   { field: 'mirrorIssues', slot: 'later', part: 'MR7', why: "a mirror is a remote of one repo: `MirrorIssue` gains the repo's name" },
-  { field: 'planSize', slot: 'later', part: 'MR5', why: 'measured per repo and for the whole job' },
-  { field: 'sizeOverrides', slot: 'later', part: 'MR5', why: "each breach names its repo, or 'whole job'" },
+  { field: 'planSize', slot: 'now', part: 'MR5', why: 'measured per repo and for the whole job (`PlanSize.job`)' },
+  { field: 'sizeOverrides', slot: 'now', part: 'MR5', why: "each breach names its repo, or 'whole job' (`Breach.repo`, `Breach.wholeJob`)" },
   { field: 'outcome', slot: 'later', part: 'MR4', why: "a hand-off's branch is one per repo" },
 ];

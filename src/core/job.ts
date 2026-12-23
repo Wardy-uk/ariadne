@@ -8,7 +8,8 @@ import type { ExtraRepo } from './multirepo.js';
 import type { FindingQuestion } from './questions.js';
 import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
-import type { Breach, LimitKind, SizeMeasure } from './size.js';
+import type { RepoTests } from './repotests.js';
+import type { Breach, JobLimits, JobMeasure, LimitKind, SizeMeasure } from './size.js';
 
 /** The board's columns. */
 export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
@@ -419,6 +420,11 @@ export interface Job {
   planSize?: PlanSize | null;
   /** Each time Nick (or the engineer) carried on past a size limit: who, when and what. Read `?? []`. */
   sizeOverrides?: SizeOverride[];
+  /**
+   * A multi-repo job's repos and each one's `test` command when its build or fix last ended (`null`: none, so "not run" for that
+   * repo only: the size card and the PR body say so). Missing for a single-repo job. Read `?? []`.
+   */
+  repoTests?: RepoTests[];
   /** Each data card answered ("I ran this"): a fix card is offered only once a read is here. The result is never kept. Read `?? []`. */
   dataRuns?: DataRun[];
   /**
@@ -477,6 +483,11 @@ export interface PlanSize {
   measure: SizeMeasure;
   /** The limits it was held to (the project's Options setting, the repo's `small`, or the defaults); null is no limit. A job saved before holds numbers only. */
   limits: { files: number | null; lines: number | null };
+  /**
+   * A multi-repo job (D41, MR5): each repo measured against its own limits and the whole job against `JobLimits`; `measure` and
+   * `limits` above are then the whole job's. Missing for a single-repo job, whose plan size is stored exactly as it was.
+   */
+  job?: JobMeasure;
 }
 
 /**

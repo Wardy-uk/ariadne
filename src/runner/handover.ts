@@ -8,7 +8,8 @@ import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
 import { parseQuestions } from '../core/questions.js';
 import { parseProposedRisk } from '../core/risk.js';
-import { type SizeLimits, measureList, parseFileList } from '../core/size.js';
+import type { RepoTests } from '../core/repotests.js';
+import { type JobLimits, type JobMeasure, type RepoMeasure, type SizeLimits, jobMeasureOf, jobTotalMeasure, measureList, measureListByRepo, parseFileList } from '../core/size.js';
 import { oneLine, shortTitle } from '../core/title.js';
 import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
@@ -156,11 +157,35 @@ function lastMatch(text: string, pattern: RegExp): string | null {
   return last;
 }
 
+/** One repo of a multi-repo job, for a step's checks: its name, its own workspace, its own size limits and its `test` command (null: none). */
+export interface RepoCheckInput {
+  name: string;
+  w: Workspace;
+  limits: SizeLimits;
+  testCommand: string | null;
+}
+
+/** A multi-repo job's repos (the primary first) and its whole-job limits (D41, MR5). */
+export interface MultiCheck {
+  repos: RepoCheckInput[];
+  job: JobLimits;
+}
+
+function sizeOfList(list: ReturnType<typeof parseFileList>, limits: SizeLimits | null, multi: MultiCheck | null): NonNullable<StepCheck['size']> | null {
+  if (limits === null || list === null) return null;
+  if (multi === null || multi.repos.length === 0) return { measure: measureList(list, limits), limits };
+  const job = measureListByRepo(list, multi.repos.map((r) => ({ name: r.name, limits: r.limits })), multi.job);
+  return { measure: jobTotalMeasure(job), limits, job };
+}
+
 /**
  * What the step left behind, for the machine to judge. `limits` (a repo's size limits, null for a job with no repo) are
- * what the brief's, plan's and diff's size is measured against: the machine holds the measure to them.
+ * what the brief's, plan's and diff's size is measured against: the machine holds the measure to them. For a multi-repo job
+ * (`multi`: its handover files are read from `w`, the job folder, and its git checks run in each repo's own worktree) each
+ * repo is measured against its own limits and the job as a whole against `multi.job`, and each repo's `test` command is read
+ * for itself. With no `multi` nothing here is different from a single-repo job's.
  */
-export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limits: SizeLimits | null = null): Promise<StepCheck> {
+export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limits: SizeLimits | null = null, multi: MultiCheck | null = null): Promise<StepCheck> {
   switch (step) {
     case 'understand': {
       const brief = readHandover(w.worktree, 'brief.md');
@@ -175,7 +200,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
         questions: finding === null ? null : parseQuestions(finding),
         handoff: handoff === null ? null : { summary: parseSummaryLine(handoff), limit: parseHandoffLimit(handoff) },
         triage: brief === null ? null : parseTriage(brief),
-        size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
+        size: sizeOfList(list, limits, multi),
         foundRepo: found === null ? null : parseFound(found),
         stopReason: stop === null ? null : stop.trim().replace(/\s+/g, ' ').slice(0, 300) || 'no reason given',
         briefExists: brief !== null,
@@ -189,7 +214,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
       const list = plan === null ? null : parseFileList(plan);
       return {
         planExists: plan !== null,
-        size: limits !== null && list !== null ? { measure: measureList(list, limits), limits } : null,
+        size: sizeOfList(list, limits, multi),
         proposedRisk: plan === null ? null : parseProposedRisk(plan),
       };
     }
@@ -198,6 +223,7 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
       return { planExists: readHandover(w.worktree, 'plan.md') !== null };
     case 'build':
     case 'fix': {
+      if (multi !== null && multi.repos.length > 0) return gatherBuildCheck(exec, limits, multi);
       const changed = await hasChanges(exec, w);
       // The real diff against the base, whatever the agent said it did: the tripwire's measure.
       return { hasChanges: changed, size: limits !== null && changed ? { measure: await measureWork(exec, w, limits), limits } : null };
@@ -215,6 +241,20 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
     case 'leave-update':
       return {};
   }
+}
+
+/**
+ * A multi-repo job's build or fix: each repo's real diff in its own worktree against its own base commit and limits, the job's
+ * changes being any repo's, and each repo's test command. The primary's limits stand for `size.limits`.
+ */
+async function gatherBuildCheck(exec: Exec, limits: SizeLimits | null, multi: MultiCheck): Promise<StepCheck> {
+  const changed = (await Promise.all(multi.repos.map((r) => hasChanges(exec, r.w)))).some((c) => c);
+  const repoTests: RepoTests[] = multi.repos.map((r) => ({ repo: r.name, command: r.testCommand }));
+  if (limits === null || !changed) return { hasChanges: changed, size: null, repoTests };
+  const parts: RepoMeasure[] = [];
+  for (const r of multi.repos) parts.push({ repo: r.name, limits: r.limits, measure: await measureWork(exec, r.w, r.limits) });
+  const job: JobMeasure = jobMeasureOf(parts, multi.job);
+  return { hasChanges: changed, size: { measure: jobTotalMeasure(job), limits, job }, repoTests };
 }
 
 /** The most of brief.md or plan.md copied into a handoff.md the app writes. */

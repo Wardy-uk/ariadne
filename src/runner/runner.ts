@@ -9,7 +9,8 @@ import type { DeployRecipe, LiveDiagnosis } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
 import { JOB_SESSION_VAR } from '../core/reach.js';
 import { parseQuestions } from '../core/questions.js';
-import { type SizeLimits, limitsOf } from '../core/size.js';
+import { qualifyPattern } from '../core/risk.js';
+import { type SizeLimits, jobLimitsOf, limitsOf } from '../core/size.js';
 import {
   type DeployMode,
   type DeployStepRecord,
@@ -59,7 +60,7 @@ import { type JobPlaces, ownRepoCommand, placesOf } from './jobplaces.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { projectSizeLimits, readBudgetSettings } from './settings.js';
-import { type HandoverFile, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
+import { type HandoverFile, type MultiCheck, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
@@ -2048,8 +2049,12 @@ export class Runner {
       if (limits !== null && 'error' in limits) {
         throw new Error(`repos.json's size limits for ${repoNameOf(job.repoPath, repo)}: ${limits.error}. Fix it, then Resume`);
       }
+      // A multi-repo job (D41, MR5): each repo is measured in its own worktree against its own limits and test command, and the
+      // job as a whole against the primary's `jobSmall` (or the defaults). A single-repo job has none of this and reads as before.
+      const multiCheck = sized && !isReview && multi ? this.multiCheckOf(job, rows) : null;
       // The risk tier's low-risk paths (the repo's own `lowRisk` replaces the default), read fresh and refused if bad, as the limits are.
-      const lowRisk = (e.step === 'build' || e.step === 'fix') && !plain ? lowRiskOf(repo) : null;
+      // A multi-repo job's are every repo's own, each qualified by the repo's folder in the job folder.
+      const lowRisk = (e.step === 'build' || e.step === 'fix') && !plain ? (multi ? this.multiLowRisk(job, rows) : lowRiskOf(repo)) : null;
       if (lowRisk !== null && 'error' in lowRisk) {
         throw new Error(`repos.json's ${lowRisk.error}. Fix it, then Resume`);
       }
@@ -2149,7 +2154,7 @@ export class Runner {
         if (this.halted) return;
       }
       friction = readFriction();
-      outcome = await this.outcomeOf(e.step, result, live, stepDir, limits);
+      outcome = await this.outcomeOf(e.step, result, live, stepDir, limits, multiCheck);
       // A step that needs live data writes data-request.md and ends. The reviewer isn't told about it, so a review stays
       // independent of live data. Read fresh (rules, guards, and whether a read was answered), judged by the machine.
       if (outcome.kind === 'finished' && DATA_STEPS.includes(e.step)) {
@@ -2159,7 +2164,9 @@ export class Runner {
       // The risk tier is decided from the files the branch changes, read here from git (never from what the agent said): the
       // machine compares them with the repo's low-risk paths.
       if (lowRisk !== null && 'patterns' in lowRisk && outcome.kind === 'finished' && outcome.check.hasChanges === true) {
-        outcome = { ...outcome, check: { ...outcome.check, risk: { files: await changedFiles(this.exec, stepDir), patterns: lowRisk.patterns } } };
+        // A multi-repo job's files are each repo's own, as <repo>/<path>, so they meet the qualified patterns.
+        const files = multi ? (await Promise.all(rows.map(async (x) => (await changedFiles(this.exec, x)).map((f) => `${folderNameOf(x)}/${f}`)))).flat() : await changedFiles(this.exec, stepDir);
+        outcome = { ...outcome, check: { ...outcome.check, risk: { files, patterns: lowRisk.patterns } } };
       }
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
@@ -2254,7 +2261,38 @@ export class Runner {
     return (this.opts.stepModels ?? modelSettingsFile(this.opts.dataDir))();
   }
 
-  private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace, limits: SizeLimits | null = null): Promise<StepOutcome> {
+  /**
+   * A multi-repo job's checks: each repo (the primary first) as its name, its workspace, its own size limits and `test` command,
+   * and the whole job's limits from the primary's repos.json entry. A setting that doesn't read stops the step naming the repo.
+   */
+  private multiCheckOf(job: Job, rows: Workspace[]): MultiCheck {
+    const projectLimits = job.project ? projectSizeLimits(this.opts.dataDir, job.project.project) : null;
+    const repos = rows.map((row) => {
+      const config = this.repos.config(row.repoPath ?? job.repoPath);
+      const name = folderNameOf(row);
+      const limits = limitsOf(config, projectLimits);
+      if ('error' in limits) throw new Error(`repos.json's size limits for ${name}: ${limits.error}. Fix it, then Resume`);
+      const test = config.commands?.test?.trim();
+      return { name, w: row, limits, testCommand: test ? test : null };
+    });
+    const primary = this.repos.config(job.repoPath);
+    const jobLimits = jobLimitsOf(primary);
+    if ('error' in jobLimits) throw new Error(`repos.json's whole-job size limits for ${repoNameOf(job.repoPath, primary)}: ${jobLimits.error}. Fix it, then Resume`);
+    return { repos, job: jobLimits };
+  }
+
+  /** A multi-repo job's low-risk paths: each repo's own (its `lowRisk`, else the default), qualified by its folder in the job folder. */
+  private multiLowRisk(job: Job, rows: Workspace[]): { patterns: string[] } | { error: string } {
+    const patterns: string[] = [];
+    for (const row of rows) {
+      const own = lowRiskOf(this.repos.config(row.repoPath ?? job.repoPath));
+      if ('error' in own) return own;
+      patterns.push(...own.patterns.map((p) => qualifyPattern(folderNameOf(row), p)));
+    }
+    return { patterns };
+  }
+
+  private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace, limits: SizeLimits | null = null, multi: MultiCheck | null = null): Promise<StepOutcome> {
     if (live.refused !== null) return { kind: 'failed', reason: live.refused };
     if (live.approvalTimedOut !== null) {
       const minutes = Math.round(live.approvalWaitedMs / 60000);
@@ -2276,7 +2314,7 @@ export class Runner {
     }
     const question = readHandover(w.worktree, 'question.md')?.trim();
     if (question) return { kind: 'question', text: question };
-    return { kind: 'finished', check: await gatherCheck(this.exec, step, w, limits) };
+    return { kind: 'finished', check: await gatherCheck(this.exec, step, w, limits, multi) };
   }
 
   /** A planning job's context: its project as it stands now (or null for a new one), its brief, and the known repos. */

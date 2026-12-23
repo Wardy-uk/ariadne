@@ -71,6 +71,12 @@ export interface RepoConfig {
    */
   neverSmall?: string[];
   /**
+   * The limits of a multi-repo job as a whole, set on the job's PRIMARY repo (D41): `repos`, `files` and `lines`. Missing: 3 repos,
+   * 12 files and 450 changed lines in total, however many repos there are. Each repo is held to its own `small` as well. Read
+   * through `jobLimitsOf`, which refuses a bad value. Nick's, by hand: it is not among `repo-set`'s fields.
+   */
+  jobSmall?: { repos?: number; files?: number; lines?: number };
+  /**
    * This repo's budget limits (src/core/budget.ts): `cost`, `retries`, `runMinutes`, `stepCost`, and `raiseBy`. They sit over
    * Options' and the history default, under a project's. Read through `budgetOf`, which refuses a bad value.
    */
