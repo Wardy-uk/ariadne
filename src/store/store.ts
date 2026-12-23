@@ -35,6 +35,13 @@ export interface Workspace {
   state?: WorkspaceState;
   /** An extra's place after the primary (1, 2): `getWorkspaces` is in this order. Missing: the next free place. */
   position?: number;
+  /**
+   * True once ARIADNE made this repo's branch (`git worktree add -b` went through), recorded for clean-up (MR4): only a branch
+   * the job made may be deleted. Only a multi-repo job's rows carry it; never cleared once set.
+   */
+  made?: boolean;
+  /** True once ARIADNE pushed the branch (recorded BEFORE the push), so clean-up keeps it. Multi-repo rows only; never cleared. */
+  pushed?: boolean;
 }
 
 /** A row with no state is a ready one: every workspace saved before `state` existed was made and set up. */
@@ -52,6 +59,8 @@ interface WorkspaceRow {
   base_branch: string;
   base_commit: string;
   state: string | null;
+  branch_made: number | null;
+  pushed: number | null;
 }
 
 function workspaceOf(r: WorkspaceRow): Workspace {
@@ -61,6 +70,8 @@ function workspaceOf(r: WorkspaceRow): Workspace {
   if (r.repo_path !== null) w.repoPath = r.repo_path;
   if (r.state === 'creating' || r.state === 'ready') w.state = r.state;
   if (r.repo !== '') w.position = Number(r.position);
+  if (r.branch_made === 1) w.made = true;
+  if (r.pushed === 1) w.pushed = true;
   return w;
 }
 
@@ -236,6 +247,11 @@ export class Store {
       CREATE TABLE IF NOT EXISTS time_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
     keyWorkspacesByRepo(this.db);
+    // Multi-repo clean-up (MR4): whether the job made the branch and whether ARIADNE pushed it. Null in every row saved before.
+    const workspaceColumns = (this.db.prepare('PRAGMA table_info(workspaces)').all() as { name: string }[]).map((c) => c.name);
+    for (const column of ['branch_made', 'pushed']) {
+      if (!workspaceColumns.includes(column)) this.db.exec(`ALTER TABLE workspaces ADD COLUMN ${column} INTEGER`);
+    }
     const columns = (this.db.prepare('PRAGMA table_info(step_runs)').all() as { name: string }[]).map((c) => c.name);
     if (!columns.includes('claude_path')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_path TEXT');
     if (!columns.includes('claude_version')) this.db.exec('ALTER TABLE step_runs ADD COLUMN claude_version TEXT');
@@ -296,11 +312,28 @@ export class Store {
         position = had ? Number(had.position) : Number(last.p) + 1;
       }
     }
+    // `made` and `pushed` are only ever set: a save from an older copy of the row (one read before the push) can't clear them.
+    const kept = this.db.prepare('SELECT branch_made, pushed FROM workspaces WHERE job_id = ? AND repo = ?').get(w.jobId, repo) as
+      | { branch_made: number | null; pushed: number | null }
+      | undefined;
+    const flag = (now: boolean | undefined, before: number | null | undefined): number | null => (now === true || before === 1 ? 1 : null);
     this.db
       .prepare(
-        'INSERT OR REPLACE INTO workspaces (job_id, repo, position, repo_path, worktree, branch, base_branch, base_commit, state) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)',
+        'INSERT OR REPLACE INTO workspaces (job_id, repo, position, repo_path, worktree, branch, base_branch, base_commit, state, branch_made, pushed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
       )
-      .run(w.jobId, repo, position, repo === '' ? null : (w.repoPath ?? null), w.worktree, w.branch, w.baseBranch, w.baseCommit, w.state ?? null);
+      .run(
+        w.jobId,
+        repo,
+        position,
+        repo === '' ? null : (w.repoPath ?? null),
+        w.worktree,
+        w.branch,
+        w.baseBranch,
+        w.baseCommit,
+        w.state ?? null,
+        flag(w.made, kept?.branch_made),
+        flag(w.pushed, kept?.pushed),
+      );
   }
 
   /** The job's primary workspace: the one a single-repo job has, in the shape it always had. */

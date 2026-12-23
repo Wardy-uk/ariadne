@@ -127,7 +127,7 @@ describe('a two-repo job', () => {
     expect(rows).toHaveLength(2);
     const stored = store.getWorkspaces(JOB);
     expect(stored).toEqual([
-      { jobId: JOB, worktree: join(folder, 'alpha'), branch: `work-loop/${JOB}`, baseBranch: 'main', baseCommit: a.trunk, state: 'ready' },
+      { jobId: JOB, worktree: join(folder, 'alpha'), branch: `work-loop/${JOB}`, baseBranch: 'main', baseCommit: a.trunk, state: 'ready', made: true },
       {
         jobId: JOB,
         worktree: join(folder, 'beta'),
@@ -138,6 +138,7 @@ describe('a two-repo job', () => {
         repoPath: b.path,
         state: 'ready',
         position: 1,
+        made: true,
       },
     ]);
     expect(store.getWorkspace(JOB)).toEqual(stored[0]);
@@ -149,13 +150,16 @@ describe('a two-repo job', () => {
     const a = scratchRepo('alpha');
     const b = scratchRepo('beta', 'upstream');
     const folder = join(root, 'work', 'jobs', JOB);
-    const seen: { repo: string | undefined; state: string | undefined; folderThere: boolean }[] = [];
-    await createJobWorktrees(folder, JOB, plans(a, b), [], (w) => seen.push({ repo: w.repo, state: w.state, folderThere: existsSync(w.worktree) }));
+    const seen: { repo: string | undefined; state: string | undefined; made: boolean | undefined; folderThere: boolean }[] = [];
+    await createJobWorktrees(folder, JOB, plans(a, b), [], (w) => seen.push({ repo: w.repo, state: w.state, made: w.made, folderThere: existsSync(w.worktree) }));
+    // `made` (MR4) is recorded the moment `git worktree add -b` has gone through, so a setup that fails leaves a branch clean-up may delete.
     expect(seen).toEqual([
-      { repo: undefined, state: 'creating', folderThere: false },
-      { repo: undefined, state: 'ready', folderThere: true },
-      { repo: 'beta', state: 'creating', folderThere: false },
-      { repo: 'beta', state: 'ready', folderThere: true },
+      { repo: undefined, state: 'creating', made: undefined, folderThere: false },
+      { repo: undefined, state: 'creating', made: true, folderThere: true },
+      { repo: undefined, state: 'ready', made: true, folderThere: true },
+      { repo: 'beta', state: 'creating', made: undefined, folderThere: false },
+      { repo: 'beta', state: 'creating', made: true, folderThere: true },
+      { repo: 'beta', state: 'ready', made: true, folderThere: true },
     ]);
   });
 

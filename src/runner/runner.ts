@@ -92,6 +92,7 @@ import { METHOD_DIR, type PlanningContext, carriedOnLines, methodNotLoaded, skil
 import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { actionClassOf } from '../core/friction.js';
 import { extrasOf } from '../core/multirepo.js';
+import { cleanJobRepos } from './cleanup.js';
 import {
   HANDOVER_DIR,
   type WorktreeTools,
@@ -646,6 +647,9 @@ export class Runner {
         const sha = await branchHead(this.exec, w);
         if (sha !== w.baseCommit) branch = { name: w.branch, sha };
       }
+      // A job with extra repos: each extra's work is committed too, so clearing the job (which removes every worktree) loses
+      // none of it. Their branches stay, as the primary's does: clean-up never deletes a handed-off job's branch.
+      for (const x of this.store.getWorkspaces(jobId)) if (x.repo !== undefined && existsSync(x.worktree)) await commitWork(this.exec, x, 'hand off');
       if (w && existsSync(w.worktree)) writeHandoff(w.worktree, job, branch, w.branch !== '' ? repoNameOf(job.repoPath, this.repos.config(job.repoPath)) : null);
     } catch (err) {
       this.opts.notify?.(jobId, `couldn't commit or describe the work for the hand off: ${err instanceof Error ? err.message : String(err)}`);
@@ -1038,6 +1042,7 @@ export class Runner {
           this.appStep(after.id, 'open-pr', async (w, job) => {
             // The mirrors are read first: a bad setting stops the step before anything is pushed.
             const mirrors = mirrorsOf(this.repos.config(job.repoPath));
+            if (effect.pushBranch) this.markPushed(job.id);
             const { prUrl, fallbackWhy } = await openPr(this.exec, w, job, effect.pushBranch, effect.openFindings, this.prRemote(job));
             // The PR remote has the branch (a failed push threw above, so no mirror was tried). Now each mirror, each its own
             // result: a failure is a card on the job, never a failed step.
@@ -1860,6 +1865,13 @@ export class Runner {
       const w = this.store.getWorkspace(job.id);
       // An investigation's or planning job's folder is not a worktree: it holds only its handover files, kept as its record.
       if (!w || job.kind === 'investigate' || job.kind === 'plan-phase') return;
+      // A job with extra repos: every row of its own (MR4), and the local branches the design lets go. One repo: as it always was.
+      const rows = this.store.getWorkspaces(job.id);
+      if (isMultiRepo(rows)) {
+        const ports = { exec: this.exec, remove: (path: string, repoPath: string) => this.removeQuietly(job, path, repoPath), notify: (t: string) => this.opts.notify?.(job.id, t) };
+        await cleanJobRepos(ports, this.store.getJob(job.id) ?? job, rows);
+        return;
+      }
       for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
     })();
     const tracked = removal.finally(() => {
@@ -1882,14 +1894,24 @@ export class Runner {
   }
 
   /** Removes a worktree through safe-remove if it is there. A failure is told, never thrown: the job goes on. */
-  private async removeQuietly(job: Job, path: string): Promise<void> {
+  private async removeQuietly(job: Job, path: string, repoPath: string = job.repoPath): Promise<void> {
     if (!existsSync(path)) return;
     try {
-      await removeWorktree(this.tools(job), path);
+      await removeWorktree(this.tools(job, repoPath), path);
       this.opts.notify?.(job.id, `removed ${path}`);
     } catch (err) {
       this.opts.notify?.(job.id, `couldn't remove ${path}: ${err instanceof Error ? err.message : String(err)}`);
     }
+  }
+
+  /**
+   * Records, BEFORE the push, that ARIADNE pushes the branch of a multi-repo job's primary repo (a PR per extra repo is MR7's), so
+   * clean-up keeps it whatever happens next. A single-repo job's row is not touched: it reads exactly as it did.
+   */
+  private markPushed(jobId: string): void {
+    const rows = this.store.getWorkspaces(jobId);
+    const primary = rows.find((r) => r.repo === undefined);
+    if (primary && isMultiRepo(rows)) this.store.saveWorkspace({ ...primary, pushed: true });
   }
 
   /** Moves the job's worktree to a fresh fetch of `branch`. If that fails, the card goes back to the old base. */
@@ -2133,6 +2155,7 @@ export class Runner {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
         // here the job's diff is against the trunk it merged.
         const mirrors = mirrorsOf(this.repos.config(job.repoPath));
+        this.markPushed(jobId);
         await pushJobBranch(this.exec, w, this.prRemote(job));
         await this.pushToMirrors(jobId, w, mirrors);
         await endUpdate(this.exec, w);
