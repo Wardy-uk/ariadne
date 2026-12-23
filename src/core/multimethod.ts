@@ -174,9 +174,10 @@ export function parseContractCheck(findings: string): { present: boolean; contra
     .filter((l) => /^\s*[-*]\s+\S/.test(l))
     .map((l) => {
       const text = l.replace(/^\s*[-*]\s+/, '').trim();
-      // The item ends with its status after a colon: `... : ok` or `... : mismatch, finding 2`. Only that status counts, so a
+      // The item ENDS with its status: `ok` or `mismatch, finding 2`, after a colon, comma or space (file:line pairs put colons
+      // earlier in the item, so the text after the last colon is not the status). Only that trailing status counts, so a
       // contract's own name or a why that says "mismatch" is not read as one.
-      const status = text.slice(text.lastIndexOf(':') + 1).trim();
+      const status = /(?:^|[\s:;,])(ok|mismatch(?:\s*,?\s*finding\s*#?\d+)?)\s*\.?$/i.exec(text)?.[1] ?? '';
       const f = /\bfinding\s*#?(\d+)/i.exec(status);
       return { contract: text.split(/:\s/)[0] ?? text, mismatch: /^mismatch\b/i.test(status), finding: f ? Number(f[1]) : null };
     });

@@ -188,6 +188,7 @@ const CONTRACT_CHECK =
   'Review every repo\'s diff, then the contracts between them. Each finding carries its repo, as a `Repo: <name>` line. ' +
   'The contract check is required: end `findings.md`, before the `Tests:` lines, with a `## Contract check` section, one list item for each contract one repo changes and another uses ' +
   '(an endpoint, a type, a message, a package version), naming the file and line on both sides and ending `ok` or `mismatch, finding N`. ' +
+  'The status is the last words of the item, with nothing after it, even when file:line pairs put colons before it. ' +
   'A mismatch is a finding for the repo that is wrong, with a failing test in that repo. If no contract crosses these repos, say so in one item.';
 
 /**
