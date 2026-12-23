@@ -47,7 +47,8 @@ import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../run
 import { parseDrafts, parseQuery } from '../core/workitem.js';
 import { parseQueueMove } from '../runner/projects.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
-import { AppUpdater, installHelperArgs, installHelperEnv, readUpdateSource, restartToInstall as restartToInstallWith, updateLogFile } from '../runner/appupdate.js';
+import { AppUpdater, readUpdateSource, restartToInstall as restartToInstallWith, updateLogFile } from '../runner/appupdate.js';
+import { startInstallHelper } from './install-helper.js';
 import { LoginItem } from '../runner/loginitem.js';
 import type { UpgradeControl } from '../control.js';
 import { TWG_NOT_CHECKED } from '../core/account.js';
@@ -462,17 +463,9 @@ function startInstaller(staged: StagedUpdate): Promise<string | null> {
   if (!existsSync(staged.file)) return Promise.resolve(`the downloaded installer ${staged.file} has gone: Check now downloads it again`);
   updater.recordAttempt(staged);
   mkdirSync(logsDir(dataDir), { recursive: true });
-  return new Promise((resolve) => {
-    const env = installHelperEnv(process.env, { pid: process.pid, installer: staged.file, log: updateLogFile(dataDir), appExe: process.execPath });
-    const child = spawn('powershell.exe', installHelperArgs(), { env, detached: true, stdio: 'ignore', windowsHide: true });
-    child.once('error', (err) => {
-      updater.forgetAttempt();
-      resolve(err.message);
-    });
-    child.once('spawn', () => {
-      child.unref();
-      resolve(null);
-    });
+  return startInstallHelper({ pid: process.pid, installer: staged.file, log: updateLogFile(dataDir), appExe: process.execPath }, process.platform, process.env).then((why) => {
+    if (why !== null) updater.forgetAttempt();
+    return why;
   });
 }
 

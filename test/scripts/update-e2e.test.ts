@@ -333,11 +333,12 @@ describe('the update CLI (dist/app/update-cli.mjs)', () => {
   it("with --install and an update, does what startup does: records the attempt, then starts the install helper for this process's pid", () => {
     const source = readFileSync('src/app/update-cli.ts', 'utf8');
     const record = source.indexOf('updater.recordAttempt(decided.staged)');
-    const spawnAt = source.indexOf("spawn('powershell.exe', installHelperArgs()");
+    const startAt = source.indexOf('startInstallHelper(');
     expect(record).toBeGreaterThan(source.indexOf('if (install)'));
-    expect(spawnAt).toBeGreaterThan(record);
-    expect(source).toContain('installHelperEnv(process.env, { pid: process.pid, installer: decided.staged.file, log: updateLogFile(dataDir), appExe: process.execPath })');
-    expect(source).toContain('detached: true, stdio: \'ignore\', windowsHide: true');
+    expect(startAt).toBeGreaterThan(record);
+    expect(source).toContain('startInstallHelper({ pid: process.pid, installer: decided.staged.file, log: updateLogFile(dataDir), appExe: process.execPath }, process.platform, process.env)');
+    // Through WMI, outside the app's job object; the direct detached start is only the fallback (src/app/install-helper.ts).
+    expect(readFileSync('src/app/install-helper.ts', 'utf8')).toContain('detached: true,');
   });
 });
 

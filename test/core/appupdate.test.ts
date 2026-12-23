@@ -5,6 +5,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CHECK_EVERY_MS,
   DEFAULT_UPDATE_SOURCE,
+  versionLabel,
   type InstallAttempt,
   MANIFEST_NAME,
   type StagedUpdate,
@@ -32,6 +33,14 @@ const release = (tag: string, extra: Record<string, unknown> = {}) => ({
 describe('how often an installed copy looks for a release', () => {
   it('every hour, so a release published after startup is found the same day (23 Dec 2026: 0.1.3 waited for the daily check)', () => {
     expect(CHECK_EVERY_MS).toBe(60 * 60 * 1000);
+  });
+});
+
+describe('the version beside the About button', () => {
+  it('is the running version with a v; nothing when there is none', () => {
+    expect(versionLabel('0.1.3')).toBe('v0.1.3');
+    expect(versionLabel('')).toBeNull();
+    expect(versionLabel(undefined)).toBeNull();
   });
 });
 

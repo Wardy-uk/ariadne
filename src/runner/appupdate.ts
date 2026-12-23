@@ -131,6 +131,8 @@ export interface AppUpdaterOptions {
   onChange?: () => void;
   /** How often to check after the first. Default: hourly. */
   everyMs?: number;
+  /** Empties the updater's own folder. Default: removeOwnFiles. Tests give one that fails. */
+  removeFiles?: (dir: string) => void;
 }
 
 export class AppUpdater {
@@ -323,9 +325,17 @@ export class AppUpdater {
     }
   }
 
-  /** Removes the staged update, the attempt and every download. */
+  /**
+   * Removes the staged update, the attempt and every download. A file that won't go (EPERM while a scanner still holds
+   * the installer just after an install: 23 Dec 2026, "ARIADNE couldn't start") is left for the next start: a leftover
+   * must never stop ARIADNE starting.
+   */
   private clear(): void {
-    removeOwnFiles(updatesDir(this.opts.dataDir));
+    try {
+      (this.opts.removeFiles ?? removeOwnFiles)(updatesDir(this.opts.dataDir));
+    } catch {
+      // Tidied at the next start: the same stale update decides 'clean' again.
+    }
   }
 
   private set(state: UpdateState): UpdateState {

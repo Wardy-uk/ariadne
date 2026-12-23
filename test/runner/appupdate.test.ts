@@ -318,6 +318,20 @@ describe('installing on the next restart, never mid-job', () => {
     expect(updater(fakeGh({}).exec).atStart().act).toBe('install');
   });
 
+  it("a leftover that can't be deleted at start (EPERM while a scanner holds the installer) doesn't stop ARIADNE starting", async () => {
+    await stageNewer();
+    const same = new AppUpdater({
+      exec: fakeGh({}).exec,
+      dataDir: data,
+      version: '0.2.0',
+      removeFiles: () => {
+        throw Object.assign(new Error("EPERM, Permission denied: 'ARIADNE-Setup-0.2.0.exe'"), { code: 'EPERM' });
+      },
+    });
+    expect(same.atStart().act).toBe('clean');
+    expect(same.view().state).toEqual({ kind: 'idle' });
+  });
+
   it('after a failed install, still finds a newer release (a fix for the broken one) at the next check', async () => {
     const first = updater(fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.2.0' } }).exec);
     await first.check();

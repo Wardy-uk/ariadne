@@ -8,6 +8,7 @@ import type { FeedbackScreen } from '../../core/feedback.js';
 import { FeedbackForm } from './Feedback.js';
 import { boardOf } from '../board.js';
 import { singleFlight } from '../refresh.js';
+import { versionLabel } from '../../core/appupdate.js';
 import { About } from './About.js';
 import { Banner } from './Banner.js';
 import { Board } from './Board.js';
@@ -199,6 +200,11 @@ function App() {
         <button type="button" onClick={() => show('about')}>
           About
         </button>
+        {versionLabel(state.update?.current) && (
+          <span className="version-tag" title="The ARIADNE version you are running">
+            {versionLabel(state.update?.current)}
+          </span>
+        )}
       </header>
       {feedback && <FeedbackForm screen={screen} jobId={job?.id ?? null} shot={feedback.shot} close={() => setFeedback(null)} />}
       <Banner jobs={state.jobs} data={state.banner} now={now} open={setJobId} openHappening={() => show('happening')} update={state.update} />
