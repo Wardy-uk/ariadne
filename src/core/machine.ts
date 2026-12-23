@@ -55,6 +55,7 @@ import {
 } from './job.js';
 import { cutFindings, stillOpenLine } from './findings.js';
 import { leanOf } from './lean.js';
+import { extrasOf } from './multirepo.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
@@ -206,6 +207,10 @@ export interface StepCheck {
   size?: { measure: SizeMeasure; limits: SizeLimits; /** A multi-repo job: each repo and the whole job measured (`measure` and `limits` are then the whole job's, the primary's limits). */ job?: JobMeasure } | null;
   /** A multi-repo job's build or fix: each repo and its `test` command (null: none, "not run"). Missing for a single-repo job. */
   repoTests?: RepoTests[] | null;
+  /** Understand's brief.md has a `## Repos` section that can't be used (an unknown repo name, a loop, ...): why. Present only then (D41, MR6). */
+  reposError?: string | null;
+  /** A multi-repo job's review or recheck: its findings.md's `## Contract check`, as the app judges it. Missing for a single-repo job. */
+  contract?: { present: boolean; problem: string | null } | null;
   /** From plan.md's `Risk:` line: the tier the plan expects. Shown on the plan card and recorded; it decides nothing. */
   proposedRisk?: RiskProposal | null;
   /**
@@ -1383,6 +1388,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         return stop(job, 'the investigation ended without found.md, finding.md, handoff.md, stop.md or a question');
       }
       if (check.briefExists !== true) return stop(job, 'understand ended without writing brief.md');
+      // A `## Repos` that can't be used (a repo ARIADNE doesn't know, a loop) stops the step naming why; Resume tells it.
+      if (check.reposError) return stop(job, check.reposError);
       // The brief says which of the three it is: an answer or a hand off needs its file, or the job would end with nothing.
       if (check.triage?.outcome === 'answer') return stop(job, 'brief.md says Outcome: answer, but understand wrote no finding.md');
       if (check.triage?.outcome === 'handoff') return stop(job, 'brief.md says Outcome: handoff, but understand wrote no handoff.md');
@@ -1399,7 +1406,9 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         title: job.title ?? (check.title || null),
         summary: job.summary ?? (check.summary || null),
       };
-      if (check.visibleChange) return runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at);
+      // A job across repos always plans, whatever the brief says is visible: the plan states the merge order and each contract,
+      // which the engineer approves (D41). A single-repo job plans only for a change someone will see, as before.
+      if (check.visibleChange || extrasOf(job).length > 0) return runStep(job, 'plan', resumeOrNew(job.sessions.author), null, at);
       // No plan step: the brief's own file list is held to the limits before the build starts.
       return sizeCheck(job, check.size, 'plan', true, at) ?? startBuild(job, at);
     }
@@ -1439,6 +1448,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
     case 'review':
     case 'recheck': {
       if (check.findingsExists !== true) return stop(job, `${step} ended without writing findings.md`);
+      // A job across repos: the contract check is required, and a mismatch is a finding for the repo at fault (D41, MR6).
+      if (check.contract?.problem) return stop(job, `${step}: ${check.contract.problem}`);
       const open = check.openFindings;
       if (open === undefined || open === null || open < 0) {
         return stop(job, 'findings.md does not give a count of open findings');

@@ -6,6 +6,7 @@ import { dirname, join } from 'node:path';
 import { type DataGuards, NO_GUARDS, assessDataRequest, fixOffered, parseGuards } from '../core/datacard.js';
 import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
+import { contractCheckOf, parseBriefRepos } from '../core/multimethod.js';
 import { parseQuestions } from '../core/questions.js';
 import { parseProposedRisk } from '../core/risk.js';
 import type { RepoTests } from '../core/repotests.js';
@@ -171,6 +172,15 @@ export interface MultiCheck {
   job: JobLimits;
 }
 
+/**
+ * The repo names the method's checks need (D41, MR6): every repo ARIADNE knows, for understand's `## Repos`, and, for a multi-repo
+ * job's review and recheck, the job's own repos (the primary first), for the contract check. Null for a single-repo job's review.
+ */
+export interface MethodRepos {
+  known: readonly string[];
+  job: readonly string[] | null;
+}
+
 function sizeOfList(list: ReturnType<typeof parseFileList>, limits: SizeLimits | null, multi: MultiCheck | null): NonNullable<StepCheck['size']> | null {
   if (limits === null || list === null) return null;
   if (multi === null || multi.repos.length === 0) return { measure: measureList(list, limits), limits };
@@ -185,7 +195,7 @@ function sizeOfList(list: ReturnType<typeof parseFileList>, limits: SizeLimits |
  * repo is measured against its own limits and the job as a whole against `multi.job`, and each repo's `test` command is read
  * for itself. With no `multi` nothing here is different from a single-repo job's.
  */
-export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limits: SizeLimits | null = null, multi: MultiCheck | null = null): Promise<StepCheck> {
+export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limits: SizeLimits | null = null, multi: MultiCheck | null = null, names: MethodRepos | null = null): Promise<StepCheck> {
   switch (step) {
     case 'understand': {
       const brief = readHandover(w.worktree, 'brief.md');
@@ -194,7 +204,10 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
       const finding = readHandover(w.worktree, 'finding.md');
       const handoff = readHandover(w.worktree, 'handoff.md');
       const list = brief === null ? null : parseFileList(brief);
+      // A `## Repos` section is understand's proposal: only one that can't be used shows here (a brief with none reads as before).
+      const repos = brief === null || names === null ? null : parseBriefRepos(brief, names.known);
       return {
+        ...(repos !== null && 'error' in repos ? { reposError: repos.error } : {}),
         finding: finding === null ? null : { summary: parseSummaryLine(finding) },
         // Only the marked `## Questions for Nick` section counts, read here from the step's own file and never answered from it.
         questions: finding === null ? null : parseQuestions(finding),
@@ -231,7 +244,13 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
     case 'review':
     case 'recheck': {
       const findings = readHandover(w.worktree, 'findings.md');
-      return { findingsExists: findings !== null, openFindings: findings === null ? null : parseOpenFindings(findings), findingsText: findings };
+      const contract = findings === null || names?.job == null ? null : contractCheckOf(findings, names.job);
+      return {
+        findingsExists: findings !== null,
+        openFindings: findings === null ? null : parseOpenFindings(findings),
+        findingsText: findings,
+        ...(contract === null ? {} : { contract: { present: contract.present, problem: contract.problem } }),
+      };
     }
     case 'update':
       // The step's folder carries the trunk commit being merged as its base.

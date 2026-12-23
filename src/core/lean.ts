@@ -9,7 +9,7 @@ import { shortTitle } from './title.js';
 /** The marker `plannedRequest` puts between a planned job's request and its done-when. */
 const DONE_WHEN = '\n\nDone when:';
 
-type LeanFields = { lean?: boolean | undefined; hard?: boolean | undefined; kind?: Job['kind'] | undefined; ticketKey?: string | null | undefined };
+type LeanFields = { lean?: boolean | undefined; hard?: boolean | undefined; kind?: Job['kind'] | undefined; ticketKey?: string | null | undefined; extras?: readonly unknown[] | undefined };
 
 /** Why a job can never be lean, in a few words; null when it can. Only a plain build job can: the rest need understand. */
 export function leanWhyNot(job: LeanFields): string | null {
@@ -17,6 +17,7 @@ export function leanWhyNot(job: LeanFields): string | null {
   if (job.kind === 'investigate') return 'an investigation is understand';
   if (job.kind === 'plan-phase') return 'a planning job is its own plan step';
   if (job.hard === true) return 'a hard job runs the full process';
+  if (Array.isArray(job.extras) && job.extras.length > 0) return 'a job across several repos always plans (D41)';
   return null;
 }
 

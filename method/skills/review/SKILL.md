@@ -78,3 +78,29 @@ reaches the PR.
      ``Tests: `npm test` 309 passed, 1 failed (already failing on the base: saim-palette.test.js)``.
 5. End `findings.md` with one line, exactly `Open findings: N`, where N is how many are open (`Open findings: 0` if
    none).
+
+## If the job spans several repos
+
+When the context says "This job changes N repos as one piece of work", it lists each repo's review copy (a detached copy of that
+repo's committed work), its diff base and its commands. That replaces "the change is `git diff <base commit>`" and "run every
+command from the root". One review reads all of it, and writes one `findings.md`.
+
+1. Read each repo's diff from its own review copy: `git -C <that repo's review copy> diff <its base commit>`.
+2. **Findings carry a repo.** Give every finding a `Repo: <name>` line under its heading, one of the repos the context lists.
+   `Where:` and `Test:` are paths in that repo, and the test goes in that repo's copy, run as `cd <that repo's review copy> && <that
+   repo's test command>`.
+3. **The contract check is required.** After the last finding, write a `## Contract check` section: one list item for each contract
+   one repo changes and another uses (an endpoint, a type, a message, a package version), naming the file and line on both sides,
+   and ending `ok` or `mismatch, finding N`:
+
+   ````
+   ## Contract check
+   - GET /api/users response: api src/users.ts:41 (changes it); web src/user-card.ts:12 (uses it): ok
+   - the `plan` field's type: api src/types.ts:8 (changes it); web src/plan.ts:30 (uses it): mismatch, finding 2
+   ````
+
+   A mismatch is a finding like any other: number it, give it a `Repo:` line for the repo that is wrong, and a failing test in that
+   repo. If no contract crosses these repos, write one item, `- none: <why>`.
+4. `Tests:` is one line per repo: `Tests: <repo>: <command> <its result>`. A repo with no test command gets
+   `Tests: <repo>: not run (no test command)`: "not run" is said for that repo, never for the job.
+5. `Open findings: N` counts the open findings of every repo.

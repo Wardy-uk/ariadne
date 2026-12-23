@@ -51,3 +51,19 @@ You wrote the brief in this session. The job's context follows this skill.
    questions as prose in `plan.md` for the engineer to copy into a chat: the app shows the question as a card, and
    resumes you with the answer. A job that is a design to approve, with no code, is an Answer ending in `finding.md`
    with a `## Questions for Nick` section (see understand), not a plan.
+
+## If the job spans several repos
+
+When the context says "This job changes N repos as one piece of work", you are always run, even for a change nobody will see:
+the engineer approves the merge order and the contracts, so you state both. Work in the job folder as the context says (a
+repo's own command as `cd <that repo's folder> && <command>`, git as `git -C <that repo's folder> ...`). In `plan.md`, as well as
+everything above:
+
+- an `## Order` section: the repos in the merge order the context gives, one line each. That order is the engineer's: never
+  change it. If it looks wrong, say so plainly under it, or ask through `question.md`, and carry on with the order given.
+- a `## Contracts` section: each contract one repo changes and another uses (an endpoint, a type, a message, a package
+  version): what it is, the repo that changes it, the repo that uses it, and the file on each side. If no contract crosses these
+  repos, say so in one line.
+- the `## Files` list names every file as `<repo>:<path> (~N lines)`, the primary's too. The app measures each repo against its
+  own limits, and the whole job against 3 repos, 12 files and 450 changed lines in all.
+- the tests to add, per repo, in that repo. A repo with no test command is "not run" for that repo, never for the job.

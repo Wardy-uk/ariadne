@@ -62,3 +62,16 @@ in the files below and the diff. The job's context follows this skill.
    finding.
 6. If the fixes change what the PR does, update `.work-loop/summary.md` to match.
 7. Commit your work, or leave it uncommitted: the app commits what's left before the recheck.
+
+## If the job spans several repos
+
+When the context says "This job changes N repos as one piece of work", it lists each repo's folder and base commit, and which repos
+have open findings. A repo's own command is `cd <that repo's folder> && <command>`, and git is `git -C <that repo's folder> <git
+command>`; the rule to run every command from one root without `cd` gives way to these.
+
+- Every finding has a `Repo:` line: it is for that repo. Fix it in that repo's folder, with its test at the path the finding gives,
+  under that repo's folder. Change only the repos with open findings, and leave the others as they are.
+- A contract-mismatch finding names the repo that is wrong: fix that side, not the other.
+- Run the commands of each repo you changed, and commit in each (`git -C <folder> commit`), or leave it uncommitted for the app to
+  commit before the recheck. A repo with no test command is "not run" for that repo, never for the job.
+- `Builder:` notes go under the finding in `findings.md`, as before.

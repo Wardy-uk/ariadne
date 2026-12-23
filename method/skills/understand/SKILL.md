@@ -135,3 +135,38 @@ that does the work writes those.
      or schema change, or well past 5 files or 200 lines), so say where it lives and how to approach it.
    - `.work-loop/stop.md`, one line, only when the engineer told you to stop.
    - `.work-loop/question.md`, as in the rules above, if only the engineer can tell.
+
+## If the job spans several repos
+
+Read this when the context says "This job changes N repos as one piece of work", and also when you find the work needs a repo
+the job does not have. A job has one primary repo and at most two extras (three in all).
+
+**One job across repos, or one job per repo.** Decide which this request is, and say why in the brief's `Why:` line.
+- **One job across repos** only when the repos share a contract that must change and be checked together: the test is "a
+  reviewer cannot judge repo A's diff without repo B's".
+- **One job per repo** when each repo's change stands alone and could merge in any order with nothing broken.
+- **When unsure, one job per repo.** It has the smaller blast radius. Say in the brief that the pieces belong together, if they do.
+
+**Only the engineer adds a repo. You can only propose one.** Never edit a repo the context doesn't list, and never assume the
+engineer will add it. To propose one, end the brief (before the `Visible change:` line) with a `## Repos` section: one list item
+per repo, `- <name> (primary)` for the job's own repo and `- <name> (extra, after: <other>)` for each extra, then one line of why:
+
+```
+## Repos
+
+- web (primary): the screen that shows the new field
+- api (extra, after: web): serves the field, and its response type changes
+```
+
+- Use the repo names the context gives or knows (the work-loop app's repos.json). A name the app doesn't know stops the step.
+- `after: <other>` names the repo that merges before it; leave it off when the order doesn't matter. The order is the engineer's
+  to approve: propose it, never settle it.
+- A proposal doesn't make the job a hand off, and it doesn't change the outcome: the app puts it to the engineer. List the files
+  you would change in the other repo as `<repo>:<path>` under `## Files`, as usual: the app measures them.
+
+**When the context says the job already spans several repos:** read every repo's folder it lists (a repo's own command as
+`cd <that repo's folder> && <command>`, git as `git -C <that repo's folder> ...`; the context gives the forms) and write
+`brief.md` and `done-when.md` in `.work-loop/` of the job folder. Name every file under `## Files` as `<repo>:<path>`, the
+primary's too. Restate the job's repos under `## Repos` as above. Size is held to each repo's own limits and to the whole job:
+3 repos, 12 files and 450 changed lines in all, unless the context says otherwise. A multi-repo job always gets a plan, so say in
+the brief what the plan must settle: the merge order and each contract one repo changes and another uses.

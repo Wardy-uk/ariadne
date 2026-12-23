@@ -366,3 +366,103 @@ describe('a job that needs Nick\'s approval ends by asking (the finding\'s quest
     expect(parseQuestions(oldWay)).toEqual([]);
   });
 });
+
+describe('a job across repos (D41, MR6)', () => {
+  const flat = (step: (typeof STEPS)[number]): string => skill(step).replace(/\s+/g, ' ');
+  const SECTION = '## If the job spans several repos';
+  const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8').replace(/\s+/g, ' ');
+  const MULTI_STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'] as const;
+
+  it('gives each step that edits or checks a repo one section at the end, and no other skill', () => {
+    for (const step of MULTI_STEPS) {
+      const text = skill(step);
+      expect(text.split(SECTION), step).toHaveLength(2);
+      expect(text.trimEnd().endsWith('.') || text.trimEnd().endsWith('`'), step).toBe(true);
+      expect(text.indexOf(SECTION), step).toBeGreaterThan(text.indexOf('## This step'));
+    }
+    for (const step of ['plan-phase', 'update'] as const) expect(skill(step)).not.toContain(SECTION);
+  });
+
+  it('tells every step the command forms the app lets through, in place of "from the root, without cd"', () => {
+    for (const step of ['plan', 'build', 'fix', 'review', 'recheck'] as const) {
+      expect(flat(step), step).toMatch(/`cd <that repo's (folder|review copy)> && </);
+      expect(flat(step), step).toMatch(/`git -C <that repo's (folder|review copy)> /);
+    }
+    expect(flat('understand')).toContain("`cd <that repo's folder> && <command>`");
+  });
+
+  it("has understand decide one job across repos or one per repo (D36: when unsure, one per repo), and only propose an extra repo", () => {
+    const text = flat('understand');
+    expect(text).toContain('**One job across repos, or one job per repo.**');
+    expect(text).toContain('"a reviewer cannot judge repo A\'s diff without repo B\'s"');
+    expect(text).toContain('**When unsure, one job per repo.**');
+    expect(text).toContain('**Only the engineer adds a repo. You can only propose one.**');
+    expect(text).toContain('`## Repos` section');
+    expect(text).toContain('`- <name> (primary)`');
+    expect(text).toContain('`- <name> (extra, after: <other>)`');
+    expect(text).toContain('A name the app doesn\'t know stops the step');
+    expect(text).toContain("A proposal doesn't make the job a hand off");
+    expect(text).toContain('`<repo>:<path>`');
+  });
+
+  it('has plan state the merge order and each contract, and never settle the order itself, for a change nobody sees too', () => {
+    const text = flat('plan');
+    expect(text).toContain('you are always run, even for a change nobody will see');
+    expect(text).toContain('an `## Order` section');
+    expect(text).toContain("That order is the engineer's: never change it.");
+    expect(text).toContain('a `## Contracts` section');
+    expect(text).toContain('each contract one repo changes and another uses');
+    expect(text).toContain('the file on each side');
+  });
+
+  it('has build and fix work per repo, keep a contract on both sides, and say "not run" for a repo, never the job', () => {
+    for (const step of ['build', 'fix'] as const) {
+      expect(flat(step), step).toContain('"not run" for that repo, never for the job');
+      expect(flat(step), step).toContain('git -C <folder> commit');
+    }
+    expect(flat('build')).toContain('Keep each contract the plan names on both sides');
+    expect(flat('fix')).toContain('Every finding has a `Repo:` line');
+    expect(flat('fix')).toContain('Change only the repos with open findings');
+    expect(flat('fix')).toContain('A contract-mismatch finding names the repo that is wrong: fix that side, not the other.');
+  });
+
+  it("has the review read each repo's diff from its review copy, carry a repo on every finding, and require the contract check", () => {
+    const text = flat('review');
+    expect(text).toContain("Read each repo's diff from its own review copy: `git -C <that repo's review copy> diff <its base commit>`");
+    expect(text).toContain('**Findings carry a repo.**');
+    expect(text).toContain('`Repo: <name>` line');
+    expect(text).toContain('**The contract check is required.**');
+    expect(text).toContain('`## Contract check`');
+    expect(text).toContain('one list item for each contract one repo changes and another uses');
+    expect(text).toContain('naming the file and line on both sides');
+    expect(text).toContain('ending `ok` or `mismatch, finding N`');
+    expect(text).toContain('A mismatch is a finding like any other: number it, give it a `Repo:` line for the repo that is wrong, and a failing test in that repo.');
+    expect(text).toContain('`Tests: <repo>: <command> <its result>`');
+    expect(text).toContain('`Tests: <repo>: not run (no test command)`');
+    expect(text).toContain('`Open findings: N` counts the open findings of every repo.');
+  });
+
+  it('has the recheck cover the repos with open findings and check every contract again', () => {
+    const text = flat('recheck');
+    expect(text).toContain('Recheck each open finding in the repo its `Repo:` line names');
+    expect(text).toContain('**Check every contract again.**');
+    expect(text).toContain('Replace the `## Contract check` section with this run\'s');
+    expect(text).toContain('`Tests: <repo>: not run (no test command)`');
+  });
+
+  it("holds the README's contract for it: the proposal, the plan, the findings and the check", () => {
+    for (const word of ['## A job across repos', '`## If the job spans several repos`', '`## Repos`', '`parseBriefRepos`', '`## Order`', '`## Contracts`', '`Repo: <name>`', '`## Contract check`', '`contractCheckOf`', '`Tests: <repo>: <command> <result>`', 'A single-repo job\'s prompts and skills read exactly as before']) {
+      expect(readme, word).toContain(word);
+    }
+    expect(readme).toContain('`cd <that repo\'s folder> && <its command>` and `git -C <that repo\'s folder> <git command>`');
+  });
+
+  it("is the section the app's own parsers read, and the single-repo rules above it are untouched", () => {
+    // The rules that every step holds, and the single-repo end of each file, are still there, before the section.
+    for (const step of MULTI_STEPS) {
+      const before = skill(step).split(SECTION)[0] ?? '';
+      expect(before, step).toContain('Run every command from there, without `cd`');
+      expect(before, step).toContain('Work only inside this worktree.');
+    }
+  });
+});

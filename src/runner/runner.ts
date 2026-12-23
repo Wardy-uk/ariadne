@@ -60,7 +60,7 @@ import { type JobPlaces, ownRepoCommand, placesOf } from './jobplaces.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { projectSizeLimits, readBudgetSettings } from './settings.js';
-import { type HandoverFile, type MultiCheck, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
+import { type HandoverFile, type MethodRepos, type MultiCheck, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
@@ -89,9 +89,10 @@ import {
 } from './repos.js';
 import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, tfsMergeOf } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
-import { METHOD_DIR, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
+import { METHOD_DIR, type MultiRepoPrompt, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { actionClassOf } from '../core/friction.js';
+import { affectedRepos } from '../core/multimethod.js';
 import { extrasOf } from '../core/multirepo.js';
 import { cleanJobRepos } from './cleanup.js';
 import {
@@ -298,6 +299,8 @@ const DEPLOY_RECHECK_EVERY_MS = 60 * 1000;
 const FINDING_MAX = 30_000;
 /** The Claude steps that may ask for live data (data-request.md). A reviewer may not: its review stays independent of it. */
 const DATA_STEPS: string[] = ['understand', 'plan', 'build', 'fix', 'plan-phase'];
+/** The steps whose prompt names a multi-repo job's repos (D41, MR6). Bring up to date is per repo and comes with the PRs (MR7, MR8). */
+const MULTI_PROMPT_STEPS: string[] = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'];
 const MERGE_WATCH_EVERY_MS = 30_000;
 /** After the app's merge, the tries at reading its merge commit, and the time between them. */
 const MERGE_SHA_TRIES = 3;
@@ -2116,6 +2119,9 @@ export class Runner {
       const searchRepos = investigating ? knownRepos : null;
       const question = readHandover(dir, 'question.md');
       removeHandover(dir, 'question.md');
+      // A job across repos (D41, MR6) is told its repos' folders, bases and commands; understand and the later steps, not update.
+      const multiPrompt = multi && MULTI_PROMPT_STEPS.includes(e.step) ? this.multiPromptOf(job, e.step, rows, dir, isReview) : null;
+      const methodRepos: MethodRepos = { known: knownRepos.map((r) => r.name), job: multi ? rows.map(folderNameOf) : null };
       const prompt = stepPrompt(
         e.step,
         {
@@ -2128,6 +2134,7 @@ export class Runner {
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
           carriedOn: carriedOnLines(job.sizeOverrides),
           limits: limits !== null && !('error' in limits) ? limits : null,
+          ...(multiPrompt !== null ? { multi: multiPrompt } : {}),
         },
         e.message,
         answering ? question : null,
@@ -2205,7 +2212,7 @@ export class Runner {
         if (this.halted) return;
       }
       friction = readFriction();
-      outcome = await this.outcomeOf(e.step, result, live, stepDir, limits, multiCheck);
+      outcome = await this.outcomeOf(e.step, result, live, stepDir, limits, multiCheck, methodRepos);
       // A step that needs live data writes data-request.md and ends. The reviewer isn't told about it, so a review stays
       // independent of live data. Read fresh (rules, guards, and whether a read was answered), judged by the machine.
       if (outcome.kind === 'finished' && DATA_STEPS.includes(e.step)) {
@@ -2343,7 +2350,30 @@ export class Runner {
     return { patterns };
   }
 
-  private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace, limits: SizeLimits | null = null, multi: MultiCheck | null = null): Promise<StepOutcome> {
+  /**
+   * What a multi-repo step is told of each repo, from the job's own stored rows: its folder for this step (the reviewer's copy, or the
+   * worktree in the job folder), its own base commit and commands, and the order's `after`. For fix and recheck, the repos with an open
+   * finding, read from the findings the step starts from.
+   */
+  private multiPromptOf(job: Job, step: StepName, rows: Workspace[], folder: string, review: boolean): MultiRepoPrompt {
+    const primary = rows[0] as Workspace;
+    const names = rows.map(folderNameOf);
+    const findings = step === 'fix' || step === 'recheck' ? readHandover(step === 'fix' ? jobFolderOf(primary) : folder, 'findings.md') : null;
+    return {
+      folder,
+      repos: rows.map((row, i) => ({
+        name: folderNameOf(row),
+        dir: review ? reviewCopyOf(primary, row) : row.worktree,
+        baseCommit: row.baseCommit,
+        commands: withBase(this.repos.config(row.repoPath ?? job.repoPath).commands ?? {}, row.baseCommit),
+        after: i === 0 ? null : (extrasOf(job).find((x) => x.name === folderNameOf(row))?.after ?? null),
+        primary: i === 0,
+      })),
+      affected: findings === null ? null : affectedRepos(findings, names),
+    };
+  }
+
+  private async outcomeOf(step: StepName, result: RunResult, live: Live, w: Workspace, limits: SizeLimits | null = null, multi: MultiCheck | null = null, names: MethodRepos | null = null): Promise<StepOutcome> {
     if (live.refused !== null) return { kind: 'failed', reason: live.refused };
     if (live.approvalTimedOut !== null) {
       const minutes = Math.round(live.approvalWaitedMs / 60000);
@@ -2365,7 +2395,7 @@ export class Runner {
     }
     const question = readHandover(w.worktree, 'question.md')?.trim();
     if (question) return { kind: 'question', text: question };
-    return { kind: 'finished', check: await gatherCheck(this.exec, step, w, limits, multi) };
+    return { kind: 'finished', check: await gatherCheck(this.exec, step, w, limits, multi, names) };
   }
 
   /** A planning job's context: its project as it stands now (or null for a new one), its brief, and the known repos. */

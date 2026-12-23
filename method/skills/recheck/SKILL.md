@@ -64,3 +64,21 @@ here reaches the PR.
      it loads is in `git diff <base commit> --stat`, it was already failing. For example
      ``Tests: `npm test` 309 passed, 1 failed (already failing on the base: saim-palette.test.js)``.
 5. End `findings.md` with one line, exactly `Open findings: N`, the count still open.
+
+## If the job spans several repos
+
+When the context says "This job changes N repos as one piece of work", it lists each repo's review copy, its diff base and its
+commands, and the repos with open findings. A repo's own command is `cd <that repo's review copy> && <command>` and git is `git -C
+<that repo's review copy> <git command>`; that replaces "run every command from the root".
+
+1. Recheck each open finding in the repo its `Repo:` line names: its test is in that repo's copy, and the diff is
+   `git -C <that copy> diff <that repo's base commit>`.
+2. Run the test command of each repo with an open finding, once over everything. The other repos are only read, unless a fix touched
+   them.
+3. **Check every contract again.** Replace the `## Contract check` section with this run's, in the form review wrote it: one item for
+   each contract one repo changes and another uses, naming the file and line on both sides, ending `ok` or `mismatch, finding N`. A
+   fix in one repo can break the other side. A mismatch is a finding for the repo that is wrong, with a failing test in that repo.
+   If no contract crosses these repos, write `- none: <why>`.
+4. `Tests:` is one line per repo, replacing the earlier ones: `Tests: <repo>: <command> <its result>`, or
+   `Tests: <repo>: not run (no test command)` for a repo with no test command.
+5. `Open findings: N` counts the open findings of every repo.
