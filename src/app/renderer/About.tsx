@@ -70,7 +70,7 @@ export function About({ back, update }: { back: () => void; update?: UpdateView 
                 <UpdateNote update={update} />
               </p>
               <p className="muted small">
-                Last checked {update.checkedAt ? new Date(update.checkedAt).toLocaleString() : 'not yet'}; it checks at startup and daily.{' '}
+                Last checked {update.checkedAt ? new Date(update.checkedAt).toLocaleString() : 'not yet'}; it checks at startup and every hour.{' '}
                 <button type="button" disabled={checking || update.state.kind === 'checking' || update.state.kind === 'downloading'} onClick={() => void checkNow()}>
                   {checking ? 'Checking…' : 'Check now'}
                 </button>

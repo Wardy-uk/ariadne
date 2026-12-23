@@ -3,6 +3,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+  CHECK_EVERY_MS,
   DEFAULT_UPDATE_SOURCE,
   type InstallAttempt,
   MANIFEST_NAME,
@@ -26,6 +27,12 @@ const release = (tag: string, extra: Record<string, unknown> = {}) => ({
   isPrerelease: false,
   assets: [{ name: installerName(tag.replace(/^v/, '')) }, { name: MANIFEST_NAME }],
   ...extra,
+});
+
+describe('how often an installed copy looks for a release', () => {
+  it('every hour, so a release published after startup is found the same day (23 Dec 2026: 0.1.3 waited for the daily check)', () => {
+    expect(CHECK_EVERY_MS).toBe(60 * 60 * 1000);
+  });
 });
 
 describe('the update source', () => {

@@ -421,7 +421,7 @@ const UP_NEXT_EVERY_MS = 30 * 60_000;
 /** Opening a project screen reads the kept searches again, unless they were read this recently. */
 const SAVED_SEARCH_FRESH_MS = 60_000;
 /**
- * An installed copy's own updates: a check at startup and daily, through the engineer's own gh, from the update source
+ * An installed copy's own updates: a check at startup and every hour, through the engineer's own gh, from the update source
  * (<data>/update.json, else the default). None in a checkout, which never checks.
  */
 const updater: AppUpdater | null = installed ? new AppUpdater({ exec, dataDir, version: app.getVersion(), onChange: () => changed() }) : null;
@@ -1658,7 +1658,7 @@ async function startUp(): Promise<void> {
     // Each project's kept search: now, and as often as Up next reads.
     void savedSearches.refresh();
     life.every(UP_NEXT_EVERY_MS, () => void savedSearches.refresh());
-    // An installed copy: look for a newer release now and daily (through gh, from the update source).
+    // An installed copy: look for a newer release now and every hour (through gh, from the update source).
     updater?.start();
   }
   // The start at login switch.

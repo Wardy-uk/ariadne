@@ -1,6 +1,6 @@
 // ARIADNE's own updates (src/runner/appupdate.ts and its use in main.ts): found and downloaded only through the
 // engineer's own gh, from the update source setting, checked against the release's manifest before anything is staged,
-// at startup and daily in an installed copy only; and the install helper that runs the installer once the app is gone.
+// at startup and every hour in an installed copy only; and the install helper that runs the installer once the app is gone.
 
 import { spawn, spawnSync } from '../helpers/proc.mjs';
 import { createHash } from 'node:crypto';
@@ -261,7 +261,7 @@ describe('the update source setting', () => {
 });
 
 describe('when checks run', () => {
-  it('checks at start, then again after 24 hours', async () => {
+  it('checks at start, then again after an hour', async () => {
     vi.useFakeTimers();
     try {
       const gh = fakeGh({ 'Wardy-uk/ariadne': { tag: 'v0.1.0' } });
@@ -269,9 +269,9 @@ describe('when checks run', () => {
       u.start();
       await vi.advanceTimersByTimeAsync(0);
       expect(gh.calls).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(23 * 60 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(59 * 60 * 1000);
       expect(gh.calls).toHaveLength(1);
-      await vi.advanceTimersByTimeAsync(60 * 60 * 1000);
+      await vi.advanceTimersByTimeAsync(60 * 1000);
       expect(gh.calls).toHaveLength(2);
       u.stop();
       await vi.advanceTimersByTimeAsync(48 * 60 * 60 * 1000);

@@ -129,7 +129,7 @@ export interface AppUpdaterOptions {
   env?: NodeJS.ProcessEnv;
   now?: () => string;
   onChange?: () => void;
-  /** How often to check after the first. Default: daily. */
+  /** How often to check after the first. Default: hourly. */
   everyMs?: number;
 }
 
