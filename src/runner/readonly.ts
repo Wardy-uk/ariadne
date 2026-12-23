@@ -9,6 +9,7 @@
 
 import { posix } from 'node:path';
 import { CHANGE_REASONS, NOT_ALLOWED_ALONE, commandName, inside, normal } from './asking.js';
+import { type Cwd, type JobPlaces, type Roots, cwdOf, rootsOf, within } from './jobplaces.js';
 
 /** The reason logged on the job when one of these runs with no card. */
 export const READ_ONLY_REASON = "a read-only command on the job's copy or a known repo";
@@ -31,12 +32,19 @@ interface Where {
   folder: string;
   /** The folder and the known repos, normal form. */
   roots: string[];
+  /** A multi-repo job: where each word really is, links followed (jobplaces.ts), from the step's folder, against the same roots. */
+  real?: { cwd: Cwd; roots: Roots };
 }
 
-/** The reason to run `command` with no card, or null when it isn't (every part) a listed read-only command on the copy or a known repo. */
-export function readOnlyWhy(command: string, folder: string, repos: string[]): string | null {
+/**
+ * The reason to run `command` with no card, or null when it isn't (every part) a listed read-only command on the copy or a known repo.
+ * With `places` (a multi-repo job's, from its stored rows), a word is also taken where it really is, so a link inside the folder
+ * that leads elsewhere does not make it the copy; with none, it is judged exactly as it always was.
+ */
+export function readOnlyWhy(command: string, folder: string, repos: string[], places?: JobPlaces | null): string | null {
   const f = normal(folder);
-  return check(command, { folder: f, roots: [f, ...repos.map(normal)] }) ? READ_ONLY_REASON : null;
+  const where: Where = { folder: f, roots: [f, ...repos.map(normal)], ...(places ? { real: { cwd: cwdOf(folder), roots: rootsOf([folder, ...repos]) } } : {}) };
+  return check(command, where) ? READ_ONLY_REASON : null;
 }
 
 /** Whether every part is a listed read-only command, whatever its paths. For a card's why (cardReason). */
@@ -88,9 +96,14 @@ function pathOk(word: string, where: Where | null): boolean {
   return word.split('=').every((w) => placeOk(w.replace(/\\/g, '/'), where));
 }
 
-function placeOk(w: string, { folder, roots }: Where): boolean {
+function placeOk(w: string, where: Where): boolean {
   // A flag with no path in it, or an empty side of `--flag=value`.
   if (w === '' || (w.startsWith('-') && !w.includes('/'))) return true;
+  return wordOk(w, where) && (where.real === undefined || within(w, where.real.cwd, where.real.roots));
+}
+
+/** What the word says: the same judgement for every job. */
+function wordOk(w: string, { folder, roots }: Where): boolean {
   if (/^~|\$[A-Za-z_]|%[A-Za-z_]\w*%/.test(w)) return false;
   const absolute = /^[A-Za-z]:(\/|$)/.test(w) || w.startsWith('/');
   // `..` is resolved here too: `<repo>/../../.ssh` is not inside the repo.

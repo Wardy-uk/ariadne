@@ -5,6 +5,9 @@
 
 import { posix } from 'node:path';
 import type { Verdict } from '../core/job.js';
+import { type Cwd, type JobPlaces, cwdOf, inside, moved, normal, ownFolder, rootsOf, unresolvable, within } from './jobplaces.js';
+
+export { inside, normal };
 
 /** Why a prompt with no static reason to ask still reaches Nick: what the safety check made of it. */
 export function checkReason(verdict: Verdict): string {
@@ -20,11 +23,19 @@ export function checkReason(verdict: Verdict): string {
   }
 }
 
-/** Why a prompt must be shown to Nick, or null when the safety check may decide it. `folder` is the step's own copy. */
-export function whyAsk(tool: string, input: Record<string, unknown>, folder: string): string | null {
+/**
+ * Why a prompt must be shown to Nick, or null when the safety check may decide it. `folder` is the step's own copy; for a
+ * multi-repo job it is the job folder, and `places` (from the job's stored rows, jobplaces.ts) also holds each Bash path to where
+ * it really is and keeps `cd` and `git -C` to the job's own repo folders. With no `places`, nothing here is different.
+ */
+export function whyAsk(tool: string, input: Record<string, unknown>, folder: string, places?: JobPlaces | null): string | null {
   switch (tool) {
-    case 'Bash':
-      return typeof input['command'] === 'string' ? whyAskCommand(input['command'], normal(folder)) : notCleared(tool);
+    case 'Bash': {
+      if (typeof input['command'] !== 'string') return notCleared(tool);
+      const why = whyAskCommand(input['command'], normal(folder));
+      if (!places || (why !== null && why !== NOT_ALLOWED_ALONE)) return why;
+      return whyAskPlaces(input['command'], folder, places) ?? why;
+    }
     case 'WebFetch':
       return "it would reach a website that isn't linked in the request";
     case 'WebSearch':
@@ -188,13 +199,6 @@ function whyAskPackages(name: string, args: string[]): string | null {
   return null;
 }
 
-/** A path as c:/a/b in lower case: drive, Git Bash (/c/a) and //c/a forms alike. */
-export function normal(path: string): string {
-  const p = path.replace(/\\/g, '/').replace(/\/+$/, '');
-  const msys = /^\/\/?([A-Za-z])(\/.*)?$/.exec(p);
-  return (msys ? `${msys[1]}:${msys[2] ?? ''}` : p).toLowerCase();
-}
-
 /** Whether a word names a place outside the folder: another drive or folder, the home folder, or `..` out of it. */
 function outside(word: string, folder: string): boolean {
   const w = word.replace(/\\/g, '/');
@@ -207,7 +211,61 @@ function outside(word: string, folder: string): boolean {
   return w.split('/').includes('..') && !inside(posix.normalize(`${folder}/${w.toLowerCase()}`), folder);
 }
 
-export function inside(path: string, folder: string): boolean {
-  const p = path.replace(/\/+$/, '');
-  return p === folder || p.startsWith(`${folder}/`);
+// A multi-repo job (D41, MR3). Everything above judges a word by what it says; here a word is also judged by where it really
+// is, from where the step is standing, with links followed. `cd` and `git -C` (and `--git-dir`, `--work-tree`) may go only to
+// the folder the step is in or one of the job's own repo folders (jobplaces.ts: read from the stored rows).
+
+const CD = new Set(['cd', 'pushd', 'chdir']);
+
+/** A word with no place in it: an option, an empty side, a null device, one of cmd's `/c` flags. */
+function placeless(word: string): boolean {
+  return word === '' || (word.startsWith('-') && !word.includes('/')) || /^\/dev\/(null|stdout|stderr)$/.test(word) || /^\/[A-Za-z?]$/.test(word);
+}
+
+/** The folders git is pointed at before its sub-command: every `-C`, `--git-dir` and `--work-tree`. */
+function gitFolders(args: string[]): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i] ?? '';
+    if (a === '-C' || a === '--git-dir' || a === '--work-tree') {
+      const value = args[i + 1];
+      if (value !== undefined) out.push(value);
+      i++;
+    } else if (a === '-c') i++;
+    else if (/^--(git-dir|work-tree)=/.test(a)) out.push(a.slice(a.indexOf('=') + 1));
+    else if (!a.startsWith('-')) break;
+  }
+  return out;
+}
+
+function whyAskPlaces(command: string, folder: string, places: JobPlaces): string | null {
+  const roots = rootsOf([places.folder]);
+  // After a pipe, an `||`, a background `&`, a subshell or a substitution a `cd` may or may not have taken effect: the step
+  // may then be standing in either place. After `&&`, `;` or a new line it has.
+  const maybe = /[()`|&]/.test(command.replace(/&&/g, ' '));
+  let cwds: Cwd[] = [cwdOf(folder)];
+  for (const part of command.split(/[;|&\n()`]+/)) {
+    const words = part.split(/[\s"'<>]+/).filter((w) => w !== '');
+    let [name, ...args] = commandWords(words);
+    if (name !== undefined && commandName(name) === 'builtin') [name, ...args] = args;
+    const program = name === undefined ? '' : commandName(name);
+    if (program === 'popd') return OUTSIDE;
+    if (program === 'git') {
+      for (const dir of gitFolders(args)) if (cwds.some((c) => !ownFolder(dir, c, places))) return OUTSIDE;
+    }
+    for (const piece of words.flatMap((w) => w.split('='))) {
+      const slashed = piece.replace(/\\/g, '/');
+      if (placeless(slashed)) continue;
+      if (unresolvable(piece, false) || cwds.some((c) => !within(piece, c, roots))) return OUTSIDE;
+    }
+    if (CD.has(program)) {
+      // A bare cd goes to the home folder; `cd -` to a folder this check has not seen.
+      const target = args.find((a) => !a.startsWith('-'));
+      if (target === undefined || cwds.some((c) => !ownFolder(target, c, places))) return OUTSIDE;
+      const next = cwds.map((c) => moved(target, c));
+      cwds = maybe ? [...cwds, ...next.filter((n) => !cwds.some((c) => c.real === n.real && c.lexical === n.lexical))] : next;
+      if (cwds.length > 8) return OUTSIDE;
+    }
+  }
+  return null;
 }
