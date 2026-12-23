@@ -485,12 +485,12 @@ span.moscow-tag { display: inline-block; }
 .queued-starts { margin: 0 0 10px; }
 .queued-starts h3 { font-size: 12px; text-transform: uppercase; letter-spacing: 0.6px; color: var(--muted); margin: 0 0 6px; }
 .queued-starts ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
-.queued-start { display: flex; align-items: center; gap: 8px; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 8px; cursor: grab; }
+.queued-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 8px; border: 1px dashed var(--line); border-radius: 8px; cursor: grab; }
 .queued-start.drop-over { border-style: solid; border-color: var(--accent); }
 .queued-move { display: inline-flex; flex-direction: column; }
 .queued-move .step-button { min-height: 0; height: 15px; width: 18px; padding: 0; border: 0; background: none; color: var(--muted); font-size: 9px; line-height: 15px; }
 .queued-move .step-button:disabled { opacity: 0.3; cursor: default; }
-.queued-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.queued-text { display: flex; flex-direction: column; gap: 2px; flex: 1 1 10rem; min-width: 0; overflow-wrap: anywhere; }
 .queued-start > button { flex: none; min-height: 0; height: 30px; padding: 0 10px; }
 .queued-line { color: var(--muted); }
 .queue-note { font-style: italic; }
