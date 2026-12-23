@@ -1,7 +1,8 @@
 // MR5 through the real Runner: a two-repo job's build is measured in each repo's own worktree, against that repo's own limits and
 // test command, and the whole job against the primary's `jobSmall`. Real git against two scratch repos with bare origins and a
 // fake `claude` (fake-claude.mjs). Nothing can start a multi-repo job through the app yet (MR10), so the job is saved with its
-// extras by hand, lean (no understand or plan), and the runner takes it from there.
+// extras by hand and the runner takes it from there: understand, the plan (a multi-repo job always plans, MR6, so the test approves
+// it) and the build.
 
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -60,10 +61,10 @@ afterEach(() => {
 
 const repos = (entries: Record<string, object>): void => writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify(entries));
 
-/** Saves a queued lean two-repo job (alpha primary, beta extra), then starts a runner whose fake build writes `files`. */
+/** Saves a queued two-repo job (alpha primary, beta extra), then starts a runner whose fake build writes `files`. */
 async function runBuild(files: Record<string, string>): Promise<Job> {
   store = new Store(join(root, 'jobs.sqlite'));
-  const single = createJob({ id: 'job-m1', request: 'Change the contract\n\nDone when: both sides agree.', kind: 'build', repoPath: alpha, baseBranch: 'main', lean: true }, AT);
+  const single = createJob({ id: 'job-m1', request: 'Change the contract\n\nDone when: both sides agree.', kind: 'build', repoPath: alpha, baseBranch: 'main' }, AT);
   store.saveJob({ ...single, extras: [{ name: 'beta', repoPath: beta, baseBranch: 'main', prRemote: 'origin', after: null }] });
   runner = new Runner({
     store,
@@ -72,18 +73,20 @@ async function runBuild(files: Record<string, string>): Promise<Job> {
     hookScript: HOOK,
     safeRemove: SAFE_REMOVE,
     approvalTimeoutMs: 60_000,
-    env: { ...process.env, FAKE_STATE: join(root, 'fake'), FAKE_SCRIPT: JSON.stringify({ build: [{ write: files }], review: [{ write: { '.work-loop/findings.md': '# Findings\n\nOpen findings: 0\n' } }] }) },
+    env: { ...process.env, FAKE_STATE: join(root, 'fake'), FAKE_SCRIPT: JSON.stringify({ understand: [{ write: { '.work-loop/brief.md': UNDERSTOOD, '.work-loop/done-when.md': '1. both sides agree\n' } }], plan: [{ write: { '.work-loop/plan.md': '# Plan\n' } }], build: [{ write: files }], review: [{ write: { '.work-loop/findings.md': '# Findings\n\nOpen findings: 0\n' } }] }) },
   });
   await runner.start();
   const end = Date.now() + 60_000;
   for (;;) {
     const job = store.getJob('job-m1') as Job;
+    if (job.waiting?.kind === 'approve-plan') runner.dispatch('job-m1', { type: 'PlanApproved' });
     if (job.waiting?.kind === 'size-limit' || job.step === 'review' || job.stopped) return job;
     if (Date.now() > end) throw new Error(`timed out: ${JSON.stringify(job)}`);
     await new Promise((r) => setTimeout(r, 100));
   }
 }
 
+const UNDERSTOOD = 'Title: Change the contract\nSummary: both sides\nOutcome: change\nWhy: small\n\nVisible change: no\n';
 const lines = (n: number): string => `${Array.from({ length: n }, (_, i) => `line ${i}`).join('\n')}\n`;
 
 describe('a two-repo build through the runner', () => {

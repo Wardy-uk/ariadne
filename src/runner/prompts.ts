@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { SizeOverride } from '../core/job.js';
 import type { ClaudeStep } from '../core/machine.js';
+import { mergeOrder } from '../core/multimethod.js';
 import { type Breach, type LimitKind, type SizeLimits, breachesLine, limitsLine } from '../core/size.js';
 import { GITHUB_ORGS } from './approvals.js';
 import type { RunInit } from './claude.js';
@@ -45,6 +46,29 @@ export interface PromptContext {
   carriedOn?: string[];
   /** The job's size limits (project, repo, default); understand is told them, as it decides a hand-off itself. */
   limits?: SizeLimits | null;
+  /** Set for a job across repos (D41, MR6): its folders, bases and commands per repo. A single-repo job has none, and reads as it always did. */
+  multi?: MultiRepoPrompt | null;
+}
+
+/** One repo of a multi-repo job as a step is told of it: the folder the step works in for it, its own base commit and its own commands. */
+export interface MultiRepoPromptRepo {
+  name: string;
+  /** The repo's folder for this step: its worktree in the job folder, or the reviewer's copy of it. */
+  dir: string;
+  baseCommit: string;
+  commands: RepoCommands;
+  /** The repo that merges before this one (the engineer's order), or null. */
+  after: string | null;
+  primary: boolean;
+}
+
+export interface MultiRepoPrompt {
+  /** The step's working folder: the job folder, or the reviewer's own. */
+  folder: string;
+  /** Every repo, the primary first. */
+  repos: MultiRepoPromptRepo[];
+  /** For fix and recheck: the repos with open findings (null when the findings aren't known). */
+  affected?: string[] | null;
 }
 
 /** An ISO time as "2026-12-17 08:11 UTC": the same wherever the app runs, so a step reads one time. */
@@ -146,6 +170,76 @@ function planningLines(p: PlanningContext): string[] {
   return lines;
 }
 
+/** One repo's commands for a multi-repo step, in the form it may run them in, and "not run" for a repo with no test command. */
+function repoCommandsLine(r: MultiRepoPromptRepo): string {
+  const set = COMMAND_KINDS.flatMap((kind) => (r.commands[kind] ? [`${kind}: \`${r.commands[kind]}\``] : []));
+  const notRun = r.commands.test ? '' : ` Its tests are "not run (no test command)": say so for ${r.name}, never for the job.`;
+  return set.length === 0
+    ? `${r.name} has no commands set in the work-loop app's repos.json.${notRun}`
+    : `${r.name}'s commands, each run as \`cd ${r.dir} && <command>\`: ${set.join('; ')}.${notRun}`;
+}
+
+/** The merge order as words, "alpha, then beta". Repos are in listed order if the order held a loop (a job never does). */
+function orderWords(repos: MultiRepoPromptRepo[]): string {
+  return (mergeOrder(repos) ?? repos).map((r) => r.name).join(', then ');
+}
+
+const CONTRACT_CHECK =
+  'Review every repo\'s diff, then the contracts between them. Each finding carries its repo, as a `Repo: <name>` line. ' +
+  'The contract check is required: end `findings.md`, before the `Tests:` lines, with a `## Contract check` section, one list item for each contract one repo changes and another uses ' +
+  '(an endpoint, a type, a message, a package version), naming the file and line on both sides and ending `ok` or `mismatch, finding N`. ' +
+  'A mismatch is a finding for the repo that is wrong, with a failing test in that repo. If no contract crosses these repos, say so in one item.';
+
+/**
+ * What a step of a job across repos is told instead of the single repo's base commit and commands (D41, MR6): the repos and
+ * their folders, the merge order, the command forms the app lets through, "not run" per repo, and for the reviewer both
+ * folders and both diff bases and the contract check it must write. Every line is the app's, from the job's own rows.
+ */
+export function multiRepoLines(step: ClaudeStep, m: MultiRepoPrompt): string[] {
+  const reviewer = step === 'review' || step === 'recheck';
+  const label = (r: MultiRepoPromptRepo): string => (r.primary ? `${r.name} (primary)` : r.name);
+  const diff = (r: MultiRepoPromptRepo): string => `git -C ${r.dir} diff ${r.baseCommit}`;
+  const lines = [
+    `This job changes ${m.repos.length} repos as one piece of work: ${m.repos.map(label).join(', ')}. They merge in this order, the engineer's, fixed when the plan is approved: ${orderWords(m.repos)}.`,
+    ...(reviewer
+      ? [
+          `Your working folder is ${m.folder}: it holds .work-loop/ and one copy of each repo's committed work, which the app throws away after this step:`,
+          ...m.repos.map((r) => `- ${r.name}: ${r.dir}; diff base ${r.baseCommit}, so \`${diff(r)}\``),
+        ]
+      : [
+          `Your working folder is the job folder, ${m.folder}. It holds .work-loop/ (the handover files: read and write them there) and one git worktree per repo, each on the job's branch:`,
+          ...m.repos.map((r) => `- ${r.name}: ${r.dir}; base commit ${r.baseCommit}`),
+        ]),
+    "The command forms that don't raise a card: a repo's own command as `cd <that repo's folder> && <its command>`, and git as `git -C <that repo's folder> <git command>`. " +
+      'Any other `cd`, or a path outside these folders, raises a card for the engineer. For this job the rule to run every command from one root without `cd` does not apply.',
+    ...m.repos.map(repoCommandsLine),
+  ];
+  const affected = m.affected ?? null;
+  if (step === 'fix') {
+    lines.push(
+      'This fix starts in a fresh session, with no memory of the build.',
+      `Read first: \`.work-loop/findings.md\` (the reviewer's findings, each with its \`Repo:\`), \`.work-loop/done-when.md\`, \`.work-loop/plan.md\` if there is one, and the change so far in each repo: ${m.repos.map((r) => `\`${diff(r)}\``).join(', ')}.`,
+      affected !== null && affected.length > 0 && affected.length < m.repos.length
+        ? `The open findings are for ${affected.join(', ')}: change only ${affected.length > 1 ? 'those repos' : 'that repo'}, run ${affected.length > 1 ? 'their' : 'its'} commands, and leave the others as they are.`
+        : 'Change each repo an open finding is for, and run the commands of each repo you changed.',
+    );
+  }
+  if (step === 'recheck') {
+    lines.push(
+      affected !== null && affected.length > 0
+        ? `Recheck the repos with open findings (${affected.join(', ')}) and the contract check again; the other repos are only read.`
+        : 'Recheck every repo with an open finding, and the contract check again.',
+    );
+  }
+  if (reviewer) {
+    lines.push(
+      CONTRACT_CHECK,
+      `Write one \`Tests: <repo>: <command> <result>\` line for each repo (${m.repos.map((r) => r.name).join(', ')}); for a repo with no test command write \`Tests: <repo>: not run (no test command)\`.`,
+    );
+  }
+  return lines;
+}
+
 function commandsLine(commands: RepoCommands): string {
   const set = COMMAND_KINDS.flatMap((kind) => (commands[kind] ? [`${kind}: \`${commands[kind]}\``] : []));
   return set.length === 0
@@ -160,6 +254,8 @@ function commandsLine(commands: RepoCommands): string {
 export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string | null, question: string | null): string {
   const repoLines = c.planning
     ? planningLines(c.planning)
+    : c.multi
+    ? multiRepoLines(step, c.multi)
     : c.investigate
     ? [
         "This job is an investigation: Nick doesn't know the repo yet. There is no repo and no worktree here, only the handover folder.",

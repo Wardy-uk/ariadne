@@ -56,3 +56,19 @@ You are the builder. The job's context follows this skill: the request, and the 
 
 An independent reviewer checks the change next. It sees only the request, `done-when.md` and the diff, not your
 reasoning, so put anything it must know in the code or its tests.
+
+## If the job spans several repos
+
+When the context says "This job changes N repos as one piece of work", it lists each repo's folder, base commit and commands.
+Work in those folders only, and the rule to run every command from one root without `cd` gives way to these two forms: a repo's
+own command as `cd <that repo's folder> && <command>`, and git as `git -C <that repo's folder> <git command>`.
+
+- Make each change in the folder of the repo that owns the code, and add its tests there.
+- Keep each contract the plan names on both sides: change the repo that provides it and the repo that uses it in this one build,
+  never one side only.
+- Run each changed repo's own commands (test, and lint, typecheck and build where it has them). Say in your last message which
+  repos' tests ran and which didn't: a repo with no test command is "not run" for that repo, never for the job.
+- Commit in each repo (`git -C <folder> commit`), or leave it uncommitted: the app commits what is left in every repo before the
+  review.
+- The size limits are each repo's own and the whole job's (3 repos, 12 files and 450 changed lines in all), unless the context says
+  the engineer carried on past them. `.work-loop/summary.md` is one file for the whole job, in the job folder.

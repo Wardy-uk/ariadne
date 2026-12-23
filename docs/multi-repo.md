@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 to MR5 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1 to MR6 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -132,9 +132,9 @@ line first. `Read` of a known repo's main checkout stays allowed (every step rea
 repo>` still runs with no card, as it does for one repo.
 
 Not in this part, on purpose: the handover files read or written **outside** a step's run (the question and plan the job
-screen shows, a lean job's brief, the data request) still go to the primary row's worktree (the prompts and the method are MR6);
-a step's git-based checks that are not the size measure (the diff, the review's) still read one folder (MR6; the size measure and the
-risk tier's files are per repo since MR5). Nothing can start a multi-repo job until MR10, so neither is reachable.
+screen shows, a lean job's brief, the data request) still go to the primary row's worktree (MR6 built the prompts and the method, not this: it is still open);
+a step's git-based checks that are not the size measure still read one folder (the size measure and the risk tier's files are per repo
+since MR5, and the reviewer's own diffs since MR6, through its prompt). Nothing can start a multi-repo job until MR10, so neither is reachable.
 
 ### MR4: clean-up of per-repo workspaces and branches (built; nothing starts a multi-repo job yet)
 
@@ -217,8 +217,61 @@ no `wholeJob`), words, plan card, size card, PR body and check shape to what the
 - **The risk tier** reads every repo's changed files (`<repo>/<path>`) against every repo's own `lowRisk` patterns, qualified the
   same way (`qualifyPattern`), so a multi-repo build no longer reads the job folder as a repo.
 
-Not in this part: the review's diff and its per-repo findings (MR6) and the PR text per repo (MR7). Nothing can start a multi-repo job until MR10, so none of it is reachable yet except from
+Not in this part: the PR text per repo (MR7). The review's diff, its per-repo findings and the per-repo test lines are MR6's, below. Nothing can start a multi-repo job until MR10, so none of it is reachable yet except from
 `test/runner/size-multi-runner.test.ts`, which saves a two-repo job by hand.
+
+### MR6: the method and the prompts (built; nothing starts a multi-repo job yet)
+
+What each step is told, and what the app reads back, for a job across repos. A job with one repo takes none of it: `stepPrompt` gains
+an optional `multi`, `gatherCheck` an optional `names`, and the machine and the board each one extra test on `extrasOf(job)`.
+`test/runner/prompts-single-repo.test.ts` holds every step's prompt over six single-repo contexts to a fixture made from the code
+before this part (`fixtures/single-repo-prompts.json`), and each skill's text up to the section this part appended by hash
+(`fixtures/single-repo-skills.json`); `machine-method-multi.test.ts` and `gather-method-multi.test.ts` pin the machine, the lean
+lane, the board's steps and the check's keys.
+
+- **`## Repos` in brief.md** (`parseBriefRepos`, `src/core/multimethod.ts`) is understand's proposal and only that: one list item per
+  repo, `- name (primary)` or `- name (extra, after: other)`, then a line of why (after a dash or colon, or on the lines under it).
+  Repo names are matched to repos.json's, ignoring case. A name the app doesn't know, in the list or in an `after:`, is an error NAMING
+  it ("names "billing", which is not a repo ARIADNE knows (it knows: …)"); so are two primaries or none, more than 3 repos, a repo
+  twice, an `after:` naming a known repo the list lacks, itself, or a loop. The repos come back in **merge order** (`mergeOrder`:
+  stable by position, each after the repo it names), which is the list the card and the plan will show (`proposalLines`). A brief
+  with no `## Repos` (every single-repo brief) reads as before. `gatherCheck` puts only an unusable section on the check
+  (`reposError`), and the machine stops understand with it ("Resume tells the step"). A usable proposal changes nothing yet: the
+  card that asks "Add it to the job?" and the Start form's Also changes are MR10, and until then the extra repo's files, listed as
+  `<repo>:<path>`, are measured as a stray repo against the size limits, as before.
+- **One job across repos, or one job per repo** is understand's rule (its skill, as above): across repos only when a reviewer can't
+  judge repo A's diff without repo B's; one job per repo when each change stands alone; when unsure, one per repo.
+- **The prompt.** `PromptContext.multi` (`MultiRepoPrompt`, built by `Runner.multiPromptOf` from the job's stored rows, never from model
+  text) replaces the single repo's "base commit" and "commands" lines for understand, plan, build, fix, review and recheck (not
+  update: Bring up to date is per repo with the PRs). It says: the repos, primary first, and the merge order (`after`, never
+  guessed); the working folder (the job folder, or the reviewer's) and each repo's folder with its OWN base commit (for the reviewer:
+  its review copy and `diff base <sha>` with the exact `git -C <copy> diff <sha>`); the two command forms that don't raise a card,
+  `cd <that repo's folder> && <its command>` and `git -C <that repo's folder> <git command>` (MR3's no-card path), and that the rule to
+  run every command from one root without `cd` doesn't apply; each repo's own commands, and for a repo with no `test` command that its
+  tests are "not run (no test command)", for that repo, never the job. A reviewer is also told findings carry a repo, the contract
+  check, and to write one `Tests: <repo>: <command> <result>` line per repo; a fix is told which repos have open findings (from
+  `affectedRepos` over findings.md) and to change only those; a recheck, which repos to recheck and to check the contracts again.
+- **The plan step always runs.** The machine takes understand to plan when `check.visibleChange` or `extrasOf(job)` is not empty, so a
+  change nobody sees still gets a plan; the board lists the plan step and its size card says the plan was written; and a job across
+  repos is never lean (`leanWhyNot`: "a job across several repos always plans"). The plan skill states the order (the engineer's:
+  never changed by the step) in `## Order` and each contract in `## Contracts`, and `## Files` as `<repo>:<path>`. The app doesn't read
+  those two sections: the engineer does, on the plan card.
+- **Review.** One reviewer, one `findings.md`: it reads each repo's diff from its review copy (MR2), gives every finding a `Repo: <name>`
+  line (`parseFindingRepos`), and **must** end its findings with `## Contract check`: one item for each contract one repo changes and
+  another uses (endpoint, type, message, package version), the file and line on both sides, ending `ok` or `mismatch, finding N`, or
+  `- none: <why>`. A mismatch is a finding for the repo that is wrong, with a failing test in that repo. The app enforces what it can
+  read (`contractCheckOf`, put on the check as `contract` for a multi-repo job's review and recheck only): no section, an empty one, a
+  mismatch with no open finding, or one whose finding names no repo stops the step ("review: findings.md has no "## Contract check"
+  section…", Resume tells it). Only the item's last status counts, so "none: no mismatch is possible" is no mismatch.
+- **Fix and recheck per affected repo, plus the contract check.** `affectedRepos` is the repos with an open finding in the job's order;
+  a finding with no `Repo:` line (or one the job lacks) could be in any, so it names them all. The fix prompt limits the builder to
+  them, and the recheck prompt covers them and asks for the whole contract check again.
+- **Tests** are the reviewer's `Tests: <repo>: …` lines, which MR5's `repoTestLines` reads for the PR body.
+
+Not in this part: the card that adds a repo and the Start form's list (MR10); reading `## Order` or `## Contracts` (the engineer's to
+approve); one PR per repo (MR7). The order in a brief's `after:` is a proposal; the order the job holds is `ExtraRepo.after`, which
+only the owner sets. Nothing can start a multi-repo job until MR10, so none of this is reachable except from the tests, which save a
+two-repo job by hand (`test/runner/method-multi-runner.test.ts`).
 
 ### Fields that become per-repo
 
@@ -340,7 +393,7 @@ What must stay true, each pinned by a test in an adversarial set reviewed on its
   and deployed. A TFS repo that squash-merges cannot be chained until its merge commit can be read reliably: the chain
   stops there with that reason.
 
-## Size, tests and review (approved; built in MR5, see "How it works")
+## Size, tests and review (approved; built in MR5 and MR6, see "How it works")
 
 - **Each repo** is measured against its own limits (`limitsOf`: files, lines, never-small paths, lock and generated
   files excluded), so a migration file in repo B breaches for B only, and the card names the repo. The `repos` breach
@@ -392,7 +445,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | MR3 | Edit limits and approvals (**built**: see "How it works"; reviewed on its own, by the owner, before MR4) | MR2 |
 | MR4 | Clean-up of per-repo workspaces and branches (**built**: see "How it works") | MR2, MR3 |
 | MR5 | Size per repo and for the whole job; per-repo "not run" (**built**: see "How it works") | MR1 |
-| MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check | MR3, MR5 |
+| MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check (**built**: see "How it works") | MR3, MR5 |
 | MR7 | One PR per repo, opened after review, with per-repo merge state | MR1, MR6 |
 | MR8 | Merge chain and deploys | MR7 |
 | MR9 | Jira once | MR8 |

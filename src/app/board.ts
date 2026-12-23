@@ -38,6 +38,7 @@ import { diagnosisLine, realignLines } from '../core/deploy.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { leanOf, leanWhyNot } from '../core/lean.js';
+import { extrasOf } from '../core/multirepo.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { answeredLine, decidedOf, firstOpen } from '../core/questions.js';
 import { type RiskTier, proposedLine, riskBadge, riskLine } from '../core/risk.js';
@@ -713,7 +714,7 @@ export function sizeCardOf(job: Job, wait: SizeLimitWait): SizeCard {
         : 'Understand ran: its notes are in handoff.md'
       : 'Understand ran: brief.md and done-when.md are written',
   );
-  if (wait.after !== 'understand' && job.visibleChange === true) done.push('The plan is written (plan.md)');
+  if (wait.after !== 'understand' && (job.visibleChange === true || extrasOf(job).length > 0)) done.push('The plan is written (plan.md)');
   if (wait.after === 'build' || wait.after === 'fix') done.push(`The work is on work-loop/${job.id}`);
   // A multi-repo job: each repo's tests apart, so a repo with no test command says "not run" for itself only.
   if (wait.after === 'build' || wait.after === 'fix') done.push(...repoTestsCardLines(job.repoTests ?? []));
@@ -882,7 +883,7 @@ export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
   const own = ownCostsOf(runs);
   return order
     .filter((s) => {
-      if (s === 'plan') return job.visibleChange !== false;
+      if (s === 'plan') return job.visibleChange !== false || extrasOf(job).length > 0;
       if (s === 'fix' || s === 'recheck' || s === 'update') return reached(s);
       return true;
     })
