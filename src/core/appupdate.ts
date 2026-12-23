@@ -18,7 +18,7 @@ export const installerName = (version: string): string => `ARIADNE-Setup-${versi
 export const MANIFEST_NAME = 'ARIADNE-release.json';
 
 /** How often an installed copy looks for a newer release, after the check at startup. */
-export const CHECK_EVERY_MS = 24 * 60 * 60 * 1000;
+export const CHECK_EVERY_MS = 60 * 60 * 1000;
 
 export interface UpdateSource {
   /** As written: what gh's --repo is given, unchanged. */

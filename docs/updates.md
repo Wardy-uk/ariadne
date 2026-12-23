@@ -11,7 +11,7 @@ Placeholders in this page: `<OWNER/REPO>` is the update repo you were given; `<d
 An update is a GitHub release of the update repo. It carries two files: the installer (`ARIADNE-Setup-<version>.exe`)
 and a manifest (`ARIADNE-release.json`) holding the installer's checksum.
 
-1. At start, and once a day after, ARIADNE asks gh for the repo's newest release, using **your own gh sign-in**. It
+1. At start, and every hour after, ARIADNE asks gh for the repo's newest release, using **your own gh sign-in**. It
    holds no token of its own and stores none.
 2. If that release is newer than the version running (and isn't a draft or a prerelease), ARIADNE downloads the
    installer and manifest into `<data folder>\updates\<version>`. It keeps the download only if the installer's

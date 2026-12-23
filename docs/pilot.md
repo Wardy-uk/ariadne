@@ -546,7 +546,7 @@ merge, switch keep going, start a planned item and add one, and nothing else.
 
 ## Updates
 
-ARIADNE looks for a newer release when it starts and once a day, with your gh sign-in, and downloads it in the
+ARIADNE looks for a newer release when it starts and every hour, with your gh sign-in, and downloads it in the
 background. It never installs one mid-job: the banner and **About** say "ARIADNE <version> is ready", and it installs
 when ARIADNE next starts. Either quit and start ARIADNE when it suits you, or choose **Restart to install**: ARIADNE
 starts no new step, waits for any running step to finish (saying how many), then installs and comes back on the new
