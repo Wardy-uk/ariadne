@@ -310,9 +310,15 @@ export type JobEvent =
   | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string; byRelease?: boolean }
   /**
    * The runner looked at the checkout while the card asks and found what would stop the deploy's first step (local
-   * changes, or commits origin lacks). It shows on the card; nothing else changes, and Deploy now still runs.
+   * changes, or commits origin lacks). It shows on the card; nothing else changes, and Deploy now still runs. `null`:
+   * the runner looked again and the checkout is clear now, so the warning goes.
    */
-  | { type: 'DeployChecked'; warning: string }
+  | { type: 'DeployChecked'; warning: string | null }
+  /**
+   * The runner's re-check found the checkout clear on a deploy that failed because it wasn't (`checkoutBlocked`): the
+   * card turns back into the plain question, so Deploy now is one press and nothing is read first.
+   */
+  | { type: 'DeployUnblocked' }
   /**
    * Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. Not now on a
    * held restart (restart-self waiting for running steps) ends the hold: nothing restarts.
@@ -334,6 +340,8 @@ export type JobEvent =
       alreadyRunning?: boolean;
       /** The failed deployedSha check's diagnosis (the runner read the host): shown on the failed card. */
       diagnosis?: LiveDiagnosis;
+      /** The failure was ff-trunk's refusal of the checkout (commits, changes or branch), which the runner re-checks. */
+      checkoutBlocked?: boolean;
     }
   /**
    * Nick's Realign, pressed on a failed deploy whose diagnosis is same-content with nothing refusing it. `to` is the
@@ -745,7 +753,18 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     case 'DeployChecked': {
       const d = job.deploy ?? null;
       if (d === null || (d.state !== 'asking' && d.state !== 'not-now') || job.cleared !== null) return reject(job, 'no deploy is waiting for a check');
+      if (event.warning === null) {
+        if ((d.warning ?? null) === null) return ok(job);
+        return ok({ ...job, deploy: { ...d, warning: null } }, [notify(job, CHECKOUT_CLEAR)]);
+      }
       return ok({ ...job, deploy: { ...d, warning: event.warning } });
+    }
+
+    case 'DeployUnblocked': {
+      const d = job.deploy ?? null;
+      if (d === null || d.state !== 'failed' || d.checkoutBlocked !== true || job.cleared !== null) return reject(job, 'no deploy is blocked by the checkout');
+      const steps = d.steps.map((s) => ({ ...s, state: 'pending' as const, output: null }));
+      return ok({ ...job, deploy: { ...d, state: 'asking', steps, error: null, warning: null, checkoutBlocked: false, diagnosis: null } }, [notify(job, CHECKOUT_CLEAR)]);
     }
 
     case 'DeployAnswered': {
@@ -790,7 +809,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (d?.state !== 'running') return reject(job, 'no deploy is running');
       const sha = event.sha ?? d.sha;
       if (d.realigning === true) return reject(job, 'the host is being realigned: the deploy runs again once it has been');
-      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null, heldSince: null, diagnosis: event.ok ? null : (event.diagnosis ?? null) };
+      const ended: Deploy = { ...d, sha, steps: event.steps, log: event.log ?? d.log, waitingFor: null, heldSince: null, diagnosis: event.ok ? null : (event.diagnosis ?? null), checkoutBlocked: !event.ok && event.checkoutBlocked === true };
       const at = sha === null ? 'the merge' : shortSha(sha);
       if (event.ok && event.alreadyRunning === true) {
         return ok({ ...job, deploy: { ...ended, state: 'done', error: null, alreadyRunning: true } }, [notify(job, `ARIADNE already runs ${at}: no restart needed`)]);
@@ -1239,6 +1258,8 @@ function mergeInterrupted(job: Job): Job {
   if ((job.merging ?? null) === null) return job;
   return { ...job, merging: null, mergeError: 'the app stopped while merging: if the PR merged, the app sees it within a few minutes' };
 }
+
+const CHECKOUT_CLEAR = 'the checkout is clear now: Deploy now runs it';
 
 /**
  * Runs the recipe from its first step: Retry and Deploy now are the same as Yes. Each attempt has its own log, so the

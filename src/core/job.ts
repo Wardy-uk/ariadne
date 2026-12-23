@@ -622,6 +622,8 @@ export interface Deploy {
    * first step (the runner's preflight). Goes when the deploy starts. Read `?? null`.
    */
   warning?: string | null;
+  /** The deploy failed on ff-trunk's refusal of the checkout; the runner re-checks, and the card turns back when it clears. Read `?? false`. */
+  checkoutBlocked?: boolean;
   /**
    * Why a failed deployedSha check failed (src/core/deploy.ts `diagnoseLive`): the same content under another commit id
    * (Realign is offered), commits only the host has (never reset), or couldn't tell. Set with the failure; goes when

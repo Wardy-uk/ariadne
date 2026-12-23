@@ -242,6 +242,11 @@ export interface RunnerOptions {
   /** How often to ask GitHub whether each open PR has merged. Default: every 3 minutes. Tests set it short. */
   prWatchEveryMs?: number;
   /**
+   * How often to look again at a deploy the checkout is stopping (a card that warns, or one that failed on it), so the
+   * card clears or turns back into the plain question once the checkout is. Default: every minute. Tests set it short.
+   */
+  deployRecheckEveryMs?: number;
+  /**
    * restart-self: the app quits and starts again from `checkout` (the app's own; the dev host has none, so the step
    * fails there with why). Called once the deploy is recorded as done and no step is running.
    */
@@ -287,6 +292,7 @@ class SignInError extends Error {
 
 /** How often the app asks GitHub whether each open PR has merged. */
 const PR_WATCH_EVERY_MS = 3 * 60 * 1000;
+const DEPLOY_RECHECK_EVERY_MS = 60 * 1000;
 /** How often an armed job's PR is read again, to merge it soon after its checks pass. */
 /** The most of finding.md a Jira write carries. */
 const FINDING_MAX = 30_000;
@@ -365,6 +371,10 @@ export class Runner {
   private prTimer: NodeJS.Timeout | null = null;
   /** A watch round is going: the next tick waits for the one after it. */
   private watching = false;
+  /** Looks again at deploys the checkout is stopping, every minute while the app is up. */
+  private recheckTimer: NodeJS.Timeout | null = null;
+  /** A re-check round is going: the next tick waits for the one after it. */
+  private rechecking = false;
   /**
    * The job whose restart-self is waiting for the running steps to end, or null: no queued job starts meanwhile. Only
    * that job's deploy ends the hold.
@@ -558,6 +568,9 @@ export class Runner {
     // Open PRs are asked about every few minutes: a merge marks the job merged, then deploys it by the repo's recipe.
     this.prTimer = setInterval(() => void this.watchPrs(), this.opts.prWatchEveryMs ?? PR_WATCH_EVERY_MS);
     this.prTimer.unref();
+    // A deploy the checkout is stopping is looked at again every minute: the card clears when the checkout does.
+    this.recheckTimer = setInterval(() => void this.recheckDeploys(), this.opts.deployRecheckEveryMs ?? DEPLOY_RECHECK_EVERY_MS);
+    this.recheckTimer.unref();
     // A job Nick armed with Merge when checks pass is read more often, so it merges soon after its checks pass.
     this.armedTimer = setInterval(() => this.watchArmed(), this.opts.mergeWatchEveryMs ?? MERGE_WATCH_EVERY_MS);
     this.armedTimer.unref();
@@ -793,6 +806,8 @@ export class Runner {
     this.clearTimer = null;
     if (this.prTimer !== null) clearInterval(this.prTimer);
     this.prTimer = null;
+    if (this.recheckTimer !== null) clearInterval(this.recheckTimer);
+    this.recheckTimer = null;
     if (this.armedTimer !== null) clearInterval(this.armedTimer);
     this.armedTimer = null;
   }
@@ -1232,6 +1247,40 @@ export class Runner {
     if (warning !== null && !this.halted) this.dispatch(job.id, { type: 'DeployChecked', warning });
   }
 
+  /**
+   * Looks again at each deploy the checkout is stopping: a card that asks with a warning, or one that failed on ff-trunk's
+   * refusal. Reads only (`preflightDeploy`). A checkout that is clear now clears the warning, or turns the failed card
+   * back into the plain question; one still blocked is left as it is. Never pushes, resets or moves anything.
+   */
+  private async recheckDeploys(): Promise<void> {
+    if (this.rechecking || this.halted) return;
+    this.rechecking = true;
+    try {
+      for (const job of this.store.allJobs()) {
+        const d = job.deploy ?? null;
+        if (d === null || d.sha === null || job.cleared !== null) continue;
+        const waiting = (d.state === 'asking' || d.state === 'not-now') && (d.warning ?? null) !== null;
+        const blocked = d.state === 'failed' && d.checkoutBlocked === true;
+        if (!waiting && !blocked) continue;
+        let config: RepoConfig;
+        try {
+          config = this.repos.config(job.repoPath);
+        } catch {
+          continue;
+        }
+        const warning = await preflightDeploy(this.exec, job.repoPath, config, d.sha).catch(() => null);
+        if (warning !== null || this.halted) continue;
+        // Read again: it may have been answered while git ran.
+        const now = this.store.getJob(job.id)?.deploy ?? null;
+        if (now === null || now.sha !== d.sha) continue;
+        if (now.state === 'failed') this.dispatch(job.id, { type: 'DeployUnblocked' });
+        else this.dispatch(job.id, { type: 'DeployChecked', warning: null });
+      }
+    } finally {
+      this.rechecking = false;
+    }
+  }
+
   private sendPlan(jobId: string, event: Extract<JobEvent, { type: 'DeployPlanned' }>): void {
     const refused = this.dispatch(jobId, event);
     if (refused !== null && !this.halted) this.opts.notify?.(jobId, `deploy not planned: ${refused}`);
@@ -1257,8 +1306,8 @@ export class Runner {
     if (!job) return;
     let log: string | null = null;
     let sha = known;
-    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null, alreadyRunning = false, diagnosis?: LiveDiagnosis): string | null =>
-      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}), ...(diagnosis ? { diagnosis } : {}) });
+    const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null, alreadyRunning = false, diagnosis?: LiveDiagnosis, checkoutBlocked = false): string | null =>
+      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}), ...(diagnosis ? { diagnosis } : {}), ...(checkoutBlocked ? { checkoutBlocked } : {}) });
     try {
       const config = this.repos.config(job.repoPath);
       const recipe = recipeOf(config);
@@ -1310,7 +1359,9 @@ export class Runner {
       // The job says where it failed from the step's line: its error is the why alone, or (before step 1) runDeploy's line.
       const failed = steps.find((s) => s.state === 'failed');
       const error = result.ok ? null : (failed?.output?.split('\n')[0] ?? result.error?.replace(/^failed /, '') ?? 'it failed, with no reason given');
-      if (ended(result.ok, steps, error, result.alreadyRunning, result.diagnosis) === null && result.restart) {
+      const failedIndex = steps.findIndex((s) => s.state === 'failed');
+      const checkoutBlocked = !result.ok && failedIndex >= 0 && recipe.steps[failedIndex]?.type === 'ff-trunk';
+      if (ended(result.ok, steps, error, result.alreadyRunning, result.diagnosis, checkoutBlocked) === null && result.restart) {
         try {
           this.opts.restartApp?.(job.repoPath);
         } catch (err) {

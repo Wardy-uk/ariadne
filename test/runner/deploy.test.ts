@@ -33,6 +33,9 @@ let branches: number;
 
 const git = (...args: string[]): string => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim();
 
+/** The refusal for local commits origin lacks: the old words first, then what the commits are. */
+const OWN_COMMIT_REFUSAL = /the local live has 1 commit origin\/live doesn't: push or move it first \([0-9a-f]{7} "[^"]+", [^,]+, [^;)]+/;
+
 function write(path: string, text: string): void {
   mkdirSync(dirname(join(repo, path)), { recursive: true });
   writeFileSync(join(repo, path), text);
@@ -334,7 +337,8 @@ describe('ff-trunk', () => {
     const mine = git('rev-parse', 'HEAD');
     only();
     const { lines } = await deploy(tools(fakeExec(pi5(sha), [])), sha);
-    expect(lines.at(-1)).toBe("failed fast-forward live: the local live has 1 commit origin/live doesn't: push or move it first");
+    expect(lines.at(-1)).toMatch(OWN_COMMIT_REFUSAL);
+    expect(lines.at(-1)).toContain('"mine"');
     expect(git('rev-parse', 'live')).toBe(mine);
   });
 
@@ -397,7 +401,7 @@ describe('ff-trunk', () => {
     git('commit', '-q', '-m', 'mine');
     only();
     const { lines } = await deploy(tools(fakeExec(pi5(first), [])), first);
-    expect(lines.at(-1)).toBe("failed fast-forward live: the local live has 1 commit origin/live doesn't: push or move it first");
+    expect(lines.at(-1)).toMatch(OWN_COMMIT_REFUSAL);
   });
 
   it('still says a sha is not on origin/live when live is past it and it was never merged there', async () => {
@@ -687,7 +691,49 @@ describe('preflightDeploy', () => {
     git('add', '.');
     git('commit', '-q', '-m', 'mine');
     setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
-    expect(await preflight(sha)).toBe("the local live has 1 commit origin/live doesn't: push or move it first");
+    expect(await preflight(sha)).toMatch(OWN_COMMIT_REFUSAL);
+  });
+
+  it('names each commit origin lacks: its sha, subject, author and age, and says a session may still be working there when it is minutes old', async () => {
+    const sha = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', sha);
+    write('docs/mine.md', 'local\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'Heating offer: shown on the room screen first');
+    const mine = git('rev-parse', '--short=7', 'HEAD');
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    const said = (await preflight(sha)) ?? '';
+    expect(said).toContain(`push or move it first (${mine} "Heating offer: shown on the room screen first", `);
+    expect(said).toMatch(/, (just now|\d+ minutes? ago); made minutes ago, so a session may still be working in this checkout\)$/);
+  });
+
+  it('an older commit has no session hint, only its age', async () => {
+    const sha = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', sha);
+    write('docs/mine.md', 'local\n');
+    git('add', '.');
+    execFileSync('git', ['commit', '-q', '-m', 'old work'], { cwd: repo, env: { ...process.env, GIT_COMMITTER_DATE: '2026-12-20T10:00:00Z', GIT_AUTHOR_DATE: '2026-12-20T10:00:00Z' } });
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    const said = (await preflight(sha)) ?? '';
+    expect(said).toMatch(/"old work", [^,]+, \d+ days? ago\)$/);
+    expect(said).not.toContain('session');
+  });
+
+  it('says the three newest commits, and how many more', async () => {
+    const sha = landed(['frontend/x.js']);
+    git('merge', '-q', '--ff-only', sha);
+    for (const n of [1, 2, 3, 4, 5]) {
+      write(`docs/m${n}.md`, `${n}\n`);
+      git('add', '.');
+      git('commit', '-q', '-m', `mine ${n}`);
+    }
+    setRecipe(neuroAt('http://127.0.0.1:9/version.json'));
+    const said = (await preflight(sha)) ?? '';
+    expect(said).toContain('has 5 commits origin/live doesn');
+    expect(said).toContain('"mine 5"');
+    expect(said).toContain('"mine 3"');
+    expect(said).not.toContain('"mine 2"');
+    expect(said).toContain('and 2 more');
   });
 
   it('has nothing to say for a clean checkout, or a recipe with no fast-forward step', async () => {
