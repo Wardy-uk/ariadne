@@ -1867,9 +1867,11 @@ export class Runner {
       if (!w || job.kind === 'investigate' || job.kind === 'plan-phase') return;
       // A job with extra repos: every row of its own (MR4), and the local branches the design lets go. One repo: as it always was.
       const rows = this.store.getWorkspaces(job.id);
-      if (isMultiRepo(rows)) {
+      const stored = this.store.getJob(job.id) ?? job;
+      // A job with extras is multi-repo even when only its primary's row was written (an extra failed before its own).
+      if (isMultiRepo(rows) || extrasOf(stored).length > 0) {
         const ports = { exec: this.exec, remove: (path: string, repoPath: string) => this.removeQuietly(job, path, repoPath), notify: (t: string) => this.opts.notify?.(job.id, t) };
-        await cleanJobRepos(ports, this.store.getJob(job.id) ?? job, rows);
+        await cleanJobRepos(ports, stored, rows);
         return;
       }
       for (const path of [reviewDirOf(w), w.worktree]) await this.removeQuietly(job, path);
