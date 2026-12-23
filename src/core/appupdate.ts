@@ -198,6 +198,11 @@ export type UpdateState =
   | { kind: 'failed'; why: string }
   | { kind: 'install-failed'; version: string; log: string };
 
+/** The running version as the top bar shows it, beside About: `v0.1.3`, or null when it isn't known. */
+export function versionLabel(current: string | undefined): string | null {
+  return current ? `v${current}` : null;
+}
+
 /** What the window shows: the state, the source, the last check, and the running version. */
 export interface UpdateView {
   state: UpdateState;

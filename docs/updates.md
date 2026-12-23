@@ -42,6 +42,8 @@ release. The change reaches the installed copy when a release is published and t
 
 ## Which version is running, and is an update waiting
 
+The running version is also shown on the top bar, beside **About**.
+
 - **About** shows the running version, the update source, when ARIADNE last looked, and **Check now**, plus the update
   line below.
 - The **banner** shows a line only when there is something to act on: ready, waiting for steps, installing, or an

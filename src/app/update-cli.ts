@@ -11,11 +11,11 @@
 //
 // No electron here, and no token: gh uses whatever sign-in its environment gives it.
 
-import { spawn } from 'node:child_process';
 import { mkdirSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { AppUpdater, installHelperArgs, installHelperEnv, updateLogFile } from '../runner/appupdate.js';
+import { AppUpdater, updateLogFile } from '../runner/appupdate.js';
+import { startInstallHelper } from './install-helper.js';
 import { exec } from '../runner/exec.js';
 
 const args = process.argv.slice(2);
@@ -43,19 +43,11 @@ if (install) {
   } else {
     updater.recordAttempt(decided.staged);
     mkdirSync(join(dataDir, 'logs'), { recursive: true });
-    const env = installHelperEnv(process.env, { pid: process.pid, installer: decided.staged.file, log: updateLogFile(dataDir), appExe: process.execPath });
-    const child = spawn('powershell.exe', installHelperArgs(), { env, detached: true, stdio: 'ignore', windowsHide: true });
-    await new Promise<void>((resolve) => {
-      child.once('error', (err) => {
-        console.error(`couldn't start the install helper: ${err.message}`);
-        updater.forgetAttempt();
-        process.exitCode = 1;
-        resolve();
-      });
-      child.once('spawn', () => {
-        child.unref();
-        resolve();
-      });
-    });
+    const why = await startInstallHelper({ pid: process.pid, installer: decided.staged.file, log: updateLogFile(dataDir), appExe: process.execPath }, process.platform, process.env);
+    if (why !== null) {
+      console.error(`couldn't start the install helper: ${why}`);
+      updater.forgetAttempt();
+      process.exitCode = 1;
+    }
   }
 }

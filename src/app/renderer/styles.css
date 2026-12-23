@@ -110,6 +110,7 @@ input, select { height: 40px; box-sizing: border-box; }
 .live-dot.waiting { background: transparent; border: 2px solid var(--amber); }
 @keyframes live-pulse { 50% { opacity: 0.35; } }
 @media (prefers-reduced-motion: reduce) { .live-dot.live { animation: none; } }
+.version-tag { flex: none; align-self: center; color: var(--muted); font-size: 12px; }
 .usage { flex: none; display: inline-flex; align-items: center; gap: 12px; color: var(--muted); }
 .usage-bar { display: inline-flex; align-items: center; gap: 5px; color: var(--text); }
 .usage-bar .bar { display: inline-block; width: 48px; height: 5px; border-radius: 3px; background: var(--line); overflow: hidden; }
