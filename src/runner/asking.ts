@@ -5,7 +5,7 @@
 
 import { posix } from 'node:path';
 import type { Verdict } from '../core/job.js';
-import { type Cwd, type JobPlaces, cwdOf, inside, moved, normal, ownFolder, rootsOf, within } from './jobplaces.js';
+import { type Cwd, type JobPlaces, cwdOf, inside, moved, normal, ownFolder, rootsOf, unresolvable, within } from './jobplaces.js';
 
 export { inside, normal };
 
@@ -254,7 +254,9 @@ function whyAskPlaces(command: string, folder: string, places: JobPlaces): strin
       for (const dir of gitFolders(args)) if (cwds.some((c) => !ownFolder(dir, c, places))) return OUTSIDE;
     }
     for (const piece of words.flatMap((w) => w.split('='))) {
-      if (!placeless(piece.replace(/\\/g, '/')) && cwds.some((c) => !within(piece, c, roots))) return OUTSIDE;
+      const slashed = piece.replace(/\\/g, '/');
+      if (placeless(slashed)) continue;
+      if (unresolvable(piece, false) || cwds.some((c) => !within(piece, c, roots))) return OUTSIDE;
     }
     if (CD.has(program)) {
       // A bare cd goes to the home folder; `cd -` to a folder this check has not seen.

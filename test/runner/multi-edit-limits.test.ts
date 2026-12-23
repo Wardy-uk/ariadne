@@ -730,3 +730,26 @@ describe('a single-repo job behaves and reads exactly as before', () => {
     expect(placesOf([{ jobId: 'j', worktree: FOLDER, branch: 'b', baseBranch: 'main', baseCommit: 'a' }], false, () => ({}))).toBeNull();
   });
 });
+
+describe('review: a path the shell fills in is outside', () => {
+  const asked = [
+    'cd $PWD/..',
+    'cd "$PWD/.."',
+    'cd nuero && cd $TEMP',
+    'cd nuero && cd $OLDPWD',
+    'cd $PWD/.. && echo x > job-2/f',
+    'echo x > $PWD/../job-2/f',
+    'cp x $TEMP',
+    'cd *',
+    'git -C $PWD/.. status',
+  ];
+  for (const command of asked) {
+    it(`asks for: ${command}`, () => {
+      expect(bash(command)).not.toBeNull();
+    });
+  }
+
+  it('still lets an ordinary command with a revision or a format through', () => {
+    expect(bash('git log --format=%H HEAD~1')).toBeNull();
+  });
+});

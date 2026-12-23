@@ -143,8 +143,19 @@ export function placesOf(rows: Workspace[], review: boolean, commandsOf: (row: W
   };
 }
 
+/**
+ * Whether a word names a place the check can't know: the shell fills in a variable (`$PWD`, `${X}`, `%TEMP%`), a home folder
+ * (`~`) or a glob before the command sees it, so the words are not where the command goes. Such a word is outside. `glob`
+ * also counts `*`, `?` and `[`, which matter only where they stand in for a folder (a cd or git target).
+ */
+export function unresolvable(word: string, glob: boolean): boolean {
+  if (/[$`]|%[^%]*%|^~/.test(word)) return true;
+  return glob && /[*?[]/.test(word);
+}
+
 /** The folder a `cd` or `git -C` may go to: the one the step is in, or somewhere in one of the job's own repo folders. */
 export function ownFolder(word: string, cwd: Cwd, places: JobPlaces): boolean {
+  if (unresolvable(word, true)) return false;
   const here = rootsOf([places.folder]);
   const hasDots = word.replace(/\\/g, '/').split('/').includes('..');
   const isHere = here.real.includes(realOf(word, cwd.real)) && (!hasDots || here.lexical.includes(lexOf(word, cwd.lexical)));
