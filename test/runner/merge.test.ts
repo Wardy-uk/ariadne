@@ -199,6 +199,71 @@ describe('Merge', () => {
     expect(calls.filter((c) => c[0] === 'git' && ['merge', 'checkout', 'reset', 'stash', 'clean'].includes(c[1] ?? ''))).toEqual([]);
   });
 
+  describe('a deploy the checkout is stopping', () => {
+    const fastForward = { deployedSha: RECIPE.deployedSha, steps: [{ name: 'fast-forward live', type: 'ff-trunk' }, ...RECIPE.steps] };
+    const ok = (stdout: string) => ({ code: 0, stdout, stderr: '' });
+    /** A checkout whose changes (`dirty`) or one extra local commit (`ahead`) stop the fast-forward until they are cleared. */
+    const checkout = (state: { dirty: boolean; ahead: boolean }): Exec => async (file, args, opts) => {
+      // The deployedSha command: live already runs the merge commit, which the checkout has.
+      if (file === 'cmd.exe' || file === 'sh') return ok(`${SHA}\n`);
+      if (file !== 'git') return fakeExec(file, args, opts);
+      switch (args[0]) {
+        case 'cat-file':
+          return ok('');
+        case 'status':
+          return ok(state.dirty ? ' M docs/a.md\0' : '');
+        case 'diff':
+          return ok('docs/a.md\0');
+        case 'rev-list':
+          return ok(state.ahead ? 'abc\n' : '');
+        case 'log':
+          return ok('abc1234\x1fmine\x1fNick\x1f1\n');
+        case 'symbolic-ref':
+          return ok('live\n');
+        case 'rev-parse':
+          return ok(`${SHA}\n`);
+        case 'fetch':
+        case 'merge-base':
+        case 'merge':
+          return ok('');
+      }
+      return fakeExec(file, args, opts);
+    };
+
+    it('the warning on the card goes by itself once the checkout is clear', async () => {
+      repoSettings({ name: 'neuro', trunk: 'live', deployAfterMerge: 'card', deploy: fastForward });
+      const state = { dirty: true, ahead: false };
+      seed(null);
+      const runner = await start({ exec: checkout(state), deployRecheckEveryMs: 20 });
+      expect(await runner.mergeNow('job-1')).toBeNull();
+      await until('the checkout warning', () => job().deploy?.warning != null);
+      state.dirty = false;
+      await until('the warning to clear', () => job().deploy?.warning == null);
+      expect(job().deploy).toMatchObject({ state: 'asking', sha: SHA });
+      expect(notes.some((n) => n.includes('the checkout is clear now: Deploy now runs it'))).toBe(true);
+    });
+
+    it('a deploy that failed on the checkout turns back into the plain question once it is clear, and stays failed while it is not', async () => {
+      repoSettings({ name: 'neuro', trunk: 'live', deployAfterMerge: 'card', deploy: fastForward });
+      const state = { dirty: false, ahead: true };
+      seed(null);
+      const runner = await start({ exec: checkout(state), deployRecheckEveryMs: 20 });
+      expect(await runner.mergeNow('job-1')).toBeNull();
+      await until('the checkout warning', () => job().deploy?.warning != null);
+      expect(runner.dispatch('job-1', { type: 'DeployAnswered', choice: 'yes' })).toBeNull();
+      await until('the deploy to fail', () => job().deploy?.state === 'failed');
+      expect(job().deploy).toMatchObject({ checkoutBlocked: true });
+      expect(job().deploy?.error).toContain('push or move it first (abc1234 "mine", Nick, ');
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      expect(job().deploy?.state).toBe('failed');
+      state.ahead = false;
+      await until('the card to turn back', () => job().deploy?.state === 'asking');
+      expect(job().deploy).toMatchObject({ error: null, checkoutBlocked: false });
+      expect(notes.some((n) => n.includes('the checkout is clear now: Deploy now runs it'))).toBe(true);
+      expect(calls.filter((c) => c[0] === 'git' && ['checkout', 'reset', 'stash', 'clean', 'push'].includes(c[1] ?? ''))).toEqual([]);
+    });
+  });
+
   it("names what follows from the repo's settings: restart, deploy, or nothing (check 5)", async () => {
     seed(null);
     const runner = await start();

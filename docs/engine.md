@@ -127,7 +127,7 @@ it is answered or times out.
 ### Timers and the rest
 
 `slots` (jobs at once, 3), `now` (the clock, for tests), `autoClearEveryMs` (done jobs clear after 7 days; hourly),
-`prWatchEveryMs` (is each open PR merged; 3 minutes), `prMergeEveryMs`, `prMergeRecheckMs`, `mergeWatchEveryMs`,
+`prWatchEveryMs` (is each open PR merged; 3 minutes), `deployRecheckEveryMs` (is a checkout that stopped a deploy clear now; a minute), `prMergeEveryMs`, `prMergeRecheckMs`, `mergeWatchEveryMs`,
 `mergeShaRetryMs` (reading a PR's merge state), `restartPollMs` (restart-self's wait, and `restartWhenIdle`'s, which the
 desktop's Restart to install uses) and `deployTools` (a deploy's
 `fetch`, `%APPDATA%` and clocks) keep their defaults unless a test changes them.

@@ -1456,6 +1456,32 @@ describe('deploying after the merge', () => {
     expect(transition(t.job, { type: 'DeployAnswered', choice: 'yes' }, T1).rejected).toBe(SHIPS_IN_NEXT_RELEASE);
   });
 
+  it('a deploy blocked by the checkout: the warning clears on a re-check, and a failed one turns back into the plain question', () => {
+    const asking = transition(merged(), planned('card'), T2).job;
+    const warned = transition(asking, { type: 'DeployChecked', warning: "the local live has 1 commit origin/live doesn't" }, T2);
+    expect(warned.job.deploy?.warning).toContain('1 commit');
+    const cleared = transition(warned.job, { type: 'DeployChecked', warning: null }, T2);
+    expect(cleared.job.deploy?.warning ?? null).toBeNull();
+    expect(cleared.effects[0]).toMatchObject({ type: 'Notify', text: expect.stringContaining('checkout is clear') });
+    // Nothing to say when it was never warned.
+    expect(transition(asking, { type: 'DeployChecked', warning: null }, T2).effects).toEqual([]);
+
+    const running = drive(asking, { type: 'DeployAnswered', choice: 'yes' }).job;
+    const blocked: JobEvent = { ...(ended(false) as Extract<JobEvent, { type: 'DeployEnded' }>), steps: [step('failed', 'ff-trunk main → 1a2b3c4', 'x'), step('pending', 'b'), step('pending', 'c')], error: 'the local live has 1 commit', checkoutBlocked: true };
+    const failed = drive(running, blocked).job;
+    expect(failed.deploy).toMatchObject({ state: 'failed', checkoutBlocked: true });
+    const back = transition(failed, { type: 'DeployUnblocked' }, T2);
+    expect(back.rejected).toBeNull();
+    expect(back.job.deploy).toMatchObject({ state: 'asking', error: null, checkoutBlocked: false, warning: null });
+    expect(back.job.deploy?.steps.every((s) => s.state === 'pending' && s.output === null)).toBe(true);
+    expect(back.effects[0]).toMatchObject({ type: 'Notify', text: expect.stringContaining('checkout is clear') });
+    expect(waitsOnYou(back.job)).toBe(true);
+    // Only a deploy that failed on the checkout turns back; any other failure stays failed.
+    const other = drive(running, ended(false)).job;
+    expect(transition(other, { type: 'DeployUnblocked' }, T2).rejected).toMatch(/no deploy is blocked/);
+    expect(transition(asking, { type: 'DeployUnblocked' }, T2).rejected).toMatch(/no deploy is blocked/);
+  });
+
   it('no recipe: says so on the job, runs nothing and waits on nobody', () => {
     const t = transition(merged(), planned('none', { sha: null, lines: [] }), T2);
     expect(t.job.deploy).toMatchObject({ state: 'none', steps: [] });

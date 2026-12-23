@@ -492,6 +492,49 @@ async function trunkTipHaving(git: (args: string[]) => Promise<ExecResult>, trun
   return tip;
 }
 
+const OWN_COMMITS_SHOWN = 3;
+const OWN_SUBJECT_MAX = 70;
+const SESSION_MAY_BE_WORKING_MS = 15 * 60_000;
+
+/** A commit's age in words: "just now", "5 minutes ago", "2 hours ago", "3 days ago". */
+function ageSaid(ms: number): string {
+  const minutes = Math.floor(Math.max(0, ms) / 60_000);
+  if (minutes < 1) return 'just now';
+  const plural = (n: number, unit: string): string => `${n} ${unit}${n === 1 ? '' : 's'} ago`;
+  if (minutes < 60) return plural(minutes, 'minute');
+  if (minutes < 24 * 60) return plural(Math.floor(minutes / 60), 'hour');
+  return plural(Math.floor(minutes / (24 * 60)), 'day');
+}
+
+/**
+ * The commits the local trunk has that origin lacks, in words, as ` (abc1234 "subject", Author, 3 minutes ago)`: the
+ * three newest, then how many more. A commit made in the last quarter hour says a session may still be working in the
+ * checkout (the one sign of that ARIADNE can read there). Empty when git can't say, so the refusal stands as it was.
+ */
+async function ownCommitsSaid(git: (args: string[]) => Promise<ExecResult>, origin: string, local: string, count: number): Promise<string> {
+  const log = await git(['log', '--abbrev=7', '--format=%h%x1f%s%x1f%an%x1f%ct', `${origin}..${local}`]);
+  if (log.code !== 0) return '';
+  const commits = log.stdout.split(/\r?\n/).filter(Boolean).map((line) => line.split('\x1f'));
+  const shown: string[] = [];
+  let newestMs = Number.POSITIVE_INFINITY;
+  for (const [i, parts] of commits.entries()) {
+    const [sha, subject, author, seconds] = parts;
+    const when = Number(seconds) * 1000;
+    if (sha === undefined || subject === undefined || author === undefined || !Number.isFinite(when)) return '';
+    if (i === 0) newestMs = Date.now() - when;
+    if (i < OWN_COMMITS_SHOWN) {
+      const title = subject.length > OWN_SUBJECT_MAX ? `${subject.slice(0, OWN_SUBJECT_MAX - 1)}…` : subject;
+      shown.push(`${sha} "${title}", ${author}, ${ageSaid(Date.now() - when)}`);
+    }
+  }
+  if (shown.length === 0) return '';
+  const more = count - shown.length;
+  const said = [shown.join('; ')];
+  if (more > 0) said.push(`and ${more} more`);
+  if (newestMs < SESSION_MAY_BE_WORKING_MS) said.push('made minutes ago, so a session may still be working in this checkout');
+  return ` (${said.join('; ')})`;
+}
+
 /** ff-trunk's checks, then (not in a dry run) the fast-forward. The trunk was fetched before step 1. */
 async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: string, sha: string, dryRun: boolean): Promise<string | null> {
   const origin = `refs/remotes/origin/${trunk}`;
@@ -502,7 +545,10 @@ async function ffTrunk(git: (args: string[]) => Promise<ExecResult>, trunk: stri
   if (onRemote.code !== 0) return `${sha7} isn't on origin/${trunk}`;
   if ((await git(['rev-parse', '--verify', '--quiet', local])).code !== 0) return `there's no local ${trunk} branch`;
   const own = (await git(['rev-list', `${origin}..${local}`])).stdout.split(/\r?\n/).filter(Boolean);
-  if (own.length > 0) return `the local ${trunk} has ${own.length} commit${own.length === 1 ? '' : 's'} origin/${trunk} doesn't: push or move ${own.length === 1 ? 'it' : 'them'} first`;
+  if (own.length > 0) {
+    const said = `the local ${trunk} has ${own.length} commit${own.length === 1 ? '' : 's'} origin/${trunk} doesn't: push or move ${own.length === 1 ? 'it' : 'them'} first`;
+    return said + (await ownCommitsSaid(git, origin, local, own.length));
+  }
   const head = (await git(['symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout.trim();
   if (head !== trunk) return `the checkout has ${head || 'a detached HEAD'} checked out, not ${trunk}`;
   if ((await git(['merge-base', '--is-ancestor', local, sha])).code !== 0) {
