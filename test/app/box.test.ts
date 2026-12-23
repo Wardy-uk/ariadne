@@ -16,15 +16,20 @@ import {
   type ModeStorage,
   NEW_REPO,
   NO_REPOS_YET,
+  PROJECT_ORDER_KEY,
   loadMode,
+  loadProjectOrder,
   modeOf,
   openingMode,
   newProjectReady,
+  orderProjects,
   planNextButton,
   planNextReady,
   projectRowOf,
+  reorderNames,
   repoOptions,
   saveMode,
+  saveProjectOrder,
   sendNewJob,
   sendNewProject,
   sendPlanNext,
@@ -553,5 +558,60 @@ describe("the start form's Hard field (check 8)", () => {
     expect(css).toContain('.start-row button.link { height: auto; }');
     // The Hard field no longer uses .check, which centred the label above the inputs.
     expect(hard).not.toMatch(/class="[^"]*\bcheck\b/);
+  });
+});
+
+describe('the project order Nick drags the main screen into (checks 1 to 4)', () => {
+  const p = (name: string): { name: string } => ({ name });
+  const names = (list: { name: string }[]): string[] => list.map((x) => x.name);
+  const memory = (): ModeStorage & { items: Map<string, string> } => {
+    const items = new Map<string, string>();
+    return { items, getItem: (k) => items.get(k) ?? null, setItem: (k, v) => void items.set(k, v) };
+  };
+
+  it('puts saved names first in saved order, the rest after in their own order (check 1)', () => {
+    expect(names(orderProjects([p('a'), p('b'), p('c')], ['b', 'a']))).toEqual(['b', 'a', 'c']);
+  });
+
+  it('matches without regard to case, ignores unknown names, and never drops or repeats one (check 2)', () => {
+    const list = [p('Alpha'), p('Beta'), p('Gamma')];
+    expect(names(orderProjects(list, ['GAMMA', 'nobody', 'alpha']))).toEqual(['Gamma', 'Alpha', 'Beta']);
+    expect(orderProjects(list, [])).toEqual(list);
+    const twice = orderProjects(list, ['beta', 'Beta', 'BETA', 'gamma']);
+    expect(names(twice)).toEqual(['Beta', 'Gamma', 'Alpha']);
+    expect(twice).toHaveLength(list.length);
+  });
+
+  it('moves a name before another, or to the end; itself or an unknown name changes nothing (check 3)', () => {
+    expect(reorderNames(['a', 'b', 'c'], 'c', 'a')).toEqual(['c', 'a', 'b']);
+    expect(reorderNames(['a', 'b', 'c'], 'a', null)).toEqual(['b', 'c', 'a']);
+    expect(reorderNames(['a', 'b', 'c'], 'a', 'c')).toEqual(['b', 'a', 'c']);
+    expect(reorderNames(['a', 'b', 'c'], 'b', 'b')).toEqual(['a', 'b', 'c']);
+    expect(reorderNames(['a', 'b', 'c'], 'x', 'a')).toEqual(['a', 'b', 'c']);
+    expect(reorderNames(['a', 'b', 'c'], 'a', 'x')).toEqual(['a', 'b', 'c']);
+  });
+
+  it('loads [] for nothing, bad JSON, a non-list or a broken storage, and round-trips a saved list (check 4)', () => {
+    const storage = memory();
+    expect(loadProjectOrder(() => storage)).toEqual([]);
+    for (const bad of ['{not json', '{}', '[1]', '["a", 2]', '"a"', 'null']) {
+      storage.items.set(PROJECT_ORDER_KEY, bad);
+      expect(loadProjectOrder(() => storage), bad).toEqual([]);
+    }
+    const throwing: ModeStorage = {
+      getItem: () => {
+        throw new Error('blocked');
+      },
+      setItem: () => {
+        throw new Error('blocked');
+      },
+    };
+    expect(loadProjectOrder(() => throwing)).toEqual([]);
+    expect(loadProjectOrder(() => null)).toEqual([]);
+    expect(loadProjectOrder(() => undefined)).toEqual([]);
+    expect(() => saveProjectOrder(() => throwing, ['a'])).not.toThrow();
+    expect(() => saveProjectOrder(() => null, ['a'])).not.toThrow();
+    saveProjectOrder(() => storage, ['b', 'a']);
+    expect(loadProjectOrder(() => storage)).toEqual(['b', 'a']);
   });
 });

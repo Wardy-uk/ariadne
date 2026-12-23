@@ -9,9 +9,10 @@ import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import type { AppState } from '../../src/app/api.js';
-import { BOX_MODE_KEY, HIDE_DONE_KEY, type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../../src/app/box.js';
+import { BOX_MODE_KEY, HIDE_DONE_KEY, type ModeStorage, hideDoneLabel, loadHideDone, reorderNames, saveHideDone, saveProjectOrder } from '../../src/app/box.js';
 import { isProjectJob, moreLabel, projectLineOf, projectLinesOf } from '../../src/app/projectLine.js';
 import { Board } from '../../src/app/renderer/Board.js';
+import { OpenProject } from '../../src/app/renderer/OpenProject.js';
 import { Plans } from '../../src/app/renderer/Plans.js';
 import { ProjectScreen } from '../../src/app/renderer/ProjectScreen.js';
 import { ProjectPhases, Projects, RowSaid } from '../../src/app/renderer/Projects.js';
@@ -133,7 +134,8 @@ const renderBoard = (projects: ProjectView[], jobs: Job[] = [], storage = memory
   );
 /** The markup of the one project line naming `name`. */
 const lineOf = (html: string, name: string): string => {
-  const lines = html.split('<li class="project-line">').slice(1);
+  // Each <li> opens `<li class="project-line" draggable="true" …>`: take what follows that tag.
+  const lines = html.split('<li class="project-line"').slice(1);
   const found = lines.find((l) => l.includes(`<strong>${name}</strong>`));
   expect(found, `a line for ${name}`).toBeDefined();
   return (found ?? '').slice(0, (found ?? '').indexOf('</li>'));
@@ -282,7 +284,7 @@ describe('three lines, then "n more" (check 7)', () => {
     expect(projectLinesOf(four, []).more).toBe(1);
     expect(moreLabel(1)).toBe('1 more');
     const html = renderLines(four);
-    expect(html.split('<li class="project-line">').length - 1).toBe(3);
+    expect(html.split('<li class="project-line"').length - 1).toBe(3);
     expect(html).toContain('>1 more</button>');
     expect(html).not.toContain('<strong>Nova</strong>');
     expect(projectLinesOf(four.slice(0, 3), []).more).toBe(0);
@@ -293,7 +295,7 @@ describe('three lines, then "n more" (check 7)', () => {
     expect(PROJECTS_TSX).toContain('onClick={showOpenProject}');
     const board = read('src', 'app', 'renderer', 'Board.tsx');
     expect(board).toContain("showOpenProject={() => box.choose('open-project')}");
-    expect(board).toContain('<StartBox state={state} reload={reload} openProject={openProject} box={box} />');
+    expect(board).toContain('<StartBox state={state} reload={reload} openProject={openProject} box={box} storage={storage} />');
     // box.choose is the tab's choose: it sets the mode and saves it.
     expect(board).toMatch(/const choose = \(m: BoxMode\): void => \{\s*setMode\(m\);\s*saveMode\(storage, m\);/);
     // And the box shows the mode Board holds: saved as Open project, its tab is selected.
@@ -782,5 +784,56 @@ describe('Hide done on the plan', () => {
     }
     // With no storage given, the window's own; outside a window (these tests, other hosts) that throws and is caught.
     expect(ids(renderToStaticMarkup(createElement(ProjectPhases, { project: mixed(), open: () => {} })))).toContain('M1');
+  });
+});
+
+describe('dragging a project line to reorder (checks 5 to 7)', () => {
+  const drawLines = (projects: ProjectView[], storage: ModeStorage): string =>
+    renderToStaticMarkup(
+      createElement(Projects, { state: { jobs: [], projects: projectsView(projects) }, openProject: () => {}, showOpenProject: () => {}, storage: () => storage }),
+    );
+  /** The project names on the main screen's lines, in the order drawn. */
+  const lineNames = (html: string): string[] => [...html.matchAll(/<li class="project-line"[^>]*>[\s\S]*?<strong>([^<]+)<\/strong>/g)].map((m) => m[1] ?? '');
+  /** The names in the box's Open project list, in the order drawn. */
+  const rowNames = (html: string): string[] => [...html.matchAll(/class="project-row"[^>]*><strong>([^<]+)<\/strong>/g)].map((m) => m[1] ?? '');
+  const stored = (names: string[]): ModeStorage => {
+    const storage = memory();
+    saveProjectOrder(() => storage, names);
+    return storage;
+  };
+  const three = [ariadne(), empty('Tally'), empty('Quest')];
+  const four = [...three, empty('Nova')];
+
+  it('draws the lines in the saved order, each one draggable (check 5)', () => {
+    const html = drawLines(three, stored(['Quest', 'ARIADNE']));
+    expect(lineNames(html)).toEqual(['Quest', 'ARIADNE', 'Tally']);
+    expect(html.match(/<li class="project-line" draggable="true"/g)).toHaveLength(3);
+    // What a drop does: the dragged name goes before the target, is saved, and is there when drawn again.
+    const storage = stored(['ARIADNE', 'Tally', 'Quest']);
+    saveProjectOrder(() => storage, reorderNames(['ARIADNE', 'Tally', 'Quest'], 'Quest', 'ARIADNE'));
+    expect(lineNames(drawLines(three, storage))).toEqual(['Quest', 'ARIADNE', 'Tally']);
+    expect(PROJECTS_TSX).toMatch(/saveProjectOrder\(storage, names\);\s*setSaved\(names\);/);
+  });
+
+  it('shows the first three of the saved order, and Open project lists them all in that order (check 6)', () => {
+    const storage = stored(['Nova', 'Quest']);
+    const html = drawLines(four, storage);
+    expect(lineNames(html)).toEqual(['Nova', 'Quest', 'ARIADNE']);
+    expect(html).toContain('>1 more</button>');
+    const open = renderToStaticMarkup(createElement(OpenProject, { projects: projectsView(four), open: () => {}, storage: () => storage }));
+    expect(rowNames(open)).toEqual(['Nova', 'Quest', 'ARIADNE', 'Tally']);
+  });
+
+  it('keeps file order and every action with no saved order; a drop on its own line changes nothing (check 7)', () => {
+    const html = drawLines([ariadne(), empty('Tally')], memory());
+    expect(lineNames(html)).toEqual(['ARIADNE', 'Tally']);
+    const line = lineOf(html, 'ARIADNE');
+    expect(line).toContain('class="project-open"');
+    expect(line).toContain('>Start</button>');
+    expect(line).toContain('>Skip</button>');
+    expect(line).toContain('Keep going');
+    expect(reorderNames(['ARIADNE', 'Tally'], 'Tally', 'Tally')).toEqual(['ARIADNE', 'Tally']);
+    // A drop on itself returns before anything is saved.
+    expect(PROJECTS_TSX).toMatch(/if \(from === null \|\| from === target\) return;/);
   });
 });

@@ -52,11 +52,13 @@ export function Board({
   // The box's tab lives here, so the project lines' "n more" can put it on Open project, saved as a tab click is.
   // With no repos yet (a new engineer), it opens on Add a repo, whatever was saved.
   const box = useBoxMode(storage, state);
+  // A drop on a project line saves a new order; this redraws the box's Open project list (it reads the order as it draws).
+  const [, setOrderTick] = useState(0);
   return (
     <main className="page">
-      <StartBox state={state} reload={reload} openProject={openProject} box={box} />
+      <StartBox state={state} reload={reload} openProject={openProject} box={box} storage={storage} />
 
-      <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} />
+      <Projects state={state} openProject={openProject} showOpenProject={() => box.choose('open-project')} storage={storage} onReorder={() => setOrderTick((t) => t + 1)} />
 
       {state.feedback && <p className="notice feedback-line">{state.feedback}</p>}
       <FeedbackReviewButton count={state.feedbackToReview} />
@@ -267,7 +269,7 @@ export function StartBox({
         ) : mode === 'new-project' ? (
           <NewProject projects={state.projects.projects.map((p) => p.name)} />
         ) : mode === 'open-project' ? (
-          <OpenProject projects={state.projects} found={state.savedSearches?.projects ?? {}} open={openProject} />
+          <OpenProject projects={state.projects} found={state.savedSearches?.projects ?? {}} open={openProject} storage={storage} />
         ) : (
           <AddRepo inTab />
         )}

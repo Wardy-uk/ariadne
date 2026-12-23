@@ -3,19 +3,25 @@
 // says so beside it ("3 new feedback items"), opening the screen's From Jira with them listed. Files that don't load
 // are listed below.
 
-import { projectRowOf } from '../box.js';
+import { type ModeStorage, loadProjectOrder, orderProjects, projectRowOf } from '../box.js';
 import { type NewItems, newItemsOf } from '../projectLine.js';
 import type { ProjectsView } from '../../runner/projects.js';
+
+/** The window's own storage, where the dragged project order is kept; reading it may throw, which loadProjectOrder catches. */
+const windowStorage = (): ModeStorage => window.localStorage;
 
 export function OpenProject({
   projects,
   found = {},
   open,
+  storage = windowStorage,
 }: {
   projects: ProjectsView;
   /** Each project's kept search's new matches, by project name. */
   found?: Record<string, NewItems>;
   open: (name: string, newKeys?: string[]) => void;
+  /** Where the project order the main screen's lines were dragged into is kept; for tests. */
+  storage?: () => ModeStorage | null;
 }) {
   return (
     <div className="start-row">
@@ -23,7 +29,7 @@ export function OpenProject({
         <p className="muted wide">No projects yet: start one from New project.</p>
       ) : (
         <ul className="project-list wide">
-          {projects.projects.map((p) => {
+          {orderProjects(projects.projects, loadProjectOrder(storage)).map((p) => {
             const row = projectRowOf(p);
             const fresh = newItemsOf(found[p.name]);
             return (

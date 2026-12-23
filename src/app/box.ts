@@ -86,6 +86,59 @@ export function hideDoneLabel(hidden: boolean, n: number): string {
   return hidden ? `Show done (${n})` : 'Hide done';
 }
 
+/** Where the window keeps the order Nick dragged the projects into (a JSON list of names; per laptop, not in a file). */
+export const PROJECT_ORDER_KEY = 'work-loop:project-order';
+
+/** The saved project order: a list of names. Nothing stored, malformed, not a list of strings, or a storage missing or throwing gives []. */
+export function loadProjectOrder(storage: () => ModeStorage | null | undefined): string[] {
+  try {
+    const raw = storage()?.getItem(PROJECT_ORDER_KEY);
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    return Array.isArray(parsed) && parsed.every((n) => typeof n === 'string') ? (parsed as string[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Remembers the project order; a storage that throws only means it isn't remembered. */
+export function saveProjectOrder(storage: () => ModeStorage | null | undefined, names: string[]): void {
+  try {
+    storage()?.setItem(PROJECT_ORDER_KEY, JSON.stringify(names));
+  } catch {
+    // Not remembered: the lines still move, and come back in file order next time.
+  }
+}
+
+/**
+ * The projects in the saved order: saved names first, in saved order (matched without regard to case), then every
+ * project not saved in its given order. A saved name with no project is ignored; none is dropped or repeated.
+ */
+export function orderProjects<T extends { name: string }>(projects: readonly T[], saved: readonly string[]): T[] {
+  const used = new Set<T>();
+  const out: T[] = [];
+  for (const name of saved) {
+    const found = projects.find((p) => !used.has(p) && p.name.toLowerCase() === name.toLowerCase());
+    if (found) {
+      used.add(found);
+      out.push(found);
+    }
+  }
+  for (const p of projects) if (!used.has(p)) out.push(p);
+  return out;
+}
+
+/**
+ * Moves `from` to just before `before` (null: to the end). A drop on itself, or a name not in the list, returns the list
+ * unchanged.
+ */
+export function reorderNames(names: readonly string[], from: string, before: string | null): string[] {
+  if (from === before || !names.includes(from) || (before !== null && !names.includes(before))) return [...names];
+  const rest = names.filter((n) => n !== from);
+  const at = before === null ? rest.length : rest.indexOf(before);
+  return [...rest.slice(0, at), from, ...rest.slice(at)];
+}
+
 /** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
 export const NEW_REPO = 'new-repo';
 

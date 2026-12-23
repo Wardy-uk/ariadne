@@ -13,13 +13,13 @@ import { MOSCOW_LABEL, MOSCOW_ORDER, doneCount, hideDone, phaseLine, progressLin
 import { plannedLine, plannedTitle } from '../../core/title.js';
 import type { AppState } from '../api.js';
 import { COLUMNS, type ModelTag } from '../board.js';
-import { type ModeStorage, hideDoneLabel, loadHideDone, saveHideDone } from '../box.js';
+import { type ModeStorage, hideDoneLabel, loadHideDone, loadProjectOrder, orderProjects, reorderNames, saveHideDone, saveProjectOrder } from '../box.js';
 import { type ProjectLine, moreLabel, projectLinesOf, runningLabel, waitingLabel } from '../projectLine.js';
 import { AddRepo } from './AddRepo.js';
 import { ModelTagLine } from './ModelTagLine.js';
 import { useHostWindow } from './apiContext.js';
 
-/** The window's own storage, where Hide done is kept. Reaching it may throw; loadHideDone and saveHideDone catch that. */
+/** The window's own storage, where Hide done and the dragged project order are kept. Reaching it may throw; loadHideDone and saveHideDone catch that. */
 const windowStorage = (): ModeStorage => window.localStorage;
 
 const KEEP_GOING_WHY = 'Start offered jobs by themselves, one per repo. Plan approval, PRs, merges, Jira writes and cards stay yours.';
@@ -45,21 +45,62 @@ export function Projects({
   state,
   openProject,
   showOpenProject,
+  storage = windowStorage,
+  onReorder,
 }: {
   state: Pick<AppState, 'jobs' | 'projects' | 'savedSearches'>;
   openProject: (name: string, newKeys?: string[]) => void;
   showOpenProject: () => void;
+  /** Where the dragged order is kept; for tests, the window uses its localStorage. */
+  storage?: () => ModeStorage | null;
+  /** Told after a drop has saved a new order, so the box's Open project list can draw it too. */
+  onReorder?: () => void;
 }) {
+  const [saved, setSaved] = useState(() => loadProjectOrder(storage));
+  const [dragging, setDragging] = useState<string | null>(null);
+  const [over, setOver] = useState<string | null>(null);
   const { projects, errors } = state.projects;
   if (projects.length === 0 && errors.length === 0) return null;
-  const { lines, more } = projectLinesOf(projects, state.jobs, undefined, state.savedSearches?.projects ?? {});
+  const ordered = orderProjects(projects, saved);
+  const { lines, more } = projectLinesOf(ordered, state.jobs, undefined, state.savedSearches?.projects ?? {});
+  const drop = (target: string): void => {
+    const from = dragging;
+    setDragging(null);
+    setOver(null);
+    if (from === null || from === target) return;
+    const names = reorderNames(
+      ordered.map((p) => p.name),
+      from,
+      target,
+    );
+    saveProjectOrder(storage, names);
+    setSaved(names);
+    onReorder?.();
+  };
   return (
     <section aria-labelledby="projects-h" className="projects">
       <h2 id="projects-h">Projects</h2>
       {lines.length > 0 && (
         <ul className="project-lines">
           {lines.map((line) => (
-            <ProjectLineRow key={line.name} line={line} openProject={openProject} />
+            <ProjectLineRow
+              key={line.name}
+              line={line}
+              openProject={openProject}
+              dragging={dragging === line.name}
+              over={over === line.name && dragging !== null && dragging !== line.name}
+              drag={{
+                start: () => setDragging(line.name),
+                end: () => {
+                  setDragging(null);
+                  setOver(null);
+                },
+                over: () => setOver(line.name),
+                leave: () => setOver((o) => (o === line.name ? null : o)),
+                drop: () => drop(line.name),
+                active: dragging !== null,
+              }}
+            />
           ))}
         </ul>
       )}
@@ -81,7 +122,20 @@ export function Projects({
  * One project's line. The open button (name, phase, running, waiting) opens the project screen; Start, Skip and the
  * switch sit beside it, never inside it, so using them doesn't open anything.
  */
-function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject: (name: string, newKeys?: string[]) => void }) {
+function ProjectLineRow({
+  line,
+  openProject,
+  dragging,
+  over,
+  drag,
+}: {
+  line: ProjectLine;
+  openProject: (name: string, newKeys?: string[]) => void;
+  dragging: boolean;
+  /** Another line is being dragged over this one: it will go before it. */
+  over: boolean;
+  drag: { start: () => void; end: () => void; over: () => void; leave: () => void; drop: () => void; active: boolean };
+}) {
   const window = useHostWindow();
   const { busy, why, act } = useAct();
   const running = runningLabel(line.running);
@@ -89,7 +143,29 @@ function ProjectLineRow({ line, openProject }: { line: ProjectLine; openProject:
   const next = line.next;
   const fresh = line.newItems;
   return (
-    <li className="project-line">
+    <li
+      className={`project-line${dragging ? ' dragging' : ''}${over ? ' drop-before' : ''}`}
+      draggable
+      title="Drag to reorder"
+      onDragStart={(e) => {
+        e.dataTransfer.setData('text/plain', line.name);
+        e.dataTransfer.effectAllowed = 'move';
+        // After the drag has begun: changing the page inside dragstart can make Chromium end the drag at once.
+        setTimeout(drag.start, 0);
+      }}
+      onDragEnd={drag.end}
+      onDragOver={(e) => {
+        if (!drag.active) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'move';
+        if (!over) drag.over();
+      }}
+      onDragLeave={drag.leave}
+      onDrop={(e) => {
+        e.preventDefault();
+        drag.drop();
+      }}
+    >
       <button type="button" className="project-open" title={`Open ${line.name}`} onClick={() => openProject(line.name)}>
         <strong>{line.name}</strong>
         <span className="muted">{line.phase}</span>
