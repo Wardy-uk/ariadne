@@ -523,6 +523,20 @@ describe('merging a PR from ARIADNE', () => {
     await expect(readChecks(broken.exec, 'W', URL)).rejects.toThrow('gh pr checks failed: HTTP 502');
   });
 
+  it('with no required checks, reads every check the PR has, so a red one is seen (a repo with no branch protection)', async () => {
+    const calls: string[][] = [];
+    const exec: Exec = async (file, args) => {
+      calls.push([file, ...args]);
+      if (args.includes('--required')) return { code: 1, stdout: '', stderr: "no required checks reported on the 'work-loop/j' branch" };
+      return { code: 8, stdout: rows(['test (1)', 'pass'], ['test (2)', 'fail'], ['test (3)', 'pending']), stderr: '' };
+    };
+    expect(await readChecks(exec, 'W', URL)).toEqual({ total: 3, passed: 1, pending: ['test (3)'], failed: ['test (2)'] });
+    expect(calls).toContainEqual(['gh', 'pr', 'checks', '--json', 'name,bucket', '--', URL]);
+    const required = gh(OPEN, { code: 0, stdout: rows(['test', 'pass']) });
+    await readChecks(required.exec, 'W', URL);
+    expect(required.calls.filter((c) => c[2] === 'checks')).toHaveLength(1);
+  });
+
   it('reads the PR, its state and its checks in one reading; an unreadable checks read leaves the merge state as read', async () => {
     const ok = gh(OPEN, { code: 0, stdout: rows(['test', 'pass']) });
     expect(await readPrMerge(ok.exec, w, URL)).toEqual({ state: 'mergeable', files: [], pr: 'open', checks: { total: 1, passed: 1, pending: [], failed: [] }, locallyClean: false });
