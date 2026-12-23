@@ -34,6 +34,12 @@ An update installs in one of two ways, and neither can interrupt a running step:
 Quitting from the tray, or `ctl quit`, never installs anything by itself. If an install fails, ARIADNE starts again on
 the version you had.
 
+## ARIADNE's own jobs, in an installed copy
+
+A copy run from a checkout deploys a merged ARIADNE job by fast-forwarding the checkout and restarting from it. An installed copy
+has no checkout to restart from: a merged ARIADNE job makes no "Restart ARIADNE" card, and the job says it ships in the next
+release. The change reaches the installed copy when a release is published and the update is installed.
+
 ## Which version is running, and is an update waiting
 
 - **About** shows the running version, the update source, when ARIADNE last looked, and **Check now**, plus the update

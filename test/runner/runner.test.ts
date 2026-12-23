@@ -2085,6 +2085,26 @@ describe('after the merge', () => {
     expect(waitsOnYou(job())).toBe(false);
   });
 
+  it('an installed copy (updatesByRelease): a merged job of a restart-self recipe makes no card, and ships in the next release', async () => {
+    repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: RESTART });
+    seedAtPr('merged');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const runner = await start({ updatesByRelease: true });
+    await runner.watchPrs();
+    expect(job('merged').deploy).toMatchObject({ state: 'none', steps: [], byRelease: true });
+    expect(deployStatus(job('merged'))).toBe('Merged. Ships in the next release: this app is installed, so it updates from releases, not from a restart.');
+    expect(waitsOnYou(job('merged'))).toBe(false);
+  });
+
+  it('a copy run from a checkout still gets the restart card (updatesByRelease off)', async () => {
+    repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: RESTART });
+    seedAtPr('merged');
+    prs = { [PR]: { state: 'MERGED', sha: SHA } };
+    const runner = await start({ restartApp: () => undefined });
+    await runner.watchPrs();
+    expect(deployQuestion(job('merged').deploy as Deploy)).toBe(`Restart ARIADNE with ${SHORT}?`);
+  });
+
   it('restart-self waits while a step is running, starting no queued job, then restarts once, with the deploy already done', async () => {
     repoSettings({ name: 'ariadne', deployAfterMerge: 'card', askOnStartup: false, deploy: RESTART });
     seedAtPr('merged');
