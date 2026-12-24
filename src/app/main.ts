@@ -1490,7 +1490,7 @@ function handle(): void {
     if (!store.getJob(id)) return null;
     // The job screen asks for details when it opens and on every redraw: at an open PR, read whether it can still
     // merge. Throttled in the runner, so the read's own redraw doesn't read again.
-    void runner.readPrMerge(id);
+    void runner.readJobPrMerges(id);
     const worktree = runner.worktreeOf(id);
     const handover = worktree
       ? SHOWN_HANDOVER.flatMap((file) => {

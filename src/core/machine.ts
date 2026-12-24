@@ -55,7 +55,7 @@ import {
 } from './job.js';
 import { cutFindings, stillOpenLine } from './findings.js';
 import { leanOf } from './lean.js';
-import { extrasOf } from './multirepo.js';
+import { baseOf, extraNamed, extrasOf, prOf, withExtraPr } from './multirepo.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
@@ -112,8 +112,11 @@ export type Effect =
    * JiraWriteRevised.
    */
   | { type: 'ReviseJira'; id: string; text: string; instruction: string }
-  /** Read now, past the throttle, whether the job's PR can merge. Only reads the host. Ends with PrMergeRead. */
-  | { type: 'ReadPrMerge' }
+  /**
+   * Read now, past the throttle, whether the job's PR can merge. Only reads the host. Ends with PrMergeRead. `repo` (D41, MR7): the
+   * extra repo whose PR to read; missing is the primary's, and a single-repo job's effect never carries it.
+   */
+  | { type: 'ReadPrMerge'; repo?: string }
   /**
    * Leave it as it was: abort Bring up to date's merge and put the job's branch back where it was before it, in the
    * worktree only. Nothing is pushed. Ends with StepEnded for 'leave-update'.
@@ -234,6 +237,10 @@ export interface StepCheck {
   prDraft?: PrDraft | null;
   /** From check-pr. */
   branchPushed?: boolean;
+  /** From check-pr of a job across repos (D41, MR7): what each EXTRA repo's check found, in merge order. Missing for a single-repo job. */
+  repoChecks?: { repo: string; branchPushed: boolean; prUrl: string | null }[];
+  /** From a multi-repo job's plan: why the order the owner fixed can't stand (a restart-self repo not last), or null. Missing for a single-repo job. */
+  orderProblem?: string | null;
   /** From update: no merge left in progress, the trunk is in HEAD, and nothing is left uncommitted. */
   mergeDone?: boolean;
   /** From update: the app pushed the job's branch once the merge was done. */
@@ -367,7 +374,12 @@ export type JobEvent =
    * What the host said about whether the PR can merge, and the files that conflict. Only at the PR with no step on it.
    * `pr` and `checks` (GitHub): the PR's state and its required checks, read with it; `checks` null when unreadable.
    */
-  | { type: 'PrMergeRead'; state: PrMerge['state']; files: string[]; pr?: PrState; checks?: PrChecks | null }
+  | { type: 'PrMergeRead'; state: PrMerge['state']; files: string[]; pr?: PrState; checks?: PrChecks | null; repo?: string | null }
+  /**
+   * The runner's, never the window's: one repo's PR of a job across repos was opened (D41, MR7), recorded the moment it is, so a
+   * failure on the next repo's loses none. `repo` null is the primary's. Only while open-pr is running.
+   */
+  | { type: 'RepoPrOpened'; repo: string | null; prUrl: string; prDraft?: PrDraft | null }
   /** Nick's Merge (the window's, after one confirmation, or `ctl merge`). Read fresh first (Runner.mergeNow). */
   | { type: 'MergePr' }
   /** Nick arms Merge when checks pass (`on`), or cancels it. */
@@ -375,7 +387,7 @@ export type JobEvent =
   /** The app's `gh pr merge` ended: merged (with the merge commit, when it could be read), or not, with gh's reason. */
   | { type: 'MergeEnded'; ok: boolean; sha?: string; error?: string }
   /** Nick pressed Bring up to date on a PR that conflicts with its trunk. */
-  | { type: 'BringUpToDate' }
+  | { type: 'BringUpToDate'; repo?: string | null }
   /** Nick leaves a Bring up to date that asked or stopped: its merge is undone in the worktree, and nothing is pushed. */
   | { type: 'LeaveUpdate' }
   /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
@@ -663,6 +675,14 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (job.waiting?.kind !== 'pr-found') return reject(job, 'no earlier PR attempt is waiting on a decision');
       const found = job.waiting;
       if (event.choice === 'start-again') return startOpenPr(job, true, at);
+      // A job across repos: carry on with the PRs found only when there is one for every repo; else the app opens the missing ones
+      // (it keeps any it has already recorded, and looks for an open one before it makes a new one: Runner.openRepoPrs).
+      if (found.repos !== undefined && found.repos.length > 0) {
+        if (found.prUrl === null || found.repos.some((r) => r.prUrl === null)) return startOpenPr(job, false, at);
+        let next: Job = { ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl, prOpenedAt: at };
+        for (const r of found.repos) next = withExtraPr(next, r.repo, { url: r.prUrl, openedAt: at });
+        return withJira(ok(next, [notify(job, `carrying on with the PRs already open: ${[found.prUrl, ...found.repos.map((r) => r.prUrl)].join(', ')}`)]), 'pr');
+      }
       if (found.prUrl !== null) {
         return withJira(
           ok({ ...moveStage(job, 'pr', at), step: null, waiting: null, prUrl: found.prUrl, prOpenedAt: at }, [
@@ -850,7 +870,29 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return ok({ ...job, deploy: { ...d, state: 'failed', realigning: false, realigns, error } }, [notify(job, error)]);
     }
 
+    case 'RepoPrOpened': {
+      // One repo's PR of a job across repos, kept as soon as it is made (D41, MR7): the next repo's failure can't lose it.
+      if (job.step !== 'open-pr') return reject(job, 'no PR is being opened');
+      if (event.repo === null) return ok({ ...job, prUrl: event.prUrl, prOpenedAt: at, prDraft: event.prDraft ?? null });
+      if (extraNamed(job, event.repo) === null) return reject(job, `the job has no repo ${event.repo}`);
+      return ok(withExtraPr(job, event.repo, { url: event.prUrl, openedAt: at, prDraft: event.prDraft ?? null }));
+    }
+
     case 'PrMergeRead': {
+      // A job across repos reads each repo's PR on its own: the event names an extra, or null for the primary's (D41, MR7).
+      if (event.repo !== undefined && event.repo !== null) {
+        const x = extraNamed(job, event.repo);
+        if (x === null) return reject(job, `the job has no repo ${event.repo}`);
+        if (job.stage !== 'pr' || (x.pr?.url ?? null) === null || job.step !== null || job.running) return reject(job, `no PR of ${x.name} is open with no step on it`);
+        const was = x.pr?.merge ?? null;
+        const read = {
+          ...(event.pr === undefined ? {} : { pr: event.pr }),
+          ...(event.checks === undefined ? {} : { checks: event.checks }),
+        };
+        // The same rule as the primary's: an unknown after a conflict keeps the conflict; any other read replaces it.
+        const merge: PrMerge = event.state === 'unknown' && was?.state === 'conflicts' ? { ...was, ...read } : { state: event.state, files: event.files, at, ...read };
+        return ok(withExtraPr(job, x.name, { merge, state: event.pr ?? x.pr?.state ?? null }));
+      }
       // A read that lands while a step is on the job (Bring up to date) says nothing about the branch it leaves.
       if (job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return reject(job, 'no PR is open with no step on it');
       // UNKNOWN is the host still working it out. A conflict already read stands, so "It is merged" stays refused,
@@ -866,13 +908,24 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       return afterRead({ ...job, prMerge }, at);
     }
 
-    case 'BringUpToDate':
+    case 'BringUpToDate': {
+      // A job across repos brings ONE repo's PR up to date: the event names an extra, or null for the primary's (D41, MR7).
+      const repo = event.repo ?? null;
+      if (repo !== null) {
+        const x = extraNamed(job, repo);
+        if (x === null) return reject(job, `the job has no repo ${repo}`);
+        if (job.stage !== 'pr' || (x.pr?.url ?? null) === null) return reject(job, `no PR of ${x.name} is open`);
+        if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
+        if (x.pr?.merge?.state !== 'conflicts') return reject(job, `the PR of ${x.name} doesn't conflict with ${x.baseBranch}, by the last read`);
+        return runStep(bumped({ ...job, mergeWhenReady: null, updateRepo: x.name }, 'reopened'), 'update', { mode: 'new' }, updateMessage(x.baseBranch), at);
+      }
       if (!hasOpenPr(job)) return reject(job, 'no PR is open');
       if (job.running || job.step !== null) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
       if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: wait for it to end');
       if (job.prMerge?.state !== 'conflicts') return reject(job, `the PR doesn't conflict with ${job.baseBranch}, by the last read`);
       // The job goes back to work after its PR was opened: the tier's record counts it as reopened.
-      return runStep(bumped({ ...job, mergeWhenReady: null }, 'reopened'), 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
+      return runStep(bumped({ ...withoutUpdateRepo(job), mergeWhenReady: null }, 'reopened'), 'update', { mode: 'new' }, updateMessage(job.baseBranch), at);
+    }
 
     case 'LeaveUpdate':
       if (job.step !== 'update' || job.running) return reject(job, 'no Bring up to date is waiting');
@@ -1415,6 +1468,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'plan':
       if (check.planExists !== true) return stop(job, 'plan ended without writing plan.md');
+      // A job across repos: the order the owner fixed can't put the repo whose deploy restarts ARIADNE before another (D41, MR7).
+      if (check.orderProblem) return stop(job, check.orderProblem);
       // The plan's file list is shown on the plan card, and held to the limits before anyone is asked to approve it. So is the
       // tier the plan expects: recorded for the card, and for the record. The changed files decide it, after the build.
       job = withProposal({ ...job, planSize: planSizeOf(check.size) ?? job.planSize ?? null }, check.proposedRisk);
@@ -1462,7 +1517,22 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       return wait(job, { kind: 'findings-remain', openFindings: open, ...(check.findingsText ? { findingsText: cutFindings(check.findingsText) } : {}) });
     }
 
-    case 'open-pr':
+    case 'open-pr': {
+      // A job across repos has one PR per repo, each recorded as it was made (RepoPrOpened): the step ended only if every repo has one.
+      if (extrasOf(job).length > 0) {
+        const primaryUrl = check.prUrl || job.prUrl;
+        if (!primaryUrl) return stop(job, 'open-pr ended without a PR link for the primary repo');
+        const missing = extrasOf(job).find((x) => !x.pr?.url);
+        if (missing) return stop(job, `open-pr ended without a PR link for ${missing.name}`);
+        const urls = [primaryUrl, ...extrasOf(job).map((x) => x.pr?.url as string)];
+        const drafted = [check.prDraft ?? job.prDraft ?? null, ...extrasOf(job).map((x) => x.pr?.prDraft ?? null)].some((d) => d !== null);
+        return withJira(
+          ok({ ...job, step: null, prUrl: primaryUrl, prOpenedAt: job.prOpenedAt ?? at, prDraft: check.prDraft ?? job.prDraft ?? null }, [
+            notify(job, drafted ? `branches pushed: ${urls.length} PRs to make or open, see the card: ${urls.join(', ')}` : `${urls.length} PRs opened: ${urls.join(', ')}`),
+          ]),
+          'pr',
+        );
+      }
       if (!check.prUrl) return stop(job, 'open-pr ended without a PR link');
       return withJira(
         ok({ ...job, step: null, prUrl: check.prUrl, prOpenedAt: at, prDraft: check.prDraft ?? null }, [
@@ -1470,34 +1540,56 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
         ]),
         'pr',
       );
+    }
 
     case 'check-pr': {
       if (check.branchPushed === undefined) return stop(job, 'check-pr ended without saying whether the branch is pushed');
       const prUrl = check.prUrl ?? null;
+      // A job across repos: each extra repo was checked too. Nothing pushed or open anywhere starts the PRs; else Nick sees what was found.
+      if (extrasOf(job).length > 0) {
+        const repos = check.repoChecks ?? [];
+        if (prUrl === null && !check.branchPushed && repos.every((r) => r.prUrl === null && !r.branchPushed)) return startOpenPr(job, true, at);
+        return wait(job, { kind: 'pr-found', prUrl, branchPushed: check.branchPushed, repos });
+      }
       if (prUrl === null && !check.branchPushed) return startOpenPr(job, true, at);
       return wait(job, { kind: 'pr-found', prUrl, branchPushed: check.branchPushed });
     }
 
-    case 'update':
+    case 'update': {
+      // A job across repos updates one repo's PR: the extra named on the job, or the primary's (D41, MR7).
+      const repo = job.updateRepo ?? null;
+      const base = baseOf(job, repo);
       // The app pushes only a finished merge, so a step that ended short of one leaves the PR as it was.
       if (check.mergeDone !== true) {
-        return stop(job, `the update ended without finishing the merge with ${job.baseBranch}: nothing was pushed`);
+        return stop(job, `the update ended without finishing the merge with ${base}: nothing was pushed`);
       }
-      if (check.pushed !== true) return stop(job, `the merge with ${job.baseBranch} is committed but was not pushed`);
+      if (check.pushed !== true) return stop(job, `the merge with ${base} is committed but was not pushed`);
       // Back to the open PR (the update ran in Building), read again: the host has to see the pushed branch before it
       // says it can merge.
-      return ok({ ...moveStage(job, 'pr', at), step: null, stepSessionId: null, prMerge: null }, [
-        notify(job, `brought up to date with ${job.baseBranch} and pushed`),
-        { type: 'ReadPrMerge' },
+      const done = repo === null ? { ...moveStage(job, 'pr', at), step: null, stepSessionId: null, prMerge: null } : withExtraPr({ ...moveStage(withoutUpdateRepo(job), 'pr', at), step: null, stepSessionId: null }, repo, { merge: null });
+      return ok(withoutUpdateRepo(done), [
+        notify(job, repo === null ? `brought up to date with ${base} and pushed` : `${repo} brought up to date with ${base} and pushed`),
+        repo === null ? { type: 'ReadPrMerge' } : { type: 'ReadPrMerge', repo },
       ]);
+    }
 
-    case 'leave-update':
+    case 'leave-update': {
+      const repo = job.updateRepo ?? null;
+      const base = baseOf(job, repo);
       // The PR stays as it was: still conflicting, so it is read again.
-      return ok({ ...job, step: null, stepSessionId: null }, [
-        notify(job, `left as it was: the merge with ${job.baseBranch} is undone in the worktree, and nothing was pushed`),
-        { type: 'ReadPrMerge' },
+      return ok(withoutUpdateRepo({ ...job, step: null, stepSessionId: null }), [
+        notify(job, repo === null ? `left as it was: the merge with ${base} is undone in the worktree, and nothing was pushed` : `${repo} left as it was: the merge with ${base} is undone in its worktree, and nothing was pushed`),
+        repo === null ? { type: 'ReadPrMerge' } : { type: 'ReadPrMerge', repo },
       ]);
+    }
   }
+}
+
+/** The job with no `updateRepo` key at all (a single-repo job's JSON never has one), the same object when there is none. */
+function withoutUpdateRepo(job: Job): Job {
+  if (job.updateRepo === undefined) return job;
+  const { updateRepo: _gone, ...rest } = job;
+  return rest;
 }
 
 /** A multi-repo job's repos and test commands as the build or fix left them; a single-repo job has none, and is left exactly as it was. */

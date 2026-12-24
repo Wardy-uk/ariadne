@@ -12,6 +12,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type Job, type PrChecks, type PrState, isSha } from '../core/job.js';
 import { GIT_NO_PROMPT } from '../core/gitlogin.js';
+import { prTitleEnding, siblingNote } from '../core/multirepo.js';
 import { repoTestLines } from '../core/repotests.js';
 import {
   type PrHost,
@@ -72,10 +73,10 @@ export function shorten(text: string, max = TITLE_MAX): string {
 }
 
 /** The ticket key, then the builder's title from summary.md, or else the request's first line. Under 70 characters. */
-export function prTitle(job: Job, summary: string | null): string {
+export function prTitle(job: Job, summary: string | null, max = TITLE_MAX): string {
   const text = summaryTitle(summary) ?? firstLine(job.request);
   const title = job.ticketKey && !text.includes(job.ticketKey) ? `${job.ticketKey}: ${text}` : text;
-  return shorten(title);
+  return shorten(title, max);
 }
 
 export interface Finding {
@@ -150,6 +151,26 @@ export function prText(w: Workspace, job: Job, openFindings: number): { title: s
     findings: readHandover(w.worktree, 'findings.md'),
   };
   return { title: prTitle(job, h.summary), body: prBody(job, openFindings, h) };
+}
+
+/**
+ * One repo's PR of a job across repos (D41, MR7), from the handover files in the JOB folder (a multi-repo job's worktrees hold none):
+ * the title ends "(n of m: <repo>)", and the body opens with the order and the sibling repos named in words (links to the others
+ * go on the card, never in a body). `names` are the repos in merge order and `index` is this one's place. Its Tests section is its own
+ * repo's line: "not run" is only ever said for the repo it is true of.
+ */
+export function repoPrText(handoverFolder: string, job: Job, openFindings: number, names: readonly string[], index: number): { title: string; body: string } {
+  const h: PrHandover = {
+    summary: readHandover(handoverFolder, 'summary.md'),
+    doneWhen: readHandover(handoverFolder, 'done-when.md'),
+    findings: readHandover(handoverFolder, 'findings.md'),
+  };
+  const repo = names[index] ?? '';
+  const ending = prTitleEnding(index + 1, names.length, repo);
+  const own = (job.repoTests ?? []).filter((t) => t.repo.toLowerCase() === repo.toLowerCase());
+  const title = `${prTitle(job, h.summary, Math.max(20, TITLE_MAX - ending.length - 1))} ${ending}`;
+  const body = prBody(own.length > 0 ? { ...job, repoTests: own } : job, openFindings, h);
+  return { title, body: `${siblingNote(names, index)}\n\n${body}` };
 }
 
 /** What a TFS PR attempt gave: the PR's own link, or why not (one line, no secret). */
@@ -243,9 +264,11 @@ export async function openPr(
   pushBranch: boolean,
   openFindings: number,
   remote = 'origin',
+  /** A job across repos gives each repo's own title and body (`repoPrText`); a single repo's come from its worktree's handover files. */
+  text?: { title: string; body: string },
 ): Promise<{ prUrl: string; fallbackWhy?: string }> {
   const { host, url: remoteUrl } = await remoteHost(exec, w, remote);
-  const { title, body } = prText(w, job, openFindings);
+  const { title, body } = text ?? prText(w, job, openFindings);
   await run(exec, 'git', ['add', '-A'], w.worktree);
   if ((await run(exec, 'git', ['status', '--porcelain'], w.worktree)) !== '') {
     await run(exec, 'git', ['commit', '-m', title], w.worktree);

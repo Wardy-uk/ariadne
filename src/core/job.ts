@@ -118,7 +118,13 @@ export type Wait =
   /** `findingsText`: findings.md as it stood when the re-check ended (cut), for the card's list; missing in a wait saved before it. */
   | { kind: 'findings-remain'; openFindings: number; findingsText?: string }
   /** A PR step stopped, and the check found its work already (partly) done: carry on, or start again? */
-  | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
+  | {
+      kind: 'pr-found';
+      prUrl: string | null;
+      branchPushed: boolean;
+      /** A job across repos (D41, MR7): what the check found for each EXTRA repo, in merge order; `prUrl` and `branchPushed` stay the primary's. Missing for a single-repo job. */
+      repos?: { repo: string; prUrl: string | null; branchPushed: boolean }[];
+    }
   /** The build is ready, but the claim's Jira writes come first, so colleagues see the ticket picked up before work starts. */
   | { kind: 'claim-first' }
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
@@ -437,6 +443,11 @@ export interface Job {
    * and the PR fields above stay the primary's). Nothing adds one yet. Read through `extrasOf` (`?? []`).
    */
   extras?: ExtraRepo[];
+  /**
+   * The extra repo whose PR Bring up to date is working on (D41, MR7): set with the update step and gone when it ends or is left.
+   * Missing means the primary's (and always for a single-repo job, whose JSON never carries it).
+   */
+  updateRepo?: string;
   /** What Continue has added to each budget limit on this job (see `budget.ts`). Read `?? {}`. */
   budgetExtra?: Limits;
   /** How many times each budget limit has paused this job: the scorecard's budget hits. Read `?? {}`. */

@@ -38,7 +38,7 @@ import { diagnosisLine, realignLines } from '../core/deploy.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { leanOf, leanWhyNot } from '../core/lean.js';
-import { extrasOf } from '../core/multirepo.js';
+import { extrasOf, repoConflictsOf } from '../core/multirepo.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { answeredLine, decidedOf, firstOpen } from '../core/questions.js';
 import { type RiskTier, proposedLine, riskBadge, riskLine } from '../core/risk.js';
@@ -500,6 +500,17 @@ export function boardOf(
   };
 }
 
+/**
+ * The files the card lists under a PR that conflicts. A job across repos names each file by its repo ("beta: src/a.ts"), so a conflict in B
+ * shows on B and never as the job's own (D41, MR7); a single-repo job gives 's files, as it always did.
+ */
+function conflictFilesOf(job: Job): string[] | null {
+  const repos = repoConflictsOf(job, repoName(job.repoPath));
+  if (repos === null) return conflictOf(job)?.files ?? null;
+  if (repos.length === 0) return null;
+  return repos.flatMap((c) => (c.files.length > 0 ? c.files.map((f) => `${c.repo}: ${f}`) : [`${c.repo}: conflicts with ${c.trunk}`]));
+}
+
 function cardOf(job: Job, now: number, model: ModelTag | null): CardView {
   const waits = waitItems(job);
   const first = waits[0];
@@ -512,7 +523,7 @@ function cardOf(job: Job, now: number, model: ModelTag | null): CardView {
     wait: first ? waitLabel(first) + (waits.length > 1 ? ` (+${waits.length - 1} more)` : '') : null,
     state: cardState(job),
     prOpen: prStillOpen(job),
-    conflicts: job.step === null ? (conflictOf(job)?.files ?? null) : null,
+    conflicts: job.step === null ? conflictFilesOf(job) : null,
     merge: mergeViewOf(job) !== null,
     model,
     ...(riskBadge(job) !== null ? { risk: riskBadge(job) } : {}),

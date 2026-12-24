@@ -7,6 +7,7 @@ import { frictionCsv, frictionText, frictionView } from './core/friction.js';
 import { FILE_MAX_CHARS, JOB_FILES, maskText } from './core/chat.js';
 import { type Job, holdsOf, restartHeld, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
+import { extrasOf } from './core/multirepo.js';
 import { currentPhase, describeProject, parseMove, progressLine } from './core/project.js';
 import { FROM_HEADER, JOB_SESSION_HEADER, JOB_SESSION_REFUSED, type Place, TIERS, TIER_HEADER, type Tier, refusalOf, ruleOfCommand } from './core/reach.js';
 import { signInLine } from './core/signin.js';
@@ -449,9 +450,13 @@ export function control(
           return (await runner.markMerged(arg(0))) ?? 'ok';
         case 'pr-state': {
           // Reads now whether the job's PR can merge, and says what the job holds.
-          await runner.readPrMerge(arg(0), { force: true });
-          const m = store.getJob(arg(0))?.prMerge;
-          return m ? `${m.state}${m.files.length > 0 ? `: ${m.files.join(', ')}` : ''} (read ${m.at})` : 'not read: no PR is open with no step on it';
+          await runner.readJobPrMerges(arg(0), { force: true });
+          const job = store.getJob(arg(0));
+          const m = job?.prMerge;
+          const first = m ? `${m.state}${m.files.length > 0 ? `: ${m.files.join(', ')}` : ''} (read ${m.at})` : 'not read: no PR is open with no step on it';
+          // A job across repos: each extra repo's PR on its own line, named.
+          const more = (job ? extrasOf(job) : []).map((x) => `${x.name}: ${x.pr?.merge ? `${x.pr.merge.state}${x.pr.merge.files.length > 0 ? `: ${x.pr.merge.files.join(', ')}` : ''} (read ${x.pr.merge.at})` : 'not read'}`);
+          return more.length > 0 ? [first, ...more].join('\n') : first;
         }
         case 'merge':
           // Nick's Merge from the command line: read fresh, merged only if safe. Typing it is his click: no second ask.
@@ -463,7 +468,8 @@ export function control(
           return (await runner.mergeWhenReady(arg(0), on)) ?? (on ? `${arg(0)} merges by itself once its required checks pass` : 'cancelled');
         }
         case 'update':
-          return send({ type: 'BringUpToDate' });
+          // A job across repos names the repo whose PR to bring up to date; none is the primary's.
+          return send(arg(1) === '' ? { type: 'BringUpToDate' } : { type: 'BringUpToDate', repo: arg(1) });
         case 'leave-update':
           return send({ type: 'LeaveUpdate' });
         case 'restart-now':

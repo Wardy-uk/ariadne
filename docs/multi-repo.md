@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 to MR6 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1 to MR7 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -273,6 +273,47 @@ approve); one PR per repo (MR7). The order in a brief's `after:` is a proposal; 
 only the owner sets. Nothing can start a multi-repo job until MR10, so none of this is reachable except from the tests, which save a
 two-repo job by hand (`test/runner/method-multi-runner.test.ts`).
 
+### MR7: one PR per repo, opened after review, with per-repo merge state (built; nothing starts a multi-repo job yet)
+
+Events carry a repo, `null` or missing meaning the primary. An effect carries `repo` only when it is not the primary, so **a
+single-repo job's events, effects, stored JSON and messages are byte for byte what they were** (no `extras`, `updateRepo` or `repos`
+key appears; `test/core/machine-pr-multi.test.ts` pins every path this part touches with `toStrictEqual`, and `test/runner/pr-text-multi.test.ts`
+pins the title and body).
+
+- **Open-pr loops over the repos in the owner's order** (`Runner.openRepoPrs`, order from `mergeOrder`), each through its own host:
+  GitHub with `gh`, Azure DevOps with `az`, on-premises TFS with D38's REST path. A TFS repo whose API refuses keeps its own fallback
+  draft (`RepoPr.prDraft`): the primary's stays the job's `prDraft`. Each PR is recorded **as it is made**, by the runner-only event
+  `RepoPrOpened { repo, prUrl, prDraft? }` (accepted only while open-pr runs), so a failure on repo B keeps A's PR. The loop is
+  idempotent: a repo with a recorded PR is skipped, a branch already pushed is not pushed again, and a PR already open on the host is taken
+  over. The step ends only once every repo has a PR (`open-pr ended without a PR link for <repo>` otherwise).
+- **Words.** `repoPrText` gives each PR a title ending `(n of m: <repo>)` (the base title is shortened so the whole stays under 70) and a body that
+  opens with `siblingNote`: "This is PR 2 of 3 for one piece of work across 3 repos. They merge in this order: alpha, then beta, then gamma.
+  alpha must merge before this one. gamma merges after it." No link to a sibling goes in a body (links go on the card). Each body's Tests
+  section is that repo's own `repoTests` line.
+- **After review only.** The step is reached exactly as before: after the one review and its fix cycles are clean (or Nick accepts the open
+  findings). While findings are open nothing is pushed, opened or recorded for any repo.
+- **check-pr per repo.** A multi-repo check-pr also reads each extra (`StepCheck.repoChecks`): nothing pushed or open anywhere starts open-pr;
+  otherwise the `pr-found` wait carries `repos` (each repo's branch and PR). Carry on with a PR for every repo records them all; with one
+  missing it runs open-pr again **without a push**, which opens only the missing ones.
+- **Per-repo merge reads and the PR watch.** `PrMergeRead` and the `ReadPrMerge` effect carry a repo; a read of an extra lands on
+  `ExtraRepo.pr.merge` (with the same "an `unknown` after a conflict keeps the conflict" rule) and never on the primary's `prMerge`. The
+  reads, rechecks and `ctl pr-state` go through each repo's own host and PR remote (`readJobPrMerges`). The PR watch marks the job merged
+  only when **every** repo's PR has merged, with the primary's sha. A conflict in repo B therefore shows on B only: `repoConflictsOf`, and
+  the card's third line reads `beta: src/b.ts` (a single-repo card is unchanged).
+- **Bring up to date and Leave it as it was, per repo.** `BringUpToDate { repo }` (also `ctl update <job> [<repo>]`) is refused for a repo that
+  doesn't conflict or has no open PR, and otherwise sets `Job.updateRepo` for the step's duration. The runner then merges that repo's trunk
+  in that repo's worktree, the update prompt names the repo and its folder (`updateIn`), `mergeDone` is judged there, and only that repo's
+  branch is pushed to its own PR remote (the base moves on that repo's row). `leave-update` undoes it in the same worktree. Both end with
+  `ReadPrMerge { repo }` and clear `updateRepo`. A mirror on an extra repo is not supported yet: open-pr refuses it with a clear error (MR8).
+- **Plan-time order check.** A repo whose deploy recipe has a `restart-self` step must merge last (an installed copy, which ships by release,
+  is exempt). The runner passes `restartOrderProblem`'s finding as `StepCheck.orderProblem` when the plan step ends and the machine stops the
+  plan with it ("alpha's deploy restarts ARIADNE, so it must merge last, but the order is alpha, then beta, then gamma"), so no plan is
+  offered for approval until the order is the owner's to fix.
+- **Not in this part:** Merge and the merge chain (`mergeBlock` answers `MERGE_ALL_LATER` for any job with extras, so no single merge is offered
+  and "It is merged" stays the owner's by hand), per-repo deploys, per-repo mirror issues, and the card that adds a repo (MR10). Nothing
+  can start a multi-repo job until MR10: the tests save a three-repo job by hand (`test/runner/pr-multi-runner.test.ts`, real git and fake
+  hosts).
+
 ### Fields that become per-repo
 
 Every `Job` field that has to become per-repo, found by reading the whole of the job model. The list is
@@ -293,7 +334,7 @@ job's own field, unchanged.
 | `mergeWhenReady` | now | MR8 | armed for each repo, merging in order as each passes (`RepoPr.mergeWhenReady`) |
 | `merging` | now | MR8 | each repo's merge is its own `gh pr merge` (`RepoPr.merging`) |
 | `mergeError` | now | MR8 | each repo's own refusal (`RepoPr.mergeError`) |
-| `mirrorIssues` | later | MR7 | a mirror is a remote of one repo: `MirrorIssue` gains the repo's name |
+| `mirrorIssues` | later | MR8 | a mirror is a remote of one repo: `MirrorIssue` gains the repo's name |
 | `planSize` | now | MR5 | measured per repo and for the whole job (`PlanSize.job`) |
 | `sizeOverrides` | now | MR5 | each breach names its repo, or "whole job" (`Breach.repo`, `Breach.wholeJob`) |
 | `outcome` | later | MR4 | a hand-off's branch is one per repo |
@@ -365,7 +406,7 @@ What must stay true, each pinned by a test in an adversarial set reviewed on its
    to repo B's trunk is denied when B is protected, even if A is not. `gh pr merge` stays denied to every step.
 7. **Settings.** `writeSettings` takes a list of workspaces, and the job folder becomes the working folder.
 
-## One pull request per repo, in an order
+## One pull request per repo, in an order (the PRs built in MR7, the merge chain and deploys still approved: see "How it works")
 
 - **Branches and PRs.** Each repo gets its branch and its own PR through its own host: GitHub with `gh`, Azure DevOps
   with `az`, on-premises TFS with its REST path and its fallback draft (D38), which becomes per repo. Titles end
@@ -446,7 +487,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | MR4 | Clean-up of per-repo workspaces and branches (**built**: see "How it works") | MR2, MR3 |
 | MR5 | Size per repo and for the whole job; per-repo "not run" (**built**: see "How it works") | MR1 |
 | MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check (**built**: see "How it works") | MR3, MR5 |
-| MR7 | One PR per repo, opened after review, with per-repo merge state | MR1, MR6 |
+| MR7 | One PR per repo, opened after review, with per-repo merge state (**built**: see "How it works") | MR1, MR6 |
 | MR8 | Merge chain and deploys | MR7 |
 | MR9 | Jira once | MR8 |
 | MR10 | Start form: Also changes, and the add-a-repo card | MR4, MR8, MR9 |
