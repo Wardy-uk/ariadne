@@ -55,7 +55,10 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
   const yes = (whenChecksPass: boolean): void => {
     setAsking(null);
     // The app reads the PR fresh first: Merge waits for gh's answer, so its reason shows here if it refuses.
-    void answer(whenChecksPass ? { type: 'MergeWhenReady', on: true } : { type: 'MergePr' }, whenChecksPass ? 'Reading the PR…' : 'Merging…');
+    void answer(
+      whenChecksPass ? { type: 'MergeWhenReady', on: true } : view.multi ? { type: 'MergeAll', primary: '', order: [] } : { type: 'MergePr' },
+      whenChecksPass ? 'Reading the PR…' : 'Merging…',
+    );
   };
   const error = said ?? view.error;
 
@@ -64,7 +67,7 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
       <div className="merge-control ask" role="group" aria-label={asking.text}>
         <strong>{asking.text}</strong>
         <button type="button" className={`primary ${small}`} onClick={() => yes(asking.whenChecksPass)}>
-          {asking.whenChecksPass ? 'Yes, merge when they pass' : 'Yes, merge'}
+          {asking.whenChecksPass ? 'Yes, merge when they pass' : view.multi ? 'Yes, merge all' : 'Yes, merge'}
         </button>
         <button type="button" className={small} onClick={() => setAsking(null)}>
           No
@@ -96,7 +99,7 @@ export function MergeControl({ job, bringUpToDate = false, compact = false }: { 
   return (
     <div className="merge-control">
       <button type="button" className={`primary ${small}`} disabled={view.block !== null} onClick={() => void ask(false)}>
-        Merge
+        {view.multi ? 'Merge all' : 'Merge'}
       </button>
       {view.block !== null && <span className="meta merge-why">{view.block}</span>}
       {view.offerWhenPass && (

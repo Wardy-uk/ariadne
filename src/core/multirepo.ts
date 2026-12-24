@@ -222,6 +222,152 @@ export function siblingNote(names: readonly string[], index: number): string {
   return lines.join(' ');
 }
 
+// ---- The merge chain (MR8) -------------------------------------------------------------------------------------------------------
+
+/** Where a merge chain stopped, and why: the repo's name (the primary's too), the reason in words, and when. */
+export interface ChainStop {
+  repo: string;
+  reason: string;
+  at: string;
+}
+
+/**
+ * A job across repos merging all its PRs in the owner's order (docs/multi-repo.md, "One pull request per repo, in an order"). The
+ * runner fills `primary` and `order` from repos.json and the stored `after` chain, never the window. `armed`: Merge when checks pass,
+ * which waits for a repo's running checks instead of stopping on them. `stopped`: the chain stopped; nothing merges until Nick presses
+ * Retry from that repo (Merge all again), or the deploy there is retried.
+ */
+export interface MergeChain {
+  at: string;
+  /** The primary's name as Nick uses it: the job stores a path. */
+  primary: string;
+  /** Every repo's name in merge order, the primary first. */
+  order: string[];
+  armed: boolean;
+  stopped: ChainStop | null;
+}
+
+/** The extra a chain name stands for, or null when it is the primary's (an event's `repo` null). Case ignored. */
+export function slotOfName(primary: string, name: string): string | null {
+  return name.toLowerCase() === primary.toLowerCase() ? null : name;
+}
+
+/** The name Nick uses for a repo slot: an extra's own, the primary's from the chain. */
+export function nameOfSlot(primary: string, slot: string | null): string {
+  return slot === null ? primary : slot;
+}
+
+/** One repo's deploy: the primary's is the job's own field, an extra's is in its slot. */
+export function deployOfRepo(job: Job, repo: string | null): Deploy | null {
+  return repo === null ? (job.deploy ?? null) : (extraNamed(job, repo)?.pr?.deploy ?? null);
+}
+
+/** Every repo's deploy that exists, the primary first, with the slot it belongs to (null: the primary's). */
+export function deploysOf(job: Job): { repo: string | null; deploy: Deploy }[] {
+  const out: { repo: string | null; deploy: Deploy }[] = [];
+  if (job.deploy != null) out.push({ repo: null, deploy: job.deploy });
+  for (const x of extrasOf(job)) if (x.pr?.deploy != null) out.push({ repo: x.name, deploy: x.pr.deploy });
+  return out;
+}
+
+/** A repo's PR has merged: the primary's merge read says so, an extra's slot does. */
+export function repoMerged(job: Job, repo: string | null): boolean {
+  return prOf(job, repo).state === 'merged';
+}
+
+/** A merged repo's deploy is settled: done, or there is none to run (no recipe, or deploy after merge off). */
+export function deploySettled(d: Deploy | null): boolean {
+  return d !== null && (d.state === 'done' || d.state === 'none');
+}
+
+/** A repo is finished with: merged, and its deploy settled. */
+export function repoSettled(job: Job, repo: string | null): boolean {
+  return repoMerged(job, repo) && deploySettled(deployOfRepo(job, repo));
+}
+
+/** Every repo of a job across repos is merged and deployed: the only way it reaches Done. A single-repo job is never this. */
+export function allSettled(job: Job): boolean {
+  const extras = extrasOf(job);
+  return extras.length > 0 && repoSettled(job, null) && extras.every((x) => repoSettled(job, x.name));
+}
+
+/**
+ * The job with one repo's own PR fields changed. An extra keeps them in its slot; the primary's are the job's own fields, so `merging`,
+ * `mergeError`, `mergeWhenReady` and `deploy` go there, and `state: 'merged'` is recorded as the primary's merge read saying so
+ * (`prMerge.pr`), as `primaryPrOf` reads it back. Nothing else is patched on the primary: its PR link and read are the machine's.
+ */
+export function withRepoPr(job: Job, repo: string | null, patch: Partial<RepoPr>): Job {
+  if (repo !== null) return withExtraPr(job, repo, patch);
+  const next: Job = { ...job };
+  if ('merging' in patch) next.merging = patch.merging ?? null;
+  if ('mergeError' in patch) next.mergeError = patch.mergeError ?? null;
+  if ('mergeWhenReady' in patch) next.mergeWhenReady = patch.mergeWhenReady ?? null;
+  if ('deploy' in patch) next.deploy = patch.deploy ?? null;
+  if (patch.state === 'merged') next.prMerge = { state: 'mergeable', files: [], at: job.prMerge?.at ?? job.stageSince, pr: 'merged', checks: null };
+  return next;
+}
+
+/** "a", "a and b", "a, b and c". */
+export function listNames(names: readonly string[]): string {
+  if (names.length <= 1) return names.join('');
+  return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The stopped chain's card, in the owner's words: "Merged 1 of 3. Stopped at beta: <reason>. alpha merged and deployed; beta and gamma
+ * still open." A repo merged whose deploy hasn't finished OK is said apart ("alpha merged, not deployed"), never as deployed. Pure.
+ */
+export function chainStopLine(job: Job, chain: MergeChain): string {
+  const stop = chain.stopped;
+  const slots = chain.order.map((name) => ({ name, slot: slotOfName(chain.primary, name) }));
+  const done = slots.filter((s) => repoSettled(job, s.slot)).map((s) => s.name);
+  const notDeployed = slots.filter((s) => repoMerged(job, s.slot) && !repoSettled(job, s.slot)).map((s) => s.name);
+  const open = slots.filter((s) => !repoMerged(job, s.slot)).map((s) => s.name);
+  const merged = done.length + notDeployed.length;
+  const parts: string[] = [];
+  if (done.length > 0) parts.push(`${listNames(done)} merged and deployed`);
+  if (notDeployed.length > 0) parts.push(`${listNames(notDeployed)} merged, not deployed`);
+  if (open.length > 0) parts.push(`${listNames(open)} still open`);
+  const where = stop === null ? '' : ` Stopped at ${stop.repo}: ${stop.reason.replace(/[.\s]+$/, '')}.`;
+  return `Merged ${merged} of ${chain.order.length}.${where} ${parts.join('; ')}.`;
+}
+
+/**
+ * The help under the stopped card (and in the Merge all question): the honest gap, that nothing is reverted, and the owner's four ways on.
+ */
+export const CHAIN_HELP =
+  "Merging several PRs is not atomic: ARIADNE merges them one at a time, so a chain that stops leaves the repos that already merged merged, " +
+  'and between the check and the last merge another PR can land on a later repo. ARIADNE never reverts a merge: a revert is a change to a trunk, ' +
+  "so it is a normal job of yours. From here you can fix the cause and Retry from the repo it stopped at, Bring up to date, mark a PR merged by hand " +
+  '(It is merged, for that repo), or Cancel (open PRs stay open).';
+
+/** What a chain's repo needs to say about its own merge in the one confirmation: its name, PR, trunk, and what follows the merge. */
+export interface ChainStep {
+  name: string;
+  prUrl: string;
+  trunk: string;
+  /** "then deploy beta", "then ask whether to deploy beta", "then restart ARIADNE", or null: nothing is deployed. */
+  follow: string | null;
+  /** Merged by hand in its own host (not GitHub): the chain waits for it, it doesn't merge it. */
+  byHand: boolean;
+}
+
+/** The confirmation before Merge all: "Merge 3 PRs in this order: alpha, then beta, then gamma?" with each PR and its follow-up deploy. */
+export function mergeAllQuestion(steps: readonly ChainStep[], whenChecksPass = false): string {
+  const when = whenChecksPass ? ', each once its checks pass' : '';
+  const each = steps.map((s) => {
+    const n = /\/(?:pull|pullrequest)\/(\d+)(?:[/?#]|$)/i.exec(s.prUrl)?.[1];
+    const pr = n === undefined ? 'its PR' : `PR #${n}`;
+    const tail = s.byHand ? `you merge ${pr} in its host and ARIADNE carries on once it sees it merged` : `${pr} into ${s.trunk}`;
+    return `${s.name} (${tail}${s.follow === null ? '' : `, ${s.follow}`}${s.follow === null && !s.byHand ? ', nothing is deployed after' : ''})`;
+  });
+  return (
+    `Merge ${steps.length} PR${steps.length === 1 ? '' : 's'} in this order${when}: ${each.join(', then ')}? ` +
+    'Each merge, and the deploy that follows it, finishes before the next one starts. ' +
+    'If one stops, the ones already merged stay merged: ARIADNE never reverts. Merging N PRs is not atomic.'
+  );
+}
+
 /** Where a `Job` field stands for multi-repo: kept per repo from this part (`now`), or a later part's to move (`later`). */
 export interface PerRepoField {
   field: keyof Job;

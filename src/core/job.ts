@@ -4,7 +4,7 @@
 import type { LimitKey, Limits } from './budget.js';
 import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { ModelStep } from './models.js';
-import type { ExtraRepo } from './multirepo.js';
+import type { ExtraRepo, MergeChain } from './multirepo.js';
 import type { FindingQuestion } from './questions.js';
 import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
@@ -448,6 +448,11 @@ export interface Job {
    * Missing means the primary's (and always for a single-repo job, whose JSON never carries it).
    */
   updateRepo?: string;
+  /**
+   * A job across repos' merge chain (D41, MR8): Merge all, or Merge when checks pass armed for every repo, is going, or has stopped at a
+   * repo. Present only for a job with extras and only once a chain was started; a single-repo job's JSON never carries it.
+   */
+  chain?: MergeChain | null;
   /** What Continue has added to each budget limit on this job (see `budget.ts`). Read `?? {}`. */
   budgetExtra?: Limits;
   /** How many times each budget limit has paused this job: the scorecard's budget hits. Read `?? {}`. */
@@ -660,8 +665,14 @@ export function deployQuestion(d: Deploy): string {
 
 /** The deploy waits on Nick: its card, or a failed run to retry. */
 export function deployWaits(job: Job): boolean {
-  const state = job.deploy?.state;
-  return state === 'asking' || state === 'failed';
+  const asks = (d: Deploy | null | undefined): boolean => d?.state === 'asking' || d?.state === 'failed';
+  // A job across repos also waits on each extra repo's own deploy (D41, MR8); a single-repo job has none.
+  return asks(job.deploy) || (job.extras ?? []).some((x) => asks(x.pr?.deploy));
+}
+
+/** A job across repos' merge chain stopped at a repo (D41, MR8): a card Nick answers, so the job waits on him. */
+export function chainStopped(job: Job): boolean {
+  return (job.chain ?? null)?.stopped != null;
 }
 
 /** The link from a job to the planned job it carries out (src/core/project.ts). */
@@ -820,6 +831,7 @@ export function waitsOnYou(job: Job): boolean {
     job.stopped !== null ||
     (write !== null && (write.state === 'proposed' || write.state === 'failed')) ||
     deployWaits(job) ||
+    chainStopped(job) ||
     mirrorIssuesOf(job).length > 0
   );
 }

@@ -176,6 +176,8 @@ export const ANSWERS = [
   // armed or cancelled. Only Nick's answers merge: no step, and nothing the app does by itself, sends these.
   'MergePr',
   'MergeWhenReady',
+  // Merge all for a job across repos, after its one confirmation (Runner.mergeAll): the runner adds the repos' names and order, never the window.
+  'MergeAll',
   'JiraWriteApproved',
   'JiraWriteSkipped',
   // Nick's follow-up on a drafted note or comment. JiraWriteRevised, the revision's result, is the runner's alone:

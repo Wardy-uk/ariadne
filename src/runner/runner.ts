@@ -42,7 +42,7 @@ import {
   describeWait,
   transition,
 } from '../core/machine.js';
-import { type MergeFollow, mergeBlock, mergeQuestion } from '../core/merge.js';
+import { type MergeFollow, followLine, mergeBlock, mergeQuestion, repoMergeBlock } from '../core/merge.js';
 import { type EffectiveBudget, budgetDefaults, budgetHandoff, budgetHit, effectiveBudget } from '../core/budget.js';
 import { leanBrief, leanOf } from '../core/lean.js';
 import { type ModelSettings, type StepModel, isEffort, modelFor } from '../core/models.js';
@@ -94,7 +94,7 @@ import { METHOD_DIR, type MultiRepoPrompt, type PlanningContext, carriedOnLines,
 import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { actionClassOf } from '../core/friction.js';
 import { affectedRepos, mergeOrder } from '../core/multimethod.js';
-import { extraNamed, extrasOf, prOf, restartOrderProblem } from '../core/multirepo.js';
+import { type ChainStep, deployOfRepo, deploysOf, extraNamed, extrasOf, mergeAllQuestion, nameOfSlot, prOf, repoMerged, restartOrderProblem, withRepoPr } from '../core/multirepo.js';
 import { cleanJobRepos } from './cleanup.js';
 import {
   HANDOVER_DIR,
@@ -572,9 +572,9 @@ export class Runner {
     for (const job of this.store.allJobs()) {
       // A Jira write or read, or a new repo's remote, the app was making when it stopped is handed back to Nick.
       const makingRemote = job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating';
-      const deploying = job.deploy?.state === 'running';
+      const deploying = deploysOf(job).some((d) => d.deploy.state === 'running');
       const addingPhase = job.waiting?.kind === 'approve-phase' && job.waiting.state === 'adding';
-      const merging = (job.merging ?? null) !== null;
+      const merging = (job.merging ?? null) !== null || extrasOf(job).some((x) => (x.pr?.merging ?? null) !== null);
       if (job.running || makingRemote || deploying || addingPhase || merging || job.jiraWrites.some((w) => w.state === 'writing' || (w.revising ?? false))) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
@@ -634,25 +634,24 @@ export class Runner {
   }
 
   /**
-   * One round of the PR watch for a job across repos: every repo's PR is read for its merge, each on its own host (GitHub with gh, TFS with
-   * git), and the job is marked merged only once every one has, with the primary's merge commit. One merged and another open changes
-   * nothing here: the repo's own state shows through its merge reads, and the chain is MR8's.
+   * One round of the PR watch for a job across repos: every repo's PR not yet merged is read for its merge, each on its own host (GitHub with
+   * gh, TFS with git), and each one seen merged is recorded on its own repo (PrMerged with that repo and its merge commit). The job is Done
+   * only once every repo is merged and deployed (the machine's rule), so one merged and another open changes nothing else here.
    */
   private async watchRepoPrs(job: Job): Promise<void> {
-    let sha: string | null = null;
     for (const s of this.repoSlots(job)) {
       const url = prOf(job, s.extra).url;
-      if (url === null) return;
+      if (url === null || repoMerged(this.mustGetJob(job.id), s.extra)) continue;
       const host = hostOf(url);
       let seen: { merged: boolean; sha: string | null } | null;
       if (host === 'tfs') seen = await this.tfsMerge(job, s.extra).catch(() => null);
       else if (host === 'github') seen = await prMergeState(this.exec, existsSync(s.row.repoPath ?? job.repoPath) ? (s.row.repoPath ?? job.repoPath) : undefined, url).catch(() => null);
-      else return;
+      else continue;
       if (this.halted) return;
-      if (!seen?.merged) return;
-      if (s.extra === null) sha = seen.sha;
+      if (!seen?.merged) continue;
+      const on = s.extra === null ? {} : { repo: s.extra };
+      this.dispatch(job.id, seen.sha === null ? { type: 'PrMerged', ...on } : { type: 'PrMerged', sha: seen.sha, ...on });
     }
-    this.dispatch(job.id, sha === null ? { type: 'PrMerged' } : { type: 'PrMerged', sha });
   }
 
   /** The remote the job's PR goes to (repos.json `prRemote`, or origin). Throws, naming it, on a name that isn't plain. */
@@ -1297,17 +1296,24 @@ export class Runner {
         void this.createRemote(after.id);
         return;
       case 'PlanDeploy':
-        this.planDeploy(after, effect.sha);
+        this.planDeploy(after, effect.sha, effect.repo ?? null);
         return;
       case 'Deploy':
         // ARIADNE's own restart holds the queue from now, inside the dispatch that started it: a merge that also offers
         // a project's next job must not let keep going start it before the restart (D7 and D14).
-        if (after.deploy?.restart === true) this.holdEarly(after.id, effect.sha);
-        this.queueDeploy(after, effect.sha);
+        if (deployOfRepo(after, effect.repo ?? null)?.restart === true) this.holdEarly(after.id, effect.sha);
+        this.queueDeploy(after, effect.sha, effect.repo ?? null);
         return;
       case 'Realign':
-        this.queueOnCheckout(after, () => this.realign(after.id, effect.live, effect.to));
+        this.queueOnCheckout(after, () => this.realign(after.id, effect.live, effect.to, effect.repo ?? null), this.repoPathOf(after, effect.repo ?? null));
         return;
+      case 'MergeRepo': {
+        const going = this.mergeChainRepo(after.id, effect.repo).finally(() => {
+          if (this.merges.get(after.id) === going) this.merges.delete(after.id);
+        });
+        this.merges.set(after.id, going);
+        return;
+      }
       case 'EndHold':
         this.endHold(after.id);
         return;
@@ -1336,21 +1342,25 @@ export class Runner {
    * at once when the merge commit is known, so a Clear straight after the merge sees the deploy; only reading the
    * merge commit from the PR (a merge marked by hand) waits.
    */
-  private planDeploy(job: Job, sha: string | null): void {
+  private planDeploy(job: Job, sha: string | null, slot: string | null = null): void {
     let config: RepoConfig;
     let mode: DeployMode;
     let recipe: DeployRecipe | null;
+    // A job across repos plans each repo's own deploy (MR8): the events name the extra, and a repo with deploy after merge off still says so.
+    const multi = extrasOf(job).length > 0;
+    const on = slot === null ? {} : { extra: slot };
+    const repoPath = this.repoPathOf(job, slot);
     const fail = (repo: string, err: unknown): void => {
       const error = err instanceof Error ? err.message : String(err);
-      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'card', repo, sha, restart: false, lines: [], error });
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'card', repo, sha, restart: false, lines: [], error, ...on });
     };
     try {
-      config = this.repos.config(job.repoPath);
+      config = this.repos.config(repoPath);
     } catch (err) {
-      fail(repoNameOf(job.repoPath, {}), err);
+      fail(repoNameOf(repoPath, {}), err);
       return;
     }
-    const repo = repoNameOf(job.repoPath, config);
+    const repo = repoNameOf(repoPath, config);
     try {
       mode = deployModeOf(config);
       recipe = recipeOf(config);
@@ -1358,14 +1368,17 @@ export class Runner {
       fail(repo, err);
       return;
     }
-    if (mode === 'off') return;
+    if (mode === 'off') {
+      if (multi) this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: false, lines: [], off: true, ...on });
+      return;
+    }
     if (recipe === null) {
-      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: false, lines: [] });
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: false, lines: [], ...on });
       return;
     }
     const steps = recipe.steps;
     if (this.opts.updatesByRelease === true && steps.some((s) => s.type === 'restart-self')) {
-      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: true, lines: [], byRelease: true });
+      this.sendPlan(job.id, { type: 'DeployPlanned', mode: 'none', repo, sha, restart: true, lines: [], byRelease: true, ...on });
       return;
     }
     const plan = (known: string | null, error?: string): void => {
@@ -1377,8 +1390,9 @@ export class Runner {
         restart: steps.some((s) => s.type === 'restart-self'),
         lines: steps.map((s) => s.name),
         ...(error === undefined ? {} : { error }),
+        ...on,
       });
-      if (known !== null && error === undefined && mode === 'card') void this.warnOfCheckout(job, config, known);
+      if (known !== null && error === undefined && mode === 'card') void this.warnOfCheckout(job, config, known, repoPath, slot);
     };
     if (sha !== null) {
       plan(sha);
@@ -1389,9 +1403,10 @@ export class Runner {
     const holds = mode === 'auto' && steps.some((s) => s.type === 'restart-self') && this.holdEarly(job.id, null);
     const planned = (known: string | null, error?: string): void => {
       plan(known, error);
-      if (holds && this.store.getJob(job.id)?.deploy?.state !== 'running') this.releaseHold(job.id);
+      const now = this.store.getJob(job.id);
+      if (holds && (now === null ? null : deployOfRepo(now, slot))?.state !== 'running') this.releaseHold(job.id);
     };
-    void this.readMergeSha(job).then(
+    void this.readMergeSha(job, slot).then(
       (read) => planned(read),
       (err: unknown) => planned(null, `couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`),
     );
@@ -1413,9 +1428,14 @@ export class Runner {
    * While the card asks: if the checkout would stop the deploy's first step, says so on the card now, so Nick needn't
    * press Deploy now to find out. Reads only, and says nothing it isn't sure of (`preflightDeploy`).
    */
-  private async warnOfCheckout(job: Job, config: RepoConfig, sha: string): Promise<void> {
-    const warning = await preflightDeploy(this.exec, job.repoPath, config, sha).catch(() => null);
-    if (warning !== null && !this.halted) this.dispatch(job.id, { type: 'DeployChecked', warning });
+  private async warnOfCheckout(job: Job, config: RepoConfig, sha: string, repoPath: string = job.repoPath, slot: string | null = null): Promise<void> {
+    const warning = await preflightDeploy(this.exec, repoPath, config, sha).catch(() => null);
+    if (warning !== null && !this.halted) this.dispatch(job.id, slot === null ? { type: 'DeployChecked', warning } : { type: 'DeployChecked', warning, extra: slot });
+  }
+
+  /** A repo's checkout: the job's own for the primary (`slot` null), an extra repo's for an extra (a job across repos, MR8). */
+  private repoPathOf(job: Job, slot: string | null): string {
+    return slot === null ? job.repoPath : (extraNamed(job, slot)?.repoPath ?? job.repoPath);
   }
 
   /**
@@ -1428,24 +1448,29 @@ export class Runner {
     this.rechecking = true;
     try {
       for (const job of this.store.allJobs()) {
-        const d = job.deploy ?? null;
-        if (d === null || d.sha === null || job.cleared !== null) continue;
-        const waiting = (d.state === 'asking' || d.state === 'not-now') && (d.warning ?? null) !== null;
-        const blocked = d.state === 'failed' && d.checkoutBlocked === true;
-        if (!waiting && !blocked) continue;
-        let config: RepoConfig;
-        try {
-          config = this.repos.config(job.repoPath);
-        } catch {
-          continue;
+        if (job.cleared !== null) continue;
+        for (const { repo: slot, deploy: d } of deploysOf(job)) {
+          if (d.sha === null) continue;
+          const waiting = (d.state === 'asking' || d.state === 'not-now') && (d.warning ?? null) !== null;
+          const blocked = d.state === 'failed' && d.checkoutBlocked === true;
+          if (!waiting && !blocked) continue;
+          const repoPath = this.repoPathOf(job, slot);
+          let config: RepoConfig;
+          try {
+            config = this.repos.config(repoPath);
+          } catch {
+            continue;
+          }
+          const warning = await preflightDeploy(this.exec, repoPath, config, d.sha).catch(() => null);
+          if (warning !== null || this.halted) continue;
+          // Read again: it may have been answered while git ran.
+          const fresh = this.store.getJob(job.id);
+          const now = fresh === null ? null : deployOfRepo(fresh, slot);
+          if (now === null || now.sha !== d.sha) continue;
+          const on = slot === null ? {} : { extra: slot };
+          if (now.state === 'failed') this.dispatch(job.id, { type: 'DeployUnblocked', ...on });
+          else this.dispatch(job.id, { type: 'DeployChecked', warning: null, ...on });
         }
-        const warning = await preflightDeploy(this.exec, job.repoPath, config, d.sha).catch(() => null);
-        if (warning !== null || this.halted) continue;
-        // Read again: it may have been answered while git ran.
-        const now = this.store.getJob(job.id)?.deploy ?? null;
-        if (now === null || now.sha !== d.sha) continue;
-        if (now.state === 'failed') this.dispatch(job.id, { type: 'DeployUnblocked' });
-        else this.dispatch(job.id, { type: 'DeployChecked', warning: null });
       }
     } finally {
       this.rechecking = false;
@@ -1457,33 +1482,39 @@ export class Runner {
     if (refused !== null && !this.halted) this.opts.notify?.(jobId, `deploy not planned: ${refused}`);
   }
 
-  private readMergeSha(job: Job): Promise<string> {
-    if (job.prUrl === null) return Promise.reject(new Error('the job has no PR link'));
-    if (hostOf(job.prUrl) === 'tfs') {
-      return this.tfsMerge(job).then((m) => {
-        if (!m.merged || m.sha === null) throw new Error(`${job.baseBranch} doesn't hold the job's branch yet, so there is no merge commit to deploy`);
+  private readMergeSha(job: Job, slot: string | null = null): Promise<string> {
+    const url = slot === null ? job.prUrl : prOf(job, slot).url;
+    if (url === null) return Promise.reject(new Error('the job has no PR link'));
+    const repoPath = this.repoPathOf(job, slot);
+    if (hostOf(url) === 'tfs') {
+      return this.tfsMerge(job, slot).then((m) => {
+        // A squash merge is never seen: the trunk holds no commit of the job's branch, so there is no merge commit to read, and the chain stops here.
+        if (!m.merged || m.sha === null) throw new Error(`${slot === null ? job.baseBranch : (extraNamed(job, slot)?.baseBranch ?? job.baseBranch)} doesn't hold the job's branch yet (a squash merge can't be read), so there is no merge commit to deploy`);
         return m.sha;
       });
     }
-    return mergeShaOf(this.exec, existsSync(job.repoPath) ? job.repoPath : undefined, job.prUrl);
+    return mergeShaOf(this.exec, existsSync(repoPath) ? repoPath : undefined, url);
   }
 
   /**
    * Runs the repo's recipe (`runDeploy`, as `ctl deploy` does) on the merge commit (read from the PR first if it isn't
    * known), reporting each step. A recipe ending in restart-self restarts the app once the deploy is recorded as done.
    */
-  private async deploy(jobId: string, known: string | null): Promise<void> {
+  private async deploy(jobId: string, known: string | null, slot: string | null = null): Promise<void> {
     const job = this.store.getJob(jobId);
     if (!job) return;
     let log: string | null = null;
     let sha = known;
+    // A job across repos deploys one repo at a time: the events name the extra, and the recipe, checkout and merge commit are that repo's (MR8).
+    const on = slot === null ? {} : { extra: slot };
+    const repoPath = this.repoPathOf(job, slot);
     const ended = (ok: boolean, steps: DeployStepRecord[], error: string | null, alreadyRunning = false, diagnosis?: LiveDiagnosis, checkoutBlocked = false): string | null =>
-      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}), ...(diagnosis ? { diagnosis } : {}), ...(checkoutBlocked ? { checkoutBlocked } : {}) });
+      this.dispatch(jobId, { type: 'DeployEnded', ok, steps, sha, log, error, ...(alreadyRunning ? { alreadyRunning } : {}), ...(diagnosis ? { diagnosis } : {}), ...(checkoutBlocked ? { checkoutBlocked } : {}), ...on });
     try {
-      const config = this.repos.config(job.repoPath);
+      const config = this.repos.config(repoPath);
       const recipe = recipeOf(config);
-      if (recipe === null) throw new Error(`the recipe for ${repoNameOf(job.repoPath, config)} is gone from repos.json`);
-      sha ??= await this.readMergeSha(job).catch((err: unknown) => {
+      if (recipe === null) throw new Error(`the recipe for ${repoNameOf(repoPath, config)} is gone from repos.json`);
+      sha ??= await this.readMergeSha(job, slot).catch((err: unknown) => {
         throw new Error(`couldn't read the merge commit from the PR: ${err instanceof Error ? err.message : String(err)}`);
       });
       if (this.halted) return;
@@ -1492,13 +1523,13 @@ export class Runner {
       const steps: DeployStepRecord[] = recipe.steps.map((s) => ({ line: s.name, state: 'pending', output: null }));
       let waitingFor: number | null = null;
       const report = (): void => {
-        if (!this.halted) this.dispatch(jobId, { type: 'DeployProgress', steps: steps.map((s) => ({ ...s })), waitingFor, sha: at, log });
+        if (!this.halted) this.dispatch(jobId, { type: 'DeployProgress', steps: steps.map((s) => ({ ...s })), waitingFor, sha: at, log, ...on });
       };
       const result = await runDeploy(
         { exec: this.exec, fetch: globalThis.fetch, dataDir: this.opts.dataDir, appData: process.env['APPDATA'], ...this.opts.deployTools },
         {
-          repoName: repoNameOf(job.repoPath, config),
-          repoPath: job.repoPath,
+          repoName: repoNameOf(repoPath, config),
+          repoPath,
           config,
           sha: at,
           dryRun: false,
@@ -1517,7 +1548,7 @@ export class Runner {
             report();
           },
           restartSelf: (waiting) =>
-            this.holdForRestart(jobId, at, job.repoPath, (count) => {
+            this.holdForRestart(jobId, at, repoPath, slot, (count) => {
               if (count === waitingFor) return;
               waitingFor = count;
               waiting(count);
@@ -1534,7 +1565,7 @@ export class Runner {
       const checkoutBlocked = !result.ok && failedIndex >= 0 && recipe.steps[failedIndex]?.type === 'ff-trunk';
       if (ended(result.ok, steps, error, result.alreadyRunning, result.diagnosis, checkoutBlocked) === null && result.restart) {
         try {
-          this.opts.restartApp?.(job.repoPath);
+          this.opts.restartApp?.(repoPath);
         } catch (err) {
           this.opts.notify?.(jobId, `couldn't restart ARIADNE: ${err instanceof Error ? err.message : String(err)}`);
           this.releaseRestart(jobId);
@@ -1544,7 +1575,8 @@ export class Runner {
     } catch (err) {
       if (this.halted) return;
       const error = err instanceof Error ? err.message : String(err);
-      const steps = (this.store.getJob(jobId)?.deploy?.steps ?? []).map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
+      const fresh = this.store.getJob(jobId);
+      const steps = ((fresh === null ? null : deployOfRepo(fresh, slot))?.steps ?? []).map((s) => (s.state === 'running' ? { ...s, state: 'failed' as const } : s));
       ended(false, steps, error);
     }
     // A restart that didn't happen lets the queue start again. Only this deploy's own hold: another job's deploy
@@ -1556,13 +1588,13 @@ export class Runner {
    * Starts a job's deploy once any other deploy of the same checkout has ended, so two merges of one repo never run
    * their recipes side by side (git's index lock, overlapping builds, an older commit finishing last).
    */
-  private queueDeploy(job: Job, sha: string | null): void {
-    this.queueOnCheckout(job, () => this.deploy(job.id, sha));
+  private queueDeploy(job: Job, sha: string | null, slot: string | null = null): void {
+    this.queueOnCheckout(job, () => this.deploy(job.id, sha, slot), this.repoPathOf(job, slot));
   }
 
-  /** Runs `work` once nothing else is deploying or realigning this checkout's repo. */
-  private queueOnCheckout(job: Job, work: () => Promise<void>): void {
-    const key = repoKey(job.repoPath);
+  /** Runs `work` once nothing else is deploying or realigning this checkout's repo (`repoPath`: the job's own unless a repo of a job across repos). */
+  private queueOnCheckout(job: Job, work: () => Promise<void>, repoPath: string = job.repoPath): void {
+    const key = repoKey(repoPath);
     const before = this.deploys.get(key) ?? Promise.resolve();
     const tracked: Promise<void> = before
       .catch(() => {})
@@ -1578,18 +1610,21 @@ export class Runner {
    * result, with what ran, is the job's `DeployRealigned` (on the job's record, and appended to the failed attempt's log).
    * On ok the machine runs the deploy again from its first step. Never throws.
    */
-  private async realign(jobId: string, live: string, to: string): Promise<void> {
+  private async realign(jobId: string, live: string, to: string, slot: string | null = null): Promise<void> {
     const job = this.store.getJob(jobId);
     if (!job) return;
+    const repoPath = this.repoPathOf(job, slot);
+    const d = deployOfRepo(job, slot);
+    const on = slot === null ? {} : { extra: slot };
     let result: Awaited<ReturnType<typeof realignHost>>;
     try {
-      result = await realignHost({ exec: this.exec }, { repoPath: job.repoPath, config: this.repos.config(job.repoPath), live, to, logFile: job.deploy?.log ?? null });
+      result = await realignHost({ exec: this.exec }, { repoPath, config: this.repos.config(repoPath), live, to, logFile: d?.log ?? null });
     } catch (err) {
       result = { ok: false, host: '', to, commands: [], result: err instanceof Error ? err.message : String(err) };
     }
     if (this.halted) return;
-    const host = result.host || (job.deploy?.diagnosis?.host ?? 'the host');
-    this.dispatch(jobId, { type: 'DeployRealigned', ok: result.ok, host, to: result.to, commands: result.commands, result: result.result });
+    const host = result.host || (d?.diagnosis?.host ?? 'the host');
+    this.dispatch(jobId, { type: 'DeployRealigned', ok: result.ok, host, to: result.to, commands: result.commands, result: result.result, ...on });
   }
 
   /**
@@ -1742,13 +1777,15 @@ export class Runner {
    * `waiting` 0 as it goes (the job then says it is restarting). `not-needed`, with no wait, when the app already runs
    * `sha` or a later commit. Refused in the dev host, which has no way to start the app again.
    */
-  private async holdForRestart(jobId: string, sha: string, checkout: string, waiting: (count: number) => void): Promise<void | 'not-needed'> {
+  private async holdForRestart(jobId: string, sha: string, checkout: string, slot: string | null, waiting: (count: number) => void): Promise<void | 'not-needed'> {
     if (!this.opts.restartApp) throw new Error('restart-self runs only in the app run from its checkout, not the dev host or an installed copy: restart ARIADNE by hand');
     if (await this.alreadyRuns(sha, checkout)) return 'not-needed';
     // restartWhenIdle runs synchronously up to its first await: the hold is taken and the count reported, so the deploy
     // is already held when Force restart now looks. With nothing running nothing is held, and nothing is stopped.
     const waited = this.restartWhenIdle(jobId, waiting);
-    if (this.store.getJob(jobId)?.deploy?.force === true && restartHeld(this.store.getJob(jobId)?.deploy)) {
+    const held = this.store.getJob(jobId);
+    const heldDeploy = held === null ? null : deployOfRepo(held, slot);
+    if (heldDeploy?.force === true && restartHeld(heldDeploy)) {
       const why = this.restartNow(jobId);
       // A refusal (a PR being opened) leaves the restart waiting as normal; the held block's button stays available.
       if (why !== null) this.opts.notify?.(jobId, `Force restart now: ${why}`);
@@ -1837,7 +1874,7 @@ export class Runner {
     } else {
       const job = this.store.getJob(jobId);
       if (!job) return `no job ${jobId}`;
-      if (!restartHeld(job.deploy) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
+      if (!deploysOf(job).some((d) => restartHeld(d.deploy)) || this.restartHeldBy !== jobId) return "this job's restart isn't waiting for running steps";
     }
     const running = this.store.allJobs().filter((j) => j.running && j.id !== jobId);
     if (running.some((j) => j.step === 'open-pr')) return OPENING_PR_REFUSAL;
@@ -1947,6 +1984,8 @@ export class Runner {
   async mergeNow(jobId: string): Promise<string | null> {
     const job = this.store.getJob(jobId);
     if (!job) return `no job ${jobId}`;
+    // A job across repos has no single Merge: Merge all merges them in order, with each deploy (MR8).
+    if (extrasOf(job).length > 0) return this.mergeAll(jobId);
     if (job.prUrl !== null && !isGitHubPr(job.prUrl)) return `only GitHub PRs merge from ARIADNE: open ${job.prUrl} to merge it there`;
     if (!(await this.readPrMerge(jobId, { force: true }))) {
       // No fresh reading, so nothing merges on an old one. Say why when the job says it (a step on it, a merge going).
@@ -1960,10 +1999,88 @@ export class Runner {
     return this.store.getJob(jobId)?.mergeError ?? null;
   }
 
-  /** Nick arms Merge when checks pass, read fresh first, or cancels it. Returns why not, or null. */
+  /**
+   * Nick arms Merge when checks pass, read fresh first, or cancels it. Returns why not, or null. For a job across repos every repo is read
+   * and armed, and the chain merges them in the owner's order as each passes (MR8).
+   */
   async mergeWhenReady(jobId: string, on: boolean): Promise<string | null> {
+    const job = this.store.getJob(jobId);
+    if (job !== null && extrasOf(job).length > 0) {
+      if (!on) return this.dispatch(jobId, { type: 'MergeWhenReady', on });
+      if (!(await this.readUnmergedPrs(jobId))) return "couldn't read every PR just now: try again";
+      return this.dispatch(jobId, { type: 'MergeWhenReady', on, chain: this.chainOrder(this.mustGetJob(jobId)) });
+    }
     if (on && !(await this.readPrMerge(jobId, { force: true }))) return "couldn't read the PR just now: try again";
     return this.dispatch(jobId, { type: 'MergeWhenReady', on });
+  }
+
+  /** Reads every repo's PR that has not merged, fresh. True only if every read was made. */
+  private async readUnmergedPrs(jobId: string): Promise<boolean> {
+    const job = this.store.getJob(jobId);
+    if (job === null) return false;
+    const reads = this.repoSlots(job)
+      .filter((s) => prOf(job, s.extra).url !== null && !repoMerged(job, s.extra))
+      .map((s) => this.readPrMerge(jobId, { force: true, ...(s.extra === null ? {} : { repo: s.extra }) }));
+    return (await Promise.all(reads)).every(Boolean);
+  }
+
+  /** The primary's name and every repo's name in the owner's merge order, from the job's rows (the stored `after` chain): what the chain's events carry. */
+  private chainOrder(job: Job): { primary: string; order: string[] } {
+    const slots = this.repoSlots(job);
+    return { primary: (slots.find((s) => s.extra === null) as RepoSlot).name, order: slots.map((s) => s.name) };
+  }
+
+  /**
+   * Nick's Merge all (D41, MR8): every PR not yet merged is read fresh, then the machine refuses the whole action, naming the first repo whose
+   * PR can't merge, or starts the chain: merge, read the merge commit, run that repo's deploy and wait for it, then the next. Returns why
+   * not, or null once the chain has started (it runs on its own). From a stopped chain it is Retry from the repo it stopped at.
+   */
+  async mergeAll(jobId: string): Promise<string | null> {
+    const job = this.store.getJob(jobId);
+    if (!job) return `no job ${jobId}`;
+    if (extrasOf(job).length === 0) return 'only a job across repos merges all its PRs';
+    if (!(await this.readUnmergedPrs(jobId))) return "couldn't read every PR just now, so nothing was merged: try again";
+    return this.dispatch(jobId, { type: 'MergeAll', ...this.chainOrder(this.mustGetJob(jobId)) });
+  }
+
+  /**
+   * One repo's merge in the chain (the MergeRepo effect): the PR is read fresh, and only if it is still safe to merge (`repoMergeBlock`, the
+   * rule the preflight used) does `gh pr merge` run; then the merge commit is read and RepoMergeEnded sent. A repo that is no longer safe ends
+   * the chain there, with why: nothing is merged on an old reading, and nothing is ever reverted.
+   */
+  private async mergeChainRepo(jobId: string, slot: string | null): Promise<void> {
+    const end = (event: { ok: boolean; sha?: string; error?: string }): void => {
+      if (!this.halted) this.dispatch(jobId, { type: 'RepoMergeEnded', repo: slot, ...event });
+    };
+    const first = this.store.getJob(jobId);
+    if (!first) return;
+    if (!(await this.readPrMerge(jobId, { force: true, ...(slot === null ? {} : { repo: slot }) }))) {
+      end({ ok: false, error: "couldn't read the PR just now, so nothing was merged: Retry" });
+      return;
+    }
+    const job = this.store.getJob(jobId);
+    const url = job === null ? null : prOf(job, slot).url;
+    if (job === null || url === null) return;
+    // The chain's own merge flag is set while this runs: judge the PR as it would be without it.
+    const why = repoMergeBlock(withRepoPr(job, slot, { merging: null }), slot);
+    if (why !== null) {
+      end({ ok: false, error: why });
+      return;
+    }
+    const path = this.repoPathOf(job, slot);
+    const cwd = existsSync(path) ? path : undefined;
+    try {
+      await mergePr(this.exec, cwd, url);
+    } catch (err) {
+      end({ ok: false, error: err instanceof Error ? err.message : String(err) });
+      return;
+    }
+    let sha: string | null = null;
+    for (let i = 0; i < MERGE_SHA_TRIES && sha === null && !this.halted; i++) {
+      if (i > 0) await new Promise((r) => setTimeout(r, this.opts.mergeShaRetryMs ?? MERGE_SHA_RETRY_MS));
+      sha = await prMergeState(this.exec, cwd, url).then((s) => (s.merged ? s.sha : null)).catch(() => null);
+    }
+    end(sha === null ? { ok: true } : { ok: true, sha });
   }
 
   /**
@@ -1973,14 +2090,25 @@ export class Runner {
   mergeQuestion(jobId: string, whenChecksPass = false): string {
     const job = this.store.getJob(jobId);
     if (!job?.prUrl) return 'No PR is open.';
+    // A job across repos asks once for all its PRs, naming each in order with the deploy that follows it (MR8).
+    if (extrasOf(job).length > 0) {
+      const steps: ChainStep[] = this.repoSlots(job)
+        .filter((s) => !repoMerged(job, s.extra) && prOf(job, s.extra).url !== null)
+        .map((s) => {
+          const url = prOf(job, s.extra).url as string;
+          return { name: s.name, prUrl: url, trunk: extraNamed(job, s.extra ?? '')?.baseBranch ?? job.baseBranch, follow: followLine(this.followOf(job, s.extra)), byHand: !isGitHubPr(url) };
+        });
+      return mergeAllQuestion(steps, whenChecksPass);
+    }
     return mergeQuestion({ prUrl: job.prUrl, trunk: job.baseBranch, follow: this.followOf(job), whenChecksPass });
   }
 
-  private followOf(job: Job): MergeFollow {
+  private followOf(job: Job, slot: string | null = null): MergeFollow {
     let config: RepoConfig = {};
+    const repoPath = this.repoPathOf(job, slot);
     try {
-      config = this.repos.config(job.repoPath);
-      const repo = repoNameOf(job.repoPath, config);
+      config = this.repos.config(repoPath);
+      const repo = repoNameOf(repoPath, config);
       const recipe = recipeOf(config);
       const mode = deployModeOf(config);
       if (mode === 'off' || recipe === null) return { mode: 'none', repo, restart: false };
@@ -1989,7 +2117,7 @@ export class Runner {
       return { mode, repo, restart };
     } catch {
       // Settings that don't read: the deploy will fail on its card and wait on Nick, so it asks.
-      return { mode: 'card', repo: repoNameOf(job.repoPath, config), restart: false };
+      return { mode: 'card', repo: repoNameOf(repoPath, config), restart: false };
     }
   }
 
@@ -2019,6 +2147,8 @@ export class Runner {
   watchArmed(): void {
     for (const job of this.store.allJobs()) {
       if ((job.mergeWhenReady ?? null) !== null && job.cleared === null) void this.readPrMerge(job.id, { force: true });
+      // A job across repos armed with Merge when checks pass: every repo's PR is read, and the chain merges each as its turn comes.
+      else if (job.chain?.armed === true && job.chain.stopped === null && job.cleared === null) void this.readJobPrMerges(job.id, { force: true });
     }
   }
 
@@ -2030,9 +2160,9 @@ export class Runner {
   }
 
   /** Nick's "It is merged": the PR's merge state is read fresh first, and the machine refuses it while it conflicts. */
-  async markMerged(jobId: string): Promise<string | null> {
-    await this.readPrMerge(jobId, { force: true });
-    return this.dispatch(jobId, { type: 'PrMerged' });
+  async markMerged(jobId: string, repo: string | null = null): Promise<string | null> {
+    await this.readPrMerge(jobId, { force: true, ...(repo === null ? {} : { repo }) });
+    return this.dispatch(jobId, repo === null ? { type: 'PrMerged' } : { type: 'PrMerged', repo });
   }
 
   /**
