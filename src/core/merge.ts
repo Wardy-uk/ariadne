@@ -3,6 +3,7 @@
 // so the button and the machine can't disagree.
 
 import { type Job, hasOpenPr, isGitHubPr, prNumberOf } from './job.js';
+import { extrasOf } from './multirepo.js';
 
 /** The job is at its open PR with nothing on it: no step, not cleared. */
 export function atOpenPr(job: Job): boolean {
@@ -19,7 +20,11 @@ interface Block {
 
 const block = (reason: string, more: Partial<Block> = {}): Block => ({ reason, pending: false, givesUp: false, ...more });
 
+/** A job across repos merges its PRs in order, all of them: the chain is a later part's (MR8), so no single merge is offered meanwhile. */
+export const MERGE_ALL_LATER = "A job across repos merges all its PRs in order: that isn't built yet, so merge them on their own pages";
+
 function blockOf(job: Job): Block | null {
+  if (extrasOf(job).length > 0) return block(MERGE_ALL_LATER);
   if (!hasOpenPr(job)) return block('No PR is open');
   if (job.step !== null || job.running) return block(`${job.step ?? 'A step'} is on the job: wait for it to end`);
   if (job.cleared !== null) return block('The job is cleared from the board');

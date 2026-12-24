@@ -216,6 +216,7 @@ describe('only Nick merges (check 9)', () => {
     DeployRealign: { type: 'DeployRealign', to: SHA },
     DeployRealigned: { type: 'DeployRealigned', ok: true, host: 'pi5', to: SHA, commands: [], result: 'moved' },
     PrMergeRead: { type: 'PrMergeRead', state: 'mergeable', files: [], pr: 'open', checks: checks() },
+    RepoPrOpened: { type: 'RepoPrOpened', repo: null, prUrl: 'https://github.com/o/r/pull/1' },
     MergePr: { type: 'MergePr' },
     MergeWhenReady: { type: 'MergeWhenReady', on: true },
     MergeEnded: { type: 'MergeEnded', ok: true, sha: SHA },

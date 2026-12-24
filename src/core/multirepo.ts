@@ -116,6 +116,112 @@ export function reposOf(job: Job, primaryName: string): JobRepo[] {
   ];
 }
 
+/** The extra repo a name stands for (ignoring case), or null: the primary has no name here, it is `repo` null. */
+export function extraNamed(job: Job, name: string): ExtraRepo | null {
+  return extrasOf(job).find((x) => x.name.toLowerCase() === name.toLowerCase()) ?? null;
+}
+
+/** One repo's PR state: the primary's from the job's own fields (`repo` null), an extra's from its own slot. */
+export function prOf(job: Job, repo: string | null): RepoPr {
+  if (repo === null) return primaryPrOf(job);
+  return extraNamed(job, repo)?.pr ?? emptyRepoPr();
+}
+
+/**
+ * The job with one extra's PR state changed: only that extra's slot, never the primary's fields (`prUrl`, `prMerge`, ... stay the
+ * job's own), so a single-repo job is returned as it was. A name the job doesn't have changes nothing.
+ */
+export function withExtraPr(job: Job, repo: string, patch: Partial<RepoPr>): Job {
+  const extras = extrasOf(job);
+  const at = extras.findIndex((x) => x.name.toLowerCase() === repo.toLowerCase());
+  if (at < 0) return job;
+  const x = extras[at] as ExtraRepo;
+  return { ...job, extras: extras.map((e, i) => (i === at ? { ...x, pr: { ...(x.pr ?? emptyRepoPr()), ...patch } } : e)) };
+}
+
+/** One repo's PR that conflicts with its trunk; the primary is named by the caller (the job stores a path), an extra by its name. */
+export interface RepoConflict {
+  /** The repo's name: an extra's, or `primaryName` for the primary. */
+  repo: string;
+  /** Null for the primary, as an event carries it. */
+  extra: string | null;
+  trunk: string;
+  files: string[];
+}
+
+/**
+ * Every repo of a job across repos whose open PR conflicts with its own trunk, by that repo's last read, in order (the primary first).
+ * Null for a single-repo job, so it says nothing there: `conflictOf` is its own. A repo away from its PR, or with none, never conflicts.
+ */
+export function repoConflictsOf(job: Job, primaryName: string): RepoConflict[] | null {
+  const extras = extrasOf(job);
+  if (extras.length === 0) return null;
+  if (job.stage !== 'pr') return [];
+  const out: RepoConflict[] = [];
+  if (job.prUrl !== null && job.prMerge?.state === 'conflicts') out.push({ repo: primaryName, extra: null, trunk: job.baseBranch, files: job.prMerge.files });
+  for (const x of extras) {
+    if (x.pr?.url != null && x.pr.merge?.state === 'conflicts') out.push({ repo: x.name, extra: x.name, trunk: x.baseBranch, files: x.pr.merge.files });
+  }
+  return out;
+}
+
+/** The repo's base branch (its PR's target): the job's own for the primary (`repo` null), an extra's for an extra. */
+export function baseOf(job: Job, repo: string | null): string {
+  return repo === null ? job.baseBranch : (extraNamed(job, repo)?.baseBranch ?? job.baseBranch);
+}
+
+/** A repo with the one thing the order check needs: whether merging it restarts ARIADNE. */
+export interface OrderRepo {
+  name: string;
+  after: string | null;
+  restarts: boolean;
+}
+
+/**
+ * Why an order can't stand, or null (docs/multi-repo.md, "One pull request per repo, in an order"): a repo whose deploy recipe
+ * restarts ARIADNE must merge last, because the restart quits the app and nothing may be left to merge after it. Judged on the
+ * order as the owner fixed it (`after` names the repo that merges before; the list's own order, stable, otherwise), never on
+ * one the step proposes. A loop is its own refusal. Pure.
+ */
+export function restartOrderProblem(repos: readonly OrderRepo[]): string | null {
+  if (repos.length < 2) return null;
+  const placed: OrderRepo[] = [];
+  while (placed.length < repos.length) {
+    const next = repos.find((r) => !placed.includes(r) && (r.after === null || placed.some((o) => o.name.toLowerCase() === (r.after as string).toLowerCase())));
+    if (next === undefined) return `the repos' merge order has a loop (${repos.map((r) => r.name).join(', ')}): the owner's order can't be followed`;
+    placed.push(next);
+  }
+  const names = placed.map((r) => r.name);
+  const restarting = placed.findIndex((r) => r.restarts);
+  if (restarting >= 0 && restarting < placed.length - 1) {
+    const last = placed[placed.length - 1] as OrderRepo;
+    return (
+      `${(placed[restarting] as OrderRepo).name}'s deploy restarts ARIADNE, so it must merge last, but the order is ${names.join(', then ')}: ` +
+      `the restart would quit the app with ${last.name}${placed.length - restarting > 2 ? ' and others' : ''} still to merge. ` +
+      `Change the job's repo order so ${(placed[restarting] as OrderRepo).name} comes last, and plan again`
+    );
+  }
+  return null;
+}
+
+/** A title's ending for repo `n` of `m` in merge order: "(2 of 3: beta)". */
+export function prTitleEnding(n: number, m: number, repo: string): string {
+  return `(${n} of ${m}: ${repo})`;
+}
+
+/**
+ * The sentence a repo's PR body carries about its siblings, in words and no links (links to the others go on the card): the order, and
+ * which repos merge before and after this one. `names` are the repos in merge order and `index` is this one's place.
+ */
+export function siblingNote(names: readonly string[], index: number): string {
+  const lines = [`This is PR ${index + 1} of ${names.length} for one piece of work across ${names.length} repos. They merge in this order: ${names.join(', then ')}.`];
+  const before = names.slice(0, index);
+  const after = names.slice(index + 1);
+  if (before.length > 0) lines.push(`${before.join(' and ')} must merge before this one.`);
+  if (after.length > 0) lines.push(`${after.join(' and ')} ${after.length === 1 ? 'merges' : 'merge'} after it.`);
+  return lines.join(' ');
+}
+
 /** Where a `Job` field stands for multi-repo: kept per repo from this part (`now`), or a later part's to move (`later`). */
 export interface PerRepoField {
   field: keyof Job;
@@ -142,7 +248,7 @@ export const PER_REPO_FIELDS: readonly PerRepoField[] = [
   { field: 'mergeWhenReady', slot: 'now', part: 'MR8', why: 'armed for each repo, merging in order as each passes (`RepoPr.mergeWhenReady`)' },
   { field: 'merging', slot: 'now', part: 'MR8', why: "each repo's merge is its own `gh pr merge` (`RepoPr.merging`)" },
   { field: 'mergeError', slot: 'now', part: 'MR8', why: "each repo's own refusal (`RepoPr.mergeError`)" },
-  { field: 'mirrorIssues', slot: 'later', part: 'MR7', why: "a mirror is a remote of one repo: `MirrorIssue` gains the repo's name" },
+  { field: 'mirrorIssues', slot: 'later', part: 'MR8', why: "a mirror is a remote of one repo: `MirrorIssue` gains the repo's name" },
   { field: 'planSize', slot: 'now', part: 'MR5', why: 'measured per repo and for the whole job (`PlanSize.job`)' },
   { field: 'sizeOverrides', slot: 'now', part: 'MR5', why: "each breach names its repo, or 'whole job' (`Breach.repo`, `Breach.wholeJob`)" },
   { field: 'outcome', slot: 'later', part: 'MR4', why: "a hand-off's branch is one per repo" },

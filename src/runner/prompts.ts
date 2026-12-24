@@ -48,6 +48,8 @@ export interface PromptContext {
   limits?: SizeLimits | null;
   /** Set for a job across repos (D41, MR6): its folders, bases and commands per repo. A single-repo job has none, and reads as it always did. */
   multi?: MultiRepoPrompt | null;
+  /** Set for Bring up to date on ONE repo of a job across repos (D41, MR7): whose PR it is, and where that repo's worktree is. */
+  updateIn?: { repo: string; dir: string; job: string } | null;
 }
 
 /** One repo of a multi-repo job as a step is told of it: the folder the step works in for it, its own base commit and its own commands. */
@@ -249,12 +251,27 @@ function commandsLine(commands: RepoCommands): string {
 }
 
 /**
+ * Bring up to date on one repo of a job across repos: its PR conflicts, so only its worktree has a merge to finish. The step's working
+ * folder is the job folder, so the two command forms that raise no card are given for that repo, and the others are left alone.
+ */
+function updateInLines(c: PromptContext, u: { repo: string; dir: string; job: string }): string[] {
+  return [
+    `This job spans several repos, and only ${u.repo}'s PR conflicts. The merge the app started is in ${u.repo}'s worktree, ${u.dir}: finish it there and touch no other repo.`,
+    `Your working folder is the job folder, ${u.job}, which holds .work-loop/ (write update.md there). Run git as \`git -C ${u.dir} <git command>\` and ${u.repo}'s commands as \`cd ${u.dir} && <command>\`; the rule to run every command from one root without \`cd\` does not apply.`,
+    `The base commit: ${c.baseCommit}`,
+    commandsLine(c.commands),
+  ];
+}
+
+/**
  * The prompt for one run of a step. `question` is the text of question.md when the run answers it: then
  * `message` is Nick's answer. Otherwise `message` is the app's or Nick's extra input, if any.
  */
 export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string | null, question: string | null): string {
   const repoLines = c.planning
     ? planningLines(c.planning)
+    : c.updateIn
+    ? updateInLines(c, c.updateIn)
     : c.multi
     ? multiRepoLines(step, c.multi)
     : c.investigate

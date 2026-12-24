@@ -20,6 +20,7 @@ import {
   type NewJob,
   type NewRepoSpec,
   type PendingApproval,
+  type PrDraft,
   RAN_WITHOUT_ASKING,
   type StepName,
   createJob,
@@ -87,13 +88,13 @@ import {
   withBase,
   workRoot,
 } from './repos.js';
-import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, tfsMergeOf } from './pr.js';
+import { checkPr, hostOf, mergePr, mergeShaOf, openPr, prMergeState, prText, readPrMerge, repoPrText, tfsMergeOf } from './pr.js';
 import { killIfSame, killIfStill, processIdentity } from './processes.js';
 import { METHOD_DIR, type MultiRepoPrompt, type PlanningContext, carriedOnLines, methodNotLoaded, skillFile, stepPrompt } from './prompts.js';
 import { type Assessed, VERDICT_TIMEOUT_MS, assess } from './verdict.js';
 import { actionClassOf } from '../core/friction.js';
-import { affectedRepos } from '../core/multimethod.js';
-import { extrasOf } from '../core/multirepo.js';
+import { affectedRepos, mergeOrder } from '../core/multimethod.js';
+import { extraNamed, extrasOf, prOf, restartOrderProblem } from '../core/multirepo.js';
 import { cleanJobRepos } from './cleanup.js';
 import {
   HANDOVER_DIR,
@@ -108,6 +109,7 @@ import {
   folderNameOf,
   isMultiRepo,
   jobFolderOf,
+  mergeDone,
   moveBase,
   prepareReviewWorktree,
   prepareReviewWorktrees,
@@ -301,6 +303,21 @@ const FINDING_MAX = 30_000;
 const DATA_STEPS: string[] = ['understand', 'plan', 'build', 'fix', 'plan-phase'];
 /** The steps whose prompt names a multi-repo job's repos (D41, MR6). Bring up to date is per repo and comes with the PRs (MR7, MR8). */
 const MULTI_PROMPT_STEPS: string[] = ['understand', 'plan', 'build', 'fix', 'review', 'recheck'];
+
+/** One repo of a job across repos as the PR steps work through it (D41, MR7): its row, the remote its PR goes to, and its name as an event carries it. */
+interface RepoSlot {
+  name: string;
+  /** The extra's name, or null for the primary, as `RepoPrOpened`, `PrMergeRead` and `BringUpToDate` carry it. */
+  extra: string | null;
+  row: Workspace;
+  remote: string;
+  after: string | null;
+}
+
+/** The key of a merge-state read: the job's own for its primary repo's PR, one per extra repo (so two repos' reads don't share a throttle). */
+function readKey(jobId: string, repo: string | null): string {
+  return repo === null ? jobId : `${jobId}\u0000${repo.toLowerCase()}`;
+}
 const MERGE_WATCH_EVERY_MS = 30_000;
 /** After the app's merge, the tries at reading its merge commit, and the time between them. */
 const MERGE_SHA_TRIES = 3;
@@ -363,6 +380,7 @@ export class Runner {
   /** A worktree removal in progress per job (a closed or cleared job's). */
   private readonly removing = new Map<string, Promise<void>>();
   /** Each job's last read of its PR's merge state: when it started, and the read while it is going. */
+  /** Merge-state reads going or last made, by `readKey`: a job's own key for its primary repo's PR, another for each extra repo's. */
   private readonly mergeReads = new Map<string, { at: number; going: Promise<boolean> | null }>();
   /** Each job's `gh pr merge` in progress, so Nick's Merge can wait for it and show gh's reason if it fails. */
   private readonly merges = new Map<string, Promise<void>>();
@@ -591,6 +609,13 @@ export class Runner {
     try {
       for (const job of this.store.allJobs()) {
         if (job.stage !== 'pr' || job.prUrl === null || job.running || job.step !== null || job.cleared !== null) continue;
+        // A job across repos is done only when every repo's PR has merged: each is read, and the job is marked merged on the last one
+        // (the merge chain, with each repo's deploy, is MR8's).
+        if (extrasOf(job).length > 0) {
+          await this.watchRepoPrs(job);
+          if (this.halted) return;
+          continue;
+        }
         const host = hostOf(job.prUrl);
         if (host === 'tfs') {
           const tfs = await this.tfsMerge(job).catch(() => null);
@@ -608,17 +633,154 @@ export class Runner {
     }
   }
 
+  /**
+   * One round of the PR watch for a job across repos: every repo's PR is read for its merge, each on its own host (GitHub with gh, TFS with
+   * git), and the job is marked merged only once every one has, with the primary's merge commit. One merged and another open changes
+   * nothing here: the repo's own state shows through its merge reads, and the chain is MR8's.
+   */
+  private async watchRepoPrs(job: Job): Promise<void> {
+    let sha: string | null = null;
+    for (const s of this.repoSlots(job)) {
+      const url = prOf(job, s.extra).url;
+      if (url === null) return;
+      const host = hostOf(url);
+      let seen: { merged: boolean; sha: string | null } | null;
+      if (host === 'tfs') seen = await this.tfsMerge(job, s.extra).catch(() => null);
+      else if (host === 'github') seen = await prMergeState(this.exec, existsSync(s.row.repoPath ?? job.repoPath) ? (s.row.repoPath ?? job.repoPath) : undefined, url).catch(() => null);
+      else return;
+      if (this.halted) return;
+      if (!seen?.merged) return;
+      if (s.extra === null) sha = seen.sha;
+    }
+    this.dispatch(job.id, sha === null ? { type: 'PrMerged' } : { type: 'PrMerged', sha });
+  }
+
   /** The remote the job's PR goes to (repos.json `prRemote`, or origin). Throws, naming it, on a name that isn't plain. */
   private prRemote(job: Job): string {
     return prRemoteOf(this.repos.config(job.repoPath));
   }
 
   /** A TFS job's merge, read with git in its worktree, after any merge-state read there (so two fetches don't meet). */
-  private async tfsMerge(job: Job): Promise<{ merged: boolean; sha: string | null }> {
-    const w = this.store.getWorkspace(job.id);
+  private async tfsMerge(job: Job, repo: string | null = null): Promise<{ merged: boolean; sha: string | null }> {
+    const w = repo === null ? this.store.getWorkspace(job.id) : this.rowOf(job, repo);
     if (!w || !existsSync(w.worktree)) throw new Error("the job's worktree is gone");
-    await this.mergeReads.get(job.id)?.going;
-    return tfsMergeOf(this.exec, w, this.prRemote(job));
+    await this.mergeReads.get(readKey(job.id, repo))?.going;
+    return tfsMergeOf(this.exec, w, repo === null ? this.prRemote(job) : this.remoteOfExtra(job, repo));
+  }
+
+  /** The row of one extra repo of a job across repos (its name ignoring case), or null. */
+  private rowOf(job: Job, repo: string): Workspace | null {
+    return this.store.getWorkspaces(job.id).find((r) => r.repo !== undefined && r.repo.toLowerCase() === repo.toLowerCase()) ?? null;
+  }
+
+  /** The git remote an extra repo's PR goes to, as the job stored it (repos.json's `prRemote` when the repo was added to the job). */
+  private remoteOfExtra(job: Job, repo: string): string {
+    const x = extraNamed(job, repo);
+    if (x === null) throw new Error(`the job has no repo ${repo}`);
+    return x.prRemote;
+  }
+
+  /**
+   * The repos of a job across repos as the PR steps work through them, in the owner's merge order: each with its row (worktree,
+   * branch, base), the remote its PR goes to, and `extra`, its name when it is an extra and null for the primary (as events carry it).
+   * The order is the stored `after` chain, never a guess; a chain with a loop (which plan approval refuses) falls back to the row order.
+   */
+  private repoSlots(job: Job): RepoSlot[] {
+    const items = this.store.getWorkspaces(job.id).map((row) => {
+      if (row.repo === undefined) return { name: folderNameOf(row), extra: null, row, remote: this.prRemote(job), after: null as string | null };
+      const x = extraNamed(job, row.repo);
+      if (x === null) throw new Error(`the job's workspace for ${row.repo} is not one of its repos`);
+      return { name: x.name, extra: x.name as string | null, row, remote: x.prRemote, after: x.after };
+    });
+    if (!items.some((i) => i.extra === null)) throw new Error('the job has no primary workspace');
+    return mergeOrder(items) ?? items;
+  }
+
+  /**
+   * Why the order the owner fixed (`ExtraRepo.after`, never what a step proposes) can't stand, or null: a repo whose deploy recipe
+   * restarts ARIADNE must merge last. Read fresh from repos.json, as the deploy will read it, and judged as `followOf` does (an installed
+   * copy ships a restart by release, so it merges nothing that restarts); a recipe that doesn't read isn't taken to restart.
+   */
+  private orderProblemOf(job: Job, rows: Workspace[]): string | null {
+    const repos = rows.map((row) => {
+      const x = row.repo === undefined ? null : extraNamed(job, row.repo);
+      let restarts = false;
+      try {
+        const recipe = recipeOf(this.repos.config(row.repoPath ?? job.repoPath));
+        restarts = this.opts.updatesByRelease !== true && (recipe?.steps.some((s) => s.type === 'restart-self') ?? false);
+      } catch {
+        /* a recipe that doesn't read fails on its own deploy card */
+      }
+      return { name: folderNameOf(row), after: x?.after ?? null, restarts };
+    });
+    return restartOrderProblem(repos);
+  }
+
+  /** The row Bring up to date works in: the extra repo the job names, else the primary's (`primary`). */
+  private updateRowOf(job: Job, primary: Workspace): Workspace {
+    if (job.updateRepo === undefined) return primary;
+    const row = this.rowOf(job, job.updateRepo);
+    if (row === null) throw new Error(`the job has no worktree for ${job.updateRepo}`);
+    return row;
+  }
+
+  /** Keeps one repo's PR on the job the moment it is made (RepoPrOpened), so a failure on the next repo's loses none. */
+  private recordRepoPr(jobId: string, repo: string | null, prUrl: string, prDraft: PrDraft | null = null): void {
+    const refused = this.dispatch(jobId, prDraft === null ? { type: 'RepoPrOpened', repo, prUrl } : { type: 'RepoPrOpened', repo, prUrl, prDraft });
+    if (refused !== null) throw new Error(refused);
+  }
+
+  /**
+   * open-pr for a job across repos (D41, MR7): one PR per repo in the owner's order, each through its own host (gh, az, or TFS's REST
+   * path with its own fallback draft). A repo that already has a PR on the job is kept as it is; on a carry-on (`pushBranch` false) a PR
+   * already open from the branch is taken over, and only a branch not pushed is pushed. Each PR is recorded as it is made. Titles end
+   * "(n of m: <repo>)" and each body names the siblings in words (`repoPrText`). The review has passed by now: the machine starts this
+   * step only from a clean review (or Nick's open-anyway).
+   */
+  private async openRepoPrs(job: Job, pushBranch: boolean, openFindings: number): Promise<StepCheck> {
+    const slots = this.repoSlots(job);
+    const primary = slots.find((s) => s.extra === null) as RepoSlot;
+    // The mirrors are read first: a bad setting stops the step before anything is pushed. Per-repo mirror issues are the merge chain's (MR8).
+    const mirrors = mirrorsOf(this.repos.config(job.repoPath));
+    for (const s of slots) {
+      if (s.extra !== null && mirrorsOf(this.repos.config(s.row.repoPath ?? job.repoPath)).length > 0) {
+        throw new Error(`${s.name} has mirrors in repos.json, and mirrors on an extra repo of a job across repos aren't supported yet: take them off, then Resume`);
+      }
+    }
+    const handover = jobFolderOf(primary.row);
+    const names = slots.map((s) => s.name);
+    for (const [index, s] of slots.entries()) {
+      const now = this.mustGetJob(job.id);
+      if (prOf(now, s.extra).url !== null) continue;
+      let push = pushBranch;
+      if (!pushBranch) {
+        const seen = await checkPr(this.exec, s.row, s.remote);
+        if (seen.prUrl !== null) {
+          this.recordRepoPr(job.id, s.extra, seen.prUrl);
+          continue;
+        }
+        push = !seen.branchPushed;
+      }
+      if (push) this.markPushed(job.id, s.extra);
+      const text = repoPrText(handover, now, openFindings, names, index);
+      const { prUrl, fallbackWhy } = await openPr(this.exec, s.row, now, push, openFindings, s.remote, text);
+      if (push && s.extra === null) await this.pushToMirrors(job.id, s.row, mirrors);
+      // On TFS the app makes the PR itself; only when it couldn't is the link its create-PR page, and this repo's draft is kept for it.
+      this.recordRepoPr(job.id, s.extra, prUrl, fallbackWhy === undefined ? null : { ...text, why: fallbackWhy });
+    }
+    return { prUrl: this.mustGetJob(job.id).prUrl };
+  }
+
+  /** check-pr for a job across repos: each repo's branch and open PR, the primary's as the step always gives it and each extra's in order. */
+  private async checkRepoPrs(job: Job): Promise<StepCheck> {
+    let primary: { branchPushed: boolean; prUrl: string | null } = { branchPushed: false, prUrl: null };
+    const repoChecks: NonNullable<StepCheck['repoChecks']> = [];
+    for (const s of this.repoSlots(job)) {
+      const seen = await checkPr(this.exec, s.row, s.remote);
+      if (s.extra === null) primary = seen;
+      else repoChecks.push({ repo: s.name, ...seen });
+    }
+    return { branchPushed: primary.branchPushed, prUrl: primary.prUrl, repoChecks };
   }
 
   /** Reads the job's ticket and drafts the moment's Jira writes, for Nick to approve one by one. */
@@ -1064,6 +1226,8 @@ export class Runner {
         this.track(
           after.id,
           this.appStep(after.id, 'open-pr', async (w, job) => {
+            // A job across repos opens one PR per repo, in the owner's order, each through its own host (D41, MR7).
+            if (extrasOf(job).length > 0) return this.openRepoPrs(job, effect.pushBranch, effect.openFindings);
             // The mirrors are read first: a bad setting stops the step before anything is pushed.
             const mirrors = mirrorsOf(this.repos.config(job.repoPath));
             if (effect.pushBranch) this.markPushed(job.id);
@@ -1078,7 +1242,10 @@ export class Runner {
         );
         return;
       case 'CheckPr':
-        this.track(after.id, this.appStep(after.id, 'check-pr', (w, job) => checkPr(this.exec, w, this.prRemote(job))));
+        this.track(
+          after.id,
+          this.appStep(after.id, 'check-pr', (w, job) => (extrasOf(job).length > 0 ? this.checkRepoPrs(job) : checkPr(this.exec, w, this.prRemote(job)))),
+        );
         return;
       case 'CloseJob':
         void this.closeJob(after, effect.approvals);
@@ -1114,13 +1281,14 @@ export class Runner {
         void this.reviseJira(after.id, effect);
         return;
       case 'ReadPrMerge':
-        void this.readPrMerge(after.id, { force: true });
+        void this.readPrMerge(after.id, effect.repo === undefined ? { force: true } : { force: true, repo: effect.repo });
         return;
       case 'AbortMerge':
         this.track(
           after.id,
-          this.appStep(after.id, 'leave-update', async (w) => {
-            await undoMerge(this.exec, w);
+          this.appStep(after.id, 'leave-update', async (w, job) => {
+            // A job across repos undoes the merge in the repo Bring up to date was working on (its row), else the primary's.
+            await undoMerge(this.exec, this.updateRowOf(job, w));
             return {};
           }),
         );
@@ -1717,43 +1885,59 @@ export class Runner {
    * job screen asks on every redraw, and a read's own result redraws it. After "unknown", it reads again by itself.
    * A failed read is told, and the last state stays.
    */
-  readPrMerge(jobId: string, opts: { force?: boolean; recheck?: number } = {}): Promise<boolean> {
+  readPrMerge(jobId: string, opts: { force?: boolean; recheck?: number; repo?: string | null } = {}): Promise<boolean> {
     const idle = Promise.resolve(false);
     if (this.halted) return idle;
     const job = this.store.getJob(jobId);
-    if (!job || job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return idle;
-    const last = this.mergeReads.get(jobId);
+    // A job across repos reads one repo's PR at a time: `repo` names an extra, and missing is the primary's (D41, MR7).
+    const repo = opts.repo ?? null;
+    const prUrl = job === null ? null : repo === null ? job.prUrl : prOf(job, repo).url;
+    if (!job || job.stage !== 'pr' || prUrl === null || job.step !== null || job.running) return idle;
+    const key = readKey(jobId, repo);
+    const last = this.mergeReads.get(key);
     if (last?.going) return last.going;
     if (!opts.force && last && Date.now() - last.at < (this.opts.prMergeEveryMs ?? PR_MERGE_EVERY_MS)) return idle;
-    const w = this.store.getWorkspace(jobId);
+    const w = repo === null ? this.store.getWorkspace(jobId) : this.rowOf(job, repo);
     if (!w || !existsSync(w.worktree)) return idle;
-    const prUrl = job.prUrl;
+    const remote = repo === null ? this.prRemote(job) : this.remoteOfExtra(job, repo);
     const recheck = opts.recheck ?? 0;
     const entry: { at: number; going: Promise<boolean> | null } = { at: Date.now(), going: null };
     entry.going = (async () => {
       try {
-        const read = await readPrMerge(this.exec, w, prUrl, this.prRemote(job));
+        const read = await readPrMerge(this.exec, w, prUrl, remote);
         if (this.halted) return false;
         // GitHub can still say CONFLICTING just after a push that settled the conflict (PR #20, after Bring up to
         // date): when the trunk merges in cleanly here, it is taken as still being worked out and read again, until
         // the host agrees or the tries run out, when its word stands.
         const state = read.locallyClean && recheck < PR_MERGE_RECHECKS ? 'unknown' : read.state;
         const files = state === 'conflicts' ? read.files : [];
-        this.dispatch(jobId, { type: 'PrMergeRead', state, files, pr: read.pr, checks: read.checks });
+        this.dispatch(jobId, { type: 'PrMergeRead', state, files, pr: read.pr, checks: read.checks, ...(repo === null ? {} : { repo }) });
         if (state === 'unknown' && recheck < PR_MERGE_RECHECKS) {
-          const again = setTimeout(() => void this.readPrMerge(jobId, { force: true, recheck: recheck + 1 }), this.opts.prMergeRecheckMs ?? PR_MERGE_RECHECK_MS);
+          const again = setTimeout(() => void this.readPrMerge(jobId, { force: true, recheck: recheck + 1, ...(repo === null ? {} : { repo }) }), this.opts.prMergeRecheckMs ?? PR_MERGE_RECHECK_MS);
           again.unref();
         }
         return true;
       } catch (err) {
-        if (!this.halted) this.opts.notify?.(jobId, `couldn't read whether the PR can merge: ${err instanceof Error ? err.message : String(err)}`);
+        if (!this.halted) this.opts.notify?.(jobId, `couldn't read whether the PR ${repo === null ? '' : `of ${repo} `}can merge: ${err instanceof Error ? err.message : String(err)}`);
         return false;
       } finally {
         entry.going = null;
       }
     })();
-    this.mergeReads.set(jobId, entry);
+    this.mergeReads.set(key, entry);
     return entry.going;
+  }
+
+  /**
+   * Reads every repo's PR of the job, the primary's and each extra's (D41, MR7), each as `readPrMerge` does. For a single-repo job it is
+   * `readPrMerge` itself, the same promise. True only if every read was made.
+   */
+  readJobPrMerges(jobId: string, opts: { force?: boolean } = {}): Promise<boolean> {
+    const first = this.readPrMerge(jobId, opts);
+    const job = this.store.getJob(jobId);
+    const extras = job === null ? [] : extrasOf(job).filter((x) => x.pr?.url != null);
+    if (extras.length === 0) return first;
+    return Promise.all([first, ...extras.map((x) => this.readPrMerge(jobId, { ...opts, repo: x.name }))]).then((all) => all.every(Boolean));
   }
 
   /**
@@ -1841,7 +2025,7 @@ export class Runner {
   /** Reads the merge state of every job at an open PR, throttled as readPrMerge is. */
   readPrMerges(): void {
     for (const job of this.store.allJobs()) {
-      if (job.stage === 'pr' && job.prUrl !== null && job.cleared === null) void this.readPrMerge(job.id);
+      if (job.stage === 'pr' && job.prUrl !== null && job.cleared === null) void this.readJobPrMerges(job.id);
     }
   }
 
@@ -1973,13 +2157,14 @@ export class Runner {
   }
 
   /**
-   * Records, BEFORE the push, that ARIADNE pushes the branch of a multi-repo job's primary repo (a PR per extra repo is MR7's), so
-   * clean-up keeps it whatever happens next. A single-repo job's row is not touched: it reads exactly as it did.
+   * Records, BEFORE the push, that ARIADNE pushes a branch of a multi-repo job, so clean-up keeps it whatever happens next: the
+   * primary's, or the extra repo's named by `repo` (open-pr's loop and Bring up to date, one repo at a time). A single-repo job's
+   * row is not touched: it reads exactly as it did.
    */
-  private markPushed(jobId: string): void {
+  private markPushed(jobId: string, repo: string | null = null): void {
     const rows = this.store.getWorkspaces(jobId);
-    const primary = rows.find((r) => r.repo === undefined);
-    if (primary && isMultiRepo(rows)) this.store.saveWorkspace({ ...primary, pushed: true });
+    const row = repo === null ? rows.find((r) => r.repo === undefined) : rows.find((r) => r.repo !== undefined && r.repo.toLowerCase() === repo.toLowerCase());
+    if (row && isMultiRepo(rows)) this.store.saveWorkspace({ ...row, pushed: true });
   }
 
   /** Moves the job's worktree to a fresh fetch of `branch`. If that fails, the card goes back to the old base. */
@@ -2059,8 +2244,12 @@ export class Runner {
       // Bring up to date: the app starts the merge (fetch and merge are on the never-trust list), and the step runs
       // against the trunk commit it merges, so `<base>` and the check at its end use it. A resumed step's merge is kept.
       // A merge-state read still going fetches in the same repo: it ends first, so two fetches don't meet.
-      if (e.step === 'update') await this.mergeReads.get(jobId)?.going;
-      const w = e.step === 'update' ? { ...known, baseCommit: await startMerge(this.exec, known, this.prRemote(job)) } : known;
+      // A job across repos brings ONE repo's PR up to date: the extra the job names (D41, MR7), else the primary's, and then it all
+      // runs against that repo's row, remote and trunk. A single-repo job takes the primary's, as it always did.
+      const updating = e.step === 'update' ? this.updateRowOf(job, known) : known;
+      const updateRemote = job.updateRepo === undefined ? this.prRemote(job) : this.remoteOfExtra(job, job.updateRepo);
+      if (e.step === 'update') await this.mergeReads.get(readKey(jobId, job.updateRepo ?? null))?.going;
+      const w = e.step === 'update' ? { ...updating, baseCommit: await startMerge(this.exec, updating, updateRemote) } : known;
       let resume = e.session.mode === 'resume';
       const sessionId = e.session.mode === 'resume' ? e.session.sessionId : randomUUID();
       if (!resume) {
@@ -2095,7 +2284,8 @@ export class Runner {
       const planning = job.kind === 'plan-phase' ? this.planningContext(job) : null;
       // No repo of its own: no repo config, commands or trunk to guard.
       const plain = investigating || planning !== null;
-      const repo = plain ? {} : this.repos.config(job.repoPath);
+      // (Bring up to date on an extra repo of a job across repos works in that repo's config: its commands and trunk.)
+      const repo = plain ? {} : this.repos.config(w.repoPath ?? job.repoPath);
       // The size limits, read fresh like every repo setting: a bad value stops the step, never silently the default.
       const sized = ['understand', 'plan', 'build', 'fix'].includes(e.step) && !plain;
       // A project job's own limits (Options) go over the repo's; a settings.json that doesn't read gives the repo's alone.
@@ -2135,6 +2325,8 @@ export class Runner {
           carriedOn: carriedOnLines(job.sizeOverrides),
           limits: limits !== null && !('error' in limits) ? limits : null,
           ...(multiPrompt !== null ? { multi: multiPrompt } : {}),
+          // Bring up to date on one repo of a job across repos: told whose PR, and where its worktree is (the step works in the job folder).
+          ...(multi && e.step === 'update' ? { updateIn: { repo: folderNameOf(w), dir: w.worktree, job: dir } } : {}),
         },
         e.message,
         answering ? question : null,
@@ -2213,6 +2405,10 @@ export class Runner {
       }
       friction = readFriction();
       outcome = await this.outcomeOf(e.step, result, live, stepDir, limits, multiCheck, methodRepos);
+      // A job across repos: the order the owner fixed is judged here, at plan time, against each repo's deploy recipe (D41, MR7).
+      if (e.step === 'plan' && multi && outcome.kind === 'finished') {
+        outcome = { ...outcome, check: { ...outcome.check, orderProblem: this.orderProblemOf(job, rows) } };
+      }
       // A step that needs live data writes data-request.md and ends. The reviewer isn't told about it, so a review stays
       // independent of live data. Read fresh (rules, guards, and whether a read was answered), judged by the machine.
       if (outcome.kind === 'finished' && DATA_STEPS.includes(e.step)) {
@@ -2229,15 +2425,20 @@ export class Runner {
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };
       }
+      // A job across repos: the merge is finished or not in THAT repo's worktree, not in the job folder the step worked from.
+      if (e.step === 'update' && multi && outcome.kind === 'finished') {
+        outcome = { ...outcome, check: { ...outcome.check, mergeDone: await mergeDone(this.exec, w, w.baseCommit) } };
+      }
       if (e.step === 'update' && outcome.kind === 'finished' && outcome.check.mergeDone === true && !live.cancelled && !live.stoppedForRestart) {
         // The merge is committed and checked: the app pushes the job's own branch, never the trunk, with no force. From
-        // here the job's diff is against the trunk it merged.
-        const mirrors = mirrorsOf(this.repos.config(job.repoPath));
-        this.markPushed(jobId);
-        await pushJobBranch(this.exec, w, this.prRemote(job));
+        // here the job's diff is against the trunk it merged. (An extra repo's branch is pushed to its own PR remote, and has no
+        // mirrors: open-pr refused any, as they aren't supported there yet.)
+        const mirrors = job.updateRepo === undefined ? mirrorsOf(this.repos.config(job.repoPath)) : [];
+        this.markPushed(jobId, job.updateRepo ?? null);
+        await pushJobBranch(this.exec, w, updateRemote);
         await this.pushToMirrors(jobId, w, mirrors);
         await endUpdate(this.exec, w);
-        this.store.saveWorkspace({ ...known, baseCommit: w.baseCommit });
+        this.store.saveWorkspace({ ...updating, baseCommit: w.baseCommit });
         outcome = { kind: 'finished', check: { ...outcome.check, pushed: true } };
       }
       if (isReview && outcome.kind === 'finished') {
@@ -2484,6 +2685,13 @@ export class Runner {
     const job = this.store.getJob(jobId);
     if (!w || !job || !existsSync(w.worktree)) return false;
     try {
+      // A job across repos runs gh for any repo on GitHub: asked about gh if one of them is.
+      if (extrasOf(job).length > 0) {
+        for (const s of this.repoSlots(job)) {
+          if (existsSync(s.row.worktree) && hostOf(await remoteUrlOf(this.exec, s.row.worktree, s.remote)) === 'github') return true;
+        }
+        return false;
+      }
       return hostOf(await remoteUrlOf(this.exec, w.worktree, this.prRemote(job))) === 'github';
     } catch {
       return false;
