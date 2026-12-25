@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 to MR8 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1 to MR9 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -353,6 +353,33 @@ effects carry no `repo`, and `test/core/machine-chain-multi.test.ts` (its last b
   three merges in order with each deploy first, B refused, A's deploy failing, a preflight refusal, deploy off, a TFS squash merge, and a single-repo pin),
   `test/app/merge-chain-board.test.ts`.
 
+### MR9: Jira once (built; nothing starts a multi-repo job yet)
+
+**A single-repo job is unchanged on every path this part touches** (`draftWrites` with no `prLinks`, the claim, the PR moment, the merged moment, the
+stopped-chain card): same writes, same words, no new key. `test/core/jira-multi.test.ts` pins the old text, `test/core/machine-jira-multi.test.ts` (its last
+block) and `test/runner/jira-multi-runner.test.ts` (its last test) pin the machine and the runner, `test/app/chain-jira-note.test.ts` the board.
+
+- **The claim: once.** A multi-repo ticket job reads its ticket and drafts the claim cards when it starts, exactly as any ticket job (`SlotGranted`), for the one
+  ticket. Nothing is per repo.
+- **The PR moment: one write for the whole job.** open-pr ends only once every repo has its PR (MR7), and then the moment is proposed once.
+  `draftWrites`' optional last argument `prLinks` (null for any other job) makes the transition to To Peer Review carry ONE comment, "PRs for review, in merge
+  order:" and a numbered line per link; a ticket already in review gets the same text as one comment on the ND ticket instead, so the links are never left out.
+  A TFS repo whose PR ARIADNE could not make is worded as its create-PR link, "(branch pushed to TFS: make the PR here)". The runner's `prLinksOf` reads the
+  links in the owner's merge order from the job's own rows (the stored `after` chain; the chain itself is gone by the merged moment).
+- **The merged moment: only after the last repo.** The machine asks for it in `finishChain` alone, when the last repo is merged and its deploy settled
+  (MR8), so no merged card, read or twg call exists after the first or second merge, or while a chain is stopped. The NT note names every PR ("3 PRs, in merge
+  order: …") and the ticket moves to Done once. A multi-repo job never goes through the single-repo `merged()`.
+- **A chain that stops leaves the ticket where it was.** Nothing is drafted, read or written; the stopped-chain card says so in a line of its own
+  (`chainJiraNote`: "ND-7 stays as it is in Jira: nothing more is written to it until the last PR is merged and deployed."; none for a job with no ticket).
+  Retry carries the chain to the end, and only then is the merged set drafted.
+- **Approval is unchanged.** Every drafted write, and each Jira read, is a card that waits for the owner: nothing here calls twg to write. Approval stays in
+  order and per write, never carried over.
+- **D36 is untouched.** A multi-repo job is one part: `partsPlan` is read as before, so with another part of the ticket not yet merged the merged moment drafts
+  nothing, and with every other part merged it drafts the one set.
+- **Not in this part:** the Start form and the add-a-repo card (MR10), Up next and planned jobs' extra repos (MR11), and the full screens (MR12). Tests:
+  `test/core/jira-multi.test.ts`, `test/core/machine-jira-multi.test.ts`, `test/runner/jira-multi-runner.test.ts` (the real Runner, fake gh, git, shell and twg:
+  the PR comment, no twg call before the last deploy, a stopped chain, D36 both ways), `test/app/chain-jira-note.test.ts`.
+
 ### Fields that become per-repo
 
 Every `Job` field that has to become per-repo, found by reading the whole of the job model. The list is
@@ -490,7 +517,7 @@ What must stay true, each pinned by a test in an adversarial set reviewed on its
   failing test in the repo that is wrong. A finding for repo B sends the builder back for B only; the recheck runs per
   affected repo plus the contract check.
 
-## Jira once
+## Jira once (approved; built in MR9, see "How it works")
 
 The claim cards are drafted once when the job starts, for the one ticket. The PR moment is one set: one comment
 listing every PR link in order. The merge moment (merged notes, the ticket to Done) is drafted only when the last repo
@@ -528,7 +555,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check (**built**: see "How it works") | MR3, MR5 |
 | MR7 | One PR per repo, opened after review, with per-repo merge state (**built**: see "How it works") | MR1, MR6 |
 | MR8 | Merge chain and deploys (**built**: see "How it works") | MR7 |
-| MR9 | Jira once | MR8 |
+| MR9 | Jira once (**built**: see "How it works") | MR8 |
 | MR10 | Start form: Also changes, and the add-a-repo card | MR4, MR8, MR9 |
 | MR11 | Up next, Start there and planned jobs' extra repos; keep going's busy rule | MR4, MR8, MR9 |
 | MR12 | Docs, board and screens | MR10, MR11 |

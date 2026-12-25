@@ -430,6 +430,7 @@ export function WaitPanel({
           <p className="ask">
             <strong>{item.line}</strong>
           </p>
+          {item.jira !== null && <p className="muted small">{item.jira}</p>}
           <p className="muted small">{item.help}</p>
           <div className="actions">{button(`Retry from ${item.repo}`, () => answer({ type: 'MergeAll', primary: '', order: [] }), true)}</div>
         </>

@@ -795,7 +795,7 @@ export class Runner {
       const at = new Date(this.now());
       const today = `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')}`;
       const finding = moment === 'finding' ? this.findingText(job) : null;
-      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding, parts) });
+      this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding, parts, this.prLinksOf(job)) });
     } catch (err) {
       this.jiraUser = null;
       const reason = err instanceof Error ? err.message : String(err);
@@ -804,6 +804,22 @@ export class Runner {
       if (this.halted) return;
       this.dispatch(jobId, hold === null ? { type: 'JiraReadFailed', moment, reason } : { type: 'JiraReadFailed', moment, reason, signIn: hold });
     }
+  }
+
+  /**
+   * A job across repos: every repo's PR link in the owner's merge order, for Jira's one set of writes (docs/multi-repo.md, "Jira once").
+   * Null for any other job, so a single-repo job drafts exactly what it always did. The order is the stored `after` chain (the chain
+   * itself is gone once the job is Done, when the merged note asks); rows that can't be read fall back to the primary then the extras as stored.
+   */
+  private prLinksOf(job: Job): string[] | null {
+    if (extrasOf(job).length === 0) return null;
+    let slots: (string | null)[];
+    try {
+      slots = this.repoSlots(job).map((s) => s.extra);
+    } catch {
+      slots = [null, ...extrasOf(job).map((x) => x.name)];
+    }
+    return slots.map((s) => prOf(job, s).url).filter((u): u is string => u !== null && u !== '');
   }
 
   /** finding.md as the card shows it, in the job's folder, cut at `FINDING_MAX` characters with a line saying so. */

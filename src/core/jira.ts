@@ -33,6 +33,11 @@ export const ND_STATUS = { claim: 'In Progress', pr: 'To Peer Review', merged: '
  * nothing for the claim (another part has started, so the ticket is already claimed); `resolve: false` drafts nothing
  * for the merge (another part hasn't merged, so the ticket isn't done). The PR moment is each part's own. The default
  * is both, so a ticket that isn't split drafts exactly what it always did.
+ *
+ * `prLinks`: for a job across repos (docs/multi-repo.md, "Jira once"), every repo's PR link in merge order; null for any other job,
+ * which drafts exactly what it always did. The PR moment is then ONE write for the whole job (the transition's comment, or a comment
+ * when the ticket is already in review) listing every link; the merged note lists them too. Never a write per repo. A multi-repo job's
+ * merged moment is only ever asked for by the machine once the last repo is merged and deployed (`finishChain`).
  */
 export function draftWrites(
   moment: JiraMoment,
@@ -41,6 +46,7 @@ export function draftWrites(
   today: string,
   finding: string | null = null,
   parts: { claim: boolean; resolve: boolean } = { claim: true, resolve: true },
+  prLinks: readonly string[] | null = null,
 ): DraftWrite[] {
   if ((moment === 'claim' && !parts.claim) || (moment === 'merged' && !parts.resolve)) return [];
   const { me, nd } = facts;
@@ -79,10 +85,23 @@ export function draftWrites(
     // not a PR: said so, and left out of the note on the merge (by then it only makes a new PR). A PR ARIADNE made on TFS
     // has its own link and is worded as any PR's.
     case 'pr':
+      if (prLinks !== null && prLinks.length > 0) {
+        // A job across repos: one comment naming every PR, in merge order. The transition carries it; a ticket already in review gets
+        // the same text as a comment (ND only: `nd` is only ever an ND ticket), so the links are never left out.
+        const text = `PRs for review, in merge order:\n${prLinks.map((l, i) => `${i + 1}. ${isTfsCreatePrLink(l) ? `${l} (branch pushed to TFS: make the PR here)` : l}`).join('\n')}`;
+        const before = out.length;
+        move(ND_STATUS.pr, text);
+        if (nd && out.length === before) out.push({ ticket: nd.key, kind: 'comment', value: text, comment: null, title: `Post the PR links as a comment on ${nd.key}` });
+        break;
+      }
       move(ND_STATUS.pr, prUrl ? (isTfsCreatePrLink(prUrl) ? `Branch pushed to TFS for review: ${prUrl}` : `PR for review: ${prUrl}`) : null);
       break;
     case 'merged': {
-      const link = prUrl && !isTfsCreatePrLink(prUrl) ? `: ${prUrl}` : '';
+      const links = prLinks === null ? [] : prLinks.filter((l) => !isTfsCreatePrLink(l));
+      const link =
+        prLinks !== null
+          ? links.length > 0 ? ` (${links.length === 1 ? 'PR' : `${links.length} PRs, in merge order`}: ${links.join(', ')})` : ''
+          : prUrl && !isTfsCreatePrLink(prUrl) ? `: ${prUrl}` : '';
       nt(`The fix for this has been merged by ${me.name}${under}${link}. It reaches customers with [release and date].`, `fix merged by ${me.name}`);
       move(ND_STATUS.merged, null);
       break;
