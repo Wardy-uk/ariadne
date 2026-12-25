@@ -6,7 +6,7 @@ import { type LimitKey, budgetLine, limitWords } from './budget.js';
 import { type DataRequest, checkResult, dataMessage, dataWaitLine } from './datacard.js';
 import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { DraftWrite } from './jira.js';
-import { checksPending, mergeBlock, mergeGivesUp } from './merge.js';
+import { chainStepNow, checksPending, mergeAllBlock, mergeBlock, mergeGivesUp } from './merge.js';
 import {
   type DataRun,
   type Deploy,
@@ -55,7 +55,7 @@ import {
 } from './job.js';
 import { cutFindings, stillOpenLine } from './findings.js';
 import { leanOf } from './lean.js';
-import { baseOf, extraNamed, extrasOf, prOf, withExtraPr } from './multirepo.js';
+import { type MergeChain, allSettled, baseOf, chainStopLine, deployOfRepo, deploySettled, extraNamed, extrasOf, nameOfSlot, prOf, repoMerged, slotOfName, withExtraPr, withRepoPr } from './multirepo.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
@@ -131,18 +131,18 @@ export type Effect =
    * The PR merged: read the repo's deploy settings (repos.json), and for a recipe to run, the merge commit from the PR
    * when `sha` is null. Ends with DeployPlanned, or with nothing for a repo set to `off`.
    */
-  | { type: 'PlanDeploy'; sha: string | null }
+  | { type: 'PlanDeploy'; sha: string | null; /** A job across repos (MR8): the extra repo whose deploy to plan; missing is the primary's, and a single-repo job's effect never carries it. */ repo?: string }
   /**
    * Run the repo's deploy recipe from its first step, on `sha` (read from the PR first when null). Reports each step
    * with DeployProgress and ends with DeployEnded.
    */
-  | { type: 'Deploy'; sha: string | null }
+  | { type: 'Deploy'; sha: string | null; repo?: string }
   /**
    * Nick's Realign on a failed deployedSha check (DeployRealign): re-read the host, and only if it still shows the same
    * content under another commit id, push `to` to the host and move its one branch from `live` to `to`
    * (`realignHost`, never forced). Ends with DeployRealigned.
    */
-  | { type: 'Realign'; live: string; to: string }
+  | { type: 'Realign'; live: string; to: string; repo?: string }
   /**
    * A planning job's phase plan is approved: check plan.md again against the project's file as it is now, and add the
    * phase to it (a new file for a new project), all or nothing. Ends with PhaseAdded.
@@ -153,6 +153,11 @@ export type Effect =
    * for Nick's Merge (MergePr) or a read that finds the checks passed on a job he armed (MergeWhenReady).
    */
   | { type: 'MergePr' }
+  /**
+   * One repo's merge in a job across repos' chain (MR8): read its PR fresh, merge it (`gh pr merge --merge`) only if it is still safe
+   * (`repoMergeBlock`), then read the merge commit. Ends with RepoMergeEnded. `repo` null is the primary's. Emitted only by the chain.
+   */
+  | { type: 'MergeRepo'; repo: string | null }
   /**
    * Nick's Not now on a held restart: the runner gives up restart-self's wait for this job's deploy and lets the queue
    * go. Nothing restarts; Deploy now runs the recipe again.
@@ -313,34 +318,34 @@ export type JobEvent =
    * The PR is merged: seen by the PR watch (with the merge commit), or marked by Nick (It is merged, `ctl merged`),
    * when the sha is read from the PR before deploying.
    */
-  | { type: 'PrMerged'; sha?: string }
+  | { type: 'PrMerged'; sha?: string; /** A job across repos (MR8): the extra repo that merged; missing is the primary's. */ repo?: string | null }
   /**
    * What the repo's settings say to do after the merge (the runner sends nothing for `off`): ask first (`card`), deploy
    * at once (`auto`), or nothing, as the repo has no recipe (`none`). `error`: the settings or the merge commit couldn't
    * be read, so the deploy fails with why and waits on Nick.
    */
-  | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string; byRelease?: boolean }
+  | { type: 'DeployPlanned'; mode: 'auto' | 'card' | 'none'; repo: string; sha: string | null; restart: boolean; lines: string[]; error?: string; byRelease?: boolean; /** A job across repos' repo with deploy after merge off: state none, said as off. */ off?: boolean; /** The extra repo this is for (MR8); missing is the primary's. Every deploy event of a job across repos may carry it. */ extra?: string | null }
   /**
    * The runner looked at the checkout while the card asks and found what would stop the deploy's first step (local
    * changes, or commits origin lacks). It shows on the card; nothing else changes, and Deploy now still runs. `null`:
    * the runner looked again and the checkout is clear now, so the warning goes.
    */
-  | { type: 'DeployChecked'; warning: string | null }
+  | { type: 'DeployChecked'; warning: string | null; extra?: string | null }
   /**
    * The runner's re-check found the checkout clear on a deploy that failed because it wasn't (`checkoutBlocked`): the
    * card turns back into the plain question, so Deploy now is one press and nothing is read first.
    */
-  | { type: 'DeployUnblocked' }
+  | { type: 'DeployUnblocked'; extra?: string | null }
   /**
    * Nick's answer to the deploy card. Yes from a failed deploy is Retry, and from Not now is Deploy now. Not now on a
    * held restart (restart-self waiting for running steps) ends the hold: nothing restarts.
    */
-  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now'; force?: boolean }
+  | { type: 'DeployAnswered'; choice: 'yes' | 'not-now'; force?: boolean; extra?: string | null }
   /**
    * The recipe's steps so far, from the runner, how many steps restart-self is waiting on (0 once none is: restarting),
    * and the current attempt's log once it is made.
    */
-  | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null }
+  | { type: 'DeployProgress'; steps: DeployStepRecord[]; waitingFor: number | null; sha: string | null; log: string | null; extra?: string | null }
   /** `alreadyRunning`: restart-self found ARIADNE already runs the commit (or a later one), so it didn't restart. */
   | {
       type: 'DeployEnded';
@@ -354,17 +359,18 @@ export type JobEvent =
       diagnosis?: LiveDiagnosis;
       /** The failure was ff-trunk's refusal of the checkout (commits, changes or branch), which the runner re-checks. */
       checkoutBlocked?: boolean;
+      extra?: string | null;
     }
   /**
    * Nick's Realign, pressed on a failed deploy whose diagnosis is same-content with nothing refusing it. `to` is the
    * commit the card showed: a click on a card that has since changed is refused.
    */
-  | { type: 'DeployRealign'; to: string }
+  | { type: 'DeployRealign'; to: string; extra?: string | null }
   /**
    * The runner's, never the window's (not in `ANSWERS`): what the Realign did. ok runs the deploy again from its first
    * step (so the deployedSha check is made again); not ok fails the deploy with why, the diagnosis kept.
    */
-  | { type: 'DeployRealigned'; ok: boolean; host: string; to: string; commands: string[]; result: string }
+  | { type: 'DeployRealigned'; ok: boolean; host: string; to: string; commands: string[]; result: string; extra?: string | null }
   /**
    * Restart now: ARIADNE is about to restart while this job's step runs. The step stops as any stop does (its session
    * and worktree kept), and the job waits for Resume. Never while the PR is being opened.
@@ -382,8 +388,18 @@ export type JobEvent =
   | { type: 'RepoPrOpened'; repo: string | null; prUrl: string; prDraft?: PrDraft | null }
   /** Nick's Merge (the window's, after one confirmation, or `ctl merge`). Read fresh first (Runner.mergeNow). */
   | { type: 'MergePr' }
-  /** Nick arms Merge when checks pass (`on`), or cancels it. */
-  | { type: 'MergeWhenReady'; on: boolean }
+  /**
+   * Nick arms Merge when checks pass (`on`), or cancels it. For a job across repos (MR8) the runner adds `chain` (the primary's name and the
+   * merge order, from repos.json and the stored `after` chain): every repo is armed and merges in order as each passes.
+   */
+  | { type: 'MergeWhenReady'; on: boolean; chain?: { primary: string; order: string[] } }
+  /**
+   * Nick's Merge all (MR8), after one confirmation: the runner reads every PR fresh and adds `primary` and `order`. Refused naming the first repo
+   * that can't merge, before anything does. From a stopped chain it is Retry from the repo it stopped at.
+   */
+  | { type: 'MergeAll'; primary: string; order: string[] }
+  /** The runner's, never the window's: one repo's `gh pr merge` in the chain ended: merged (with its merge commit when it could be read), or not, with why. */
+  | { type: 'RepoMergeEnded'; repo: string | null; ok: boolean; sha?: string; error?: string }
   /** The app's `gh pr merge` ended: merged (with the merge commit, when it could be read), or not, with gh's reason. */
   | { type: 'MergeEnded'; ok: boolean; sha?: string; error?: string }
   /** Nick pressed Bring up to date on a PR that conflicts with its trunk. */
@@ -444,7 +460,16 @@ export interface Transition {
   rejected: string | null;
 }
 
+/** The deploy events: in a job across repos each is about one repo's deploy, named by `extra` (missing: the primary's). */
+const DEPLOY_EVENTS = new Set<JobEvent['type']>(['DeployPlanned', 'DeployChecked', 'DeployUnblocked', 'DeployAnswered', 'DeployProgress', 'DeployEnded', 'DeployRealign', 'DeployRealigned']);
+
 export function transition(job: Job, event: JobEvent, at: string): Transition {
+  // A single-repo job takes none of this: its deploy events run as they always did.
+  if (DEPLOY_EVENTS.has(event.type) && extrasOf(job).length > 0) return repoDeploy(job, event as JobEvent & { extra?: string | null }, at);
+  return step(job, event, at);
+}
+
+function step(job: Job, event: JobEvent, at: string): Transition {
   switch (event.type) {
     case 'SlotGranted':
       if (job.stage !== 'queued' || job.running || job.stopped || job.waiting) return reject(job, 'job is not waiting for a slot');
@@ -707,6 +732,8 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'PrMerged': {
+      // A job across repos marks one repo's PR merged at a time (MR8); the job is done once the last is merged and deployed.
+      if (extrasOf(job).length > 0) return prMergedRepo(job, event, at);
       if (!hasOpenPr(job)) return reject(job, 'no PR is open');
       // The sha goes into git and the recipe's commands: nothing but a sha is taken.
       if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
@@ -726,6 +753,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
     }
 
     case 'MergeWhenReady': {
+      if (extrasOf(job).length > 0) return mergeWhenReadyChain(job, event, at);
       const armed = (job.mergeWhenReady ?? null) !== null;
       if (!event.on) {
         if (!armed) return reject(job, 'Merge when checks pass is not on');
@@ -736,6 +764,33 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       if (mergeBlock(job) === null) return startMerging(job, 'the checks have passed: merging the PR', at);
       if (!checksPending(job)) return reject(job, mergeBlock(job) ?? 'nothing is running to wait for');
       return ok({ ...job, mergeWhenReady: { at }, mergeError: null }, [notify(job, 'merges by itself once its required checks pass')]);
+    }
+
+    case 'MergeAll': {
+      if (extrasOf(job).length === 0) return reject(job, 'only a job across repos merges all its PRs');
+      const bad = chainNamesProblem(job, event.primary, event.order);
+      if (bad !== null) return reject(job, bad);
+      if (job.stage !== 'pr' || job.cleared !== null) return reject(job, 'the job is not at its PRs');
+      if (job.step !== null || job.running) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
+      const going = job.chain ?? null;
+      if (going !== null && going.stopped === null) return reject(job, 'the PRs are already merging in order');
+      if (anyMerging(job)) return reject(job, 'a PR is being merged: wait for it to end');
+      // The preflight: every PR not yet merged must be mergeable, or nothing merges and the first that isn't is named.
+      const refusal = mergeAllBlock(job, event.primary, event.order);
+      if (refusal !== null) return reject(job, refusal);
+      return advanceChain({ ...job, chain: { at, primary: event.primary, order: event.order, armed: false, stopped: null } }, at);
+    }
+
+    case 'RepoMergeEnded': {
+      const slot = event.repo;
+      if (extrasOf(job).length === 0 || (slot !== null && extraNamed(job, slot) === null)) return reject(job, 'no such repo to merge');
+      if (prOf(job, slot).merging === null) return reject(job, 'no merge is going');
+      if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
+      if (event.ok) return repoMergedDone(job, slot, event.sha ?? null, at);
+      const error = event.error ?? 'it failed, with no reason given';
+      const failed = withRepoPr(job, slot, { merging: null, mergeError: error });
+      const name = nameOfSlot(job.chain?.primary ?? 'the primary repo', slot);
+      return stopChain(failed, name, error, at);
     }
 
     case 'MergeEnded': {
@@ -764,6 +819,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         const failed: Deploy = { ...base, state: 'failed', error: event.error };
         return ok({ ...job, deploy: failed }, [notify(job, `deploy failed before it started: ${event.error}`)]);
       }
+      if (event.off === true) return ok({ ...job, deploy: { ...base, state: 'none', steps: [] } }, [notify(job, `deploy after merge is off for ${event.repo}: nothing deployed`)]);
       if (event.mode === 'none') {
         const byRelease = event.byRelease === true;
         return ok({ ...job, deploy: { ...base, state: 'none', steps: [], ...(byRelease ? { byRelease } : {}) } }, [notify(job, byRelease ? SHIPS_IN_NEXT_RELEASE : noRecipe(event.repo))]);
@@ -884,6 +940,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         const x = extraNamed(job, event.repo);
         if (x === null) return reject(job, `the job has no repo ${event.repo}`);
         if (job.stage !== 'pr' || (x.pr?.url ?? null) === null || job.step !== null || job.running) return reject(job, `no PR of ${x.name} is open with no step on it`);
+        if (x.pr?.state === 'merged') return reject(job, `the PR of ${x.name} has merged`);
         const was = x.pr?.merge ?? null;
         const read = {
           ...(event.pr === undefined ? {} : { pr: event.pr }),
@@ -891,10 +948,11 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         };
         // The same rule as the primary's: an unknown after a conflict keeps the conflict; any other read replaces it.
         const merge: PrMerge = event.state === 'unknown' && was?.state === 'conflicts' ? { ...was, ...read } : { state: event.state, files: event.files, at, ...read };
-        return ok(withExtraPr(job, x.name, { merge, state: event.pr ?? x.pr?.state ?? null }));
+        return afterChainRead(withExtraPr(job, x.name, { merge, state: event.pr ?? x.pr?.state ?? null }), at);
       }
       // A read that lands while a step is on the job (Bring up to date) says nothing about the branch it leaves.
       if (job.stage !== 'pr' || job.prUrl === null || job.step !== null || job.running) return reject(job, 'no PR is open with no step on it');
+      if (extrasOf(job).length > 0 && repoMerged(job, null)) return reject(job, 'the primary PR has merged');
       // UNKNOWN is the host still working it out. A conflict already read stands, so "It is merged" stays refused,
       // until the host says otherwise. Any other reading gives way to it, so Merge never acts on an older mergeable.
       const read = {
@@ -905,12 +963,13 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
         event.state === 'unknown' && job.prMerge?.state === 'conflicts'
           ? { ...job.prMerge, ...read }
           : { state: event.state, files: event.files, at, ...read };
-      return afterRead({ ...job, prMerge }, at);
+      return extrasOf(job).length > 0 ? afterChainRead({ ...job, prMerge }, at) : afterRead({ ...job, prMerge }, at);
     }
 
     case 'BringUpToDate': {
       // A job across repos brings ONE repo's PR up to date: the event names an extra, or null for the primary's (D41, MR7).
       const repo = event.repo ?? null;
+      if (extrasOf(job).length > 0 && (job.chain ?? null) !== null && job.chain?.stopped === null) return reject(job, 'the PRs are merging in order: wait for it to stop');
       if (repo !== null) {
         const x = extraNamed(job, repo);
         if (x === null) return reject(job, `the job has no repo ${repo}`);
@@ -954,7 +1013,7 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
       // Killing the PR step could leave a branch pushed with no PR, or a PR the card doesn't know about.
       if (job.running && job.step === 'open-pr') return reject(job, 'the PR is being opened: cancel once that ends');
       // Likewise a PR that may merge after the card says the job ended.
-      if ((job.merging ?? null) !== null) return reject(job, 'the PR is being merged: cancel once that ends');
+      if ((job.merging ?? null) !== null || anyMerging(job)) return reject(job, 'the PR is being merged: cancel once that ends');
       // Likewise a remote half made, and an entry in repos.json for a job that has ended.
       if (job.waiting?.kind === 'create-remote' && job.waiting.state === 'creating') {
         return reject(job, 'the remote is being made: cancel once that ends');
@@ -1045,12 +1104,12 @@ export function transition(job: Job, event: JobEvent, at: string): Transition {
 
     case 'Interrupted':
       // Nothing runs, reruns or is cleaned up: Nick chooses Resume or Cancel. Resume carries on as it does after any stop.
-      job = mergeInterrupted(deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job)))));
+      job = interrupted(job, at);
       if (!job.running || job.step === null) return ok(job);
       return stop(job, `Interrupted while ${job.step} was running`);
 
     case 'AppRestarted':
-      job = mergeInterrupted(deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(job)))));
+      job = interrupted(job, at);
       if (!job.running || job.step === null) return ok(job);
       if (job.step === 'check-pr') return startCheckPr(job, at);
       // Undoing is safe to run again: the mark of where the branch was stays until the undo has finished.
@@ -1296,6 +1355,209 @@ function mirrorMatches(issue: MirrorIssue, event: { remote: string; kind?: Mirro
 /** The app merges the PR: Nick's Merge, or his Merge when checks pass once they have. The only way to the MergePr effect. */
 function startMerging(job: Job, said: string, at: string): Transition {
   return ok({ ...job, merging: { at }, mergeWhenReady: null, mergeError: null }, [{ type: 'MergePr' }, notify(job, said)]);
+}
+
+// ---- The merge chain of a job across repos (D41, MR8) ----------------------------------------------------------------------------
+// A single-repo job reaches none of this: every entry is behind `extrasOf(job).length > 0`, and no key it adds is ever put on one.
+
+/** Whether any repo of the job has a merge going. */
+function anyMerging(job: Job): boolean {
+  return (job.merging ?? null) !== null || extrasOf(job).some((x) => (x.pr?.merging ?? null) !== null);
+}
+
+/** Why a primary name and merge order can't stand for this job: they must name its repos, each once. Null when they can. */
+function chainNamesProblem(job: Job, primary: string, order: readonly string[]): string | null {
+  const names = [primary, ...extrasOf(job).map((x) => x.name)].map((n) => n.toLowerCase()).sort();
+  const given = order.map((n) => n.toLowerCase()).sort();
+  if (names.length !== given.length || names.some((n, i) => n !== given[i])) return "the merge order doesn't name the job's repos";
+  return null;
+}
+
+/** The job with every repo's Merge when checks pass off. */
+function disarmed(job: Job): Job {
+  const next: Job = (job.mergeWhenReady ?? null) === null ? job : { ...job, mergeWhenReady: null };
+  const extras = extrasOf(next);
+  if (!extras.some((x) => (x.pr?.mergeWhenReady ?? null) !== null)) return next;
+  return { ...next, extras: extras.map((x) => ((x.pr?.mergeWhenReady ?? null) === null || !x.pr ? x : { ...x, pr: { ...x.pr, mergeWhenReady: null } })) };
+}
+
+/** The chain stops at a repo, with why: every repo is disarmed, nothing more merges, and the card says where. */
+function stopChain(job: Job, name: string, reason: string, at: string): Transition {
+  const c = job.chain ?? null;
+  if (c === null) return ok(job);
+  const stopped: Job = { ...disarmed(job), chain: { ...c, armed: false, stopped: { repo: name, reason, at } } };
+  return ok(stopped, [notify(job, chainStopLine(stopped, stopped.chain as MergeChain))]);
+}
+
+/** A merge started for one repo of the chain: the only way to the MergeRepo effect. */
+function startRepoMerge(job: Job, slot: string | null, name: string): Transition {
+  return ok(withRepoPr(job, slot, { merging: { at: job.chain?.at ?? job.stageSince }, mergeError: null, mergeWhenReady: null }), [
+    { type: 'MergeRepo', repo: slot },
+    notify(job, `merging the PR of ${name}`),
+  ]);
+}
+
+/** Every repo is merged and its deploy is settled: the job is Done, and only now are its merged Jira writes drafted. */
+function finishChain(job: Job, at: string): Transition {
+  const done: Job = { ...moveStage(job, 'done', at), step: null, waiting: null, merging: null, mergeWhenReady: null, mergeError: null, chain: null };
+  return withJira(ok(done, [notify(job, `all ${extrasOf(job).length + 1} PRs are merged and deployed`)]), 'merged');
+}
+
+/**
+ * Where the chain goes next. The first repo, in merge order, that isn't merged and deployed decides: a merged repo whose deploy isn't
+ * settled holds the chain (a deploy that asks holds it at its card; one that failed or was put off is retried, from Retry), an unmerged
+ * one is merged if it may be, waited for (armed, checks running), left to its owner (a PR on another host) or stops the chain with why.
+ * Every repo merged and deployed ends the job. Does nothing for a job with no chain, one that stopped, or a step on the job.
+ */
+function advanceChain(job: Job, at: string): Transition {
+  const c = job.chain ?? null;
+  if (c === null || c.stopped !== null || job.step !== null || job.running || job.cleared !== null) return ok(job);
+  for (const name of c.order) {
+    const slot = slotOfName(c.primary, name);
+    if (repoMerged(job, slot)) {
+      const d = deployOfRepo(job, slot);
+      if (deploySettled(d)) continue;
+      // Reached only from Retry: a deploy that failed, or was put off, runs again; it is Yes on its card.
+      if (d !== null && (d.state === 'failed' || d.state === 'not-now')) return transition(job, { type: 'DeployAnswered', choice: 'yes', extra: slot }, at);
+      return ok(job);
+    }
+    const now = chainStepNow(job, slot, c.armed);
+    if (now.do === 'wait') return ok(job);
+    if (now.do === 'by-hand') return ok(job, [notify(job, `merge the PR of ${name} in its own host: the chain carries on once ARIADNE sees it merged`)]);
+    if (now.do === 'stop') return stopChain(job, name, now.reason, at);
+    return startRepoMerge(job, slot, name);
+  }
+  return finishChain(job, at);
+}
+
+/** What a read means to a chain: it carries on when it is armed and the repo whose turn it is can now merge, or stops on what can't. */
+function afterChainRead(job: Job, at: string): Transition {
+  const c = job.chain ?? null;
+  if (c === null || c.stopped !== null) return ok(job);
+  return advanceChain(job, at);
+}
+
+/**
+ * One repo's PR merged (the app's own merge, the PR watch, or Nick's It is merged): recorded on that repo, its deploy planned, and the
+ * primary's mirrors followed. The job stays at its PRs until every repo is merged and deployed. A chain stopped at this repo carries on.
+ */
+function repoMergedDone(job: Job, slot: string | null, sha: string | null, at: string): Transition {
+  let next = withRepoPr(job, slot, { state: 'merged', sha, merging: null, mergeWhenReady: null, mergeError: null });
+  if (slot !== null) next = withExtraPr(next, slot, { state: 'merged', sha });
+  const c = next.chain ?? null;
+  if (c !== null && c.stopped !== null && slotOfName(c.primary, c.stopped.repo) === slot) next = { ...next, chain: { ...c, stopped: null } };
+  const name = deployOfRepo(job, slot)?.repo ?? (slot ?? 'the primary repo');
+  return ok(next, [{ type: 'PlanDeploy', sha, ...(slot === null ? {} : { repo: slot }) }, ...(slot === null ? [{ type: 'MirrorTrunk' } as Effect] : []), notify(job, `the PR of ${name} merged`)]);
+}
+
+/** PrMerged for a job across repos: one repo's PR, named by `repo` (missing: the primary's). */
+function prMergedRepo(job: Job, event: Extract<JobEvent, { type: 'PrMerged' }>, at: string): Transition {
+  const slot = event.repo ?? null;
+  const x = slot === null ? null : extraNamed(job, slot);
+  if (slot !== null && x === null) return reject(job, `the job has no repo ${slot}`);
+  const pr = prOf(job, slot);
+  const name = x?.name ?? 'the primary repo';
+  if (pr.url === null || job.stage !== 'pr') return reject(job, `no PR of ${name} is open`);
+  if (event.sha !== undefined && !isSha(event.sha)) return reject(job, `${event.sha} is not a commit sha`);
+  if (job.step !== null) return reject(job, `${job.step} is on the job: wait for it to end`);
+  if (repoMerged(job, slot)) return reject(job, `the PR of ${name} has already merged`);
+  if (event.sha === undefined && pr.merge?.state === 'conflicts') return reject(job, `the PR of ${name} conflicts with ${x?.baseBranch ?? job.baseBranch}: Bring up to date first`);
+  return repoMergedDone(job, slot, event.sha ?? null, at);
+}
+
+/** Merge when checks pass for a job across repos: every repo is armed and the chain merges them in order as each passes (or cancels it). */
+function mergeWhenReadyChain(job: Job, event: Extract<JobEvent, { type: 'MergeWhenReady' }>, at: string): Transition {
+  const c = job.chain ?? null;
+  if (!event.on) {
+    if (c === null || !c.armed) return reject(job, 'Merge when checks pass is not on');
+    return ok({ ...disarmed(job), chain: null }, [notify(job, 'Merge when checks pass cancelled: nothing will merge by itself')]);
+  }
+  if (c !== null && c.stopped === null) return ok(job);
+  if (event.chain === undefined) return reject(job, "the merge order isn't known: try again");
+  const { primary, order } = event.chain;
+  const bad = chainNamesProblem(job, primary, order);
+  if (bad !== null) return reject(job, bad);
+  if (job.stage !== 'pr' || job.cleared !== null) return reject(job, 'the job is not at its PRs');
+  if (job.step !== null || job.running) return reject(job, `${job.step ?? 'a step'} is on the job: wait for it to end`);
+  if (anyMerging(job)) return reject(job, 'a PR is being merged: wait for it to end');
+  const refusal = mergeAllBlock(job, primary, order, true);
+  if (refusal !== null) return reject(job, refusal);
+  let armed: Job = { ...job, chain: { at, primary, order, armed: true, stopped: null }, mergeError: null };
+  for (const name of order) {
+    const slot = slotOfName(primary, name);
+    if (!repoMerged(armed, slot)) armed = withRepoPr(armed, slot, { mergeWhenReady: { at } });
+  }
+  return advanceChain(armed, at);
+}
+
+/**
+ * The deploy events of a job across repos. The rules are the single-repo ones, unchanged: they run on a view of the job whose `deploy`
+ * is this repo's and which is in Done, and only the deploy comes back, to the repo's own slot. Then the chain, if one is going, reads
+ * what the deploy did: done or none carries it on, a failure or Not now stops it, and Yes on a deploy where it stopped starts it again.
+ */
+function repoDeploy(job: Job, event: JobEvent & { extra?: string | null }, at: string): Transition {
+  const slot = event.extra ?? null;
+  if (slot !== null && extraNamed(job, slot) === null) return reject(job, `the job has no repo ${slot}`);
+  if (event.type === 'DeployPlanned' && !repoMerged(job, slot)) return reject(job, `the PR of ${event.repo} has not merged: no deploy to plan`);
+  const view: Job = { ...job, deploy: deployOfRepo(job, slot), stage: 'done', closed: null };
+  const { extra: _extra, ...plainEvent } = event;
+  const inner = step(view, plainEvent as JobEvent, at);
+  if (inner.rejected !== null) return reject(job, inner.rejected);
+  const label = inner.job.deploy?.repo ?? slot ?? 'the primary repo';
+  const effects = inner.effects.map((e): Effect => {
+    if (e.type === 'Notify') return { ...e, text: e.text.replace(/^([^:]*): /, `$1: ${label}: `) };
+    if ((e.type === 'Deploy' || e.type === 'Realign') && slot !== null) return { ...e, repo: slot };
+    return e;
+  });
+  const next = withRepoPr(job, slot, { deploy: inner.job.deploy ?? null });
+  return afterDeploy({ job: next, effects, rejected: null }, slot, at);
+}
+
+function afterDeploy(t: Transition, slot: string | null, at: string): Transition {
+  let job = t.job;
+  const d = deployOfRepo(job, slot);
+  let c = job.chain ?? null;
+  if (d === null) return t;
+  if (c !== null && c.stopped !== null && slotOfName(c.primary, c.stopped.repo) === slot && d.state === 'running') {
+    // Retry from the repo it stopped at: the deploy runs again, and the chain carries on once it is done.
+    job = { ...job, chain: { ...c, stopped: null } };
+    c = job.chain as MergeChain;
+  }
+  const more = (next: Transition): Transition => ({ ...next, effects: [...t.effects, ...next.effects] });
+  const name = c === null ? '' : nameOfSlot(c.primary, slot);
+  if (c !== null && c.stopped === null) {
+    if (d.state === 'failed') return more(stopChain(job, name, `its deploy failed: ${d.error ?? 'no reason given'}`, at));
+    if (d.state === 'not-now') return more(stopChain(job, name, 'its deploy was put off: Deploy now runs it', at));
+    if (d.state === 'done' || d.state === 'none') return more(advanceChain(job, at));
+    return { ...t, job };
+  }
+  // No chain: PRs merged by hand. The job is Done once the last is merged and deployed.
+  if (c === null && allSettled(job)) return more(finishChain(job, at));
+  return { ...t, job };
+}
+
+/** A restart: what each repo was doing is as for a single-repo job (a merge may have landed, a deploy is failed to retry), and a chain going stops there. */
+function interrupted(job: Job, at: string): Job {
+  const plain = (j: Job): Job => mergeInterrupted(deployInterrupted(phaseInterrupted(remoteInterrupted(writesInterrupted(j)))));
+  if (extrasOf(job).length === 0) return plain(job);
+  const c = job.chain ?? null;
+  const hit =
+    c === null || c.stopped !== null
+      ? null
+      : (c.order.find((name) => {
+          const slot = slotOfName(c.primary, name);
+          return prOf(job, slot).merging !== null || deployOfRepo(job, slot)?.state === 'running';
+        }) ?? null);
+  let next = plain(job);
+  next = {
+    ...next,
+    extras: extrasOf(next).map((x) => {
+      if (!x.pr) return x;
+      const view = mergeInterrupted(deployInterrupted({ ...next, merging: x.pr.merging, mergeError: x.pr.mergeError, deploy: x.pr.deploy }));
+      return { ...x, pr: { ...x.pr, merging: view.merging ?? null, mergeError: view.mergeError ?? null, deploy: view.deploy ?? null } };
+    }),
+  };
+  return hit === null || c === null ? next : stopChain(next, hit, 'the app stopped while it was merging or deploying: check, then Retry', at).job;
 }
 
 /** How the notes begin that also go to the desktop: Merge when checks pass gave up, or a merge failed. */
@@ -1773,6 +2035,7 @@ function close(job: Job, reason: string, at: string): Transition {
     stopped: null,
     prMerge: null,
     mergeWhenReady: null,
+    ...((job.chain ?? null) !== null ? { chain: null } : {}),
     signIn: [],
     closed: { reason },
     // A write already going finishes; nothing more is written for a job that has ended without a merge.

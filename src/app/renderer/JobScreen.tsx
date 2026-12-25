@@ -3,6 +3,7 @@
 
 import { useEffect, useState } from 'react';
 import { type Job, hostName, isApprovedAnswer, ranWithoutAsking } from '../../core/job.js';
+import { extrasOf } from '../../core/multirepo.js';
 import { answeredLine, askMeThese, decidedOf } from '../../core/questions.js';
 import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
@@ -334,21 +335,31 @@ function DeploySection({ job, others }: { job: Job; others: Others }) {
   const [said, setSaid] = useState<string | null>(null);
   const status = deployStatus(job);
   const d = job.deploy ?? null;
-  if (status === null || d === null) return null;
+  // A job across repos has a deploy per repo (MR8): each extra's own is listed under its name after the primary's.
+  const extraDeploys = extrasOf(job).flatMap((x) => (x.pr?.deploy ? [{ name: x.name, deploy: x.pr.deploy }] : []));
+  if ((status === null || d === null) && extraDeploys.length === 0) return null;
   const held = heldRestartOf(job, others.jobs, others.runs, others.now);
   return (
     <>
       <h2>Deploy</h2>
-      <p>{status}</p>
+      {status !== null && <p>{status}</p>}
       {held && <RestartHeld job={job} held={held} {...(others.open ? { open: others.open } : {})} />}
-      <DeploySteps deploy={d} />
+      {d !== null && <DeploySteps deploy={d} />}
+      {extraDeploys.map((x) => (
+        <div key={x.name}>
+          <p>
+            <strong>{x.name}:</strong> {deployStatus({ ...job, deploy: x.deploy })}
+          </p>
+          <DeploySteps deploy={x.deploy} />
+        </div>
+      ))}
       <div className="actions">
-        {(d.state === 'not-now' || d.state === 'failed') && job.cleared === null && (
+        {d !== null && (d.state === 'not-now' || d.state === 'failed') && job.cleared === null && (
           <button type="button" className="primary" onClick={() => void api.answer(job.id, { type: 'DeployAnswered', choice: 'yes' }).then(setSaid)}>
             Deploy now
           </button>
         )}
-        {d.log && (
+        {d?.log && (
           <button type="button" onClick={() => void api.openDeployLog(job.id).then(setSaid)}>
             Open log
           </button>

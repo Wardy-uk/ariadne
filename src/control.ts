@@ -447,7 +447,8 @@ export function control(
           );
         case 'merged':
           // Read fresh first, as the window's "It is merged" is: refused while the PR conflicts.
-          return (await runner.markMerged(arg(0))) ?? 'ok';
+          // A job across repos: the extra repo's name after the job (none: the primary's).
+          return (await runner.markMerged(arg(0), arg(1) === '' ? null : arg(1))) ?? 'ok';
         case 'pr-state': {
           // Reads now whether the job's PR can merge, and says what the job holds.
           await runner.readJobPrMerges(arg(0), { force: true });

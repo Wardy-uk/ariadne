@@ -580,7 +580,8 @@ function waitKey(item: WaitItem): string {
   if (item.kind === 'jira-write') return `jira:${item.write.id}:${item.write.state}`;
   // A failed try is news; Yes moving the card to "creating" is not.
   if (item.kind === 'create-remote') return `create-remote:${item.state === 'failed' ? 'failed' : 'asking'}`;
-  if (item.kind === 'deploy') return `deploy:${item.deploy.state}`;
+  if (item.kind === 'deploy') return `deploy:${item.repo ?? ''}:${item.deploy.state}`;
+  if (item.kind === 'chain-stopped') return `chain-stopped:${item.repo}`;
   if (item.kind === 'mirror') return `mirror:${item.issue.remote}:${item.issue.kind}`;
   if (item.kind === 'approve-phase') return `approve-phase:${item.state === 'failed' ? 'failed' : 'asking'}`;
   if (item.kind === 'sign-in') return `sign-in:${item.hold.tool}`;

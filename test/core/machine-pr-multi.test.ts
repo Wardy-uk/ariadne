@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest';
 import { type Job, type PrMerge, createJob, hasOpenPr, waitsOnYou } from '../../src/core/job.js';
 import { type Effect, type JobEvent, type StepCheck, transition } from '../../src/core/machine.js';
-import { MERGE_ALL_LATER, mergeBlock } from '../../src/core/merge.js';
+import { MERGE_ALL_ONLY, mergeBlock } from '../../src/core/merge.js';
 import { type OrderRepo, baseOf, emptyRepoPr, prOf, prTitleEnding, repoConflictsOf, restartOrderProblem, siblingNote, withExtraPr } from '../../src/core/multirepo.js';
 
 const T0 = '2026-12-23T09:00:00.000Z';
@@ -186,8 +186,8 @@ describe('a conflict in one repo', () => {
   });
 
   it('no merge is offered for a job across repos until the chain exists, and waiting on you is unchanged', () => {
-    expect(mergeBlock(atPrs())).toBe(MERGE_ALL_LATER);
-    expect(rejected(atPrs(), { type: 'MergePr' })).toBe(MERGE_ALL_LATER);
+    expect(mergeBlock(atPrs())).toBe(MERGE_ALL_ONLY);
+    expect(rejected(atPrs(), { type: 'MergePr' })).toBe(MERGE_ALL_ONLY);
     expect(waitsOnYou(atPrs())).toBe(false);
   });
 });

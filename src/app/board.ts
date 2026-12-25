@@ -38,7 +38,7 @@ import { diagnosisLine, realignLines } from '../core/deploy.js';
 import { OPENING_PR_REFUSAL } from '../core/machine.js';
 import { atOpenPr, checksPending, mergeBlock } from '../core/merge.js';
 import { leanOf, leanWhyNot } from '../core/lean.js';
-import { extrasOf, repoConflictsOf } from '../core/multirepo.js';
+import { CHAIN_HELP, chainStopLine, deploysOf, extrasOf, repoConflictsOf } from '../core/multirepo.js';
 import { type ModelSettings, type ModelStep, MODEL_SUGGESTIONS, isModelStep, modelFor, modelLine, retryOnOpusOffered } from '../core/models.js';
 import { answeredLine, decidedOf, firstOpen } from '../core/questions.js';
 import { type RiskTier, proposedLine, riskBadge, riskLine } from '../core/risk.js';
@@ -91,7 +91,12 @@ export type WaitItem =
   /** The next Jira write, to approve or skip; or one that failed, to retry or skip. */
   | { kind: 'jira-write'; write: JiraWrite }
   /** The deploy after the merge: its card (Yes / Not now), or a failed run (Retry / Open log / Not now). */
-  | { kind: 'deploy'; deploy: Deploy }
+  | { kind: 'deploy'; deploy: Deploy; repo?: string }
+  /**
+   * A job across repos' merge chain stopped (D41, MR8): "Merged 1 of 3. Stopped at beta: …", the honest gap in `help`, and
+   * Retry from the repo it stopped at (Merge all again; it skips what has merged). Never on a single-repo job.
+   */
+  | { kind: 'chain-stopped'; line: string; help: string; repo: string }
   /** A mirror remote didn't get the job's branch or the merged trunk, or its trunk has diverged: Retry (not for a diverged one) and Dismiss. */
   | { kind: 'mirror'; issue: MirrorIssue }
   /**
@@ -145,7 +150,16 @@ export function waitItems(job: Job): WaitItem[] {
     const hold = write.state === 'failed' ? holdOn(job, 'twg') : null;
     items.push(hold !== null ? { kind: 'sign-in', hold, on: item } : item);
   }
-  if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
+  if (extrasOf(job).length === 0) {
+    if (deployWaits(job) && job.deploy) items.push({ kind: 'deploy', deploy: job.deploy });
+  } else {
+    // A job across repos: the chain's stop, then each repo's own deploy that asks or failed (the primary's without a repo).
+    const chain = job.chain ?? null;
+    if (chain?.stopped) items.push({ kind: 'chain-stopped', line: chainStopLine(job, chain), help: CHAIN_HELP, repo: chain.stopped.repo });
+    for (const { repo, deploy } of deploysOf(job)) {
+      if (deploy.state === 'asking' || deploy.state === 'failed') items.push({ kind: 'deploy', deploy, ...(repo !== null ? { repo } : {}) });
+    }
+  }
   for (const issue of mirrorIssuesOf(job)) items.push({ kind: 'mirror', issue });
   return items;
 }
@@ -297,6 +311,8 @@ export function waitLabel(item: StripItem): string {
       return item.write.state === 'failed' ? 'Waiting on you: Jira write failed' : 'Waiting on you: Jira write';
     case 'deploy':
       return item.deploy.state === 'failed' ? deployFailedLine(item.deploy) : `Waiting on you: ${deployQuestion(item.deploy)}`;
+    case 'chain-stopped':
+      return `Waiting on you: merge chain stopped at ${item.repo}`;
     case 'mirror':
       return mirrorLine(item.issue);
     case 'sign-in':
@@ -814,6 +830,8 @@ export type MergeView =
       merging: boolean;
       conflict: boolean;
       error: string | null;
+      /** A job across repos: the button is Merge all (the runner checks every PR first and says why not), never a single Merge. */
+      multi?: true;
     }
   | { kind: 'open-in'; label: string; url: string; tfs?: true; draft?: PrDraft | null; conflict?: true };
 
@@ -830,6 +848,13 @@ export const TFS_PUSHED_LINE = 'The branch is pushed to TFS. Make the PR there:'
 
 export function mergeViewOf(job: Job): MergeView | null {
   if (!atOpenPr(job) || job.prUrl === null) return null;
+  if (extrasOf(job).length > 0) {
+    // Merge all (D41, MR8): one control for the whole job. The preflight is the runner's, made on a fresh read when it is pressed.
+    const chain = job.chain ?? null;
+    const armed = chain?.armed === true;
+    const merging = (job.merging ?? null) !== null || extrasOf(job).some((x) => (x.pr?.merging ?? null) !== null);
+    return { kind: 'merge', multi: true, block: null, offerWhenPass: !armed, armed, armedLine: armed ? 'Merges each PR in order as its checks pass' : null, merging, conflict: false, error: job.mergeError ?? null };
+  }
   if (!isGitHubPr(job.prUrl)) {
     const where = /dev\.azure\.com|\.visualstudio\.com/i.test(job.prUrl) ? 'Azure DevOps' : 'TFS';
     // A conflict (read with git alone on TFS) puts Bring up to date beside it, as on a GitHub PR.

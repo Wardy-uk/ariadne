@@ -6,7 +6,7 @@ uses it). It was designed by D41 and approved by the owner on 18 Dec 2026; the b
 Ariadne project. Every part reads this page first. Where a part's brief and this page disagree, this page is right and
 the brief gets fixed.
 
-Only MR1 to MR7 are built (see "How it works", below): everything else on this page is still the approved design, and
+Only MR1 to MR8 are built (see "How it works", below): everything else on this page is still the approved design, and
 no multi-repo job can be started yet. When a part lands, its slice moves from "approved" to "how it works" on this page, in
 the same change, and `CLAUDE.md`'s Layout table gets its row.
 
@@ -304,15 +304,54 @@ pins the title and body).
   doesn't conflict or has no open PR, and otherwise sets `Job.updateRepo` for the step's duration. The runner then merges that repo's trunk
   in that repo's worktree, the update prompt names the repo and its folder (`updateIn`), `mergeDone` is judged there, and only that repo's
   branch is pushed to its own PR remote (the base moves on that repo's row). `leave-update` undoes it in the same worktree. Both end with
-  `ReadPrMerge { repo }` and clear `updateRepo`. A mirror on an extra repo is not supported yet: open-pr refuses it with a clear error (MR8).
+  `ReadPrMerge { repo }` and clear `updateRepo`. A mirror on an extra repo is not supported yet: open-pr refuses it with a clear error (still so after MR8, which did not take it on).
 - **Plan-time order check.** A repo whose deploy recipe has a `restart-self` step must merge last (an installed copy, which ships by release,
   is exempt). The runner passes `restartOrderProblem`'s finding as `StepCheck.orderProblem` when the plan step ends and the machine stops the
   plan with it ("alpha's deploy restarts ARIADNE, so it must merge last, but the order is alpha, then beta, then gamma"), so no plan is
   offered for approval until the order is the owner's to fix.
-- **Not in this part:** Merge and the merge chain (`mergeBlock` answers `MERGE_ALL_LATER` for any job with extras, so no single merge is offered
-  and "It is merged" stays the owner's by hand), per-repo deploys, per-repo mirror issues, and the card that adds a repo (MR10). Nothing
-  can start a multi-repo job until MR10: the tests save a three-repo job by hand (`test/runner/pr-multi-runner.test.ts`, real git and fake
+- **Not in this part:** Merge and the merge chain and per-repo deploys (MR8, next), per-repo mirror issues, and the card that adds a repo (MR10).
+  Nothing can start a multi-repo job until MR10: the tests save a three-repo job by hand (`test/runner/pr-multi-runner.test.ts`, real git and fake
   hosts).
+
+### MR8: the merge chain and the deploys (built; nothing starts a multi-repo job yet)
+
+**A single-repo job is unchanged on every path this part touches** (`PrMerged`, `MergePr`, `MergeEnded`, `MergeWhenReady`, `PrMergeRead`, `BringUpToDate`,
+`Cancel`, `AppRestarted`, the deploy events, `mergeBlock`, `mergeQuestion`, `planDeploy`): no `chain` or `extras` key appears on its job, its
+effects carry no `repo`, and `test/core/machine-chain-multi.test.ts` (its last block) and `test/runner/merge-chain-multi.test.ts` pin that.
+
+- **One control, Merge all.** For a job with extras `mergeBlock` answers `MERGE_ALL_ONLY` ("use Merge all") and the runner's `mergeNow` is `mergeAll`.
+  The window sends only the press (`MergeAll`, in `ANSWERS`); the repos' names and the owner's order come from the job's stored rows
+  (`Runner.chainOrder`), never from the window. The one confirmation (`mergeAllQuestion`, through `mergeQuestion`) names each PR in order with the
+  deploy that follows it, says each merge and its deploy finish before the next starts, that merged repos stay merged, and that merging N PRs is not
+  atomic.
+- **Preflight.** Every PR not yet merged is read fresh, then `mergeAllBlock` refuses the whole action naming the first repo that can't merge
+  ("beta: Conflicts with main: Bring up to date first"), before any merge. A repo on Azure DevOps or TFS (which ARIADNE can't merge) is only checked
+  for a conflict.
+- **The chain** (`Job.chain`, only on a job with extras: `order`, `armed`, `stopped`). The job stays at its PRs through every merge and deploy.
+  `RepoMergeEnded` (the runner's only) records a merge and its sha; the repo's `PlanDeploy` then runs that repo's own recipe, and **the chain advances only
+  when that deploy is settled** (done, or none: no recipe, or deploy after merge off). A deploy that asks holds the chain at its card; Not now or a
+  failed deploy stops it. `Runner.mergeChainRepo` reads the PR fresh and re-checks it just before `gh pr merge`, so a conflict that appeared after the
+  preflight stops the chain there with its reason, and nothing merges on an old reading.
+- **Deploys are per repo.** The primary's deploy stays `Job.deploy`; an extra's is `ExtraRepo.pr.deploy`. The deploy events carry `extra` and the machine
+  runs the unchanged single-repo deploy rules on a view of that repo (`repoDeploy`); `PlanDeploy`, `Deploy` and `Realign` effects carry `repo` for an extra.
+  Each repo's deploy is queued behind any other deploy of the same checkout, as before. `DeployPlanned.off` settles a repo whose deploy after merge is off.
+- **The stop.** The first failure stops the chain with the card "Merged 1 of 3. Stopped at beta: <reason>. alpha merged and deployed; beta, gamma still
+  open." (`chainStopLine`) and the honest gap in its help text (`CHAIN_HELP`); the job waits on the owner (`chainStopped` is part of `waitsOnYou`). A squash-merged
+  TFS repo, whose merge commit can't be read, stops the chain with "…a squash merge can't be read, so there is no merge commit to deploy". **Nothing is
+  ever reverted**: no step runs `git revert`, `reset` or a force push, and a test scans every call.
+- **From a stopped chain:** fix the cause and press Merge all again (Retry from the repo it stopped at: what has merged is skipped, a retried deploy is the
+  card's Deploy now), Bring up to date for a conflicting repo (refused while the chain is running), "It is merged" per repo (`PrMerged { repo }`, `ctl merged
+  <job> [<repo>]`), or Cancel (open PRs stay open; refused while a merge is going).
+- **Merge when checks pass** arms the chain (`MergeWhenReady { chain }`, every repo read): each repo merges in order as its checks pass, and a failed check, a
+  conflict, a draft or a closed PR disarms it with a note. Cancel disarms it.
+- **By hand on TFS and Azure DevOps.** ARIADNE merges only GitHub PRs, so a chain that reaches one waits for the owner to merge it there. The PR watch (or
+  "It is merged") then carries the chain on, deploy and all.
+- **The job reaches Done** (`finishChain`) only when the last repo is merged and its deploy settled. Window: Merge all on the PR card and job screen
+  (`mergeViewOf`'s `multi`), a `chain-stopped` card with Retry, per-repo deploy cards that name their repo, and the job screen's Deploy section lists each repo's.
+- **Not in this part:** a mirror on an extra repo (open-pr still refuses it, and the `mirrorIssues` row below stays "later"), Jira once (MR9), and
+  the full screens (MR12). Tests: `test/core/machine-chain-multi.test.ts`, `test/runner/merge-chain-multi.test.ts` (the real Runner, fake gh and shell:
+  three merges in order with each deploy first, B refused, A's deploy failing, a preflight refusal, deploy off, a TFS squash merge, and a single-repo pin),
+  `test/app/merge-chain-board.test.ts`.
 
 ### Fields that become per-repo
 
@@ -406,7 +445,7 @@ What must stay true, each pinned by a test in an adversarial set reviewed on its
    to repo B's trunk is denied when B is protected, even if A is not. `gh pr merge` stays denied to every step.
 7. **Settings.** `writeSettings` takes a list of workspaces, and the job folder becomes the working folder.
 
-## One pull request per repo, in an order (the PRs built in MR7, the merge chain and deploys still approved: see "How it works")
+## One pull request per repo, in an order (the PRs built in MR7, the merge chain and deploys in MR8: see "How it works")
 
 - **Branches and PRs.** Each repo gets its branch and its own PR through its own host: GitHub with `gh`, Azure DevOps
   with `az`, on-premises TFS with its REST path and its fallback draft (D38), which becomes per repo. Titles end
@@ -488,7 +527,7 @@ can be started before the edit limits, clean-up, pull requests and merge chain e
 | MR5 | Size per repo and for the whole job; per-repo "not run" (**built**: see "How it works") | MR1 |
 | MR6 | Method and prompts: `## Repos`, the plan always runs, per-repo review, contract check (**built**: see "How it works") | MR3, MR5 |
 | MR7 | One PR per repo, opened after review, with per-repo merge state (**built**: see "How it works") | MR1, MR6 |
-| MR8 | Merge chain and deploys | MR7 |
+| MR8 | Merge chain and deploys (**built**: see "How it works") | MR7 |
 | MR9 | Jira once | MR8 |
 | MR10 | Start form: Also changes, and the add-a-repo card | MR4, MR8, MR9 |
 | MR11 | Up next, Start there and planned jobs' extra repos; keep going's busy rule | MR4, MR8, MR9 |

@@ -9,7 +9,7 @@
 // one clock's intervals to change another's except `machineIntervals`, which subtracts waiting from a run's span.
 // Every time comes from ARIADNE's own events and clock: no session is ever asked to time anything.
 
-import { type Job, type StepName, mirrorIssuesOf, nextJiraWrite, stageOf, deployWaits } from './job.js';
+import { type Job, type StepName, mirrorIssuesOf, nextJiraWrite, stageOf, deployWaits, chainStopped } from './job.js';
 
 export type Clock = 'waiting' | 'machine' | 'attended' | 'gap';
 
@@ -62,6 +62,8 @@ export function waitCardOf(job: Job): WaitCard | null {
   if (job.stopped !== null) return { kind: 'stopped', ref: null };
   const write = nextJiraWrite(job);
   if (write !== null && (write.state === 'proposed' || write.state === 'failed')) return { kind: `jira:${write.kind}`, ref: write.id };
+  // A job across repos whose merge chain stopped (D41, MR8): its own card, ahead of any one repo's deploy.
+  if (chainStopped(job)) return { kind: 'chain-stopped', ref: job.chain?.stopped?.repo ?? null };
   if (deployWaits(job)) return { kind: 'deploy', ref: null };
   const issue = mirrorIssuesOf(job)[0];
   if (issue !== undefined) return { kind: 'mirror', ref: `${issue.remote}:${issue.kind}` };

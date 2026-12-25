@@ -424,9 +424,23 @@ export function WaitPanel({
       );
       break;
     }
+    case 'chain-stopped': {
+      body = (
+        <>
+          <p className="ask">
+            <strong>{item.line}</strong>
+          </p>
+          <p className="muted small">{item.help}</p>
+          <div className="actions">{button(`Retry from ${item.repo}`, () => answer({ type: 'MergeAll', primary: '', order: [] }), true)}</div>
+        </>
+      );
+      break;
+    }
     case 'deploy': {
       // Only asking or failed reach here: while the recipe runs, nothing waits on Nick (waitsOnYou).
       const d = item.deploy;
+      // A job across repos answers each repo's own deploy: the repo's name rides on the event (D41, MR8).
+      const on = item.repo !== undefined ? { extra: item.repo } : {};
       const failed = d.state === 'failed';
       const diag = failed ? diagnosisViewOf(d, job.repoPath) : null;
       body = (
@@ -485,7 +499,7 @@ export function WaitPanel({
             <div className="ask" role="group" aria-label={diag.realign.question}>
               <strong>{diag.realign.question}</strong>
               <div className="actions">
-                {button('Yes, realign', () => void answer({ type: 'DeployRealign', to: diag.realign?.to ?? '' }).then(() => setRealigning(false)), true)}
+                {button('Yes, realign', () => void answer({ type: 'DeployRealign', to: diag.realign?.to ?? '', ...on }).then(() => setRealigning(false)), true)}
                 {button('No', () => setRealigning(false))}
               </div>
             </div>
@@ -493,17 +507,17 @@ export function WaitPanel({
             <div className="ask" role="group" aria-label={forceRestartQuestion}>
               <strong>{forceRestartQuestion}</strong>
               <div className="actions">
-                {button('Yes, force restart', () => void answer({ type: 'DeployAnswered', choice: 'yes', force: true }).then(() => setForcing(false)), true)}
+                {button('Yes, force restart', () => void answer({ type: 'DeployAnswered', choice: 'yes', force: true, ...on }).then(() => setForcing(false)), true)}
                 {button('No', () => setForcing(false))}
               </div>
             </div>
           ) : (
             <div className="actions">
               {diag?.realign && button(diag.realign.label, () => setRealigning(true), true)}
-              {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes' }), !diag?.realign)}
+              {button(failed ? 'Deploy now' : 'Yes', () => answer({ type: 'DeployAnswered', choice: 'yes', ...on }), !diag?.realign)}
               {d.restart && button(FORCE_RESTART_LABEL, () => setForcing(true))}
               {failed && d.log && button('Open log', () => act(() => api.openDeployLog(job.id)))}
-              {button(diag?.kind === 'diverged' ? 'Leave it' : 'Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now' }))}
+              {button(diag?.kind === 'diverged' ? 'Leave it' : 'Not now', () => answer({ type: 'DeployAnswered', choice: 'not-now', ...on }))}
             </div>
           )}
         </>
@@ -561,7 +575,7 @@ export function FindingsList({ text }: { text: string | undefined }) {
 
 /** A panel's classes: a stop is red, a data card amber (read) or red (fix), anything else the plain amber wait. */
 function panelClass(item: StripItem): string {
-  if (item.kind === 'stopped' || item.kind === 'sign-in') return 'wait stopped';
+  if (item.kind === 'stopped' || item.kind === 'sign-in' || item.kind === 'chain-stopped') return 'wait stopped';
   if (item.kind === 'data-request') return `wait data-card ${dataCardOf(item).tone === 'fix' ? 'data-fix' : 'data-read'}`;
   return 'wait';
 }

@@ -15,7 +15,7 @@ import { ANSWERS, type Answer } from './api.js';
 export type AddJobResult = { added: string; project: string } | { refused: string; project: string | null };
 
 export interface WindowActionDeps {
-  runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow' | 'askQuestions'>>;
+  runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow' | 'askQuestions' | 'mergeAll'>>;
   projects: Pick<Projects, 'setKeepGoing' | 'start' | 'add' | 'views'>;
   /**
    * Who Carry on anyway is recorded as: the Jira account confirmed on Setup, else "you". The window's `by` is never
@@ -56,7 +56,10 @@ export function windowActions({ runner, projects, who }: WindowActionDeps): Wind
       const a = answer as Answer | null;
       if (!a || typeof a !== 'object' || !(ANSWERS as readonly string[]).includes(a.type)) return 'not an answer the window may send';
       // "It is merged" is taken only after a fresh read of whether the PR can merge.
-      if (a.type === 'PrMerged') return runner.markMerged(jobId);
+      // A job across repos marks one repo's PR merged: the window names it (MR8); the primary's is none.
+      if (a.type === 'PrMerged') return runner.markMerged(jobId, typeof a.repo === 'string' && a.repo !== '' ? a.repo : null);
+      // Merge all (MR8): the runner reads every PR fresh and supplies the repos' names and the owner's order itself; the window sends only the press.
+      if (a.type === 'MergeAll') return runner.mergeAll ? runner.mergeAll(jobId) : 'Merge all runs only in the app';
       // Merge reads the PR fresh, merges only if that reading is safe, and waits for gh to say how it went.
       if (a.type === 'MergePr') return runner.mergeNow(jobId);
       if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(jobId, a.on === true);

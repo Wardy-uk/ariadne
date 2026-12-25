@@ -220,6 +220,8 @@ describe('only Nick merges (check 9)', () => {
     MergePr: { type: 'MergePr' },
     MergeWhenReady: { type: 'MergeWhenReady', on: true },
     MergeEnded: { type: 'MergeEnded', ok: true, sha: SHA },
+    MergeAll: { type: 'MergeAll', primary: 'alpha', order: ['alpha', 'beta'] },
+    RepoMergeEnded: { type: 'RepoMergeEnded', repo: null, ok: true, sha: SHA },
     BringUpToDate: { type: 'BringUpToDate' },
     LeaveUpdate: { type: 'LeaveUpdate' },
     InvestigationHandedOn: { type: 'InvestigationHandedOn', jobId: 'j2', repoName: 'r' },
