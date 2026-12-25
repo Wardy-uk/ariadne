@@ -333,6 +333,16 @@ export function chainStopLine(job: Job, chain: MergeChain): string {
 }
 
 /**
+ * What a stopped chain does to the Jira ticket, said on its card ("Jira once"): nothing. The merged writes (notes, the ticket to Done) are
+ * drafted only when the last repo is merged and deployed, so the ticket stays as it is and nothing more is written to it. Null for a job
+ * with no ticket. True by construction: the machine asks for the merged moment only in `finishChain`.
+ */
+export function chainJiraNote(job: Job): string | null {
+  if (job.ticketKey === null) return null;
+  return `${job.ticketKey} stays as it is in Jira: nothing more is written to it until the last PR is merged and deployed.`;
+}
+
+/**
  * The help under the stopped card (and in the Merge all question): the honest gap, that nothing is reverted, and the owner's four ways on.
  */
 export const CHAIN_HELP =
