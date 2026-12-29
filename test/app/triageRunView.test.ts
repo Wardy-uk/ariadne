@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { READ_FIRST_FROM, type SearchChoices, countLine, readFirstNote, searchKey, searchOf, searchReady, tickedKeys, triageRunsPanelOf } from '../../src/app/triageRunView.js';
+import { READ_FIRST_FROM, type SearchChoices, choicesNeedRead, countLine, readFirstNote, searchKey, searchOf, searchReady, tickedKeys, triageRunsPanelOf } from '../../src/app/triageRunView.js';
 import { triageSearchJql } from '../../src/core/triagerun.js';
 import { type Job, createJob } from '../../src/core/job.js';
 import { parseVerdict } from '../../src/core/triage.js';
@@ -122,6 +122,15 @@ describe('the list a search shows before a run (check 9)', () => {
     expect(searchReady(mine({ source: 'filter', project: 'NT' }))).toBe(false);
     expect(searchReady(mine({ source: 'filter', project: 'NT', value: 'Gold' }))).toBe(true);
     expect(searchReady(mine({ source: 'filter', project: 'both', value: 'x' }))).toBe(false);
+  });
+
+  it('the dropdowns are read on opening a list form, and again after a failed read (the hold lifting), never while reading or once read', () => {
+    expect(choicesNeedRead(false, null)).toBe(false);
+    expect(choicesNeedRead(true, null)).toBe(true);
+    expect(choicesNeedRead(true, 'reading')).toBe(false);
+    expect(choicesNeedRead(true, { why: 'twg not checked yet this run' })).toBe(true);
+    expect(choicesNeedRead(false, { why: 'twg not checked yet this run' })).toBe(false);
+    expect(choicesNeedRead(true, { chapters: ['A'], tiers: ['T'] })).toBe(false);
   });
 
   it('a chapter goes with ND and a tier with NT, and both projects take neither', () => {

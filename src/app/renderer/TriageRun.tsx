@@ -14,6 +14,7 @@ import {
   type SearchChoices,
   type StartSource,
   type TriageRunsPanel,
+  choicesNeedRead,
   countLine,
   readFirstNote,
   searchKey,
@@ -61,12 +62,13 @@ function StartForm({ panel }: { panel: TriageRunsPanel }) {
   // A list belongs to the choices it was found with: change any of them and it is gone, so a stale list can never be started.
   const shown = found !== null && found.key === key && listed ? found : null;
 
-  // The dropdowns' values come from Jira, the first time a list form is opened (and again after a failure).
+  // The dropdowns' values come from Jira, the first time a list form is opened, and again when the Jira account hold (`panel.hold`)
+  // changes while the last read failed: a read made under the hold answers its why, and nothing else would read it again once it lifts.
   useEffect(() => {
-    if (!listed || choices === 'reading' || (choices !== null && !('why' in choices))) return;
+    if (!choicesNeedRead(listed, choices)) return;
     setChoices('reading');
     void (api.triageRunChoices?.() ?? Promise.resolve({ why: 'Not available here.' })).then(setChoices);
-  }, [listed]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [listed, panel.hold]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (panel.active) return null;
 

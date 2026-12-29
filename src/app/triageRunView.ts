@@ -125,6 +125,12 @@ export const searchReady = (c: SearchChoices): boolean => typeof triageSearchJql
 /** Identifies a search: the window clears its list whenever this changes, so a list that no longer matches the choices can't be started. */
 export const searchKey = (c: SearchChoices): string => JSON.stringify([c.source, c.project, c.project === 'both' ? '' : c.value]);
 
+/**
+ * Whether the Chapter and Current Tier values should be read from Jira now: a list form is open and they are not read, not being read,
+ * and not already held. A failed read (`{ why }`) is read again when the window re-runs this (the Jira account hold lifting), never in a loop.
+ */
+export const choicesNeedRead = (listed: boolean, choices: 'reading' | object | null): boolean => listed && choices !== 'reading' && (choices === null || 'why' in choices);
+
 /** The list's heading: "37 tickets, oldest first", and, when it was cut, that there are more. */
 export function countLine(count: number, truncated: boolean): string {
   const n = `${count} ${count === 1 ? 'ticket' : 'tickets'}`;
