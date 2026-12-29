@@ -159,9 +159,11 @@ describe('a triage job drafts only its verdict write (claim never proposed)', ()
 
 describe('a triage job (checks 2, 5, 6 and 7)', () => {
   it('runs understand alone in a plain folder, with a prompt that names the ticket, the six verdicts and the cheap checks, and ends in Done', async () => {
-    const runner = await startRunner({ understand: [verdict(GOOD)] });
+    const t = twg();
+    const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: t.exec });
     await addTriage(runner);
     await until('the triage to end', () => jobOf().stage === 'done');
+    await until('the verdict drafted', () => jobOf().jiraWrites.some((w) => w.id === 'verdict-1'));
 
     const job = jobOf();
     expect(job.outcome).toMatchObject({ kind: 'verdict', verdict: { verdict: 'code-fix', confidence: 'high', nextStep: 'Hand it to the dev team.' } });
@@ -170,10 +172,11 @@ describe('a triage job (checks 2, 5, 6 and 7)', () => {
     expect(isHandedOff(job)).toBe(false);
     expect(job.closed).toBeNull();
     expect(job.stopped).toBeNull();
-    expect(waitsOnYou(job)).toBe(false);
-    // A triage never claims: no claim write, and nothing waits on the owner yet except the verdict's own card (no ticket key here
-    // reads as ND-7, so with no twg its read fails and shows as a failed read, never a write).
+    // A triage never claims: no claim write, and the only thing waiting on the owner is the verdict's own card, proposed and unwritten.
     expect(job.jiraWrites.some((w) => w.id.startsWith('claim-') || w.id === 'read-claim')).toBe(false);
+    expect(job.jiraWrites.map((w) => [w.id, w.state])).toEqual([['verdict-1', 'proposed']]);
+    expect(waitsOnYou(job)).toBe(true);
+    expect(t.writes()).toEqual([]);
 
     // Understand only: no plan, build, review or open-pr ran.
     for (const step of ['plan', 'build', 'review', 'fix', 'recheck', 'open-pr']) expect(runsOf(step)).toEqual([]);
@@ -203,7 +206,7 @@ describe('a triage job (checks 2, 5, 6 and 7)', () => {
   });
 
   it("gets an investigation's read-only rules: reads the known repos, edits none, and any command asks", async () => {
-    const runner = await startRunner({ understand: [verdict(GOOD)] });
+    const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec });
     await addTriage(runner);
     await until('the triage to end', () => jobOf().stage === 'done');
     const rules = settingsOf(runsOf('understand')[0]).permissions;
@@ -217,7 +220,7 @@ describe('a triage job (checks 2, 5, 6 and 7)', () => {
   });
 
   it('an unusable verdict stops the job with why, and Resume runs understand again', async () => {
-    const runner = await startRunner({ understand: [verdict(GOOD.replace('code fix', 'maybe')), verdict(GOOD)] });
+    const runner = await startRunner({ understand: [verdict(GOOD.replace('code fix', 'maybe')), verdict(GOOD)] }, { exec: twg().exec });
     await addTriage(runner);
     await until('the stop', () => jobOf().stopped !== null);
     expect(jobOf().stopped?.reason).toBe('verdict.md: "maybe" is not a verdict (close, reply, support fix, code fix, escalate, need information)');
