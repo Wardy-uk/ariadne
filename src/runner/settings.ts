@@ -109,6 +109,11 @@ export function saveGoalsDir(dataDir: string, value: unknown): string | null {
   return null;
 }
 
+/** The runner's `approvalTimeoutMs` for the desktop app: the saved pause, read fresh at each card and each step. */
+export function pauseTimeoutMs(dataDir: string): number {
+  return readPauseSettings(dataDir).minutes * 60_000;
+}
+
 /**
  * How many sessions may run at once: `slots` in settings.json, a whole number from 1 to MAX_SLOTS, read fresh at each
  * scheduling pass so a change applies without a restart. No file, no key or any other value is the default. Never throws.
@@ -122,11 +127,6 @@ export function slotsSetting(dataDir: string): number {
   } catch {
     return DEFAULT_SLOTS;
   }
-}
-
-/** The runner's `approvalTimeoutMs` for the desktop app: the saved pause, read fresh at each card and each step. */
-export function pauseTimeoutMs(dataDir: string): number {
-  return readPauseSettings(dataDir).minutes * 60_000;
 }
 
 /**
