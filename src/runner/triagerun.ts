@@ -263,7 +263,8 @@ export class TriageRuns {
       }
       const hold = this.o.accountHold?.() ?? null;
       if (hold !== null) {
-        this.end(run, `stopped: ${hold}`);
+        // Nothing is read while twg's account isn't confirmed, but the run isn't over: it stays `reading` and carries on when
+        // the hold lifts (main.ts's setupChanged calls `resume()`). A restart reaches this before Setup's first check is back.
         return false;
       }
       try {

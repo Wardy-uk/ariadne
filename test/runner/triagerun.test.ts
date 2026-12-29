@@ -249,7 +249,7 @@ describe('parking (check 4)', () => {
     expect(w.runs.start('ND-1', '0', '5')).toMatchObject({ refused: expect.stringContaining('whole number') });
   });
 
-  it('a hold that comes on mid-run stops it saying why, reading nothing more', async () => {
+  it('a hold on while reading pauses the run: nothing is read, it is not ended, and it carries on once the hold lifts', async () => {
     const w = await world({ understand: [verdict()] }, { 'ND-1': todo(1), 'ND-2': todo(2) });
     // Two runs' worth of state, saved by hand: the app restarted with the hold on and nothing read yet.
     w.store.saveTriageRun({ id: 'run-1', createdAt: T(1), maxTickets: 5, maxSpend: 5, state: 'reading', endReason: null, endedAt: null });
@@ -258,13 +258,18 @@ describe('parking (check 4)', () => {
     hold.value = 'twg is signed in as someone else';
     try {
       w.runs.resume();
-      await ended(w);
+      await w.runs.settled();
+      expect(w.store.triageRuns()[0]?.state).toBe('reading');
+      expect(Object.values(itemsOf(w)).map((i) => i.state)).toEqual(['unread', 'unread']);
+      expect(w.twg.calls).toEqual([]);
     } finally {
       hold.value = null;
     }
-    expect(w.store.triageRuns()[0]?.endReason).toBe('stopped: twg is signed in as someone else');
-    expect(Object.values(itemsOf(w)).map((i) => i.state)).toEqual(['not-started', 'not-started']);
-    expect(w.twg.calls).toEqual([]);
+    // The hold lifts (main.ts's setupChanged resumes): the run reads on and works both keys.
+    w.runs.resume();
+    await ended(w);
+    expect(w.twg.calls.length).toBeGreaterThan(0);
+    expect(ticketJobs(w).map((j) => j.ticketKey).sort()).toEqual(['ND-1', 'ND-2']);
   });
 });
 

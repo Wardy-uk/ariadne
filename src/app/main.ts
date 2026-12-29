@@ -289,6 +289,8 @@ function setupChanged(): void {
     if (upNext.heldOnAccount()) void upNext.refresh();
     if (savedSearches.heldOnAccount()) void savedSearches.refresh();
     void feedback.retry();
+    // A triage run paused on the hold (a restart reaches its reading before Setup's first check) carries on.
+    triageRuns.resume();
   }
   lastJiraHold = hold;
   changed();
