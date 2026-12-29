@@ -1030,7 +1030,7 @@ function step(job: Job, event: JobEvent, at: string): Transition {
 
     case 'TriageRepoLater':
       if (job.waiting?.kind !== 'triage-repo') return reject(job, 'no which-repo question is waiting');
-      return ok({ ...job, waiting: null });
+      return ok({ ...job, waiting: null, carryLater: true });
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');

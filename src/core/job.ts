@@ -419,6 +419,11 @@ export interface Job {
    */
   handedOn?: { jobId: string; repoName: string } | null;
   /**
+   * Nick pressed Not now on the triage's which-repo card (`TriageRepoLater`): the app doesn't raise the card again at the next
+   * start. Only where true; read `?? false`.
+   */
+  carryLater?: true;
+  /**
    * The risk tier (src/core/risk.ts): the plan's proposal (shown only), the tier ARIADNE decided from the files the branch
    * changes after build and each fix (never from size or a model's word), and what happened after it (findings, fix
    * rounds, send-backs, reopened), for the low-against-normal comparison. A low job's review runs on its own, cheaper row.

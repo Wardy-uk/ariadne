@@ -264,6 +264,7 @@ describe('a code fix carries on into a build (single ticket only)', () => {
     expect(later.job.waiting).toBeNull();
     expect(later.effects).toEqual([]);
     expect(later.job.handedOn ?? null).toBeNull();
+    expect(later.job.carryLater).toBe(true);
     expect(transition(later.job, { type: 'TriageRepoLater' }, T1).rejected).toMatch(/no which-repo/);
   });
 

@@ -336,6 +336,9 @@ const MERGE_SHA_RETRY_MS = 2000;
 const RESTART_POLL_MS = 2000;
 /** The holder id Restart to install passes to `restartWhenIdle` (main.ts); a job id is never this. */
 const UPDATE_HOLDER = 'update';
+/** What a second carry-on of the same triage is told while the first is adding its job. */
+const CARRYING_ON = "That triage's code fix is already being started.";
+
 /** Why restart-self stopped waiting when Nick chose Not now: written to the deploy's log. */
 export const RESTART_PUT_OFF = 'Not now: the restart is put off, and Deploy now runs it later';
 
@@ -379,6 +382,8 @@ export class Runner {
   private readonly server: ApprovalServer;
   private readonly exec: Exec;
   private readonly now: () => string;
+  /** Triages whose code fix is being added as a ticket job right now (`startTriageJob`). */
+  private readonly carrying = new Set<string>();
   private readonly methodDir: string;
   private readonly repos: RepoSource;
   private readonly live = new Map<string, Live>();
@@ -589,6 +594,22 @@ export class Runner {
       if (job.running || makingRemote || deploying || addingPhase || merging || job.jiraWrites.some((w) => w.state === 'writing' || (w.revising ?? false))) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
+    }
+    // A triage's code fix whose carry-on the app stopped in the middle of (the product read, or the add) has no job and no card:
+    // it gets the which-repo card, never a job of its own accord (the add may have been saved before TriageHandedOn). Not now
+    // (`carryLater`) is respected, and only a triage that ended in the last day is looked at, so an older one Nick dealt with
+    // by hand isn't raised again.
+    const recent = Date.parse(this.now()) - 24 * 60 * 60 * 1000;
+    for (const job of this.store.allJobs()) {
+      if (!triageCarriesOn(job) || job.waiting !== null || job.carryLater === true || job.cleared !== null) continue;
+      if (Date.parse(job.stageSince) < recent) continue;
+      let names: string[] = [];
+      try {
+        names = this.repos.list().map((r) => r.name);
+      } catch {
+        // The card still asks; Add a repo can fix the list.
+      }
+      this.dispatch(job.id, { type: 'TriageRepoAsked', candidates: names, why: `the app stopped before ${job.ticketKey}'s code fix could start` });
     }
     // A card still waiting on Nick starts a new waiting interval now: the old one ended where the app did.
     for (const job of this.store.allJobs()) this.syncWait(job);
@@ -1078,7 +1099,7 @@ export class Runner {
       const only = serving.length === 1 ? serving[0] : undefined;
       if (only) {
         const said = await this.startTriageJob(jobId, only);
-        if (said === null) return;
+        if (said === null || said === CARRYING_ON) return;
         this.dispatch(jobId, { type: 'TriageRepoAsked', candidates: [only.name], why: `${key}'s code fix couldn't start in ${only.name}: ${said}` });
         return;
       }
@@ -1099,6 +1120,19 @@ export class Runner {
   private async startTriageJob(jobId: string, repo: RepoEntry): Promise<string | null> {
     const job = this.store.getJob(jobId);
     if (!job || !triageCarriesOn(job) || job.ticketKey === null) return 'that triage has no code fix to carry on';
+    // `add` awaits git before `TriageHandedOn` records the job, so a second call arriving meanwhile would pass the checks above:
+    // one carry-on per triage at a time.
+    if (this.carrying.has(jobId)) return CARRYING_ON;
+    this.carrying.add(jobId);
+    try {
+      return await this.addTriageJob(job, job.ticketKey, repo);
+    } finally {
+      this.carrying.delete(jobId);
+    }
+  }
+
+  private async addTriageJob(job: Job, key: string, repo: RepoEntry): Promise<string | null> {
+    const jobId = job.id;
     const verdict = job.outcome?.kind === 'verdict' ? job.outcome.verdict : null;
     let added: Job;
     try {
@@ -1107,9 +1141,9 @@ export class Runner {
         kind: 'ticket',
         ticketKey: job.ticketKey,
         repoPath: repo.path,
-        title: job.title ?? ticketTitle(job.ticketKey, job.summary),
+        title: job.title ?? ticketTitle(key, job.summary),
         summary: job.summary,
-        request: `${job.ticketKey} · code fix from triage: ${verdict?.nextStep ?? job.summary ?? 'see the triage'}`,
+        request: `${key} · code fix from triage: ${verdict?.nextStep ?? job.summary ?? 'see the triage'}`,
       });
     } catch (err) {
       return err instanceof Error ? err.message : String(err);
