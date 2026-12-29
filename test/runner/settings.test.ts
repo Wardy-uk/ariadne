@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { readBudgetSettings, readGoalsDirSetting, readThemeSetting, saveThemeSetting, pauseTimeoutMs, projectSizeLimits, readPauseSettings, readSizeLimits, savePauseMinutes, saveSizeLimits, settingsPath } from '../../src/runner/settings.js';
+import { slotsSetting, readBudgetSettings, readGoalsDirSetting, readThemeSetting, saveThemeSetting, pauseTimeoutMs, projectSizeLimits, readPauseSettings, readSizeLimits, savePauseMinutes, saveSizeLimits, settingsPath } from '../../src/runner/settings.js';
 
 let dir: string;
 beforeEach(() => {
@@ -191,5 +191,35 @@ describe('settings.json: the theme', () => {
     expect(before.goals.dir).toBe(dir);
     expect(before.budget.budget).toMatchObject(budget);
     expect(JSON.parse(readFileSync(settingsPath(dir), 'utf8'))).toEqual({ pauseAfterMinutes: 45, goalsDir: dir, budget, theme: 'dark' });
+  });
+});
+
+describe('settings.json: the slots (sessions running at once)', () => {
+  it('is 5 with no file, no key, or a file that does not read', () => {
+    expect(slotsSetting(dir)).toBe(5);
+    write('{}');
+    expect(slotsSetting(dir)).toBe(5);
+    write('not json');
+    expect(slotsSetting(dir)).toBe(5);
+  });
+
+  it('reads a whole number from 1 to 12, fresh each time', () => {
+    write(JSON.stringify({ slots: 3 }));
+    expect(slotsSetting(dir)).toBe(3);
+    write(JSON.stringify({ slots: 8 }));
+    expect(slotsSetting(dir)).toBe(8);
+    write(JSON.stringify({ slots: 12 }));
+    expect(slotsSetting(dir)).toBe(12);
+  });
+
+  it("is what the desktop app hands the runner, read fresh at each scheduling pass", () => {
+    expect(readFileSync('src/app/main.ts', 'utf8')).toContain('slots: () => slotsSetting(dataDir)');
+  });
+
+  it('ignores a value that is not a whole number from 1 to 12, and uses 5', () => {
+    for (const bad of [0, -2, 13, 2.5, '4', null, true, [3]]) {
+      write(JSON.stringify({ slots: bad }));
+      expect(slotsSetting(dir)).toBe(5);
+    }
   });
 });

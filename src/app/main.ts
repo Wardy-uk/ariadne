@@ -22,7 +22,7 @@ import { type ControlExtras, control, controlRoute } from '../control.js';
 import { Chat } from '../runner/chat.js';
 import { type ClaudeCommand, checkModel, childEnv, resolveClaude } from '../runner/claude.js';
 import { readModelSettings, saveModelSettings } from '../runner/models.js';
-import { readBudgetSettings, readNovaAddress, saveNovaAddress, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs } from '../runner/settings.js';
+import { readBudgetSettings, readNovaAddress, saveNovaAddress, readPauseSettings, readSizeLimits, readThemeSetting, saveBudgetSettings, saveGoalsDir, saveSizeLimits, savePauseMinutes, saveThemeSetting, pauseTimeoutMs, slotsSetting } from '../runner/settings.js';
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
@@ -188,6 +188,8 @@ const runner: Runner = new Runner({
   safeRemove: join(root, 'scripts', 'safe-remove', 'safe-remove.cjs'),
   // Options' "Pause a step after a permission prompt waits" (settings.json), read fresh for every card and every step.
   approvalTimeoutMs: () => pauseTimeoutMs(dataDir),
+  // Options' neighbour, by hand for now: "slots" in settings.json (1 to 12, default 5), read fresh at each scheduling pass.
+  slots: () => slotsSetting(dataDir),
   assessApprovals: true,
   // In Electron, process.execPath is the app itself, not node: a checkout's hook needs a real node, an installed
   // copy's runs on the app's own exe as node.

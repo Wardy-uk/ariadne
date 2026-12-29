@@ -223,7 +223,7 @@ export interface RunnerOptions {
    * card and the next step run.
    */
   approvalTimeoutMs: number | (() => number);
-  slots?: number;
+  slots?: number | (() => number);
   exec?: Exec;
   env?: NodeJS.ProcessEnv;
   now?: () => string;
@@ -475,6 +475,12 @@ export class Runner {
       () => this.approvalTimeout(),
       opts.extraRoute ?? null,
     );
+  }
+
+  /** How many sessions may run at once now: the port's number, or what its function says; the default with neither. */
+  private slotCount(): number {
+    const s = this.opts.slots;
+    return (typeof s === 'function' ? s() : s) ?? DEFAULT_SLOTS;
   }
 
   /** How long a card waits now: the port's number, or what its function says. */
@@ -1353,7 +1359,7 @@ export class Runner {
     if (this.scheduling || this.halted || this.restartHeldBy !== null) return;
     this.scheduling = true;
     try {
-      for (const job of jobsToStart(this.store.allJobs(), this.opts.slots ?? DEFAULT_SLOTS)) {
+      for (const job of jobsToStart(this.store.allJobs(), this.slotCount())) {
         this.dispatch(job.id, { type: 'SlotGranted' });
       }
     } finally {
