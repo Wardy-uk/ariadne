@@ -194,6 +194,8 @@ export const ANSWERS = [
   // A mirror card's Retry and Dismiss. MirrorFailed and MirrorDone are the runner's alone: not here.
   'MirrorRetry',
   'MirrorDismiss',
+  // The which-repo card on a triage's code fix: Not now. TriageRepoAsked and TriageHandedOn are the runner's alone: not here.
+  'TriageRepoLater',
 ] as const;
 export type Answer = Extract<JobEvent, { type: (typeof ANSWERS)[number] }>;
 
@@ -271,6 +273,11 @@ export interface WorkLoopApi {
   upNextStart(key: string, repoPath: string, remember: boolean): Promise<string | null>;
   /** An investigation found the ticket's repo: start the ticket there as a new job, and end the investigation. */
   investigateStart(jobId: string, repoPath: string): Promise<string | null>;
+  /**
+   * A triage's code fix asked which repo: start the ticket job in the one Nick picked (the card's Start there). Returns why not,
+   * or null. Optional: a host with no triage card leaves it out.
+   */
+  triageStart?(jobId: string, repoPath: string): Promise<string | null>;
   /** A folder Nick picks in the system's folder dialog, or null if he cancels. */
   pickFolder(): Promise<string | null>;
   /**
@@ -465,6 +472,7 @@ export const CHANNELS = {
   upNextAllowOthers: 'work-loop:up-next-allow-others',
   addRepo: 'work-loop:add-repo',
   investigateStart: 'work-loop:investigate-start',
+  triageStart: 'work-loop:triage-start',
   pickFolder: 'work-loop:pick-folder',
   registerRepo: 'work-loop:register-repo',
   openRepoTerminal: 'work-loop:open-repo-terminal',

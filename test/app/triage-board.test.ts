@@ -4,9 +4,10 @@ import { join } from 'node:path';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { TRIAGE, boardOf, hardViewOf, nowLine, outcomeLine, triageViewOf } from '../../src/app/board.js';
+import { TRIAGE, boardOf, hardViewOf, nowLine, outcomeLine, triageViewOf, waitItems, waitLabel } from '../../src/app/board.js';
 import { repoOptions } from '../../src/app/box.js';
 import { TriagePanel } from '../../src/app/renderer/TriagePanel.js';
+import { TriageRepo } from '../../src/app/renderer/TriageRepo.js';
 import { reportOf } from '../../src/app/report.js';
 import { TRIAGE_NEEDS_KEY, triageFromBox } from '../../src/app/request.js';
 import { control } from '../../src/control.js';
@@ -121,6 +122,46 @@ describe('the card and the job screen (check 8)', () => {
     expect(reportOf({ copy: { id: 'c', name: 'n' }, jobs: [noKey], runsOf: () => [], projects: [] }).jobs[0]?.title).toBe('Triage (no title yet)');
   });
 
+});
+
+describe('a code fix that asks which repo (24 Dec 2026)', () => {
+  const codeFix = `Verdict: code fix\nConfidence: high\nCheap check: none\nNext step: Hand it to the dev team.\nSummary: The export drops the last row.\n${EVIDENCE}`;
+  const asking = (): Job => {
+    const t = transition(triaged(codeFix), { type: 'TriageRepoAsked', candidates: ['web', 'api'], why: 'ND-123 is about Export, and more than one repo serves it' }, T1);
+    expect(t.rejected).toBeNull();
+    return t.job;
+  };
+  const repos = [
+    { name: 'web', path: 'C:/web' },
+    { name: 'api', path: 'C:/api' },
+    { name: 'docs', path: 'C:/docs' },
+  ];
+
+  it('is one wait item with its own label, never one per candidate', () => {
+    const items = waitItems(asking());
+    expect(items.filter((i) => i.kind === 'triage-repo')).toEqual([{ kind: 'triage-repo', candidates: ['web', 'api'], why: 'ND-123 is about Export, and more than one repo serves it' }]);
+    expect(waitLabel({ kind: 'triage-repo', candidates: ['web', 'api'], why: 'x' })).toBe('Waiting on you: which repo for the code fix?');
+    expect(boardOf([asking()], Date.parse(T1)).waitingOnYou).toBe(1);
+  });
+
+  it('the card asks, lists the candidates first then the other repos, and has Start there and Not now', () => {
+    const html = renderToStaticMarkup(createElement(TriageRepo, { job: asking(), candidates: ['web', 'api'], why: 'ND-123 is about Export, and more than one repo serves it', repos }));
+    expect(html).toContain('Which repo for the code fix?');
+    expect(html).toContain('more than one repo serves it');
+    expect(html).toContain('Start there');
+    expect(html).toContain('Not now');
+    expect(html.indexOf('>web<')).toBeLessThan(html.indexOf('>docs<'));
+    expect(html.indexOf('>api<')).toBeLessThan(html.indexOf('>docs<'));
+  });
+
+  it('the verdict panel says where a code fix was carried on, and only then', () => {
+    const handed = transition(asking(), { type: 'TriageHandedOn', jobId: 'nd-123-abc', repoName: 'web' }, T1).job;
+    expect(triageViewOf(handed)?.carriedOn).toBe('Carried on as nd-123-abc in web');
+    expect(renderToStaticMarkup(createElement(TriagePanel, { job: handed }))).toContain('Carried on as nd-123-abc in web');
+    expect(triageViewOf(asking())?.carriedOn).toBeNull();
+    expect(renderToStaticMarkup(createElement(TriagePanel, { job: asking() }))).not.toContain('Carried on');
+    expect(waitItems(handed).filter((i) => i.kind === 'triage-repo')).toEqual([]);
+  });
 });
 
 describe('ctl jobs prints the verdict line (check 8)', () => {

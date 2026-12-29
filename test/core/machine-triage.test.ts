@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cardState, nowLine, outcomeLine, stepsOf, waitItems } from '../../src/app/board.js';
 import { costJobOf } from '../../src/core/cost.js';
-import { type Job, createJob, isAnswered, isHandedOff, isPlainKind, isTriaged, waitsOnYou } from '../../src/core/job.js';
+import { type Job, createJob, isAnswered, isHandedOff, isPlainKind, isTriaged, triageCarriesOn, waitsOnYou } from '../../src/core/job.js';
 import { leanOf, leanWhyNot } from '../../src/core/lean.js';
 import { type Effect, type JobEvent, type StepCheck, transition } from '../../src/core/machine.js';
 import { type TriageVerdict, parseVerdict } from '../../src/core/triage.js';
@@ -110,7 +110,8 @@ describe('a valid verdict ends the job (checks 5 and 7)', () => {
     expect(job.jiraWrites).toHaveLength(1);
     expect(job.jiraWrites[0]).toMatchObject({ id: 'read-verdict', kind: 'read', value: 'verdict', ticket: 'ND-123', state: 'writing' });
     expect(job.waiting).toBeNull();
-    expect(types(effects)).toEqual(['Notify', 'ProposeJira']);
+    // This is a single-ticket code fix, so it also carries on into a build (see "a code fix carries on" below).
+    expect(types(effects)).toEqual(['Notify', 'ProposeJira', 'StartFromTriage']);
     expect(effects[0]).toMatchObject({ text: expect.stringContaining('triaged: code fix (high)') });
     expect(effects[1]).toMatchObject({ type: 'ProposeJira', moment: 'verdict' });
   });
@@ -185,6 +186,100 @@ describe('what stops a triage (checks 4 and 6)', () => {
     const asked = drive(newJob(), ...running, { type: 'StepEnded', step: 'understand', outcome: { kind: 'question', text: 'Which ticket?' } } as JobEvent).job;
     expect(asked.waiting).toMatchObject({ kind: 'question', text: 'Which ticket?' });
     expect(waitsOnYou(asked)).toBe(true);
+  });
+});
+
+describe('a code fix carries on into a build (single ticket only)', () => {
+  const verdictCheck = (v: string): StepCheck => ({ verdict: verdictOf(md(v)) });
+  const endedWith = (job: Job, v: string) => drive(job, ...running, finished(verdictCheck(v)));
+  const bulk = (): Job => createJob({ id: 'job-b', request: 'Triage ND-123', kind: 'triage', ticketKey: 'ND-123', repoPath: '', baseBranch: '', bulk: true }, T0);
+
+  it('a single-ticket code fix ends Done as before and adds one StartFromTriage effect; no other verdict does', () => {
+    const code = endedWith(newJob(), 'code fix');
+    expect(code.job.stage).toBe('done');
+    expect(code.job.outcome).toMatchObject({ kind: 'verdict', verdict: { verdict: 'code-fix' } });
+    expect(code.job.jiraWrites.map((w) => w.id)).toEqual(['read-verdict']);
+    expect(types(code.effects)).toEqual(['Notify', 'ProposeJira', 'StartFromTriage']);
+    for (const other of ['close', 'escalate']) expect(types(endedWith(newJob(), other).effects)).toEqual(['Notify', 'ProposeJira']);
+    const reply = drive(newJob(), ...running, finished({ verdict: verdictOf(md('reply', '\n## Draft reply\n\nHi.\n')) }));
+    expect(types(reply.effects)).toEqual(['Notify', 'ProposeJira']);
+    const support = drive(newJob(), ...running, finished({ verdict: verdictOf(md('support fix', '\n## Steps\n\n1. Re-run it.\n\n## Check it worked\n\nBack.\n\n## Draft reply\n\nHi.\n')) }));
+    expect(types(support.effects)).toEqual(['Notify', 'ProposeJira']);
+    const need = drive(newJob(), ...running, finished({ verdict: verdictOf(md('need information', '\n## Question\n\nWhich?\n\nAsk: the customer\n')) }));
+    expect(types(need.effects)).toEqual(['Notify', 'ProposeJira']);
+  });
+
+  it('a bulk triage ends exactly as a close verdict would: no effect, no wait, no handedOn', () => {
+    const code = endedWith(bulk(), 'code fix');
+    expect(types(code.effects)).toEqual(['Notify', 'ProposeJira']);
+    expect(code.job.waiting).toBeNull();
+    expect('handedOn' in code.job).toBe(false);
+    // The same running triage, bulk or not: the bulk transition is the single one less its one effect, job and all.
+    const ending = { type: 'StepEnded', step: 'understand', outcome: { kind: 'finished', check: verdictCheck('code fix') } } as JobEvent;
+    const running1 = drive(newJob(), ...running).job;
+    const single = transition(running1, ending, T1);
+    const asBulk = transition({ ...running1, bulk: true }, ending, T1);
+    expect(asBulk.rejected).toBeNull();
+    expect(asBulk.job).toStrictEqual({ ...single.job, bulk: true });
+    expect(asBulk.effects).toStrictEqual(single.effects.filter((e) => e.type !== 'StartFromTriage'));
+  });
+
+  it('a triage with no ticket key carries nothing on', () => {
+    const keyless = createJob({ id: 'job-k', request: 'Triage', kind: 'triage', ticketKey: null, repoPath: '', baseBranch: '' }, T0);
+    expect(types(endedWith(keyless, 'code fix').effects)).not.toContain('StartFromTriage');
+  });
+
+  it('TriageRepoAsked puts one which-repo card on the Done triage; a second is refused', () => {
+    const done = endedWith(newJob(), 'code fix').job;
+    const asked = drive(done, { type: 'TriageRepoAsked', candidates: ['web', 'api'], why: 'ND-123 is about X, and more than one repo serves it' });
+    expect(asked.job.waiting).toEqual({ kind: 'triage-repo', candidates: ['web', 'api'], why: 'ND-123 is about X, and more than one repo serves it' });
+    expect(waitsOnYou(asked.job)).toBe(true);
+    expect(waitItems(asked.job).filter((i) => i.kind === 'triage-repo')).toHaveLength(1);
+    expect(transition(asked.job, { type: 'TriageRepoAsked', candidates: ['web'], why: 'again' }, T1).rejected).toMatch(/already up/);
+    // Clear refuses while it asks.
+    expect(transition(asked.job, { type: 'Clear' }, T1).rejected).toMatch(/choose the repo/);
+  });
+
+  it('TriageRepoAsked is refused for a bulk triage, another verdict, or one already handed on', () => {
+    expect(transition(endedWith(bulk(), 'code fix').job, { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' }, T1).rejected).toMatch(/no code fix/);
+    expect(transition(endedWith(newJob(), 'close').job, { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' }, T1).rejected).toMatch(/no code fix/);
+    const handed = drive(endedWith(newJob(), 'code fix').job, { type: 'TriageHandedOn', jobId: 'nd-123-aaa', repoName: 'web' }).job;
+    expect(transition(handed, { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' }, T1).rejected).toMatch(/no code fix/);
+  });
+
+  it('TriageHandedOn records handedOn and clears the card; a second is refused', () => {
+    const asked = drive(endedWith(newJob(), 'code fix').job, { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' }).job;
+    const handed = drive(asked, { type: 'TriageHandedOn', jobId: 'nd-123-aaa', repoName: 'web' });
+    expect(handed.job.handedOn).toEqual({ jobId: 'nd-123-aaa', repoName: 'web' });
+    expect(handed.job.waiting).toBeNull();
+    expect(handed.job.stage).toBe('done');
+    expect(types(handed.effects)).toEqual(['Notify']);
+    expect(transition(handed.job, { type: 'TriageHandedOn', jobId: 'nd-123-bbb', repoName: 'web' }, T1).rejected).toMatch(/already been carried on/);
+    expect(transition(newJob(), { type: 'TriageHandedOn', jobId: 'x', repoName: 'web' }, T1).rejected).toMatch(/no triage verdict/);
+  });
+
+  it('TriageRepoLater clears the card and starts nothing; it needs the card', () => {
+    const asked = drive(endedWith(newJob(), 'code fix').job, { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' }).job;
+    const later = drive(asked, { type: 'TriageRepoLater' });
+    expect(later.job.waiting).toBeNull();
+    expect(later.effects).toEqual([]);
+    expect(later.job.handedOn ?? null).toBeNull();
+    expect(later.job.carryLater).toBe(true);
+    expect(transition(later.job, { type: 'TriageRepoLater' }, T1).rejected).toMatch(/no which-repo/);
+  });
+
+  it('createJob leaves bulk and handedOn out unless set; an old job reads as single-ticket and not handed on', () => {
+    const plain = newJob();
+    expect('bulk' in plain).toBe(false);
+    expect('handedOn' in plain).toBe(false);
+    expect(bulk().bulk).toBe(true);
+    const old = endedWith(newJob(), 'code fix').job;
+    expect('bulk' in old).toBe(false);
+    expect(triageCarriesOn(old)).toBe(true);
+    expect(triageCarriesOn({ ...old, handedOn: { jobId: 'j', repoName: 'r' } })).toBe(false);
+    expect(triageCarriesOn({ ...old, bulk: true })).toBe(false);
+    expect(triageCarriesOn({ ...old, ticketKey: null })).toBe(false);
+    expect(triageCarriesOn(newJob())).toBe(false);
   });
 });
 

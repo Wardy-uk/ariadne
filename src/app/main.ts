@@ -177,6 +177,8 @@ const runner: Runner = new Runner({
   signInProbe: (tool) => setup.probe(tool),
   // No Jira write until twg's account is confirmed on Setup: approving one says why instead.
   jiraAccountHold: () => jiraHold(),
+  // A single-ticket triage's code fix finds its repo from the ticket's product (one twg read; not while the hold above gives a why).
+  ticketProduct: (key) => ticketProduct(exec, key),
   ticketParts: (job) => otherPartsOf(projects.views().projects, job, (id) => store.getJob(id)?.createdAt ?? null),
   // The engine's own assets in this checkout (as assetsIn(root) names them), written out: test/scripts pins safeRemove.
   hookScript: join(root, 'hook', 'permission-request.mjs'),
@@ -1484,6 +1486,9 @@ function handle(): void {
     const name = knownRepos(dataDir).find((r) => r.path === input.repoPath)?.name ?? input.repoPath;
     return runner.dispatch(job.id, { type: 'InvestigationHandedOn', jobId: input.id, repoName: name });
   });
+
+  // A triage's code fix asked which repo: Start there adds the ticket job in the repo Nick picked (the runner holds every rule).
+  ipcMain.handle(CHANNELS.triageStart, (_e, jobId: unknown, repoPath: unknown): Promise<string | null> => runner.startTriageIn(text(jobId), text(repoPath)));
 
   // The same calls the phone's answers make (actions.ts), so one path holds every rule.
   ipcMain.handle(CHANNELS.answer, (_e, jobId: unknown, answer: unknown): Promise<string | null> | string | null => actions.answer(text(jobId), answer));

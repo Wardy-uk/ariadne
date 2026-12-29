@@ -36,6 +36,7 @@ const api: WorkLoopApi = {
   upNextAllowOthers: () => ipcRenderer.invoke(CHANNELS.upNextAllowOthers),
   addRepo: (url, kind, parent) => ipcRenderer.invoke(CHANNELS.addRepo, url, kind, parent),
   investigateStart: (jobId, repoPath) => ipcRenderer.invoke(CHANNELS.investigateStart, jobId, repoPath),
+  triageStart: (jobId, repoPath) => ipcRenderer.invoke(CHANNELS.triageStart, jobId, repoPath),
   pickFolder: () => ipcRenderer.invoke(CHANNELS.pickFolder),
   registerRepo: (folder, kind) => ipcRenderer.invoke(CHANNELS.registerRepo, folder, kind),
   openRepoTerminal: (path) => ipcRenderer.invoke(CHANNELS.openRepoTerminal, path),

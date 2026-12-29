@@ -16,6 +16,8 @@ export interface JobInput {
   repoPath: string;
   /** Marked hard: build and fix run on Opus, high. Left out is not hard. */
   hard?: boolean;
+  /** Set only by a bulk run (nothing sets it yet): a bulk triage never starts a build on its own, whatever its verdict. */
+  bulk?: true;
 }
 
 /**

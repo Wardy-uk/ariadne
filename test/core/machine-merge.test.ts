@@ -248,6 +248,9 @@ describe('only Nick merges (check 9)', () => {
     MirrorDone: { type: 'MirrorDone', remote: 'gh' },
     MirrorRetry: { type: 'MirrorRetry', remote: 'gh' },
     MirrorDismiss: { type: 'MirrorDismiss', remote: 'gh' },
+    TriageRepoAsked: { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' },
+    TriageHandedOn: { type: 'TriageHandedOn', jobId: 'nd-1-abc', repoName: 'web' },
+    TriageRepoLater: { type: 'TriageRepoLater' },
   };
 
   /** Jobs a merge could start from: ready to merge; armed and waiting on checks; and mid-step at the PR, ready otherwise. */

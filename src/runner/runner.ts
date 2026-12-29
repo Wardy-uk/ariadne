@@ -33,6 +33,7 @@ import {
   mirrorIssuesOf,
   nextJiraWrite,
   restartHeld,
+  triageCarriesOn,
 } from '../core/job.js';
 import {
   type ClaudeStep,
@@ -53,7 +54,7 @@ import { type TicketPart, partsPlan, plannedState } from '../core/project.js';
 import { PAUSE_NUDGE_TEXT, PAUSE_SETTING } from '../core/pause.js';
 import { DEFAULT_SLOTS, jobsToStart } from '../core/scheduler.js';
 import { type SignInHold, type SignInTool, signInLine } from '../core/signin.js';
-import { itemTitle } from '../core/title.js';
+import { itemTitle, ticketTitle } from '../core/title.js';
 import { approvalIntervals, blocksStep, closeAtOf, gapOf, machineIntervals, waitCardOf } from '../core/time.js';
 import type { Store, Workspace } from '../store/store.js';
 import { ApprovalServer, type Decision, type ExtraRoute } from './approvals.js';
@@ -70,7 +71,8 @@ import { modelSettingsFile } from './models.js';
 import { createLocalRepo, publishRepo } from './newrepo.js';
 import { type RepoPermission, stepPermissions } from './permissions.js';
 import { type DeployTools, preflightDeploy, realignHost, runDeploy } from './deploy.js';
-import { type Approver, type ApproverAnswer, type RepoSource, reposJson } from './ports.js';
+import { type Approver, type ApproverAnswer, type RepoEntry, type RepoSource, reposJson } from './ports.js';
+import { newJobId } from './planning.js';
 import { addPhase, parsePhasePlan, projectForPlan, readProjects } from './projects.js';
 import {
   type RepoCommands,
@@ -187,6 +189,13 @@ export interface RunnerOptions {
    * Without it, nothing waits.
    */
   jiraAccountHold?: () => string | null;
+  /**
+   * A ticket's Nurtur Product (the desktop's is `ticketProduct(exec, key)`: one twg read), for a single-ticket triage's code fix
+   * to find its repo: exactly one repo in the repo list serving it is certain, so the build starts with no card; anything else
+   * (none, several, null, a throw) asks which repo. Not called while `jiraAccountHold` gives a why. Default: none, so a code fix
+   * always asks.
+   */
+  ticketProduct?: (key: string) => Promise<string | null>;
   /**
    * The other parts of the job's ticket in its project (a ticket split across repos: planned jobs of one project with
    * the same ticket), each as its planned id, its newest job and its state (project.ts `TicketPart`). With any, the
@@ -327,6 +336,9 @@ const MERGE_SHA_RETRY_MS = 2000;
 const RESTART_POLL_MS = 2000;
 /** The holder id Restart to install passes to `restartWhenIdle` (main.ts); a job id is never this. */
 const UPDATE_HOLDER = 'update';
+/** What a second carry-on of the same triage is told while the first is adding its job. */
+const CARRYING_ON = "That triage's code fix is already being started.";
+
 /** Why restart-self stopped waiting when Nick chose Not now: written to the deploy's log. */
 export const RESTART_PUT_OFF = 'Not now: the restart is put off, and Deploy now runs it later';
 
@@ -370,6 +382,8 @@ export class Runner {
   private readonly server: ApprovalServer;
   private readonly exec: Exec;
   private readonly now: () => string;
+  /** Triages whose code fix is being added as a ticket job right now (`startTriageJob`). */
+  private readonly carrying = new Set<string>();
   private readonly methodDir: string;
   private readonly repos: RepoSource;
   private readonly live = new Map<string, Live>();
@@ -580,6 +594,22 @@ export class Runner {
       if (job.running || makingRemote || deploying || addingPhase || merging || job.jiraWrites.some((w) => w.state === 'writing' || (w.revising ?? false))) {
         this.dispatch(job.id, { type: asks(job.id) ? 'Interrupted' : 'AppRestarted' });
       }
+    }
+    // A triage's code fix whose carry-on the app stopped in the middle of (the product read, or the add) has no job and no card:
+    // it gets the which-repo card, never a job of its own accord (the add may have been saved before TriageHandedOn). Not now
+    // (`carryLater`) is respected, and only a triage that ended in the last day is looked at, so an older one Nick dealt with
+    // by hand isn't raised again.
+    const recent = Date.parse(this.now()) - 24 * 60 * 60 * 1000;
+    for (const job of this.store.allJobs()) {
+      if (!triageCarriesOn(job) || job.waiting !== null || job.carryLater === true || job.cleared !== null) continue;
+      if (Date.parse(job.stageSince) < recent) continue;
+      let names: string[] = [];
+      try {
+        names = this.repos.list().map((r) => r.name);
+      } catch {
+        // The card still asks; Add a repo can fix the list.
+      }
+      this.dispatch(job.id, { type: 'TriageRepoAsked', candidates: names, why: `the app stopped before ${job.ticketKey}'s code fix could start` });
     }
     // A card still waiting on Nick starts a new waiting interval now: the old one ended where the app did.
     for (const job of this.store.allJobs()) this.syncWait(job);
@@ -1026,6 +1056,119 @@ export class Runner {
     return this.add({ ...input, repoPath, baseBranch: 'main', waiting: { kind: 'create-remote', state: 'asking', error: null, ...spec } });
   }
 
+  /**
+   * A single-ticket triage's code fix carries on (the `StartFromTriage` effect): the repo is certain when exactly one repo serves
+   * the ticket's product, and the ticket job is added there at once; otherwise one card on the triage asks which repo (candidates:
+   * the product's repos, else every known repo). Re-reads the job and does nothing unless it still carries on, so a replay can't
+   * start a second job. Never throws.
+   */
+  private async startFromTriage(jobId: string): Promise<void> {
+    try {
+      const job = this.store.getJob(jobId);
+      if (!job || !triageCarriesOn(job) || job.waiting?.kind === 'triage-repo' || job.ticketKey === null) return;
+      const key = job.ticketKey;
+      let known: RepoEntry[];
+      try {
+        known = this.repos.list();
+      } catch (err) {
+        this.dispatch(jobId, { type: 'TriageRepoAsked', candidates: [], why: `couldn't read the repo list: ${err instanceof Error ? err.message : String(err)}` });
+        return;
+      }
+      let product: string | null = null;
+      let readFailed = false;
+      const read = this.opts.ticketProduct;
+      if (read === undefined || (this.opts.jiraAccountHold?.() ?? null) !== null) readFailed = true;
+      else {
+        try {
+          product = await read(key);
+        } catch {
+          readFailed = true;
+        }
+      }
+      let serving: RepoEntry[] = [];
+      if (product !== null && !readFailed) {
+        const wanted = product.toLowerCase();
+        serving = known.filter((r) => {
+          try {
+            return (this.repos.config(r.path).products ?? []).some((p) => p.toLowerCase() === wanted);
+          } catch {
+            return false;
+          }
+        });
+      }
+      const only = serving.length === 1 ? serving[0] : undefined;
+      if (only) {
+        const said = await this.startTriageJob(jobId, only);
+        if (said === null || said === CARRYING_ON) return;
+        this.dispatch(jobId, { type: 'TriageRepoAsked', candidates: [only.name], why: `${key}'s code fix couldn't start in ${only.name}: ${said}` });
+        return;
+      }
+      const why = readFailed
+        ? `couldn't read ${key}'s product`
+        : product === null
+          ? `${key} has no product`
+          : serving.length === 0
+            ? `${key} is about ${product}, and no repo serves it yet`
+            : `${key} is about ${product}, and more than one repo serves it`;
+      this.dispatch(jobId, { type: 'TriageRepoAsked', candidates: (serving.length > 1 ? serving : known).map((r) => r.name), why });
+    } catch {
+      // Never throws: a triage that can't carry on stays as it is, and the box starts the ticket job by hand.
+    }
+  }
+
+  /** Adds the ticket job for a triage's code fix in `repo`, then records it on the triage. Returns why not, or null. */
+  private async startTriageJob(jobId: string, repo: RepoEntry): Promise<string | null> {
+    const job = this.store.getJob(jobId);
+    if (!job || !triageCarriesOn(job) || job.ticketKey === null) return 'that triage has no code fix to carry on';
+    // `add` awaits git before `TriageHandedOn` records the job, so a second call arriving meanwhile would pass the checks above:
+    // one carry-on per triage at a time.
+    if (this.carrying.has(jobId)) return CARRYING_ON;
+    this.carrying.add(jobId);
+    try {
+      return await this.addTriageJob(job, job.ticketKey, repo);
+    } finally {
+      this.carrying.delete(jobId);
+    }
+  }
+
+  private async addTriageJob(job: Job, key: string, repo: RepoEntry): Promise<string | null> {
+    const jobId = job.id;
+    const verdict = job.outcome?.kind === 'verdict' ? job.outcome.verdict : null;
+    let added: Job;
+    try {
+      added = await this.add({
+        id: newJobId(job.ticketKey),
+        kind: 'ticket',
+        ticketKey: job.ticketKey,
+        repoPath: repo.path,
+        title: job.title ?? ticketTitle(key, job.summary),
+        summary: job.summary,
+        request: `${key} · code fix from triage: ${verdict?.nextStep ?? job.summary ?? 'see the triage'}`,
+      });
+    } catch (err) {
+      return err instanceof Error ? err.message : String(err);
+    }
+    return this.dispatch(jobId, { type: 'TriageHandedOn', jobId: added.id, repoName: repo.name });
+  }
+
+  /**
+   * The which-repo card's Start there: the ticket job starts in the repo Nick picked, which must be one the repo list names.
+   * Refused unless the triage waits on that card (so a second press, or one for a job that moved on, adds nothing). Returns why
+   * not, or null.
+   */
+  async startTriageIn(jobId: string, repoPath: string): Promise<string | null> {
+    const job = this.store.getJob(jobId);
+    if (!job || job.waiting?.kind !== 'triage-repo' || !triageCarriesOn(job)) return 'That triage is no longer waiting for a repo.';
+    let repo: RepoEntry | undefined;
+    try {
+      repo = this.repos.list().find((r) => repoKey(r.path) === repoKey(repoPath));
+    } catch (err) {
+      return `Couldn't read the repo list: ${err instanceof Error ? err.message : String(err)}`;
+    }
+    if (!repo) return "That isn't a repo ARIADNE knows.";
+    return this.startTriageJob(jobId, repo);
+  }
+
   /** twg's account changed (or was confirmed): the next draft reads who twg is again, so a claim assigns to them. */
   jiraAccountChanged(): void {
     this.jiraUser = null;
@@ -1278,6 +1421,9 @@ export class Runner {
         return;
       case 'HandOff':
         void this.handOff(after.id);
+        return;
+      case 'StartFromTriage':
+        void this.startFromTriage(after.id);
         return;
       case 'DropHandoff': {
         // Nick carried on past understand's hand-off: its handoff.md goes, so the re-run isn't read as a second one.
