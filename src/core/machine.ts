@@ -53,6 +53,7 @@ import {
   revisingOf,
   shortSha,
   stageOf,
+  triageCarriesOn,
 } from './job.js';
 import { cutFindings, stillOpenLine } from './findings.js';
 import { leanOf } from './lean.js';
@@ -181,6 +182,12 @@ export type Effect =
   | { type: 'MirrorTrunk' }
   /** Nick's Retry on a mirror card: push to that one mirror again (its branch, or its trunk). Ends with MirrorDone or MirrorFailed. */
   | { type: 'RetryMirror'; remote: string; kind: 'push' | 'trunk'; branch?: string }
+  /**
+   * A single-ticket triage ended with a code fix verdict (`triageCarriesOn`): carry on into a ticket job. The runner finds the repo
+   * (exactly one serving the ticket's product is certain: it adds the job and sends TriageHandedOn; anything else sends
+   * TriageRepoAsked). Emitted once, by the verdict's own transition, so a restart never repeats it.
+   */
+  | { type: 'StartFromTriage' }
   | { type: 'Notify'; text: string };
 
 /** What the runner found when a step's session ended. The machine decides whether it is enough. */
@@ -412,6 +419,15 @@ export type JobEvent =
   | { type: 'LeaveUpdate' }
   /** Nick carried an investigated ticket on as a new job in the repo it found. The investigation ends. */
   | { type: 'InvestigationHandedOn'; jobId: string; repoName: string }
+  /**
+   * The runner's, never the window's (not in `ANSWERS`): the triage's code fix isn't certain of its repo, so one card asks which.
+   * Refused unless the triage still carries on, and while a card is already up.
+   */
+  | { type: 'TriageRepoAsked'; candidates: string[]; why: string }
+  /** The runner's (the window's Start there goes through it too; not in `ANSWERS`): the triage's code fix became ticket job `jobId` in `repoName`. Once only. */
+  | { type: 'TriageHandedOn'; jobId: string; repoName: string }
+  /** Nick's Not now on the which-repo card: the card goes and nothing starts. */
+  | { type: 'TriageRepoLater' }
   | { type: 'BaseChanged'; branch: string }
   | { type: 'Resume' }
   /** Nick ends the job from its card or `ctl cancel`. */
@@ -999,6 +1015,22 @@ function step(job: Job, event: JobEvent, at: string): Transition {
     case 'InvestigationHandedOn':
       if (job.waiting?.kind !== 'repo-found') return reject(job, 'no investigation result is waiting');
       return close(job, `investigated: it's in ${event.repoName}; carried on as ${event.jobId}`, at);
+
+    case 'TriageRepoAsked':
+      if (!triageCarriesOn(job)) return reject(job, 'the triage has no code fix to carry on');
+      if (job.waiting?.kind === 'triage-repo') return reject(job, 'the which-repo card is already up');
+      return wait(job, { kind: 'triage-repo', candidates: event.candidates, why: event.why });
+
+    case 'TriageHandedOn':
+      if (job.kind !== 'triage' || job.outcome?.kind !== 'verdict') return reject(job, 'no triage verdict to carry on');
+      if ((job.handedOn ?? null) !== null) return reject(job, 'the code fix has already been carried on');
+      return ok({ ...job, handedOn: { jobId: event.jobId, repoName: event.repoName }, waiting: job.waiting?.kind === 'triage-repo' ? null : job.waiting }, [
+        notify(job, `code fix carried on as ${event.jobId} in ${event.repoName}`),
+      ]);
+
+    case 'TriageRepoLater':
+      if (job.waiting?.kind !== 'triage-repo') return reject(job, 'no which-repo question is waiting');
+      return ok({ ...job, waiting: null });
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
@@ -1972,7 +2004,9 @@ function triaged(job: Job, check: StepCheck, at: string): Transition {
   }
   if ('error' in check.verdict) return stop(job, check.verdict.error);
   const verdict = check.verdict.ok;
-  return withJira(endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at), 'verdict');
+  const ended = withJira(endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at), 'verdict');
+  // A single ticket's code fix carries on into a build (24 Dec 2026): the runner finds the repo. A bulk triage never does.
+  return triageCarriesOn(ended.job) ? { ...ended, effects: [...ended.effects, { type: 'StartFromTriage' }] } : ended;
 }
 
 /** A non-code ticket's finding: the job ends Answered, and a ticket job drafts its Jira writes (the finding as a comment). */
@@ -2079,6 +2113,7 @@ export const AUTO_CLEAR_MS = 7 * 24 * 60 * 60 * 1000;
 function clearRefusal(job: Job): string | null {
   if (job.stage !== 'done') return 'only a done job can be cleared';
   if (job.cleared !== null) return 'it is already cleared';
+  if (job.waiting?.kind === 'triage-repo') return 'it still waits on you: choose the repo for its code fix, or Not now';
   // A merged job's Jira writes land in Done with it. Clearing would hide them for good, so they come first.
   if (job.jiraWrites.some((w) => w.state !== 'done' && w.state !== 'skipped')) return 'it still waits on you: answer its Jira writes first';
   // Likewise its deploy: the card, a run still going, or a failed run to retry.
@@ -2125,6 +2160,8 @@ export function describeWait(waiting: Wait): string {
       return 'make or skip the claim writes to Jira, then the build starts';
     case 'repo-found':
       return `it's in ${waiting.repo}: start there?`;
+    case 'triage-repo':
+      return 'which repo for the code fix?';
     case 'create-remote':
       if (waiting.state === 'creating') return `making ${waiting.owner}/${waiting.name} on ${hostName(waiting.host)}`;
       return waiting.state === 'failed'

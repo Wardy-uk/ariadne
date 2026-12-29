@@ -322,7 +322,22 @@ you approve it, and Skip writes nothing. Until you do one or the other the job w
 
 A triage that writes no verdict, an unknown one (`maybe`), a confidence that isn't high or low, no evidence or next step, a
 missing section for its verdict, or more than one result file stops with the reason; Resume tells the step. Acting on a verdict
-is yours, or a job you start afterwards.
+is yours, or a job you start afterwards, except one: a code fix.
+
+**A code fix carries on into a build.** When a triage you started for one ticket (the box's Triage this ticket) ends with a code
+fix verdict, ARIADNE starts the ticket job itself, with every usual gate: its size limits, the plan gate when the change is
+visible, the independent review and the PR and merge cards. The ticket job claims the ticket as any ticket job does (the assign
+and In Progress cards, each needing your approval); the triage itself still claims nothing, and its own verdict card is as
+before. The triage's Verdict section then says "Carried on as <job> in <repo>".
+
+- **The repo is certain** when exactly one repo in `repos.json` serves the ticket's Nurtur Product: the job starts there with no click.
+- **The repo is not certain** (no repo serves the product, several do, the ticket has no product, or twg can't be read, or isn't
+  confirmed on Setup): one card on the triage, "Which repo for the code fix?", lists the repos it named first and then the others.
+  **Start there** starts the ticket job in the one you pick; **Not now** drops the card and starts nothing (start the ticket
+  from the box when you want it). The card is one card, whatever the number of candidates, and a restart never raises a second.
+- **Never from a bulk run.** A triage marked `bulk` (nothing sets it yet: the box's Triage this ticket never does, and a future
+  bulk run will) never starts a build or asks which repo, whatever its verdict.
+- Any other verdict (close, reply, support fix, escalate, need information) starts nothing, as before.
 
 ### Ask Claude to change a drafted note or comment
 

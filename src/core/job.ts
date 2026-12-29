@@ -138,6 +138,12 @@ export type Wait =
   | { kind: 'claim-first' }
   /** An investigation found the repo the ticket is in: Start there, or Add a repo first if it isn't cloned. */
   | { kind: 'repo-found'; repo: string; why: string }
+  /**
+   * A single-ticket triage ended with a code fix verdict, and ARIADNE isn't certain which repo the build belongs in (no repo
+   * serves the ticket's product, several do, or the product couldn't be read). One card on the Done triage asks: Start there,
+   * or Not now. `candidates` are repo names (the product's repos, else every known repo); `why` says what wasn't certain.
+   */
+  | { kind: 'triage-repo'; candidates: string[]; why: string }
   | CreateRemoteWait
   | ApprovePhaseWait
   | SizeLimitWait
@@ -403,6 +409,16 @@ export interface Job {
    */
   lean?: boolean;
   /**
+   * Set only by a bulk run's triage (nothing sets it yet): a bulk triage never carries a code fix on into a build, whatever its
+   * verdict (`triageCarriesOn`). Only where true; read `?? false`.
+   */
+  bulk?: true;
+  /**
+   * A triage's code fix carried on as this ticket job (`TriageHandedOn`): the new job's id and the repo's name. Set once; the
+   * one record that stops a second job starting. Only where set; read `?? null`.
+   */
+  handedOn?: { jobId: string; repoName: string } | null;
+  /**
    * The risk tier (src/core/risk.ts): the plan's proposal (shown only), the tier ARIADNE decided from the files the branch
    * changes after build and each fix (never from size or a model's word), and what happened after it (findings, fix
    * rounds, send-backs, reopened), for the low-against-normal comparison. A low job's review runs on its own, cheaper row.
@@ -548,6 +564,22 @@ export type JobOutcome =
 /** A triage that ended with its verdict. Neither answered nor handed off, and never merged. */
 export function isTriaged(job: Job): boolean {
   return job.outcome?.kind === 'verdict';
+}
+
+/**
+ * Whether a triage's code fix carries on into a ticket job: a triage that ended with a `code-fix` verdict, on one ticket, that
+ * isn't a bulk run's and hasn't carried on already. The one test the machine (which emits `StartFromTriage`) and the runner
+ * (which runs it, and so can't start a second job on a replay) share. Nothing else decides single-ticket: `bulk` does.
+ */
+export function triageCarriesOn(job: Job): boolean {
+  return (
+    job.kind === 'triage' &&
+    job.bulk !== true &&
+    job.ticketKey !== null &&
+    job.outcome?.kind === 'verdict' &&
+    job.outcome.verdict.verdict === 'code-fix' &&
+    (job.handedOn ?? null) === null
+  );
 }
 
 /**
@@ -779,6 +811,8 @@ export interface NewJob {
   sizeBypass?: boolean;
   /** The lean lane: see `Job.lean`. */
   lean?: boolean;
+  /** Set only by a bulk run's triage: see `Job.bulk`. */
+  bulk?: true;
 }
 
 export function createJob(input: NewJob, at: string): Job {
@@ -821,6 +855,7 @@ export function createJob(input: NewJob, at: string): Job {
     hard: input.hard ?? false,
     ...(input.sizeBypass === true ? { sizeBypass: true } : {}),
     ...(input.lean === true ? { lean: true } : {}),
+    ...(input.bulk === true ? { bulk: true as const } : {}),
     opusSteps: [],
     stepFailures: [],
   };

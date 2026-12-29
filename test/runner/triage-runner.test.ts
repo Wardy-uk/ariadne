@@ -6,6 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { triageViewOf, waitItems } from '../../src/app/board.js';
 import { type Job, isAnswered, isHandedOff, isTriaged, waitsOnYou } from '../../src/core/job.js';
 import { DRAFT_NOTE } from '../../src/core/triage.js';
 import { type Exec, exec as realExec } from '../../src/runner/exec.js';
@@ -38,6 +39,10 @@ beforeEach(() => {
   writeFileSync(join(repo, 'README.md'), 'scratch\n');
   git('add', '.');
   git('commit', '-q', '-m', 'start');
+  // An origin, so a ticket job started in this repo can make its worktree from the trunk.
+  execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(root, 'origin.git')]);
+  git('remote', 'add', 'origin', join(root, 'origin.git'));
+  git('push', '-q', 'origin', 'main');
   mkdirSync(join(root, 'data'), { recursive: true });
   writeFileSync(join(root, 'data', 'repos.json'), JSON.stringify({ [repo]: { name: 'scratch' } }));
   stores = [];
@@ -129,7 +134,8 @@ describe('a triage job drafts only its verdict write (claim never proposed)', ()
     it(`${key}: nothing is read or written before the verdict, then one ${kind} card waits, written once only when approved`, async () => {
       const t = twg();
       const runner = await startRunner({ understand: [{ sleepMs: 400, write: { '.work-loop/verdict.md': GOOD } }] }, { exec: t.exec });
-      await runner.add({ id: 'job-1', request: `Triage ${key}`, kind: 'triage', ticketKey: key, repoPath: '', baseBranch: '' });
+      // `bulk`: this test is about the verdict's own Jira card, so the code fix must not carry on into a build or ask a repo.
+      await runner.add({ id: 'job-1', request: `Triage ${key}`, kind: 'triage', ticketKey: key, repoPath: '', baseBranch: '', bulk: true });
       await until('understand to run', () => jobOf().step === 'understand');
       // At start: no claim card, no read, no twg call at all.
       expect(jobOf().jiraWrites).toEqual([]);
@@ -278,3 +284,191 @@ describe('a triage job (checks 2, 5, 6 and 7)', () => {
     expect(existsSync(join(runsOf('understand')[0]?.cwd ?? '', '.work-loop', 'verdict.md'))).toBe(true);
   });
 });
+
+describe('a single-ticket code fix carries on into a ticket job (24 Dec 2026)', () => {
+  let other: string;
+  beforeEach(() => {
+    // A second known repo with its own origin, for the cases where the repo is not certain.
+    other = join(root, 'other');
+    mkdirSync(other);
+    const git = (...args: string[]) => execFileSync('git', args, { cwd: other });
+    git('init', '-q', '-b', 'main');
+    git('config', 'user.email', 'test@example.invalid');
+    git('config', 'user.name', 'Test');
+    writeFileSync(join(other, 'README.md'), 'other\n');
+    git('add', '.');
+    git('commit', '-q', '-m', 'start');
+    execFileSync('git', ['init', '-q', '--bare', '-b', 'main', join(root, 'other-origin.git')]);
+    git('remote', 'add', 'origin', join(root, 'other-origin.git'));
+    git('push', '-q', 'origin', 'main');
+  });
+
+  /** repos.json: `scratch` and `other`, each with the products it serves. */
+  const writeRepos = (scratch: string[], others: string[]): void =>
+    writeFileSync(
+      join(root, 'data', 'repos.json'),
+      JSON.stringify({ [repo]: { name: 'scratch', trunk: 'main', products: scratch }, [other]: { name: 'other', trunk: 'main', products: others } }),
+    );
+  const jobs = (): Job[] => (stores[stores.length - 1] as Store).allJobs();
+  const ticketJob = (): Job | undefined => jobs().find((j) => j.kind === 'ticket');
+  const BRIEF = (visible: 'yes' | 'no') => ({ write: { '.work-loop/brief.md': `Outcome: change\nWhy: a small fix\nVisible change: ${visible}\n`, '.work-loop/done-when.md': 'The export keeps its last row.\n' } });
+  const PLAN = { write: { '.work-loop/plan.md': '# Plan\n' } };
+  const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it('one repo serves the product: a ticket job is added there with no card, and claims as any ticket job does', async () => {
+    writeRepos(['Prod'], []);
+    const t = twg();
+    const runner = await startRunner({ understand: [verdict(GOOD), BRIEF('no')] }, { exec: t.exec, ticketProduct: async () => 'prod' });
+    await addTriage(runner);
+    await until('the ticket job', () => ticketJob() !== undefined);
+
+    const ticket = ticketJob() as Job;
+    expect(ticket).toMatchObject({ kind: 'ticket', ticketKey: 'ND-7', baseBranch: 'main' });
+    expect(ticket.repoPath.replace(/\\/g, '/')).toBe(repo.replace(/\\/g, '/'));
+    expect(ticket.request).toContain('ND-7');
+    expect(ticket.request).toContain('Hand it to the dev team.');
+    expect(ticket.id).toMatch(/^nd-7-/);
+    // The triage is handed on, and no card was raised for the repo.
+    await until('handedOn', () => jobOf().handedOn != null);
+    expect(jobOf().handedOn).toEqual({ jobId: ticket.id, repoName: 'scratch' });
+    expect(jobOf().waiting).toBeNull();
+    expect(triageViewOfCarried(jobOf())).toBe(`Carried on as ${ticket.id} in scratch`);
+    // The ticket job goes through the usual path: it proposes the claim writes as cards, and nothing reaches twg unapproved.
+    await until('the claim cards', () => (ticketJob()?.jiraWrites ?? []).some((w) => w.id.startsWith('claim-') && w.state === 'proposed'));
+    const claims = (ticketJob()?.jiraWrites ?? []).filter((w) => w.id.startsWith('claim-'));
+    expect(claims.length).toBeGreaterThan(0);
+    expect(claims.every((w) => w.state === 'proposed')).toBe(true);
+    expect(claims.some((w) => w.ticket === 'ND-7')).toBe(true);
+    expect(t.writes()).toEqual([]);
+    // The triage itself still claims nothing: its one write is the verdict's.
+    expect(jobOf().jiraWrites.map((w) => w.id)).toEqual(['verdict-1']);
+    // Its gates: with no visible change the build waits for the claim writes (claim-first), as any ticket job's does.
+    await until('claim-first', () => ticketJob()?.waiting?.kind === 'claim-first');
+    expect(waitsOnYou(ticketJob() as Job)).toBe(true);
+  });
+
+  it('a visible change still stops at the plan gate before any build', async () => {
+    writeRepos(['Prod'], []);
+    const runner = await startRunner({ understand: [verdict(GOOD), BRIEF('yes')], plan: [PLAN] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await addTriage(runner);
+    await until('the plan gate', () => ticketJob()?.waiting?.kind === 'approve-plan');
+    expect(runsOf('build')).toEqual([]);
+    expect(runsOf('plan')).toHaveLength(1);
+  });
+
+  describe('the repo is not certain: one card asks', () => {
+    const cases: [string, () => void, Partial<RunnerOptions>, string[], RegExp][] = [
+      ['no repo serves the product', () => writeRepos([], []), { ticketProduct: async () => 'Prod' }, ['scratch', 'other'], /no repo serves it yet/],
+      ['two repos serve it', () => writeRepos(['Prod'], ['PROD']), { ticketProduct: async () => 'Prod' }, ['scratch', 'other'], /more than one repo serves it/],
+      ['the product read throws', () => writeRepos(['Prod'], []), { ticketProduct: async () => { throw new Error('twg is down'); } }, ['scratch', 'other'], /couldn't read ND-7's product/],
+      ['the ticket has no product', () => writeRepos(['Prod'], []), { ticketProduct: async () => null }, ['scratch', 'other'], /no product/],
+      ['there is no product port', () => writeRepos(['Prod'], []), {}, ['scratch', 'other'], /couldn't read ND-7's product/],
+    ];
+    for (const [name, setup, extra, candidates, why] of cases) {
+      it(`${name}: no job is added, and the triage waits on one card listing ${candidates.join(' and ')}`, async () => {
+        setup();
+        const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ...extra });
+        await addTriage(runner);
+        await until('the which-repo card', () => jobOf().waiting?.kind === 'triage-repo');
+        expect(jobs()).toHaveLength(1);
+        const wait = jobOf().waiting as { kind: 'triage-repo'; candidates: string[]; why: string };
+        expect(wait.candidates).toEqual(candidates);
+        expect(wait.why).toMatch(why);
+        expect(waitsOnYou(jobOf())).toBe(true);
+        expect(waitItems(jobOf()).filter((i) => i.kind === 'triage-repo')).toHaveLength(1);
+      });
+    }
+
+    it('two repos serving it are the candidates, not every known repo', async () => {
+      writeRepos(['Prod'], ['Prod']);
+      const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+      await addTriage(runner);
+      await until('the card', () => jobOf().waiting?.kind === 'triage-repo');
+      expect((jobOf().waiting as { candidates: string[] }).candidates).toEqual(['scratch', 'other']);
+    });
+
+    it('the twg hold counts as unable to read: the port is never called', async () => {
+      writeRepos(['Prod'], []);
+      const read = vi.fn(async () => 'Prod');
+      const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ticketProduct: read, jiraAccountHold: () => 'twg is not confirmed' });
+      await addTriage(runner);
+      await until('the card', () => jobOf().waiting?.kind === 'triage-repo');
+      expect(read).not.toHaveBeenCalled();
+      expect(jobs()).toHaveLength(1);
+    });
+
+    it('Start there adds the job in the repo picked and clears the card; a second press, an unknown path or another job adds nothing', async () => {
+      writeRepos([], []);
+      const runner = await startRunner({ understand: [verdict(GOOD), BRIEF('no')] }, { exec: twg().exec });
+      await addTriage(runner);
+      await until('the card', () => jobOf().waiting?.kind === 'triage-repo');
+
+      expect(await runner.startTriageIn('job-1', join(root, 'nowhere'))).toMatch(/isn't a repo ARIADNE knows/);
+      expect(await runner.startTriageIn('no-such-job', other)).toMatch(/no longer waiting/);
+      expect(jobs()).toHaveLength(1);
+      expect(jobOf().waiting?.kind).toBe('triage-repo');
+
+      expect(await runner.startTriageIn('job-1', other)).toBeNull();
+      const ticket = ticketJob() as Job;
+      expect(ticket).toMatchObject({ kind: 'ticket', ticketKey: 'ND-7', baseBranch: 'main' });
+      expect(ticket.repoPath.replace(/\\/g, '/')).toBe(other.replace(/\\/g, '/'));
+      expect(jobOf().handedOn).toEqual({ jobId: ticket.id, repoName: 'other' });
+      expect(jobOf().waiting).toBeNull();
+
+      expect(await runner.startTriageIn('job-1', other)).toMatch(/no longer waiting/);
+      expect(jobs()).toHaveLength(2);
+    });
+
+    it('Not now drops the card and starts nothing; the repo can no longer be chosen', async () => {
+      writeRepos([], []);
+      const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec });
+      await addTriage(runner);
+      await until('the card', () => jobOf().waiting?.kind === 'triage-repo');
+      expect(runner.dispatch('job-1', { type: 'TriageRepoLater' })).toBeNull();
+      expect(jobOf().waiting).toBeNull();
+      expect(await runner.startTriageIn('job-1', repo)).toMatch(/no longer waiting/);
+      expect(jobs()).toHaveLength(1);
+    });
+  });
+
+  it('a bulk triage ends with no second job and no card, whatever repo serves the product', async () => {
+    writeRepos(['Prod'], []);
+    const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await runner.add({ id: 'job-1', request: 'Triage ND-7', kind: 'triage', ticketKey: 'ND-7', repoPath: '', baseBranch: '', bulk: true });
+    await until('the triage to end', () => jobOf().stage === 'done');
+    await until('the verdict drafted', () => jobOf().jiraWrites.some((w) => w.id === 'verdict-1'));
+    await sleep(400);
+    expect(jobs()).toHaveLength(1);
+    expect(jobOf().waiting).toBeNull();
+    expect(jobOf().handedOn ?? null).toBeNull();
+    expect(jobOf().bulk).toBe(true);
+  });
+
+  it('a restart repeats nothing: a handed-on triage adds no job, and one waiting on the card raises no second', async () => {
+    writeRepos(['Prod'], []);
+    const runner = await startRunner({ understand: [verdict(GOOD), BRIEF('no')] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await addTriage(runner);
+    await until('handed on', () => jobOf().handedOn != null);
+    runner.stop();
+    const again = await startRunner({ understand: [verdict(GOOD), BRIEF('no')] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await sleep(500);
+    expect(jobs().filter((j) => j.kind === 'ticket')).toHaveLength(1);
+    expect(jobOf().handedOn?.repoName).toBe('scratch');
+    await expect(again.startTriageIn('job-1', repo)).resolves.toMatch(/no longer waiting/);
+
+    // The card survives a restart as it was, and nothing starts or asks again.
+    writeRepos([], []);
+    const asking = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec });
+    await asking.add({ id: 'job-2', request: 'Triage ND-8', kind: 'triage', ticketKey: 'ND-8', repoPath: '', baseBranch: '' });
+    const waiting = () => (stores[stores.length - 1] as Store).getJob('job-2')?.waiting?.kind === 'triage-repo';
+    await until('the card for job-2', waiting);
+    asking.stop();
+    await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec });
+    await sleep(500);
+    expect(waiting()).toBe(true);
+    expect(jobs().filter((j) => j.ticketKey === 'ND-8' && j.kind === 'ticket')).toHaveLength(0);
+  });
+});
+
+/** What the job screen says for a carried-on triage (the board's own helper), kept here so the runner test reads end to end. */
+const triageViewOfCarried = (job: Job): string | null => triageViewOf(job)?.carriedOn ?? null;

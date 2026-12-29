@@ -49,6 +49,7 @@ export function TriagePanel({ job }: { job: Job }) {
       </ul>
       <h3>Next step</h3>
       <p className="verdict-next">{view.nextStep}</p>
+      {view.carriedOn && <p className="meta">{view.carriedOn}</p>}
       {view.steps && (
         <>
           <h3>Steps</h3>

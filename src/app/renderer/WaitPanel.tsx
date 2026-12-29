@@ -15,6 +15,7 @@ import { GitLoginTerminal } from './GitLoginTerminal.js';
 import { JiraWritePanel } from './JiraWritePanel.js';
 import { MergeControl } from './MergeControl.js';
 import { RepoFound } from './RepoFound.js';
+import { TriageRepo } from './TriageRepo.js';
 import { RestartHeld } from './RestartHeld.js';
 import { SignInButton } from './Setup.js';
 import { useApi } from './apiContext.js';
@@ -291,6 +292,9 @@ export function WaitPanel({
       break;
     case 'repo-found':
       body = <RepoFound job={job} repo={item.repo} why={item.why} repos={repos} />;
+      break;
+    case 'triage-repo':
+      body = <TriageRepo job={job} candidates={item.candidates} why={item.why} repos={repos} />;
       break;
     case 'create-remote': {
       // Only asking or failed reach here: while the app makes the remote, nothing waits on Nick (waitsOnYou).

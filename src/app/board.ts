@@ -81,6 +81,8 @@ export type WaitItem =
   | { kind: 'pr-found'; prUrl: string | null; branchPushed: boolean }
   | { kind: 'claim-first' }
   | { kind: 'repo-found'; repo: string; why: string }
+  /** A single-ticket triage's code fix isn't certain of its repo: which one? `candidates` are repo names; Start there, or Not now. */
+  | { kind: 'triage-repo'; candidates: string[]; why: string }
   | CreateRemoteWait
   | ApprovePhaseWait
   /** The work is past a size limit: Hand off (the default) or Carry on anyway. */
@@ -296,6 +298,8 @@ export function waitLabel(item: StripItem): string {
       return 'Waiting on you: Jira claim, then the build';
     case 'repo-found':
       return 'Waiting on you: start in the repo found?';
+    case 'triage-repo':
+      return 'Waiting on you: which repo for the code fix?';
     case 'create-remote':
       if (item.state === 'creating') return 'Creating the remote…';
       return item.state === 'failed' ? 'Waiting on you: creating the remote failed' : 'Waiting on you: create the remote?';
@@ -1049,6 +1053,8 @@ export interface TriageView {
   steps: string[] | null;
   check: string | null;
   drafts: TriageDraft[];
+  /** "Carried on as job-… in <repo>" once a code fix started its ticket job; else null. */
+  carriedOn: string | null;
 }
 
 /** A triage's verdict as the panel draws it; null for any job that did not end with one. */
@@ -1069,5 +1075,6 @@ export function triageViewOf(job: Job): TriageView | null {
     steps: v.steps ?? null,
     check: v.check ?? null,
     drafts,
+    carriedOn: job.handedOn ? `Carried on as ${job.handedOn.jobId} in ${job.handedOn.repoName}` : null,
   };
 }
