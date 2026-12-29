@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { CHEAP_CHECKS, DRAFT_NOTE, VERDICTS, type TriageVerdict, parseVerdict, verdictLabel, verdictLead, verdictLine } from '../../src/core/triage.js';
+import { CHEAP_CHECKS, DRAFT_NOTE, VERDICTS, type TriageVerdict, parseVerdict, verdictLabel, verdictLead, verdictComment, verdictLine } from '../../src/core/triage.js';
 
 const head = (verdict: string, extra = ''): string =>
   `Verdict: ${verdict}\nConfidence: high\nCheap check: none\nNext step: Ask the dev team to fix the export.\nSummary: The export drops the last row.\n${extra}`;
@@ -175,5 +175,61 @@ describe('parseVerdict: what stops the job, each with its reason (check 4)', () 
 describe('the words', () => {
   it('marks every draft as a draft for a person to send', () => {
     expect(DRAFT_NOTE).toBe('Draft for a person to send: ARIADNE sends nothing');
+  });
+});
+
+describe('verdictComment: the text of the verdict card in Jira', () => {
+  const needInfo = (): string => `${head('need information')}${evidence}\n## Question\n\nWhich branch is it on?\n\nAsk: the customer\n`;
+  const reply = (): string => `${head('reply')}${evidence}\n## Draft reply\n\nHello, it is fixed.\n`;
+  const cases: [string, string][] = [
+    ['close', `${head('close')}${evidence}`],
+    ['reply', reply()],
+    ['support fix', supportFix()],
+    ['code fix', `${head('code fix')}${evidence}`],
+    ['escalate', `${head('escalate')}${evidence}`],
+    ['need information', needInfo()],
+  ];
+
+  for (const [name, md] of cases) {
+    it(`${name}: has the verdict line, summary, every evidence item and the next step, and no square bracket`, () => {
+      const v = ok(md);
+      const text = verdictComment(v);
+      expect(text.startsWith(verdictLine(v))).toBe(true);
+      expect(text).toContain(`Summary: ${v.summary}`);
+      for (const e of v.evidence) expect(text).toContain(`- ${e}`);
+      expect(text).toContain(`Next step: ${v.nextStep}`);
+      expect(text).not.toMatch(/[[\]]/);
+    });
+  }
+
+  it('a support fix adds its steps, its check and its draft reply under DRAFT_NOTE', () => {
+    const text = verdictComment(ok(supportFix()));
+    expect(text).toContain('Steps:\n1. Open the admin screen.\n2. Re-run the import.');
+    expect(text).toContain('Check it worked: The report shows the row again.');
+    expect(text).toContain(`Draft reply (${DRAFT_NOTE}):\nHello, we re-ran the import. (Add the branch.)`);
+  });
+
+  it('a reply carries its draft reply under DRAFT_NOTE; a need-information verdict its question and who to ask', () => {
+    expect(verdictComment(ok(reply()))).toContain(`Draft reply (${DRAFT_NOTE}):\nHello, it is fixed.`);
+    const text = verdictComment(ok(needInfo()));
+    expect(text).toContain('Question: Which branch is it on?');
+    expect(text).toContain('Ask: the customer');
+    expect(text).not.toContain(DRAFT_NOTE);
+  });
+
+  it('a close, code fix or escalate has none of the extra sections', () => {
+    for (const v of ['close', 'code fix', 'escalate']) {
+      const text = verdictComment(ok(`${head(v)}${evidence}`));
+      expect(text).not.toMatch(/Steps:|Check it worked|Draft reply|Question:|Ask:/);
+    }
+  });
+
+  it('a bracket in any field, a hidden secret included, comes out as parentheses', () => {
+    const v: TriageVerdict = { ...ok(supportFix()), summary: 'see [x]', nextStep: 'do [y]', evidence: ['key [hidden] seen'] };
+    const text = verdictComment(v);
+    expect(text).toContain('Summary: see (x)');
+    expect(text).toContain('Next step: do (y)');
+    expect(text).toContain('- key (hidden) seen');
+    expect(text).not.toMatch(/[[\]]/);
   });
 });

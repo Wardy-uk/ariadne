@@ -315,7 +315,10 @@ one settles it. It then ends in Done with exactly one verdict:
 Every verdict shows its confidence (high or low), which cheap check settled it (or none), the evidence it rests on and the next
 human step. The card's middle line reads like `Triage: code fix (high confidence): <next step>`; the job screen has a Verdict
 section with each draft in its own box marked "Draft for a person to send: ARIADNE sends nothing", and a Copy button. A draft
-reply or question is only text on the job: ARIADNE never posts it, and drafts no Jira write for a verdict.
+reply or question is text for you: ARIADNE never sends it to a customer. A triage never claims its ticket (no assign, no move to
+In Progress, no "picked this up" note, on an ND or an NT). Once the verdict is in, the job offers one Jira card holding the verdict
+text: "Post as comment on <ND ticket>" for an ND ticket, or "Internal note on <NT ticket>" for an NT. You can edit it; nothing is written until
+you approve it, and Skip writes nothing. Until you do one or the other the job waits on you.
 
 A triage that writes no verdict, an unknown one (`maybe`), a confidence that isn't high or low, no evidence or next step, a
 missing section for its verdict, or more than one result file stops with the reason; Resume tells the step. Acting on a verdict

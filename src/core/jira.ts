@@ -29,6 +29,10 @@ export const ND_STATUS = { claim: 'In Progress', pr: 'To Peer Review', merged: '
  * internal note (read back as internal by the runner) and Worked on by Labs. Never a public comment on an NT, and
  * nothing here sends the customer anything: the suggested reply stays text in the finding for a person to copy.
  *
+ * `verdict`: the same `finding` argument carries a triage's verdict text. A triage of an ND ticket gets ONE comment on it (its linked
+ * NTs are not written to); a triage of an NT ticket (facts `nd: null`, `nts: [key]`) gets one internal note on it. There is no Worked
+ * on by Labs, assign or transition (a triage never claims its ticket), and `parts` and `prLinks` are ignored.
+ *
  * `parts`: for a job that is one part of a ticket split across repos (project.ts `partsPlan`). `claim: false` drafts
  * nothing for the claim (another part has started, so the ticket is already claimed); `resolve: false` drafts nothing
  * for the merge (another part hasn't merged, so the ticket isn't done). The PR moment is each part's own. The default
@@ -65,6 +69,15 @@ export function draftWrites(
   const under = nd ? ` under ${nd.key}` : '';
 
   switch (moment) {
+    // A triage's verdict (core/triage.ts `verdictComment`): one comment on the ND, one internal note on each NT, nothing else.
+    // Never a claim, an assign, a transition or Worked on by Labs: a triage doesn't take the ticket.
+    case 'verdict': {
+      if (finding === null || finding.trim() === '') break;
+      if (nd) out.push({ ticket: nd.key, kind: 'comment', value: finding.trim(), comment: null, title: `Post as comment on ${nd.key}` });
+      // A triage is of one ticket: an ND's linked NTs are not written to, only an NT that is itself the triaged ticket.
+      else for (const key of facts.nts) out.push({ ticket: key, kind: 'internal-note', value: finding.trim(), comment: null, title: `Internal note on ${key}` });
+      break;
+    }
     case 'finding': {
       if (finding === null || finding.trim() === '') break;
       if (nd) out.push({ ticket: nd.key, kind: 'comment', value: finding.trim(), comment: null, title: `Post as comment on ${nd.key}` });

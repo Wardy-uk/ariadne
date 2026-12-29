@@ -7,6 +7,7 @@ import { existsSync, mkdirSync, writeFileSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import type { DeployRecipe, LiveDiagnosis } from '../core/deploy.js';
 import { draftWrites } from '../core/jira.js';
+import { verdictComment } from '../core/triage.js';
 import { JOB_SESSION_VAR } from '../core/reach.js';
 import { parseQuestions } from '../core/questions.js';
 import { qualifyPattern } from '../core/risk.js';
@@ -795,7 +796,7 @@ export class Runner {
       const facts = await readFacts(this.exec, job, await this.jiraUser);
       const at = new Date(this.now());
       const today = `${String(at.getDate()).padStart(2, '0')}/${String(at.getMonth() + 1).padStart(2, '0')}`;
-      const finding = moment === 'finding' ? this.findingText(job) : null;
+      const finding = moment === 'finding' ? this.findingText(job) : moment === 'verdict' && job.outcome?.kind === 'verdict' ? verdictComment(job.outcome.verdict) : null;
       this.dispatch(jobId, { type: 'JiraWritesProposed', moment, writes: draftWrites(moment, facts, job.prUrl, today, finding, parts, this.prLinksOf(job)) });
     } catch (err) {
       this.jiraUser = null;

@@ -41,6 +41,18 @@ describe('a triage job runs understand only (check 2)', () => {
     expect(types(t.effects)).toEqual(['RunStep']);
   });
 
+  it('an NT triage raises no claim at start either: no assign, transition, picked-up note or read', () => {
+    const nt = createJob({ id: 'job-nt', request: 'Triage NT-45', kind: 'triage', ticketKey: 'NT-45', repoPath: '', baseBranch: '' }, T0);
+    const t = transition(nt, { type: 'SlotGranted' }, T1);
+    expect(t.rejected).toBeNull();
+    expect(t.job.jiraWrites).toEqual([]);
+    expect(types(t.effects)).toEqual(['RunStep']);
+    // And after its verdict the only thing proposed is the verdict read.
+    const done = drive(nt, ...running, finished({ verdict: verdictOf(md('close')) }));
+    expect(done.job.jiraWrites.map((w) => w.id)).toEqual(['read-verdict']);
+    expect(types(done.effects)).toEqual(['Notify', 'ProposeJira']);
+  });
+
   it('is a plain job: no repo, no build or fix, never lean', () => {
     const job = newJob();
     expect(isPlainKind(job)).toBe(true);
@@ -93,14 +105,38 @@ describe('a valid verdict ends the job (checks 5 and 7)', () => {
     expect(cost.delivered).toBe('not-delivered');
   });
 
-  it('drafts no Jira write, raises no card and emits only the notification', () => {
+  it('proposes only the verdict write: the notification, then a read for the verdict moment, never a claim', () => {
     const { job, effects } = code;
+    expect(job.jiraWrites).toHaveLength(1);
+    expect(job.jiraWrites[0]).toMatchObject({ id: 'read-verdict', kind: 'read', value: 'verdict', ticket: 'ND-123', state: 'writing' });
+    expect(job.waiting).toBeNull();
+    expect(types(effects)).toEqual(['Notify', 'ProposeJira']);
+    expect(effects[0]).toMatchObject({ text: expect.stringContaining('triaged: code fix (high)') });
+    expect(effects[1]).toMatchObject({ type: 'ProposeJira', moment: 'verdict' });
+  });
+
+  it('the drafted card waits on the owner, is written only once approved, and skipping it writes nothing', () => {
+    const { job } = code;
+    const proposed = drive(job, {
+      type: 'JiraWritesProposed',
+      moment: 'verdict',
+      writes: [{ id: 'verdict-1', ticket: 'ND-123', kind: 'comment', value: 'text', comment: null, title: 'Post as comment on ND-123' }],
+    }).job;
+    expect(proposed.jiraWrites.map((w) => [w.id, w.state])).toEqual([['verdict-1', 'proposed']]);
+    expect(waitsOnYou(proposed)).toBe(true);
+    const skipped = drive(proposed, { type: 'JiraWriteSkipped', id: 'verdict-1' } as JobEvent);
+    expect(types(skipped.effects)).not.toContain('WriteJira');
+    expect(skipped.job.jiraWrites.map((w) => w.state)).toEqual(['skipped']);
+    expect(waitsOnYou(skipped.job)).toBe(false);
+  });
+
+  it('a triage with no ticket key (free text) drafts nothing and emits only the notification', () => {
+    const free = createJob({ id: 'job-3', request: 'Triage this', kind: 'triage', ticketKey: null, repoPath: '', baseBranch: '' }, T0);
+    const { job, effects } = drive(free, ...running, finished({ verdict: verdictOf(md('close')) }));
     expect(job.jiraWrites).toEqual([]);
     expect(waitsOnYou(job)).toBe(false);
     expect(waitItems(job)).toEqual([]);
-    expect(job.waiting).toBeNull();
     expect(types(effects)).toEqual(['Notify']);
-    expect(effects[0]).toMatchObject({ text: expect.stringContaining('triaged: code fix (high)') });
   });
 
   it('shows on the card as the verdict line', () => {
@@ -153,6 +189,15 @@ describe('what stops a triage (checks 4 and 6)', () => {
 });
 
 describe('every other job reads as before', () => {
+  it('a ticket job\'s SlotGranted still proposes the claim; an investigation\'s does not', () => {
+    const ticket = createJob({ id: 'job-2', request: 'Read ND-1', kind: 'ticket', ticketKey: 'ND-1', repoPath: 'C:/repo', baseBranch: 'main' }, T0);
+    const t = transition(ticket, { type: 'SlotGranted' }, T1);
+    expect(types(t.effects)).toEqual(['RunStep', 'ProposeJira']);
+    expect(t.effects[1]).toMatchObject({ moment: 'claim' });
+    const inv = createJob({ id: 'job-4', request: 'Find ND-1', kind: 'investigate', ticketKey: 'ND-1', repoPath: '', baseBranch: '' }, T0);
+    expect(types(transition(inv, { type: 'SlotGranted' }, T1).effects)).toEqual(['RunStep']);
+  });
+
   it('a ticket job with a verdict in its check is untouched by it (only a triage reads verdict)', () => {
     const ticket = createJob({ id: 'job-2', request: 'Read ND-1', kind: 'ticket', ticketKey: 'ND-1', repoPath: 'C:/repo', baseBranch: 'main' }, T0);
     const { job } = drive(ticket, { type: 'SlotGranted' }, { type: 'JiraWritesProposed', moment: 'claim', writes: [] }, started, finished({ ...closeVerdict, finding: { summary: 'an answer' } }));

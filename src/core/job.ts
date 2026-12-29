@@ -705,8 +705,8 @@ export function prStillOpen(job: Job): boolean {
   return job.stage === 'done' && job.closed !== null && job.prUrl !== null;
 }
 
-/** When the app proposes Jira writes: the job starts, its PR opens, its PR is merged. */
-export type JiraMoment = 'claim' | 'pr' | 'merged' | 'finding';
+/** When the app proposes Jira writes: the job starts, its PR opens, its PR is merged, a finding or a triage verdict comes. */
+export type JiraMoment = 'claim' | 'pr' | 'merged' | 'finding' | 'verdict';
 
 /**
  * One write to Jira, shown on the card before it is made. Never made without Nick's approval in this job.

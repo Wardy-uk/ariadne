@@ -92,6 +92,21 @@ export function verdictLine(v: TriageVerdict): string {
   return `Triage: ${VERDICT_LABEL[v.verdict]} (${v.confidence} confidence): ${v.nextStep}`;
 }
 
+/**
+ * The verdict as the text of its one Jira card (an ND comment or an NT internal note), for a person to edit and approve.
+ * No square brackets anywhere: the card treats `[...]` as a gap still to fill and won't post it, so any in a field
+ * (a hidden secret's `[hidden]` too) becomes parentheses. A draft reply is labelled `DRAFT_NOTE`: nothing here sends it.
+ */
+export function verdictComment(v: TriageVerdict): string {
+  const lines: string[] = [verdictLine(v), '', `Summary: ${v.summary}`, '', 'Evidence:', ...v.evidence.map((e) => `- ${e}`), '', `Next step: ${v.nextStep}`];
+  if (v.steps && v.steps.length > 0) lines.push('', 'Steps:', ...v.steps.map((s, i) => `${i + 1}. ${s}`));
+  if (v.check) lines.push('', `Check it worked: ${v.check}`);
+  if (v.question) lines.push('', `Question: ${v.question}`);
+  if (v.askWho) lines.push('', `Ask: ${v.askWho}`);
+  if (v.draftReply) lines.push('', `Draft reply (${DRAFT_NOTE}):`, v.draftReply);
+  return lines.join('\n').replace(/\[/g, '(').replace(/\]/g, ')');
+}
+
 /** The notification's lead and the job's one-line outcome. */
 export function verdictLead(v: TriageVerdict): string {
   return `triaged: ${VERDICT_LABEL[v.verdict]} (${v.confidence})`;
