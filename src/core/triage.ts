@@ -118,8 +118,11 @@ function split(md: string): { head: string[]; sections: Block[]; all: string[] }
   let current: Block | null = null;
   let fenced = false;
   for (const line of lines) {
-    if (/^\s*(```|~~~)/.test(line)) fenced = !fenced;
-    else if (!fenced) {
+    const fence = /^\s*(```|~~~)/.test(line);
+    if (fence) fenced = !fenced;
+    // A fence, or a line inside one, before the first section is never a header line; inside a section it stays in the text.
+    if ((fence || fenced) && !current) continue;
+    if (!fence && !fenced) {
       const h = /^(#{1,6})[ \t]+(.+?)[ \t#]*$/.exec(line);
       // A title (`# ...`) ends the section before it and starts none; `## ...` starts one; deeper headings stay in their section.
       if (h && (h[1] as string).length === 1) {
