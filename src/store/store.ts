@@ -9,6 +9,7 @@ import type { SafetyCheck } from '../core/friction.js';
 import { type Job, type StepName, holdsOf } from '../core/job.js';
 import type { QueuedStart } from '../core/project.js';
 import { isSignInTool } from '../core/signin.js';
+import type { RunItem, TriageRun } from '../core/triagerun.js';
 import type { Clock, Interval, StoredInterval } from '../core/time.js';
 import type { Dismissal } from '../core/upnext.js';
 
@@ -245,6 +246,8 @@ export class Store {
       CREATE INDEX IF NOT EXISTS time_intervals_job ON time_intervals (job_id);
       CREATE INDEX IF NOT EXISTS time_intervals_end ON time_intervals (end);
       CREATE TABLE IF NOT EXISTS time_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS triage_runs (id TEXT PRIMARY KEY, created_at TEXT NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS triage_run_items (run_id TEXT NOT NULL, key TEXT NOT NULL, position INTEGER NOT NULL, json TEXT NOT NULL, PRIMARY KEY (run_id, key));
     `);
     keyWorkspacesByRepo(this.db);
     // Multi-repo clean-up (MR4): whether the job made the branch and whether ARIADNE pushed it. Null in every row saved before.
@@ -781,6 +784,34 @@ export class Store {
   setHeartbeat(at: string): void {
     if (this.closed) return;
     this.db.prepare("INSERT OR REPLACE INTO time_state (key, value) VALUES ('heartbeat', ?)").run(at);
+  }
+
+  /** A triage run (src/core/triagerun.ts), replacing its row. A run survives a restart: nothing of it is kept only in memory. */
+  saveTriageRun(run: TriageRun): void {
+    if (this.closed) return;
+    this.db.prepare('INSERT OR REPLACE INTO triage_runs (id, created_at, json) VALUES (?, ?, ?)').run(run.id, run.createdAt, JSON.stringify(run));
+  }
+
+  /** Every triage run, oldest first. */
+  triageRuns(): TriageRun[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT json FROM triage_runs ORDER BY created_at, id').all() as { json: string }[];
+    return rows.map((r) => JSON.parse(r.json) as TriageRun);
+  }
+
+  /** One key of a run, replacing its row. */
+  saveTriageItem(item: RunItem): void {
+    if (this.closed) return;
+    this.db
+      .prepare('INSERT OR REPLACE INTO triage_run_items (run_id, key, position, json) VALUES (?, ?, ?, ?)')
+      .run(item.runId, item.key, item.position, JSON.stringify(item));
+  }
+
+  /** A run's items in the order the keys were given. */
+  triageItems(runId: string): RunItem[] {
+    if (this.closed) return [];
+    const rows = this.db.prepare('SELECT json FROM triage_run_items WHERE run_id = ? ORDER BY position').all(runId) as { json: string }[];
+    return rows.map((r) => JSON.parse(r.json) as RunItem);
   }
 }
 

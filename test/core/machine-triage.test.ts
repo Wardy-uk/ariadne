@@ -209,19 +209,20 @@ describe('a code fix carries on into a build (single ticket only)', () => {
     expect(types(need.effects)).toEqual(['Notify', 'ProposeJira']);
   });
 
-  it('a bulk triage ends exactly as a close verdict would: no effect, no wait, no handedOn', () => {
+  it('a bulk triage ends Done with its verdict and nothing else: no Jira read or card, no carry-on effect, no wait, no handedOn', () => {
     const code = endedWith(bulk(), 'code fix');
-    expect(types(code.effects)).toEqual(['Notify', 'ProposeJira']);
+    expect(types(code.effects)).toEqual(['Notify']);
+    expect(code.job.jiraWrites).toEqual([]);
     expect(code.job.waiting).toBeNull();
     expect('handedOn' in code.job).toBe(false);
-    // The same running triage, bulk or not: the bulk transition is the single one less its one effect, job and all.
+    // The same running triage, bulk or not: the bulk transition is the single one less its Jira read and its one carry-on effect.
     const ending = { type: 'StepEnded', step: 'understand', outcome: { kind: 'finished', check: verdictCheck('code fix') } } as JobEvent;
     const running1 = drive(newJob(), ...running).job;
     const single = transition(running1, ending, T1);
     const asBulk = transition({ ...running1, bulk: true }, ending, T1);
     expect(asBulk.rejected).toBeNull();
-    expect(asBulk.job).toStrictEqual({ ...single.job, bulk: true });
-    expect(asBulk.effects).toStrictEqual(single.effects.filter((e) => e.type !== 'StartFromTriage'));
+    expect(asBulk.job).toStrictEqual({ ...single.job, bulk: true, jiraWrites: [] });
+    expect(asBulk.effects).toStrictEqual(single.effects.filter((e) => e.type !== 'StartFromTriage' && e.type !== 'ProposeJira'));
   });
 
   it('a triage with no ticket key carries nothing on', () => {

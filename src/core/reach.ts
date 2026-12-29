@@ -47,6 +47,7 @@ export const RULES = {
   'read-jira': { tier: 'read', what: "a job's Jira writes", from: LMC },
   'read-cost': { tier: 'read', what: 'what the runs cost (API-equivalent)', from: LMC },
   'read-friction': { tier: 'read', what: 'whether each guardrail pays its way', from: LMC },
+  'read-triage-run': { tier: 'read', what: "the triage runs and their review lists", from: LMC },
   'read-upnext': { tier: 'read', what: "Up next's suggestion", from: L },
   'read-setup': { tier: 'read', what: "the Setup screen's checks", from: L },
   'read-upgrade': { tier: 'read', what: "ARIADNE's own update state", from: L },
@@ -80,6 +81,7 @@ export const RULES = {
   'job-other': { tier: 'act', what: "a job's other buttons (tell, resume, base, Jira writes, PR found, update, merge when checks pass, It is merged, new repo, Retry on Opus, Hard)", from: L },
   cancel: { tier: 'act', what: 'cancel a job', from: L },
   clear: { tier: 'act', what: 'clear a done job off the board', from: L },
+  'triage-run': { tier: 'act', what: "start or stop a triage run, or approve or skip a row of its review list", from: L },
   'deploy-commit': { tier: 'act', what: 'deploy a commit by its recipe', from: L },
   upgrade: { tier: 'act', what: "ARIADNE's own update", from: L },
   dev: { tier: 'act', what: 'dev holds (hold, release)', from: L },
@@ -102,12 +104,14 @@ export function ruleOfCommand(verb: string, rest: readonly string[]): RuleId | n
       return rest[0] ? 'upnext-change' : 'read-upnext';
     case 'upgrade':
       return rest[0] ? 'upgrade' : 'read-upgrade';
+    case 'triage-run':
+      return rest[0] === 'list' || !rest[0] ? 'read-triage-run' : 'triage-run';
     default:
       return Object.hasOwn(CTL_VERBS, verb) ? (CTL_VERBS[verb] ?? null) : null;
   }
 }
 
-/** Every ctl verb's row (deploy, upnext and upgrade depend on their next word: `ruleOfCommand`). */
+/** Every ctl verb's row (deploy, upnext, upgrade and triage-run depend on their next word: `ruleOfCommand`). */
 export const CTL_VERBS: Readonly<Record<string, RuleId>> = {
   jobs: 'read-jobs',
   job: 'read-job',
@@ -124,6 +128,7 @@ export const CTL_VERBS: Readonly<Record<string, RuleId>> = {
   friction: 'read-friction',
   setup: 'read-setup',
   'pr-state': 'read-pr-state',
+  'triage-run': 'triage-run',
   'item-add': 'add-item',
   'item-edit': 'edit-item',
   'item-move': 'move-item',

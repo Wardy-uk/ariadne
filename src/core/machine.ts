@@ -60,7 +60,7 @@ import { leanOf } from './lean.js';
 import { type MergeChain, allSettled, baseOf, chainStopLine, deployOfRepo, deploySettled, extraNamed, extrasOf, nameOfSlot, prOf, repoMerged, slotOfName, withExtraPr, withRepoPr } from './multirepo.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
-import { type TriageVerdict, verdictLead } from './triage.js';
+import { type TriageVerdict, type Verdict, verdictLead } from './triage.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 import type { RepoTests } from './repotests.js';
@@ -428,6 +428,12 @@ export type JobEvent =
   | { type: 'TriageHandedOn'; jobId: string; repoName: string }
   /** Nick's Not now on the which-repo card: the card goes and nothing starts. */
   | { type: 'TriageRepoLater' }
+  /**
+   * The runner's, never the window's (not in `ANSWERS`, so nothing but the run's review list, and only once no run is going, can
+   * send it): Nick approved a bulk run's triage verdict, with his own next step (and verdict word) in `correction`. It drafts the
+   * verdict's Jira card, which he then approves on its own: approving here writes nothing.
+   */
+  | { type: 'TriageVerdictApproved'; by: string; correction?: { verdict?: Verdict; nextStep: string } }
   | { type: 'BaseChanged'; branch: string }
   | { type: 'Resume' }
   /** Nick ends the job from its card or `ctl cancel`. */
@@ -1031,6 +1037,22 @@ function step(job: Job, event: JobEvent, at: string): Transition {
     case 'TriageRepoLater':
       if (job.waiting?.kind !== 'triage-repo') return reject(job, 'no which-repo question is waiting');
       return ok({ ...job, waiting: null, carryLater: true });
+
+    case 'TriageVerdictApproved': {
+      if (job.kind !== 'triage' || job.bulk !== true || job.outcome?.kind !== 'verdict' || job.stage !== 'done' || job.cleared !== null) {
+        return reject(job, 'no bulk triage verdict to approve');
+      }
+      if (job.triageReview !== undefined) return reject(job, 'the verdict has already been approved');
+      const was = job.outcome.verdict;
+      const c = event.correction;
+      const verdict: TriageVerdict = c ? { ...was, verdict: c.verdict ?? was.verdict, nextStep: c.nextStep } : was;
+      const approved: Job = {
+        ...job,
+        outcome: { ...job.outcome, verdict },
+        triageReview: { at, by: event.by, original: c ? { verdict: was.verdict, nextStep: was.nextStep } : null },
+      };
+      return withJira(ok(approved, []), 'verdict');
+    }
 
     case 'Resume':
       if (job.stopped === null || job.step === null) return reject(job, 'job is not stopped');
@@ -2004,7 +2026,10 @@ function triaged(job: Job, check: StepCheck, at: string): Transition {
   }
   if ('error' in check.verdict) return stop(job, check.verdict.error);
   const verdict = check.verdict.ok;
-  const ended = withJira(endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at), 'verdict');
+  const done = endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at);
+  // A bulk run's triage drafts no Jira card here (nothing is read or drafted while its run goes): Approve on the run's review
+  // list drafts it afterwards (`TriageVerdictApproved`), still a card Nick approves on its own.
+  const ended = job.bulk === true ? done : withJira(done, 'verdict');
   // A single ticket's code fix carries on into a build (24 Dec 2026): the runner finds the repo. A bulk triage never does.
   return triageCarriesOn(ended.job) ? { ...ended, effects: [...ended.effects, { type: 'StartFromTriage' }] } : ended;
 }

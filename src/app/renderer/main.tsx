@@ -20,6 +20,7 @@ import { GoalScreen } from './GoalScreen.js';
 import { Goals } from './Goals.js';
 import { JobScreen } from './JobScreen.js';
 import { Plans } from './Plans.js';
+import { TriageRun } from './TriageRun.js';
 import { ProjectScreen } from './ProjectScreen.js';
 import { RefreshButton } from './RefreshButton.js';
 import { Options } from './Options.js';
@@ -33,7 +34,7 @@ import { AccountHoldContext } from './accountHold.js';
  * My agents (the board), What's happening, Plans (every project's plan), Setup (each tool's install and sign-in), or
  * About. A job's screen opens over the first three, and Back returns to it.
  */
-type View = 'agents' | 'happening' | 'plans' | 'goals' | 'chat' | 'cost' | 'setup' | 'options' | 'about';
+type View = 'agents' | 'happening' | 'plans' | 'goals' | 'triage' | 'chat' | 'cost' | 'setup' | 'options' | 'about';
 
 declare global {
   interface Window {
@@ -163,6 +164,11 @@ function App() {
             Goals
           </button>
         )}
+        {state.triageRuns && (
+          <button type="button" className="nav" aria-current={!job && !project && view === 'triage' ? 'page' : undefined} title="Triage a list of tickets oldest first, then review each verdict" onClick={() => show('triage')}>
+            Triage
+          </button>
+        )}
         <span className="grow" />
         <span>
           {board.running} running · <span className={waiting > 0 ? 'hot' : ''}>{waiting} waiting on you</span>
@@ -249,6 +255,8 @@ function App() {
         ) : (
           <Goals panel={state.goals} openGoal={setGoalId} />
         )
+      ) : view === 'triage' && state.triageRuns ? (
+        <TriageRun panel={state.triageRuns} open={setJobId} />
       ) : view === 'plans' ? (
         <Plans projects={state.projects} open={setJobId} openProject={openProject} {...(state.modelTags ? { tags: state.modelTags } : {})} />
       ) : (
