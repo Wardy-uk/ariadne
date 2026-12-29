@@ -23,6 +23,7 @@ import {
   nextAction,
   parseCorrection,
   parseLimits,
+  parseRunKeyList,
   parseRunKeys,
   reviewable,
   spentOf,
@@ -88,11 +89,23 @@ export class TriageRuns {
     return this.o.store.triageRuns().find((r) => r.state !== 'ended') ?? null;
   }
 
-  /** Starts a run over the keys as typed. Returns its id, or why not (nothing is saved then). */
+  /** Starts a run over the keys as typed (at most 50). Returns its id, or why not (nothing is saved then). */
   start(keysText: string, maxTickets: unknown, maxSpend: unknown): { id: string } | { refused: string } {
+    return this.begin(() => parseRunKeys(keysText), maxTickets, maxSpend);
+  }
+
+  /**
+   * Starts a run over the keys ticked in a My tickets or By filter list, in the order given (the list's, oldest first). No 50 cap:
+   * the ticket limit decides how many are triaged. Everything after the keys is `start`'s. Returns its id, or why not.
+   */
+  startKeys(keys: unknown, maxTickets: unknown, maxSpend: unknown): { id: string } | { refused: string } {
+    return this.begin(() => parseRunKeyList(keys), maxTickets, maxSpend);
+  }
+
+  private begin(keysOf: () => string[] | string, maxTickets: unknown, maxSpend: unknown): { id: string } | { refused: string } {
     if (this.halted) return { refused: 'the app is stopping' };
     if (this.active() !== null) return { refused: 'A triage run is already going: stop it, or wait for it to end.' };
-    const keys = parseRunKeys(keysText);
+    const keys = keysOf();
     if (typeof keys === 'string') return { refused: keys };
     const limits = parseLimits(maxTickets, maxSpend);
     if (typeof limits === 'string') return { refused: limits };

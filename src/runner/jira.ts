@@ -20,6 +20,10 @@ export const LABS_YES = '14585';
 /** Nurtur Product, on NT tickets: which product a customer's ticket is about. */
 export const PRODUCT_FIELD = 'customfield_13183';
 
+/** Chapter, on ND work items, and Current Tier, on NT: a triage run's filters (their choices are read from Jira, never listed here). */
+export const CHAPTER_FIELD = 'customfield_15392';
+export const TIER_FIELD = 'customfield_12981';
+
 /**
  * Acceptance Criteria, on ND work items (a text field; found with `twg jira workitem field create-metadata --space ND
  * --type Task`, 13 Dec 2026). Add a job's From Jira reads it as a ticked item's done when.

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { triageRunsPanelOf } from '../../src/app/triageRunView.js';
+import { READ_FIRST_FROM, type SearchChoices, countLine, readFirstNote, searchKey, searchOf, searchReady, tickedKeys, triageRunsPanelOf } from '../../src/app/triageRunView.js';
+import { triageSearchJql } from '../../src/core/triagerun.js';
 import { type Job, createJob } from '../../src/core/job.js';
 import { parseVerdict } from '../../src/core/triage.js';
 import { type RunItem, type TriageRun, newItem } from '../../src/core/triagerun.js';
@@ -82,5 +83,62 @@ describe('the ctl verbs and the rule table (check 14)', () => {
     expect(refusalOf('mcp', ruleOfCommand('triage-run', ['start']), 'triage-run')).toContain('not allowed from the MCP server');
     expect(refusalOf('chat', ruleOfCommand('triage-run', ['stop']), 'triage-run')).toContain('not allowed');
     expect(refusalOf('mcp', ruleOfCommand('triage-run', ['list']), 'triage-run', 'read')).toBeNull();
+  });
+});
+
+describe('the list a search shows before a run (check 9)', () => {
+  const rows = ['ND-1', 'ND-2', 'ND-3'].map((key) => ({ key }));
+
+  it('sends the ticked keys only, in the order of the list: unticking removes a key', () => {
+    expect(tickedKeys(rows, new Set())).toEqual(['ND-1', 'ND-2', 'ND-3']);
+    expect(tickedKeys(rows, new Set(['ND-2']))).toEqual(['ND-1', 'ND-3']);
+  });
+
+  it('Tick all and Untick all: none unticked sends every key, all unticked sends none (Start is off at 0)', () => {
+    expect(tickedKeys(rows, new Set())).toHaveLength(3);
+    expect(tickedKeys(rows, new Set(rows.map((r) => r.key)))).toEqual([]);
+  });
+
+  it('the count line is the number of matches, and says when the list was cut at the cap', () => {
+    expect(countLine(37, false)).toBe('37 tickets, oldest first');
+    expect(countLine(1, false)).toBe('1 ticket, oldest first');
+    expect(countLine(0, false)).toBe('0 tickets, oldest first');
+    expect(countLine(1000, true)).toMatch(/^First 1000 tickets, oldest first: there are more/);
+  });
+
+  it('says each ticket is read first only once the list is long', () => {
+    expect(readFirstNote(READ_FIRST_FROM)).toBe('');
+    expect(readFirstNote(READ_FIRST_FROM + 1)).toMatch(/read once from Jira before the first one starts/);
+  });
+
+  const mine = (over: Partial<SearchChoices> = {}): SearchChoices => ({ source: 'mine', project: 'ND', value: '', ...over });
+
+  it('Find is on when the search makes sense: By filter needs its project and value, My tickets does not', () => {
+    expect(searchReady(mine())).toBe(true);
+    expect(searchReady(mine({ project: 'both' }))).toBe(true);
+    expect(searchReady(mine({ value: 'Chapter X' }))).toBe(true);
+    expect(searchReady(mine({ source: 'filter' }))).toBe(false);
+    expect(searchReady(mine({ source: 'filter', value: 'Chapter X' }))).toBe(true);
+    expect(searchReady(mine({ source: 'filter', project: 'NT' }))).toBe(false);
+    expect(searchReady(mine({ source: 'filter', project: 'NT', value: 'Gold' }))).toBe(true);
+    expect(searchReady(mine({ source: 'filter', project: 'both', value: 'x' }))).toBe(false);
+  });
+
+  it('a chapter goes with ND and a tier with NT, and both projects take neither', () => {
+    expect(searchOf(mine({ value: 'A' }))).toEqual({ source: 'mine', projects: ['ND'], chapter: 'A', tier: null });
+    expect(searchOf(mine({ project: 'NT', value: 'T' }))).toEqual({ source: 'mine', projects: ['NT'], chapter: null, tier: 'T' });
+    expect(searchOf(mine({ project: 'both', value: 'A' }))).toEqual({ source: 'mine', projects: ['ND', 'NT'], chapter: null, tier: null });
+    const q = triageSearchJql(searchOf(mine({ source: 'filter', value: 'Chapter X' })));
+    expect(q).toBe('project = ND AND cf[15392] = "Chapter X" AND statusCategory != Done ORDER BY created ASC');
+  });
+
+  it('changing the source, the project or the dropdown changes the key a list is held under, so it clears', () => {
+    const base = searchKey(mine({ value: 'A' }));
+    expect(searchKey(mine({ value: 'A' }))).toBe(base);
+    expect(searchKey(mine({ value: 'B' }))).not.toBe(base);
+    expect(searchKey(mine({ project: 'NT', value: 'A' }))).not.toBe(base);
+    expect(searchKey(mine({ source: 'filter', value: 'A' }))).not.toBe(base);
+    // A value left behind under both projects doesn't count.
+    expect(searchKey(mine({ project: 'both', value: 'A' }))).toBe(searchKey(mine({ project: 'both', value: '' })));
   });
 });

@@ -1,12 +1,13 @@
 // Add a job's From Jira: the work item list and the read of each ticked one, and each project's kept search, all
 // through twg as Nick, read only. Only `twg jira workitem query`, `get` and `comment query` are run from here (the last
-// for a triage run's latest comment date): nothing in this file writes to Jira, and a ticked item becomes a planned job
+// for a triage run's latest comment date), and, for a triage run's My tickets and By filter lists, the paged `query` and the
+// read-only `field create-metadata` and `types query` that give the Chapter and Current Tier choices: nothing in this file writes to Jira, and a ticked item becomes a planned job
 // only through Nick's Add (projects.ts).
 //
 // Like Up next, none of it reads while twg's account isn't confirmed on Setup (`accountHold`): it says why instead.
 
 import { type TicketHolder, newMatches } from '../core/project.js';
-import type { TriageFacts } from '../core/triagerun.js';
+import { RUN_LIST_MAX, type TriageFacts, type TriageSearch, triageSearchJql } from '../core/triagerun.js';
 import {
   WORK_ITEMS_MAX,
   type WorkItemFull,
@@ -18,7 +19,7 @@ import {
   workItemRowOf,
 } from '../core/workitem.js';
 import type { Exec } from './exec.js';
-import { ACCEPTANCE_FIELD } from './jira.js';
+import { ACCEPTANCE_FIELD, CHAPTER_FIELD, TIER_FIELD } from './jira.js';
 import { twgJson } from './twg.js';
 
 /** What a row reads: never the description, which only a ticked item's read takes. */
@@ -110,6 +111,141 @@ export async function readByKeys(exec: Exec, keys: string[], accountHold: string
     return { why: message(err) };
   }
   return { items };
+}
+
+// ---- A triage run's lists: My tickets and By filter. Reads only; none names a description.
+
+/** What a listed ticket reads: never the description. */
+export const LIST_FIELDS = 'summary,status,created';
+/** One page of a list. */
+export const LIST_PAGE = 100;
+
+/** One ticket in a triage run's list. */
+export interface ListedTicket {
+  key: string;
+  summary: string;
+  status: string;
+  /** Jira `created`, ISO, or ''. */
+  created: string;
+}
+
+export interface ListedTickets {
+  rows: ListedTicket[];
+  /** The list was cut at the cap (or twg could not give the next page): there are more than `rows`. */
+  truncated: boolean;
+}
+
+function listedOf(issue: unknown): ListedTicket {
+  const raw = (issue !== null && typeof issue === 'object' ? issue : {}) as Record<string, unknown>;
+  const fields = (raw.fields !== null && typeof raw.fields === 'object' ? raw.fields : {}) as Record<string, unknown>;
+  const at = (name: string): unknown => (name in raw ? raw[name] : fields[name]);
+  const status = at('status');
+  const statusName = typeof status === 'string' ? status : status !== null && typeof status === 'object' ? (status as { name?: unknown }).name : '';
+  const summary = at('summary');
+  const created = at('created');
+  return {
+    key: typeof raw.key === 'string' ? raw.key : '',
+    summary: typeof summary === 'string' ? summary : '',
+    status: typeof statusName === 'string' ? statusName : '',
+    created: typeof created === 'string' ? created : '',
+  };
+}
+
+/**
+ * Every ticket a JQL query finds, a page at a time: `--first <pageSize>`, then `--after <cursor>` while twg says there is a next
+ * page, so a list past 100 is whole. It stops at `max` tickets (`truncated`), when a page is empty, or when twg says more but gives no
+ * cursor (also `truncated`: there is more than it could read). Each call names its fields (`LIST_FIELDS`) and reads only.
+ */
+export async function findAllWorkItems(exec: Exec, jql: string, opts: { pageSize?: number; max?: number } = {}): Promise<ListedTickets> {
+  const pageSize = opts.pageSize ?? LIST_PAGE;
+  const max = opts.max ?? RUN_LIST_MAX;
+  const rows: ListedTicket[] = [];
+  let after: string | null = null;
+  for (;;) {
+    const out = (await twgJson(exec, ['jira', 'workitem', 'query', '--jql', jql, '--fields', LIST_FIELDS, '--first', String(pageSize), ...(after === null ? [] : ['--after', after])])) as {
+      data?: { issues?: unknown[]; pageInfo?: unknown };
+      pageInfo?: unknown;
+    };
+    const issues = out.data?.issues;
+    if (!Array.isArray(issues)) throw new Error('twg gave no issues list');
+    const room = max - rows.length;
+    for (const i of issues.slice(0, room)) rows.push(listedOf(i));
+    const cut = issues.length > room;
+    const info = (out.pageInfo ?? out.data?.pageInfo ?? {}) as { hasNextPage?: unknown; nextCursor?: unknown };
+    const more = info.hasNextPage === true && issues.length > 0;
+    const cursor = typeof info.nextCursor === 'string' && info.nextCursor !== '' ? info.nextCursor : null;
+    if (cut) return { rows, truncated: true };
+    if (!more) return { rows, truncated: false };
+    if (rows.length >= max || cursor === null) return { rows, truncated: true };
+    after = cursor;
+  }
+}
+
+/** The Chapter and Current Tier choices, as Jira lists them (the same order), read from the fields' own create metadata. */
+export interface TriageChoicesRead {
+  chapters: string[];
+  tiers: string[];
+}
+
+/** The allowed values of one field on one issue type, in Jira's order; null when the type doesn't have the field. */
+async function allowedValuesOn(exec: Exec, project: string, type: string, fieldId: string): Promise<string[] | null> {
+  const out = (await twgJson(exec, ['jira', 'workitem', 'field', 'create-metadata', '--space', project, '--type', type])) as {
+    data?: { fields?: { id?: string; allowedValues?: { value?: unknown }[] }[] };
+  };
+  const field = out.data?.fields?.find((f) => f.id === fieldId);
+  if (field === undefined) return null;
+  return (field.allowedValues ?? []).map((v) => v.value).filter((v): v is string => typeof v === 'string' && v !== '');
+}
+
+/** A project's issue types worth looking at: not a subtask, not a "[System]" one, in twg's order. */
+async function typeNamesOf(exec: Exec, project: string): Promise<string[]> {
+  const out = (await twgJson(exec, ['jira', 'workitem', 'types', 'query', '--project', project])) as { data?: { name?: unknown; subtask?: unknown }[] };
+  return (out.data ?? []).filter((t) => typeof t.name === 'string' && !t.name.startsWith('[System]') && t.subtask !== true).map((t) => t.name as string);
+}
+
+/**
+ * The Chapter values (ND's `Task` type has the field) and the Current Tier values (NT has no Task type: the first of its own types
+ * that has the field). Only the field ids are fixed in code; every value is Jira's. Throws naming the field when it isn't found.
+ */
+export async function readTriageChoices(exec: Exec): Promise<TriageChoicesRead> {
+  const chapters = await allowedValuesOn(exec, 'ND', 'Task', CHAPTER_FIELD);
+  if (chapters === null) throw new Error(`Chapter (${CHAPTER_FIELD}) isn't on ND's Task type`);
+  for (const type of await typeNamesOf(exec, 'NT')) {
+    const tiers = await allowedValuesOn(exec, 'NT', type, TIER_FIELD).catch(() => null);
+    if (tiers !== null) return { chapters, tiers };
+  }
+  throw new Error(`Current Tier (${TIER_FIELD}) isn't on any NT issue type`);
+}
+
+/** The choices read once and kept in memory; a failed read is not kept, so the next ask reads again. */
+export class TriageChoices {
+  private kept: Promise<TriageChoicesRead> | null = null;
+
+  constructor(private readonly exec: Exec) {}
+
+  /** The choices, or why not (the account hold first: nothing is read while it is on). */
+  async get(accountHold: string | null): Promise<TriageChoicesRead | { why: string }> {
+    if (accountHold !== null) return { why: accountHold };
+    this.kept ??= readTriageChoices(this.exec);
+    try {
+      return await this.kept;
+    } catch (err) {
+      this.kept = null;
+      return { why: message(err) };
+    }
+  }
+}
+
+/** My tickets and By filter's Find: the hold first, then the search checked, then the paged read. */
+export async function findForTriage(exec: Exec, search: TriageSearch, accountHold: string | null): Promise<ListedTickets | { why: string }> {
+  if (accountHold !== null) return { why: accountHold };
+  const jql = triageSearchJql(search);
+  if (typeof jql !== 'string') return { why: jql.refused };
+  try {
+    return await findAllWorkItems(exec, jql);
+  } catch (err) {
+    return { why: message(err) };
+  }
 }
 
 /** A project with its kept search, as SavedSearches reads it: a project view fits. */

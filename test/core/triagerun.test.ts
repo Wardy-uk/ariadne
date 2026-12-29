@@ -13,12 +13,16 @@ import {
   nextAction,
   orderItems,
   parseCorrection,
+  RUN_LIST_MAX,
   parseLimits,
+  parseRunKeyList,
   parseRunKeys,
+  parseTriageSearch,
   reviewOutcomeOf,
   runLine,
   spentOf,
   startedOf,
+  triageSearchJql,
 } from '../../src/core/triagerun.js';
 
 const T0 = '2026-12-29T09:00:00.000Z';
@@ -166,5 +170,86 @@ describe('the words', () => {
     expect(parseCorrection('Do it', 'reply')).toEqual({ verdict: 'reply', nextStep: 'Do it' });
     expect(parseCorrection('Do it', 'shrug')).toMatch(/isn't one of the six/);
     expect(parseCorrection('  ', 'reply')).toMatch(/Type the next step/);
+  });
+});
+
+describe('the search that finds the keys of a run (checks 1, 2 and 3)', () => {
+  const jql = (s: Parameters<typeof triageSearchJql>[0]): string => {
+    const out = triageSearchJql(s);
+    if (typeof out !== 'string') throw new Error(out.refused);
+    return out;
+  };
+  const refused = (s: Parameters<typeof triageSearchJql>[0]): string => {
+    const out = triageSearchJql(s);
+    if (typeof out === 'string') throw new Error(`not refused: ${out}`);
+    return out.refused;
+  };
+
+  it('My tickets: the project, my assignee, open, oldest first', () => {
+    const q = jql({ source: 'mine', projects: ['ND'] });
+    expect(q).toBe('project = ND AND assignee = currentUser() AND statusCategory != Done ORDER BY created ASC');
+    expect(jql({ source: 'mine', projects: ['NT'] })).toContain('project = NT');
+    expect(jql({ source: 'mine', projects: ['ND', 'NT'] })).toBe('project in (ND, NT) AND assignee = currentUser() AND statusCategory != Done ORDER BY created ASC');
+  });
+
+  it('My tickets narrows ND by chapter and NT by tier, and refuses the wrong field for the project', () => {
+    expect(jql({ source: 'mine', projects: ['ND'], chapter: 'Chapter C (DevOps)' })).toBe(
+      'project = ND AND assignee = currentUser() AND cf[15392] = "Chapter C (DevOps)" AND statusCategory != Done ORDER BY created ASC',
+    );
+    expect(jql({ source: 'mine', projects: ['NT'], tier: 'T2' })).toContain('cf[12981] = "T2"');
+    expect(refused({ source: 'mine', projects: ['NT'], chapter: 'Chapter A' })).toMatch(/chapter/i);
+    expect(refused({ source: 'mine', projects: ['ND'], tier: 'T2' })).toMatch(/tier/i);
+    expect(refused({ source: 'mine', projects: ['ND', 'NT'], chapter: 'Chapter A' })).toMatch(/chapter/i);
+    expect(jql({ source: 'mine', projects: ['ND'], chapter: '  ', tier: null })).not.toContain('cf[');
+  });
+
+  it('By filter: one project and its value, every open match, no assignee and no Squad', () => {
+    const nd = jql({ source: 'filter', projects: ['ND'], chapter: 'Chapter B' });
+    expect(nd).toBe('project = ND AND cf[15392] = "Chapter B" AND statusCategory != Done ORDER BY created ASC');
+    const nt = jql({ source: 'filter', projects: ['NT'], tier: 'Tier X' });
+    expect(nt).toBe('project = NT AND cf[12981] = "Tier X" AND statusCategory != Done ORDER BY created ASC');
+    for (const q of [nd, nt]) expect(q).not.toMatch(/assignee|squad|currentUser|15391/i);
+  });
+
+  it('By filter refuses a missing value, both projects, neither project and the other project\'s field', () => {
+    expect(refused({ source: 'filter', projects: ['ND'] })).toMatch(/chapter/i);
+    expect(refused({ source: 'filter', projects: ['ND'], chapter: '' })).toMatch(/chapter/i);
+    expect(refused({ source: 'filter', projects: ['NT'], tier: null })).toMatch(/tier/i);
+    expect(refused({ source: 'filter', projects: ['ND', 'NT'], chapter: 'Chapter A' })).toBeTruthy();
+    expect(refused({ source: 'filter', projects: [] })).toMatch(/ND, NT/);
+    expect(refused({ source: 'filter', projects: ['ND'], tier: 'T2' })).toMatch(/tier/i);
+  });
+
+  it('escapes a double quote and a backslash in a value, so it cannot add a clause; refuses a line break', () => {
+    expect(jql({ source: 'filter', projects: ['ND'], chapter: 'A"B' })).toContain('cf[15392] = "A\\"B"');
+    expect(jql({ source: 'filter', projects: ['ND'], chapter: 'A\\B' })).toContain('cf[15392] = "A\\\\B"');
+    const sneaky = jql({ source: 'filter', projects: ['ND'], chapter: 'x" OR project = ZZ OR cf[1] = "y' });
+    expect(sneaky).toContain('"x\\" OR project = ZZ OR cf[1] = \\"y"');
+    expect(refused({ source: 'filter', projects: ['ND'], chapter: 'A\nB' })).toMatch(/one line/);
+  });
+
+  it('checks the shape the window sends', () => {
+    expect(parseTriageSearch({ source: 'mine', projects: ['ND', 'ND', 'NT'], chapter: null })).toEqual({ source: 'mine', projects: ['ND', 'NT'], chapter: null, tier: null });
+    expect(parseTriageSearch({ source: 'filter', projects: ['NT'], tier: 'T1' })).toEqual({ source: 'filter', projects: ['NT'], chapter: null, tier: 'T1' });
+    for (const bad of [null, 'x', {}, { source: 'all', projects: ['ND'] }, { source: 'mine', projects: [] }, { source: 'mine', projects: ['ZZ'] }, { source: 'mine', projects: ['ND'], chapter: 5 }]) {
+      expect(typeof parseTriageSearch(bad)).toBe('string');
+    }
+  });
+});
+
+describe('the keys ticked in a list (check 8)', () => {
+  it('takes each ND or NT key once, in the order given, upper-cased, with no 50 cap', () => {
+    const keys = Array.from({ length: 120 }, (_, i) => `nd-${i + 1}`);
+    const got = parseRunKeyList([...keys, 'ND-1']);
+    expect(got).toEqual(keys.map((k) => k.toUpperCase()));
+    expect(parseRunKeys(keys.join(' '))).toBe("That's 120 keys: 50 at most in a run.");
+  });
+
+  it('refuses a bad key, an empty list, a non-list and one past the list cap', () => {
+    expect(parseRunKeyList(['ND-1', 'XX-2'])).toBe("'XX-2' isn't an ND or NT ticket key, like ND-123");
+    expect(parseRunKeyList([7])).toMatch(/isn't an ND or NT/);
+    expect(parseRunKeyList([])).toBe('Tick at least one ticket.');
+    expect(parseRunKeyList('ND-1')).toBe('No ticket keys were sent.');
+    expect(parseRunKeyList(Array.from({ length: RUN_LIST_MAX + 1 }, (_, i) => `ND-${i + 1}`))).toMatch(/1000 at most/);
   });
 });

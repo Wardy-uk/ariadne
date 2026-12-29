@@ -13,7 +13,8 @@ import type { ToolName } from '../core/signin.js';
 import type { SetupRow } from '../runner/setup.js';
 import type { ProjectMove, QueueEntryView, SavedSearch } from '../core/project.js';
 import type { PlannedDraft, WorkItemFull, WorkItemQuery } from '../core/workitem.js';
-import type { FindOutcome, SavedSearchesView } from '../runner/workitems.js';
+import type { FindOutcome, ListedTickets, SavedSearchesView, TriageChoicesRead } from '../runner/workitems.js';
+import type { TriageSearch } from '../core/triagerun.js';
 import type { JobEvent } from '../core/machine.js';
 import type { DestinationStatus } from '../runner/destinations.js';
 import type { HandoverFile } from '../runner/handover.js';
@@ -442,6 +443,15 @@ export interface WorkLoopApi {
   goalsSetDir?(path: string): Promise<string | null>;
   /** Triage runs: start one over the keys as typed, with its two limits. Returns why not (nothing started), or null. */
   triageRunStart?(keys: string, maxTickets: string, maxSpend: string): Promise<string | null>;
+  /**
+   * Triage runs, My tickets and By filter: the Chapter and Current Tier choices as Jira lists them (read once and kept), or why not.
+   * Reads only; nothing is read while twg's account isn't confirmed.
+   */
+  triageRunChoices?(): Promise<TriageChoicesRead | { why: string }>;
+  /** The whole list a search matches, oldest first, paged past 100 (at most `RUN_LIST_MAX`, then `truncated`), or why not. Reads only. */
+  triageRunFind?(search: TriageSearch): Promise<ListedTickets | { why: string }>;
+  /** Start a run over the keys ticked in such a list, with its two limits. Returns why not (nothing started), or null. */
+  triageRunStartKeys?(keys: string[], maxTickets: string, maxSpend: string): Promise<string | null>;
   /** Stop the run that is going ("stopped: by you"): starts no further ticket and leaves a running job alone. Returns why not, or null. */
   triageRunStop?(): Promise<string | null>;
   /**
@@ -538,6 +548,9 @@ export const CHANNELS = {
   goalsConfirm: 'work-loop:goals-confirm',
   goalsSetDir: 'work-loop:goals-set-dir',
   triageRunStart: 'work-loop:triage-run-start',
+  triageRunChoices: 'work-loop:triage-run-choices',
+  triageRunFind: 'work-loop:triage-run-find',
+  triageRunStartKeys: 'work-loop:triage-run-start-keys',
   triageRunStop: 'work-loop:triage-run-stop',
   triageRunReview: 'work-loop:triage-run-review',
 } as const;

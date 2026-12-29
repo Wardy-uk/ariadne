@@ -500,3 +500,77 @@ describe('no Jira write and no repo change during a run (check 9)', () => {
     writeFileSync(join(root, 'unused'), '');
   });
 });
+
+describe('a run started from a ticked list (checks 8 and 10)', () => {
+  const many = (n: number): string[] => Array.from({ length: n }, (_, i) => `${i % 2 === 0 ? 'ND' : 'NT'}-${1000 + i}`);
+
+  it('startKeys takes 120 keys in the order given, past the 50 a paste allows, and starts the run', async () => {
+    const w = await world({ understand: [verdict()] }, {});
+    const keys = many(120);
+    const said = w.runs.startKeys(keys, '10', '5');
+    expect(said).toEqual({ id: 'run-1' });
+    expect(w.store.triageRuns()).toHaveLength(1);
+    expect(w.store.triageRuns()[0]).toMatchObject({ maxTickets: 10, maxSpend: 5 });
+    expect(w.store.triageItems('run-1').map((i) => i.key)).toEqual(keys);
+    expect(w.store.triageItems('run-1').map((i) => i.position)).toEqual(keys.map((_, i) => i));
+  });
+
+  it('a paste of 51 keys is still refused with the 50 limit, and saves nothing', async () => {
+    const w = await world({ understand: [verdict()] }, {});
+    const said = w.runs.start(many(51).join(' '), '10', '5');
+    expect(said).toEqual({ refused: "That's 51 keys: 50 at most in a run." });
+    expect(w.store.triageRuns()).toEqual([]);
+    expect(w.store.triageItems('run-1')).toEqual([]);
+  });
+
+  it('refuses a bad key, an empty list, a non-list, bad limits and the hold, saving nothing', async () => {
+    const w = await world({ understand: [verdict()] }, {});
+    expect(w.runs.startKeys(['ND-1', 'foo'], '10', '5')).toEqual({ refused: "'foo' isn't an ND or NT ticket key, like ND-123" });
+    expect(w.runs.startKeys(['ND-1', 'AB-2'], '10', '5')).toMatchObject({ refused: expect.stringContaining('AB-2') });
+    expect(w.runs.startKeys([], '10', '5')).toEqual({ refused: 'Tick at least one ticket.' });
+    expect(w.runs.startKeys('ND-1', '10', '5')).toEqual({ refused: 'No ticket keys were sent.' });
+    expect(w.runs.startKeys(['ND-1'], '0', '5')).toEqual({ refused: 'Max tickets is a whole number, 1 or more.' });
+    hold.value = 'twg is signed in as someone else: confirm it on Setup';
+    try {
+      expect(w.runs.startKeys(['ND-1'], '10', '5')).toEqual({ refused: 'twg is signed in as someone else: confirm it on Setup' });
+    } finally {
+      hold.value = null;
+    }
+    expect(w.store.triageRuns()).toEqual([]);
+    expect(w.store.triageItems('run-1')).toEqual([]);
+    expect(w.twg.calls).toEqual([]);
+  });
+
+  it('a second run while one is active is refused and adds no items', async () => {
+    const w = await world({ understand: [verdict({ sleepMs: 300 })] }, { 'ND-1': todo(1) });
+    expect(w.runs.startKeys(['ND-1'], '10', '5')).toEqual({ id: 'run-1' });
+    const again = w.runs.startKeys(['ND-2', 'ND-3'], '10', '5');
+    expect(again).toEqual({ refused: 'A triage run is already going: stop it, or wait for it to end.' });
+    expect(w.runs.start('ND-4', '10', '5')).toEqual({ refused: 'A triage run is already going: stop it, or wait for it to end.' });
+    expect(w.store.triageItems('run-1').map((i) => i.key)).toEqual(['ND-1']);
+    await ended(w);
+  });
+
+  it('then behaves as a pasted run: oldest first, the ticket limit stops it, only get and comment query are made', async () => {
+    const tickets: Tickets = { 'ND-30': todo(3), 'ND-12': todo(1), 'NT-5': todo(2), 'ND-20': todo(4) };
+    const w = await world({ understand: [verdict()] }, tickets);
+    // The list's order is oldest first, as Jira gave it; the run orders by created itself, whatever order the keys come in.
+    expect(w.runs.startKeys(['ND-30', 'ND-12', 'NT-5', 'ND-20'], '2', '5')).toEqual({ id: 'run-1' });
+    await ended(w);
+    expect(w.store.triageRuns()[0]).toMatchObject({ state: 'ended', endReason: 'stopped: ticket limit (2)' });
+    expect(ticketJobs(w).map((j) => j.ticketKey).sort()).toEqual(['ND-12', 'NT-5']);
+    const items = itemsOf(w);
+    expect([items['ND-12']?.state, items['NT-5']?.state, items['ND-30']?.state, items['ND-20']?.state]).toEqual(['done', 'done', 'not-started', 'not-started']);
+    expect(claudeRuns()).toBe(2);
+    expect(w.twg.forbidden).toEqual([]);
+    expect([...new Set(w.twg.calls.map((c) => c.verb))]).toEqual(['jira workitem get']);
+  });
+
+  it('an unticked ticket is never read or run: only the keys sent are in the run', async () => {
+    const w = await world({ understand: [verdict()] }, { 'ND-1': todo(1), 'ND-2': todo(2), 'ND-3': todo(3) });
+    expect(w.runs.startKeys(['ND-1', 'ND-3'], '10', '5')).toEqual({ id: 'run-1' });
+    await ended(w);
+    expect(ticketJobs(w).map((j) => j.ticketKey).sort()).toEqual(['ND-1', 'ND-3']);
+    expect(w.twg.keysRead().sort()).toEqual(['ND-1', 'ND-3']);
+  });
+});

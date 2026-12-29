@@ -520,4 +520,13 @@ span.moscow-tag { display: inline-block; }
 .triage-actions, .triage-correct { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
 .triage-correct input { flex: 1 1 18rem; }
 .triage-decided { font-weight: 600; }
+.triage-source { display: flex; gap: 6px; margin-bottom: 8px; }
+.triage-source button.active { font-weight: 600; border-color: var(--accent, currentColor); }
+.triage-list { margin: 8px 0; }
+.triage-list-head { display: flex; gap: 12px; align-items: baseline; flex-wrap: wrap; }
+.triage-pick { list-style: none; margin: 6px 0 0; padding: 0; max-height: 22rem; overflow-y: auto; border: 1px solid var(--line); }
+.triage-pick li { border-top: 1px solid var(--line); padding: 4px 8px; }
+.triage-pick li:first-child { border-top: 0; }
+.triage-pick label { display: flex; gap: 10px; align-items: baseline; }
+.triage-pick .triage-title { flex: 1 1 14rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chain-badge, .blocker-badge { align-self: flex-start; padding: 0 6px; border: 1px solid var(--wait-line); border-radius: 8px; color: var(--wait-text); font-size: 11px; font-weight: 600; line-height: 1.5; }
