@@ -1959,8 +1959,10 @@ function endAs(job: Job, outcome: JobOutcome, at: string): Transition {
 
 /**
  * A triage's understand ended: exactly one of verdict.md, finding.md, handoff.md or found.md may exist, and verdict.md must read.
- * A usable verdict ends the job in Done (not closed, never merged) with the verdict as its outcome; no Jira write is drafted,
- * so nothing waits on anyone. Anything else stops the job saying why, and Resume tells the step.
+ * A usable verdict ends the job in Done (not closed, never merged) with the verdict as its outcome. A triage never claims its
+ * ticket (SlotGranted proposes no claim); its one Jira write is the verdict, drafted as an ND comment or an NT internal note
+ * on a card the owner approves (the `verdict` moment: no assign, transition or Worked on by Labs). Anything else stops the job
+ * saying why, and Resume tells the step.
  */
 function triaged(job: Job, check: StepCheck, at: string): Transition {
   const extra = [check.finding ? 'finding.md' : null, check.handoff ? 'handoff.md' : null, check.foundRepo ? 'found.md' : null].filter((f): f is string => f !== null);
@@ -1970,7 +1972,7 @@ function triaged(job: Job, check: StepCheck, at: string): Transition {
   }
   if ('error' in check.verdict) return stop(job, check.verdict.error);
   const verdict = check.verdict.ok;
-  return endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at);
+  return withJira(endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at), 'verdict');
 }
 
 /** A non-code ticket's finding: the job ends Answered, and a ticket job drafts its Jira writes (the finding as a comment). */
