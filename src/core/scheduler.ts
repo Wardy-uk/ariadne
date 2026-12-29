@@ -1,6 +1,8 @@
 import type { Job } from './job.js';
 
-export const DEFAULT_SLOTS = 3;
+export const DEFAULT_SLOTS = 5;
+/** The most a settings.json `slots` may ask for: past this the machine and the API limits are the problem, not the queue. */
+export const MAX_SLOTS = 12;
 
 /**
  * Which queued jobs may start now, oldest first. Only running sessions take a slot:

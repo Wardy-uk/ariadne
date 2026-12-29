@@ -31,7 +31,7 @@ import {
   transition,
   updateMessage,
 } from '../../src/core/machine.js';
-import { jobsToStart } from '../../src/core/scheduler.js';
+import { DEFAULT_SLOTS, jobsToStart } from '../../src/core/scheduler.js';
 
 const T0 = '2026-12-11T09:00:00.000Z';
 const T1 = '2026-12-11T09:05:00.000Z';
@@ -675,6 +675,12 @@ describe('scheduler', () => {
     const q2 = newJob({ id: 'q2' }, '2026-12-11T08:30:00.000Z');
     const q3 = newJob({ id: 'q3' }, '2026-12-11T08:10:00.000Z');
     expect(jobsToStart([running, q1, q2, q3], 3).map((j) => j.id)).toEqual(['q1', 'q3']);
+  });
+
+  it('runs five sessions at once by default', () => {
+    const queued = ['a', 'b', 'c', 'd', 'e', 'f', 'g'].map((id, i) => newJob({ id }, `2026-12-11T08:0${i}:00.000Z`));
+    expect(DEFAULT_SLOTS).toBe(5);
+    expect(jobsToStart(queued).map((j) => j.id)).toEqual(['a', 'b', 'c', 'd', 'e']);
   });
 
   it('a job waiting on Nick does not hold a slot', () => {
