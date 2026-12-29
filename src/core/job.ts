@@ -10,6 +10,7 @@ import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
 import type { RepoTests } from './repotests.js';
 import type { Breach, JobLimits, JobMeasure, LimitKind, SizeMeasure } from './size.js';
+import type { TriageVerdict } from './triage.js';
 
 /** The board's columns. */
 export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
@@ -95,8 +96,16 @@ export function prNumberOf(url: string): number | null {
  * - plan-phase: "Plan a phase". Only the plan-phase step runs, with no repo and no worktree, reading a brief and
  *   writing a project phase's planned jobs into plan.md. Nick approves it at the gate, and the app adds the phase to
  *   the project's file. It changes no repo.
+ * - triage: one ND or NT ticket judged to exactly one verdict (src/core/triage.ts). Like an investigation: only understand
+ *   runs, with no repo and no worktree, in a plain folder. It ends with `outcome.kind === 'verdict'`, changes no code,
+ *   writes nothing to Jira and sends nothing: a draft reply or question is text on the job.
  */
-export type JobKind = 'ticket' | 'build' | 'investigate' | 'plan-phase';
+export type JobKind = 'ticket' | 'build' | 'investigate' | 'plan-phase' | 'triage';
+
+/** A job with no repo and no worktree, whose step runs in a plain folder: an investigation, a triage, a planning job. */
+export function isPlainKind(job: { kind: JobKind }): boolean {
+  return job.kind === 'investigate' || job.kind === 'triage' || job.kind === 'plan-phase';
+}
 
 /** A planning job's project (existing, or new) and its brief (a full path to a file). */
 export interface Planning {
@@ -532,7 +541,14 @@ export function liftedLimits(job: Job): LimitKind[] {
 export type JobOutcome =
   /** `approvedAt`: Nick answered every question of its finding ("answered and approved"); missing for an ordinary answer, or one he left with Not now. */
   | { kind: 'answer'; at: string; summary: string; approvedAt?: string }
-  | { kind: 'handoff'; at: string; summary: string; limit: string; branch: { name: string; sha: string | null } | null };
+  | { kind: 'handoff'; at: string; summary: string; limit: string; branch: { name: string; sha: string | null } | null }
+  /** A triage's one verdict (src/core/triage.ts), with its confidence, evidence and next step. `summary` is the verdict's own. */
+  | { kind: 'verdict'; at: string; summary: string; verdict: TriageVerdict };
+
+/** A triage that ended with its verdict. Neither answered nor handed off, and never merged. */
+export function isTriaged(job: Job): boolean {
+  return job.outcome?.kind === 'verdict';
+}
 
 /**
  * An answer Nick approved by answering every question its finding asked. A project counts it as done, as a merge: it ended,

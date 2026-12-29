@@ -251,6 +251,37 @@ describe('an investigation in understand', () => {
   });
 });
 
+describe('a ticket triage in understand', () => {
+  const text = skill('understand');
+  const section = text.slice(text.indexOf('## If the job is a triage'));
+
+  it('has its own section after the multi-repo one, so the single-repo text before it is unchanged', () => {
+    expect(text).toContain('## If the job is a triage');
+    expect(text.indexOf('## If the job is a triage')).toBeGreaterThan(text.indexOf('## If the job spans several repos'));
+    expect(text.indexOf('## If the job is a triage')).toBeGreaterThan(text.indexOf('## Repos'));
+  });
+
+  it('names the six verdicts, verdict.md and its format, and the cheap checks in order', () => {
+    for (const v of ['`close`', '`reply`', '`support fix`', '`code fix`', '`escalate`', '`need information`']) expect(section).toContain(v);
+    for (const word of ['verdict.md', 'Verdict:', 'Confidence:', 'Cheap check:', 'Next step:', '## Evidence', '## Steps', '## Check it worked', '## Draft reply', '## Question', 'Ask:']) {
+      expect(section).toContain(word);
+    }
+    const order = ['Already fixed', 'Duplicate', 'Part of a linked cluster', 'Waiting on someone'].map((w) => section.indexOf(w));
+    expect(order.every((i) => i > 0)).toBe(true);
+    expect([...order].sort((a, b) => a - b)).toEqual(order);
+  });
+
+  it('says change nothing, send nothing, and write exactly one result file', () => {
+    expect(section).toContain('Change nothing and send nothing');
+    expect(section).toContain('exactly one file');
+    expect(section).toMatch(/draft for a person to send/);
+  });
+
+  it('is in the README table', () => {
+    expect(readFileSync(join(METHOD_DIR, 'README.md'), 'utf8')).toMatch(/\| `verdict\.md` \| understand/);
+  });
+});
+
 describe('triage: the three outcomes and the size limits', () => {
   const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8');
 

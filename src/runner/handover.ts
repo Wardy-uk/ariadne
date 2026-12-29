@@ -8,6 +8,7 @@ import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
 import { contractCheckOf, parseBriefRepos } from '../core/multimethod.js';
 import { parseQuestions } from '../core/questions.js';
+import { parseVerdict } from '../core/triage.js';
 import { parseProposedRisk } from '../core/risk.js';
 import type { RepoTests } from '../core/repotests.js';
 import { type JobLimits, type JobMeasure, type RepoMeasure, type SizeLimits, jobMeasureOf, jobTotalMeasure, measureList, measureListByRepo, parseFileList } from '../core/size.js';
@@ -26,6 +27,7 @@ export type HandoverFile =
   | 'stop.md'
   | 'found.md'
   | 'finding.md'
+  | 'verdict.md'
   | 'handoff.md'
   | 'update.md'
   | 'data-request.md'
@@ -61,7 +63,7 @@ export function readDataRequest(folder: string, dataDir: string, job: Job): Step
 }
 
 /** The handover files the job screen shows, in its order. */
-export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'finding.md', 'handoff.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md', 'data-request.md'];
+export const SHOWN_HANDOVER: HandoverFile[] = ['question.md', 'stop.md', 'finding.md', 'verdict.md', 'handoff.md', 'brief.md', 'done-when.md', 'plan.md', 'findings.md', 'summary.md', 'update.md', 'data-request.md'];
 
 export function handoverPath(worktree: string, file: HandoverFile): string {
   return join(worktree, HANDOVER_DIR, file);
@@ -203,11 +205,14 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
       const found = readHandover(w.worktree, 'found.md');
       const finding = readHandover(w.worktree, 'finding.md');
       const handoff = readHandover(w.worktree, 'handoff.md');
+      // A triage's one result. Read only where the file exists, so every other job's check keeps the shape it had.
+      const verdict = readHandover(w.worktree, 'verdict.md');
       const list = brief === null ? null : parseFileList(brief);
       // A `## Repos` section is understand's proposal: only one that can't be used shows here (a brief with none reads as before).
       const repos = brief === null || names === null ? null : parseBriefRepos(brief, names.known);
       return {
         ...(repos !== null && 'error' in repos ? { reposError: repos.error } : {}),
+        ...(verdict === null ? {} : { verdict: parseVerdict(verdict) }),
         finding: finding === null ? null : { summary: parseSummaryLine(finding) },
         // Only the marked `## Questions for Nick` section counts, read here from the step's own file and never answered from it.
         questions: finding === null ? null : parseQuestions(finding),

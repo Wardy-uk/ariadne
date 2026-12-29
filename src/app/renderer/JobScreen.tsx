@@ -16,6 +16,7 @@ import { JobCost } from './CostScreen.js';
 import { JobId } from './JobId.js';
 import { PrLine } from './PrLine.js';
 import { RestartHeld } from './RestartHeld.js';
+import { TriagePanel } from './TriagePanel.js';
 import { DeploySteps, WaitPanel } from './WaitPanel.js';
 import type { KnownRepo } from '../request.js';
 import { useApi } from './apiContext.js';
@@ -93,7 +94,9 @@ export function JobScreen({
           <p className="meta">
             {job.kind === 'plan-phase'
               ? `Planning · plans ${job.planning?.project ?? 'a project'} from ${job.planning?.brief ?? 'its brief'} · changes no repo`
-              : `${job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo ${repoName(job.repoPath) || 'not known yet'} · base ${job.baseBranch}`}{' '}
+              : job.kind === 'triage'
+                ? `Triage · ${job.ticketKey ?? 'one ticket'} · no repo, changes no code, sends nothing`
+                : `${job.kind === 'ticket' ? 'Ticket job' : job.kind === 'investigate' ? 'Investigation' : 'Build job'} · repo ${repoName(job.repoPath) || 'not known yet'} · base ${job.baseBranch}`}{' '}
             · started{' '}
             {new Date(job.createdAt).toLocaleString()} · {formatDuration(totalMs)} in sessions · about ${totalCost.toFixed(2)} at list price
             {job.project ? ` · project ${job.project.project}, planned job ${job.project.plannedId}` : ''}
@@ -241,6 +244,8 @@ export function JobScreen({
 
           {/* What Nick decided on the finding's questions, kept with the finding; Ask me these brings back any still open. */}
           <Decisions job={job} findingText={details?.handover.find((h) => h.file === 'finding.md')?.text ?? null} />
+
+          <TriagePanel job={job} />
 
           {job.outcome && result && (
             <section className="panel finding">

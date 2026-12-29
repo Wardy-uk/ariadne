@@ -13,6 +13,7 @@ type LeanFields = { lean?: boolean | undefined; hard?: boolean | undefined; kind
 
 /** Why a job can never be lean, in a few words; null when it can. Only a plain build job can: the rest need understand. */
 export function leanWhyNot(job: LeanFields): string | null {
+  if (job.kind === 'triage') return 'a triage is understand';
   if (job.kind === 'ticket' || (job.ticketKey ?? null) !== null) return 'a ticket job needs understand to read its ticket';
   if (job.kind === 'investigate') return 'an investigation is understand';
   if (job.kind === 'plan-phase') return 'a planning job is its own plan step';

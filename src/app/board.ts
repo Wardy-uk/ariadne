@@ -23,6 +23,8 @@ import {
   isApprovedAnswer,
   isHandedOff,
   isGitHubPr,
+  isPlainKind,
+  isTriaged,
   mirrorIssuesOf,
   mirrorLine,
   nextJiraWrite,
@@ -47,6 +49,7 @@ import { repoTestsCardLines } from '../core/repotests.js';
 import { WHOLE_JOB, breachLine, measureLine, sizeWhyLine } from '../core/size.js';
 import { isOnPremTfs, isTfsCreatePrLink } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
+import { CHEAP_CHECK_LABEL, DRAFT_NOTE, type Confidence, VERDICT_LABEL, type Verdict, verdictLine } from '../core/triage.js';
 
 export { conflictOf };
 import type { StepRun } from '../store/store.js';
@@ -634,6 +637,7 @@ export function modelTagsOf(jobs: Job[], runs: StepRun[], settings: ModelSetting
 /** The card's repo, or what stands for it on a job with none. */
 function repoLine(job: Job): string {
   if (job.kind === 'plan-phase') return `plans ${job.planning?.project ?? 'a project'}`;
+  if (job.kind === 'triage') return 'triage';
   if (job.kind === 'investigate' && !job.repoPath) return 'repo not known yet';
   return repoName(job.repoPath);
 }
@@ -681,7 +685,7 @@ export function riskViewOf(job: Job): { tier: RiskTier | null; line: string } | 
   return line === null ? null : { tier: job.risk?.decided?.tier ?? null, line };
 }
 
-/** How a job that ended as an Answer or a Hand off says so, in a line for the job screen; null for any other. */
+/** How a job that ended as an Answer, a Hand off or a triage verdict says so, in a line for the job screen; null for any other. */
 export function outcomeLine(job: Job): string | null {
   const o = job.outcome ?? null;
   if (o === null) return null;
@@ -689,6 +693,7 @@ export function outcomeLine(job: Job): string | null {
     const open = (job.questions ?? []).filter((q) => q.answer === null).length;
     return o.approvedAt !== undefined ? `Answered and approved: ${o.summary}` : open > 0 ? `Answered: ${o.summary} (${open} ${open === 1 ? 'question is' : 'questions are'} still open)` : `Answered: ${o.summary}`;
   }
+  if (o.kind === 'verdict') return verdictLine(o.verdict);
   const where = o.branch ? ` The work is on ${o.branch.name}${o.branch.sha ? ` at ${o.branch.sha.slice(0, 7)}` : ''}.` : '';
   return `Handed off to proper dev: ${o.summary}.${where}`;
 }
@@ -754,6 +759,7 @@ export function nowLine(job: Job): string {
     if (job.closed) return 'Ended';
     if (isAnswered(job) && job.outcome) return `${isApprovedAnswer(job) ? 'Answered and approved' : 'Answered'}: ${job.outcome.summary}`;
     if (isHandedOff(job) && job.outcome) return `Handed off: ${job.outcome.summary}`;
+    if (job.outcome?.kind === 'verdict') return verdictLine(job.outcome.verdict);
     if (job.deploy?.state === 'running') {
       if (job.deploy.waitingFor === 0) return 'Done: restarting';
       return job.deploy.waitingFor !== null ? 'Done: waiting to restart' : 'Done: deploying';
@@ -914,7 +920,7 @@ export { ownCostsOf };
 export function stepsOf(job: Job, runs: StepRun[]): StepView[] {
   // A planning job has one step; its gate is that step's wait.
   const order: StepName[] =
-    job.kind === 'plan-phase' ? ['plan-phase'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr', 'update'];
+    job.kind === 'plan-phase' ? ['plan-phase'] : job.kind === 'triage' ? ['understand'] : ['understand', 'plan', 'build', 'review', 'fix', 'recheck', 'open-pr', 'update'];
   const reached = (s: StepName): boolean => job.step === s || runs.some((r) => r.step === s);
   const own = ownCostsOf(runs);
   return order
@@ -964,7 +970,7 @@ export function leanViewOf(job: Job): { on: boolean; line: string } | null {
 
 /** The job screen's Hard switch: on or off, and why it can't change now (null when it can). Null for a job with no build. */
 export function hardViewOf(job: Job): { on: boolean; why: string | null } | null {
-  if (job.kind === 'investigate' || job.kind === 'plan-phase') return null;
+  if (isPlainKind(job)) return null;
   const on = job.hard ?? false;
   if (job.stage === 'done') return { on, why: 'the job has ended' };
   if (job.running) return { on, why: 'set it once this step ends' };
@@ -1016,3 +1022,52 @@ export function isCloneUrl(text: string): boolean {
 
 /** What the repo dropdown sends for "Not sure: investigate first". */
 export const INVESTIGATE = 'investigate';
+
+/** What the repo dropdown sends for "Triage this ticket". */
+export const TRIAGE = 'triage';
+
+/** A draft the job screen shows for a person to copy and send: ARIADNE sends nothing. */
+export interface TriageDraft {
+  heading: string;
+  text: string;
+  /** Who a drafted question is for; null for a reply. */
+  who: string | null;
+  note: string;
+}
+
+/** The job screen's verdict panel, as rows: pure, so the window only draws it. */
+export interface TriageView {
+  verdict: Verdict;
+  /** "Code fix · high confidence". */
+  heading: string;
+  confidence: Confidence;
+  summary: string;
+  /** "Settled by: duplicate", or that no cheap check did. */
+  settledBy: string;
+  evidence: string[];
+  nextStep: string;
+  steps: string[] | null;
+  check: string | null;
+  drafts: TriageDraft[];
+}
+
+/** A triage's verdict as the panel draws it; null for any job that did not end with one. */
+export function triageViewOf(job: Job): TriageView | null {
+  if (!isTriaged(job) || job.outcome?.kind !== 'verdict') return null;
+  const v = job.outcome.verdict;
+  const drafts: TriageDraft[] = [];
+  if (v.question !== undefined) drafts.push({ heading: 'Question', text: v.question, who: v.askWho ?? null, note: DRAFT_NOTE });
+  if (v.draftReply !== undefined) drafts.push({ heading: 'Draft reply', text: v.draftReply, who: null, note: DRAFT_NOTE });
+  return {
+    verdict: v.verdict,
+    heading: `${VERDICT_LABEL[v.verdict].replace(/^./, (c) => c.toUpperCase())} · ${v.confidence} confidence`,
+    confidence: v.confidence,
+    summary: v.summary,
+    settledBy: v.cheapCheck === 'none' ? 'No cheap check settled it' : `Settled by: ${CHEAP_CHECK_LABEL[v.cheapCheck]}`,
+    evidence: v.evidence,
+    nextStep: v.nextStep,
+    steps: v.steps ?? null,
+    check: v.check ?? null,
+    drafts,
+  };
+}

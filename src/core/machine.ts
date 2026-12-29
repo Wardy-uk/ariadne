@@ -42,6 +42,7 @@ import {
   isSha,
   hostName,
   isApprovedAnswer,
+  isPlainKind,
   liftedLimits,
   mirrorIssuesOf,
   mirrorLine,
@@ -58,6 +59,7 @@ import { leanOf } from './lean.js';
 import { type MergeChain, allSettled, baseOf, chainStopLine, deployOfRepo, deploySettled, extraNamed, extrasOf, nameOfSlot, prOf, repoMerged, slotOfName, withExtraPr, withRepoPr } from './multirepo.js';
 import { isModelStep, retryOnOpusOffered } from './models.js';
 import { type FindingAnswer, type FindingQuestion, type ParsedQuestion, asked, carryAnswers, firstOpen } from './questions.js';
+import { type TriageVerdict, verdictLead } from './triage.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 import type { RepoTests } from './repotests.js';
@@ -200,6 +202,8 @@ export interface StepCheck {
   stopReason?: string | null;
   /** From found.md: the repo an investigation found the ticket is in, and why it thinks so. */
   foundRepo?: { repo: string; why: string } | null;
+  /** A triage's verdict.md, read by `parseVerdict` (src/core/triage.ts): the one verdict, or why it can't be used. Only read for a triage. */
+  verdict?: { ok: TriageVerdict } | { error: string } | null;
   /** From finding.md: understand answered the ticket (a non-code ticket). Its `Summary:` line. */
   finding?: { summary: string } | null;
   /** From finding.md's `## Questions for Nick` section (src/core/questions.ts), strict: any other finding gives none, and ends as an answer. */
@@ -474,7 +478,7 @@ function step(job: Job, event: JobEvent, at: string): Transition {
     case 'SlotGranted':
       if (job.stage !== 'queued' || job.running || job.stopped || job.waiting) return reject(job, 'job is not waiting for a slot');
       // Investigating isn't claiming the ticket: its Jira writes come with the job that does the work.
-      if (job.kind === 'investigate') return runStep(job, 'understand', { mode: 'new' }, null, at);
+      if (job.kind === 'investigate' || job.kind === 'triage') return runStep(job, 'understand', { mode: 'new' }, null, at);
       // Planning has no ticket, repo or PR: its one step, then its gate.
       if (job.kind === 'plan-phase') return runStep(job, 'plan-phase', { mode: 'new' }, null, at);
       return withJira(runStep(job, 'understand', { mode: 'new' }, null, at), 'claim');
@@ -513,7 +517,7 @@ function step(job: Job, event: JobEvent, at: string): Transition {
     case 'SetHard': {
       if (job.stage === 'done') return reject(job, 'the job has already ended');
       if (job.running) return reject(job, `${job.step ?? 'a step'} is running: set it once this step ends`);
-      if (job.kind === 'investigate' || job.kind === 'plan-phase') return reject(job, `a ${job.kind} job has no build or fix`);
+      if (isPlainKind(job)) return reject(job, `a ${job.kind} job has no build or fix`);
       if ((job.hard ?? false) === event.hard) return ok(job);
       return ok({ ...job, hard: event.hard }, [notify(job, event.hard ? 'marked hard: build and fix run on Opus, high' : 'no longer hard: build and fix run as Options says')]);
     }
@@ -1686,6 +1690,8 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       // stop.md is the engineer saying stop (or "not this repo"): the only bare end. A non-code ticket is an Answer, a too
       // big one a hand-off card for Nick to answer: each a result the job shows, or a question.
       if (check.stopReason) return close(job, `understand stopped it: ${check.stopReason}`, at);
+      // A triage ends with exactly one verdict.md and nothing else: it changes no code, drafts no Jira write and sends nothing.
+      if (job.kind === 'triage') return triaged(job, check, at);
       // An answer whose finding lists questions for Nick doesn't end: it asks them, one at a time, and ends once they are answered.
       if (check.finding) {
         const questions = check.questions ?? [];
@@ -1946,8 +1952,25 @@ function endAs(job: Job, outcome: JobOutcome, at: string): Transition {
     signIn: [],
     outcome,
   };
+  if (outcome.kind === 'verdict') return ok(ended, [notify(job, `${verdictLead(outcome.verdict)}: ${outcome.verdict.nextStep}`)]);
   const lead = outcome.kind === 'handoff' ? 'handed off' : outcome.approvedAt !== undefined ? 'answered and approved' : 'answered';
   return ok(ended, [notify(job, `${lead}: ${outcome.summary}`)]);
+}
+
+/**
+ * A triage's understand ended: exactly one of verdict.md, finding.md, handoff.md or found.md may exist, and verdict.md must read.
+ * A usable verdict ends the job in Done (not closed, never merged) with the verdict as its outcome; no Jira write is drafted,
+ * so nothing waits on anyone. Anything else stops the job saying why, and Resume tells the step.
+ */
+function triaged(job: Job, check: StepCheck, at: string): Transition {
+  const extra = [check.finding ? 'finding.md' : null, check.handoff ? 'handoff.md' : null, check.foundRepo ? 'found.md' : null].filter((f): f is string => f !== null);
+  if (check.verdict && extra.length > 0) return stop(job, `triage must end with exactly one verdict.md (it also wrote ${extra.join(' and ')})`);
+  if (!check.verdict) {
+    return stop(job, extra.length > 0 ? `the triage wrote ${extra.join(' and ')} instead of verdict.md: a triage ends with exactly one verdict.md` : 'the triage ended without verdict.md');
+  }
+  if ('error' in check.verdict) return stop(job, check.verdict.error);
+  const verdict = check.verdict.ok;
+  return endAs(job, { kind: 'verdict', at, summary: verdict.summary, verdict }, at);
 }
 
 /** A non-code ticket's finding: the job ends Answered, and a ticket job drafts its Jira writes (the finding as a comment). */

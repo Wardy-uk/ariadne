@@ -424,6 +424,15 @@ span.moscow-tag { display: inline-block; }
 /* The result of an Answer or a Hand off, and a size card's breaches. */
 .notice.outcome { border-left: 4px solid #7b5cc4; }
 .panel.finding pre { white-space: pre-wrap; max-height: 28rem; overflow: auto; }
+
+/* A triage's verdict (TriagePanel.tsx): low confidence is amber, and every draft sits in its own marked box. */
+.panel.verdict { border-left: 4px solid #7b5cc4; }
+.panel.verdict.verdict-low { border-left-color: #d9a21b; }
+.panel.verdict h3 { margin: 14px 0 4px; font-size: 1em; }
+.panel.verdict .verdict-next { font-weight: 600; }
+.verdict-draft { margin-top: 14px; padding: 10px 12px; border: 1px dashed var(--line); border-radius: 8px; }
+.verdict-draft h3 { margin-top: 0; }
+.verdict-draft pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 20rem; overflow: auto; }
 .wait .breaches { margin: 0.25rem 0 0.5rem 1.25rem; }
 .wait .findings { list-style: none; margin: 0.25rem 0 0.5rem; padding: 0; }
 .wait .findings summary { cursor: pointer; }

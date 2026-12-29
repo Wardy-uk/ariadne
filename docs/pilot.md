@@ -293,6 +293,34 @@ card, and runs nothing: no step starts and nothing is spent. It reads that same 
 older headings such as `## Open questions`. It is offered while the job is on the board and not approved; once cleared
 its worktree, and with it the stored finding, is gone.
 
+### Triage a ticket: one verdict, nothing sent
+
+When you want to know what to do with an ND or NT ticket, not to fix it, use **Triage this ticket** in the New job box's
+Repo list and type just the key (`ND-<number>` or `NT-<number>`, in any case; any other text is refused under the box). There is no repo to pick: the job
+runs understand alone, in a plain folder, with no worktree and no branch. It reads the ticket and its links, searches the known
+repos and the GitHub orgs read-only, and changes no code, writes nothing to Jira and sends nothing.
+
+It does the cheap checks first (already fixed, a duplicate, part of a linked cluster, waiting on someone) and stops digging when
+one settles it. It then ends in Done with exactly one verdict:
+
+| Verdict | Meaning | Also shows |
+|---|---|---|
+| close | nothing more to do | |
+| reply | all it needs is an answer to the customer | the draft reply |
+| support fix | support can put it right without code | the steps, how to check they worked, the draft reply |
+| code fix | it needs a code change, in the place the evidence names | |
+| escalate | it belongs to someone else (named in the next step) | |
+| need information | it can't be judged yet | the drafted question and who it is for |
+
+Every verdict shows its confidence (high or low), which cheap check settled it (or none), the evidence it rests on and the next
+human step. The card's middle line reads like `Triage: code fix (high confidence): <next step>`; the job screen has a Verdict
+section with each draft in its own box marked "Draft for a person to send: ARIADNE sends nothing", and a Copy button. A draft
+reply or question is only text on the job: ARIADNE never posts it, and drafts no Jira write for a verdict.
+
+A triage that writes no verdict, an unknown one (`maybe`), a confidence that isn't high or low, no evidence or next step, a
+missing section for its verdict, or more than one result file stops with the reason; Resume tells the step. Acting on a verdict
+is yours, or a job you start afterwards.
+
 ### Ask Claude to change a drafted note or comment
 
 A card that drafted text for a Jira ticket (the finding's comment on an ND ticket, its internal note on a linked NT

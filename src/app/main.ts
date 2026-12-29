@@ -59,7 +59,7 @@ import { TOAST_SHORTCUT, dropToastShortcut, registerAppId, removeAppId } from '.
 import { windowActions } from './actions.js';
 import { type AboutInfo, type AddRepoResult, type AppState, CHANNELS, type DashboardData, type FeedbackShot, type JobDetails, type StartResult } from './api.js';
 import { MODEL_DEFAULTS, type ModelSettings } from '../core/models.js';
-import { INVESTIGATE, type WaitItem, modelTagsOf, waitItems, waitLabel } from './board.js';
+import { INVESTIGATE, TRIAGE, type WaitItem, modelTagsOf, waitItems, waitLabel } from './board.js';
 import { briefsDir } from './briefs.js';
 import { openingMode } from './box.js';
 import { SMOKE_LIMIT_MS, SMOKE_TIMEOUT_LINE, isSmokeCheck, smokeLine, smokeVerdict } from './smoke.js';
@@ -70,7 +70,7 @@ import { AppLife } from './quit.js';
 import { currentWaits, reportOf } from './report.js';
 import { DIRECT_SPAWN_OPTIONS, breakawayLauncher } from './restart.js';
 import { STALL_CHECK_MS, StallWatch } from './stall.js';
-import { NO_REPOS_YET, investigationFromBox, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, withTicketTitle } from './request.js';
+import { NO_REPOS_YET, investigationFromBox, investigationOf, isTicketAsk, jobFromBox, newRepoJobOf, ticketOfBox, triageFromBox, withTicketTitle } from './request.js';
 import { repoTabArgs, resumeTabArgs, trustTabArgs } from './terminal.js';
 
 // productName (ARIADNE) would move Electron's userData folder, and the single-instance lock kept there, to
@@ -1272,6 +1272,17 @@ function handle(): void {
   ipcMain.handle(CHANNELS.start, async (_e, box: unknown, repoPath: unknown, ticket: unknown, hard: unknown): Promise<StartResult> => {
     // The window's answer to "Is this work on ND-615?": the key for yes, null for no; left out, the text decides.
     const options = { ticket: ticket === null ? null : typeof ticket === 'string' && ticket ? ticket : undefined, hard: hard === true };
+    if (repoPath === TRIAGE) {
+      // One ND or NT key, judged to one verdict: no repo, no code, nothing sent. Hard and the ticket ask don't apply.
+      const triage = triageFromBox(text(box));
+      if (typeof triage === 'string') return triage;
+      try {
+        await runner.add(await withTicketTitle(triage, (k) => ticketSummary(exec, k)));
+        return null;
+      } catch (err) {
+        return err instanceof Error ? err.message : String(err);
+      }
+    }
     if (repoPath === INVESTIGATE) {
       // Not sure of the repo: an investigation, as Up next's, with the ticket's title when there is one. Hard doesn't apply.
       const found = investigationFromBox(text(box), { ticket: options.ticket });

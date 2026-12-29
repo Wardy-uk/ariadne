@@ -99,7 +99,8 @@ describe('offers', () => {
   it('an answered or handed-off job counts as ended, never as merged', () => {
     const answered = { ...merged, outcome: { kind: 'answer' as const, at: T0, summary: 'a finding' } };
     const handedOff = { ...merged, outcome: { kind: 'handoff' as const, at: T0, summary: 'too big', limit: '9 files (limit 5)', branch: null } };
-    for (const done of [answered, handedOff]) {
+    const verdict = { ...merged, outcome: { kind: 'verdict' as const, at: T0, summary: 'a re-run fixes it', verdict: { verdict: 'close' as const, confidence: 'high' as const, cheapCheck: 'none' as const, summary: 'a re-run fixes it', evidence: ['ND-1'], nextStep: 'Close it' } } };
+    for (const done of [answered, handedOff, verdict]) {
       expect(plannedState(project(), planned('A', 'C:/r/r1'), [jobFor('A', done)], none)).toBe('ended');
       expect(ids(offersOf(project(), [jobFor('A', done)], none))).toEqual(['C']);
     }
