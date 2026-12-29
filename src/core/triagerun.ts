@@ -219,6 +219,92 @@ export function parseRunKeys(text: string): string[] | string {
   return keys.length > RUN_KEYS_MAX ? `That's ${keys.length} keys: ${RUN_KEYS_MAX} at most in a run.` : keys;
 }
 
+/** The most tickets a list found through Jira holds: past this the list is cut and says so (a mistaken filter can't page forever). */
+export const RUN_LIST_MAX = 1000;
+
+/**
+ * The keys a run starts from when they were ticked in a list: each an ND or NT key, upper-cased, once, in the order given (the
+ * list's, oldest first), at most `RUN_LIST_MAX`; or why not. Unlike `parseRunKeys` it has no 50 cap: the run's own ticket limit
+ * decides how many are triaged.
+ */
+export function parseRunKeyList(keys: unknown): string[] | string {
+  if (!Array.isArray(keys)) return 'No ticket keys were sent.';
+  const out: string[] = [];
+  for (const k of keys) {
+    const key = typeof k === 'string' ? k.trim().toUpperCase() : '';
+    if (!isRunKey(key)) return `'${typeof k === 'string' ? k : String(k)}' isn't an ND or NT ticket key, like ND-123`;
+    if (!out.includes(key)) out.push(key);
+  }
+  if (out.length === 0) return 'Tick at least one ticket.';
+  return out.length > RUN_LIST_MAX ? `That's ${out.length} keys: ${RUN_LIST_MAX} at most in a run.` : out;
+}
+
+/** The Jira projects a triage run's search can name. */
+export type TriageProject = 'ND' | 'NT';
+
+/**
+ * A search that finds a run's keys. `mine`: the signed-in user's open tickets in one or both projects, optionally narrowed (ND by
+ * `chapter`, NT by `tier`). `filter`: every open ticket of ONE project with its chapter or tier, whoever it is assigned to.
+ */
+export interface TriageSearch {
+  source: 'mine' | 'filter';
+  projects: TriageProject[];
+  chapter?: string | null;
+  tier?: string | null;
+}
+
+/** Chapter and Current Tier as JQL names their custom fields (their ids are in src/runner/jira.ts); the VALUES are always Jira's. */
+export const CHAPTER_CF = 'cf[15392]';
+export const TIER_CF = 'cf[12981]';
+
+/** A search as the window sent it, checked for shape only (`triageSearchJql` checks that it makes sense); or why not. */
+export function parseTriageSearch(v: unknown): TriageSearch | string {
+  if (v === null || typeof v !== 'object') return 'No search was sent.';
+  const o = v as Record<string, unknown>;
+  if (o.source !== 'mine' && o.source !== 'filter') return 'Choose My tickets or By filter.';
+  if (!Array.isArray(o.projects) || o.projects.length === 0) return 'Choose ND, NT or both.';
+  const projects: TriageProject[] = [];
+  for (const p of o.projects) {
+    if (p !== 'ND' && p !== 'NT') return `'${String(p)}' isn't ND or NT.`;
+    if (!projects.includes(p)) projects.push(p);
+  }
+  const text = (x: unknown): string | null | undefined => (x === undefined || x === null ? null : typeof x === 'string' ? x : undefined);
+  const chapter = text(o.chapter);
+  const tier = text(o.tier);
+  if (chapter === undefined || tier === undefined) return 'The chapter and the tier are text.';
+  return { source: o.source, projects, chapter, tier };
+}
+
+/** A value as a JQL string: in double quotes, with `\` and `"` escaped so it can't close the string and add a clause. */
+export const jqlString = (value: string): string => `"${value.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+
+/**
+ * The JQL for a search: every open ticket (status category not Done), oldest first. My tickets add `assignee = currentUser()`.
+ * By filter needs exactly one project and its value (Chapter for ND, Current Tier for NT) and, unlike Up next, adds NO Squad
+ * clause. A chapter only goes with ND and a tier only with NT. Or why not (`refused`).
+ */
+export function triageSearchJql(s: TriageSearch): string | { refused: string } {
+  const chapter = s.chapter?.trim() ?? '';
+  const tier = s.tier?.trim() ?? '';
+  const nd = s.projects.includes('ND');
+  const nt = s.projects.includes('NT');
+  if (!nd && !nt) return { refused: 'Choose ND, NT or both.' };
+  if (/[\r\n]/.test(chapter + tier)) return { refused: 'A chapter or tier can only be one line.' };
+  if (chapter !== '' && !(nd && !nt)) return { refused: 'A chapter goes with ND alone.' };
+  if (tier !== '' && !(nt && !nd)) return { refused: 'A current tier goes with NT alone.' };
+  if (s.source === 'filter') {
+    if (nd && nt) return { refused: 'By filter takes one project: ND with a chapter, or NT with a current tier.' };
+    if (nd && chapter === '') return { refused: 'Choose a chapter.' };
+    if (nt && tier === '') return { refused: 'Choose a current tier.' };
+  }
+  const clauses = [nd && nt ? 'project in (ND, NT)' : nd ? 'project = ND' : 'project = NT'];
+  if (s.source === 'mine') clauses.push('assignee = currentUser()');
+  if (chapter !== '') clauses.push(`${CHAPTER_CF} = ${jqlString(chapter)}`);
+  if (tier !== '') clauses.push(`${TIER_CF} = ${jqlString(tier)}`);
+  clauses.push('statusCategory != Done');
+  return `${clauses.join(' AND ')} ORDER BY created ASC`;
+}
+
 /** The two limits as typed, or why not: a whole number of tickets above 0 and a spend above 0. */
 export function parseLimits(maxTickets: unknown, maxSpend: unknown): { maxTickets: number; maxSpend: number } | string {
   const t = typeof maxTickets === 'string' ? Number(maxTickets.trim()) : maxTickets;

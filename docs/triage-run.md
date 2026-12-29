@@ -19,6 +19,26 @@ Triage screen (the header's Triage), or `ctl triage-run start <max-tickets> <max
 - The spend is API-equivalent, from the runs the run's own jobs made (`ownCostsOf`), as on the Cost screen. There is no
   price table.
 
+## Starting from Jira: My tickets and By filter
+
+The Triage screen's start form has three ways to find the keys: **Paste keys** (above, unchanged), **My tickets** and **By filter**.
+
+- **My tickets**: open ND, NT or both tickets assigned to the signed-in user (`assignee = currentUser()`, `statusCategory != Done`,
+  oldest first), optionally narrowed by Chapter (ND alone) or Current Tier (NT alone).
+- **By filter**: every open ND ticket with a Chapter, or every open NT ticket with a Current Tier, whoever has it, oldest first. It
+  does not use Up next's Squad = BAU limit.
+- The Chapter (`customfield_15392`, JQL `cf[15392]`) and Current Tier (`customfield_12981`, `cf[12981]`) choices are read from
+  Jira (`twg jira workitem field create-metadata`, ND's Task type, and the first NT type that has the field, found with
+  `jira workitem types query`) and kept in memory; only the field ids are in the code.
+- Find shows the whole list (count, key, summary, status, created), each with a tick, all ticked. Untick what you don't want;
+  Start run takes the ticked ones only. Changing the source, project or a dropdown clears the list.
+- The search pages through twg (`--first 100`, then `--after <cursor>` while there is a next page), so a list past 100 is whole. It
+  stops at 1000 tickets (`RUN_LIST_MAX`), and the list then says it is the first 1000. A search reads named fields only
+  (`summary,status,created`), never a description.
+- The run itself is exactly the pasted one: oldest first, the ticket and spend limits, reads only. A list isn't held to the 50 keys of a
+  paste (the ticket limit decides how many are triaged), but the run still reads each key once up front, so a long list takes a
+  while before the first ticket starts; the form says so.
+
 ## What a run does
 
 1. **Reads** each key once with `twg jira workitem get` (summary, status, created, assignee, links). A key that already

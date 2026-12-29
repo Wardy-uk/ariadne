@@ -27,6 +27,7 @@ import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
 import { triageRunsPanelOf } from './triageRunView.js';
+import { parseTriageSearch } from '../core/triagerun.js';
 import { TriageRuns } from '../runner/triagerun.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
@@ -45,7 +46,7 @@ import { opensInBrowser } from '../core/tfs.js';
 import { Projects, Runner, Store, reposJson, watchProjects } from '../engine/index.js';
 import { type ConfirmedAccounts, Setup } from '../runner/setup.js';
 import { UpNext } from '../runner/upnext.js';
-import { type FindOutcome, SavedSearches, findByQuery, readByKeys } from '../runner/workitems.js';
+import { type FindOutcome, SavedSearches, TriageChoices, findByQuery, findForTriage, readByKeys } from '../runner/workitems.js';
 import { parseDrafts, parseQuery } from '../core/workitem.js';
 import { parseQueueMove } from '../runner/projects.js';
 import type { StagedUpdate, UpdateView } from '../core/appupdate.js';
@@ -265,6 +266,8 @@ const feedback: Feedback = new Feedback({
  * comment query), never writes it, and adds no model call of its own: each job is the box's "Triage this ticket". A run
  * survives a restart (`resume()` after the runner starts). Approving a verdict reaches its job only through this, once no run goes.
  */
+/** The Chapter and Current Tier choices My tickets and By filter offer, read from Jira once and kept (never listed in code). */
+const triageChoices = new TriageChoices(exec);
 const triageRuns: TriageRuns = new TriageRuns({
   store,
   add: (input) => runner.add(input),
@@ -1083,6 +1086,17 @@ function handle(): void {
   // alone; a review row's Approve, Correct and Skip never call a model (src/runner/triagerun.ts).
   ipcMain.handle(CHANNELS.triageRunStart, (_e, keys: unknown, maxTickets: unknown, maxSpend: unknown): string | null => {
     const said = triageRuns.start(text(keys), maxTickets, maxSpend);
+    return 'refused' in said ? said.refused : null;
+  });
+  // My tickets and By filter: the choices and the list are twg reads (the hold first, so nothing is read while it is on); the run
+  // started from a list is the same run, over the ticked keys only.
+  ipcMain.handle(CHANNELS.triageRunChoices, () => triageChoices.get(jiraHold()));
+  ipcMain.handle(CHANNELS.triageRunFind, (_e, search: unknown) => {
+    const checked = parseTriageSearch(search);
+    return typeof checked === 'string' ? { why: checked } : findForTriage(exec, checked, jiraHold());
+  });
+  ipcMain.handle(CHANNELS.triageRunStartKeys, (_e, keys: unknown, maxTickets: unknown, maxSpend: unknown): string | null => {
+    const said = triageRuns.startKeys(keys, maxTickets, maxSpend);
     return 'refused' in said ? said.refused : null;
   });
   ipcMain.handle(CHANNELS.triageRunStop, (): string | null => triageRuns.stop());
