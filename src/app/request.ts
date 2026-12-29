@@ -148,6 +148,30 @@ export function investigationOf(
   };
 }
 
+/** What the box says when "Triage this ticket" is not given exactly one ND or NT key. */
+export const TRIAGE_NEEDS_KEY = 'Triage takes one ticket key, ND or NT: type just the key.';
+
+/**
+ * The box's job when the Repo list says "Triage this ticket": the text must be exactly one ND or NT key (any case, spaces
+ * around it allowed). No ask and no plain words, so blank text, a second key, words beside the key or another project's key
+ * (`ABC-1`) make no job and give the message. A triage has no repo and no build, so Hard isn't carried.
+ */
+export function triageFromBox(text: string, options: Pick<BoxOptions, 'id'> = {}): (JobInput & { baseBranch: string }) | string {
+  const m = /^(ND|NT)-(\d+)$/i.exec(text.trim());
+  if (!m) return TRIAGE_NEEDS_KEY;
+  const ticketKey = `${(m[1] as string).toUpperCase()}-${m[2]}`;
+  return {
+    id: (options.id ?? newJobId)(ticketKey),
+    request: `Triage ${ticketKey}`,
+    title: null,
+    summary: null,
+    kind: 'triage',
+    ticketKey,
+    repoPath: '',
+    baseBranch: '',
+  };
+}
+
 // A planning job is the engine's (projects.ts makes them), so it lives there; the box's tests still find it here.
 export { planPhaseJobOf };
 

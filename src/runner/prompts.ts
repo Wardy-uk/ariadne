@@ -7,6 +7,7 @@ import type { SizeOverride } from '../core/job.js';
 import type { ClaudeStep } from '../core/machine.js';
 import { mergeOrder } from '../core/multimethod.js';
 import { type Breach, type LimitKind, type SizeLimits, breachesLine, limitsLine } from '../core/size.js';
+import { CHEAP_CHECK_LABEL, CHEAP_CHECKS, DRAFT_NOTE, VERDICT_LABEL, VERDICTS } from '../core/triage.js';
 import { GITHUB_ORGS } from './approvals.js';
 import type { RunInit } from './claude.js';
 import { COMMAND_KINDS, type RepoCommands, repoKey } from './repos.js';
@@ -38,6 +39,8 @@ export interface PromptContext {
   commands: RepoCommands;
   /** Set for an investigation: there is no repo yet, and these are the repos it may search. */
   investigate?: { repos: { name: string; path: string }[] } | null;
+  /** A triage (src/core/triage.ts): the one ticket to judge. It also gets `investigate`, to search the known repos read-only. */
+  triage?: { ticketKey: string } | null;
   /** Set for a planning job: what it plans, from what, and what is there already. */
   planning?: PlanningContext | null;
   /** The worktree has an approved plan.md: fix is told to read it. */
@@ -243,6 +246,20 @@ export function multiRepoLines(step: ClaudeStep, m: MultiRepoPrompt): string[] {
   return lines;
 }
 
+/**
+ * A triage's context (src/core/triage.ts): one ticket, one verdict. The step reads and searches only: it changes nothing and
+ * sends nothing, and every reply or question it writes is a draft for a person.
+ */
+function triageLines(ticketKey: string): string[] {
+  return [
+    `This job is a triage of ${ticketKey} alone. It ends with exactly one verdict in .work-loop/verdict.md, and no other result file: no brief.md, done-when.md, finding.md, handoff.md or found.md.`,
+    'Change nothing and send nothing: no code is written, nothing is posted, commented, transitioned or sent to a customer. Any reply or question you write is a draft for a person to send.',
+    `The verdicts, exactly one: ${VERDICTS.map((v) => VERDICT_LABEL[v]).join(', ')}. Each has a confidence, high or low, the evidence it rests on and the next step a person takes.`,
+    `Do the cheap checks first, in this order, and stop digging once one settles it: ${CHEAP_CHECKS.filter((c) => c !== 'none').map((c) => CHEAP_CHECK_LABEL[c]).join(', ')} (already resolved or fixed; a duplicate by its links or a similar summary; part of a linked cluster; waiting on the customer or a colleague).`,
+    `Write verdict.md in the format the skill gives, with a "Cheap check:" line saying which settled it (or none). ${DRAFT_NOTE}.`,
+  ];
+}
+
 function commandsLine(commands: RepoCommands): string {
   const set = COMMAND_KINDS.flatMap((kind) => (commands[kind] ? [`${kind}: \`${commands[kind]}\``] : []));
   return set.length === 0
@@ -285,7 +302,8 @@ export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string |
     : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands), ...(step === 'fix' ? fixLines(c) : [])];
   const carried = CARRIED_ON_STEPS.includes(step) && c.carriedOn && c.carriedOn.length > 0 ? [...c.carriedOn, ...carriedOnGuidance(step)] : [];
   const sizeLimits = step === 'understand' && c.limits ? [limitsLine(c.limits)] : [];
-  const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines, ...sizeLimits, ...carried];
+  const triage = step === 'understand' && c.triage ? triageLines(c.triage.ticketKey) : [];
+  const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines, ...triage, ...sizeLimits, ...carried];
   const parts = [`/${METHOD_PLUGIN}:${step}`, `The job's context, from the work-loop app:\n${context.join('\n')}`];
   if (question !== null && message !== null) {
     parts.push(`You asked Nick:\n${question.trim()}\n\nNick's answer:\n${message}`);

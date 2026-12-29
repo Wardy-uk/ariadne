@@ -163,6 +163,7 @@ function titleOf(job: Job): string {
   if (job.ticketKey) return fit(job.ticketKey, LIMITS.title);
   if (job.kind === 'plan-phase') return fit(`Plan a phase of ${job.planning?.project ?? 'a project'}`, LIMITS.title);
   if (job.kind === 'investigate') return 'Investigation (no title yet)';
+  if (job.kind === 'triage') return 'Triage (no title yet)';
   return fit(`New job in ${repoName(job.repoPath)} (no title yet)`, LIMITS.title);
 }
 
@@ -305,7 +306,7 @@ function repoNamesOf(names: string[], max: number): string[] {
 
 function jobOf(job: Job, runs: StepRun[]): ReportJob {
   const running = job.running ? runs.filter((r) => r.endedAt === null).sort((a, b) => b.id - a.id)[0] : undefined;
-  const ended = job.outcome ? (job.outcome.kind === 'answer' ? 'Answered' : 'Handed off') : null;
+  const ended = job.outcome ? (job.outcome.kind === 'answer' ? 'Answered' : job.outcome.kind === 'verdict' ? 'Triaged' : 'Handed off') : null;
   const step = laptopLine(job, runs.length) ?? ended ?? (job.step ? STEP_NAMES[job.step] : null);
   return {
     id: job.id,

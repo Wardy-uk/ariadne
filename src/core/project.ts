@@ -703,6 +703,7 @@ export function viewOf(
 /** An ended answer or hand off in a line: "answered: <summary>", with how many of its questions are still open. */
 function endedLine(job: Job, outcome: NonNullable<Job['outcome']>): string {
   if (outcome.kind === 'handoff') return `handed off: ${outcome.summary}`;
+  if (outcome.kind === 'verdict') return `triaged: ${outcome.summary}`;
   const open = (job.questions ?? []).filter((q) => q.answer === null).length;
   return `answered: ${outcome.summary}${open > 0 ? ` (${open} ${open === 1 ? 'question is' : 'questions are'} still open: Ask me these on its job screen)` : ''}`;
 }

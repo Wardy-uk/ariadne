@@ -27,6 +27,7 @@ import {
   holdOn,
   holdsOf,
   isGitHubPr,
+  isPlainKind,
   isSha,
   mirrorIssuesOf,
   nextJiraWrite,
@@ -2260,7 +2261,7 @@ export class Runner {
       if (this.halted) return;
       const w = this.store.getWorkspace(job.id);
       // An investigation's or planning job's folder is not a worktree: it holds only its handover files, kept as its record.
-      if (!w || job.kind === 'investigate' || job.kind === 'plan-phase') return;
+      if (!w || isPlainKind(job)) return;
       // A job with extra repos: every row of its own (MR4), and the local branches the design lets go. One repo: as it always was.
       const rows = this.store.getWorkspaces(job.id);
       const stored = this.store.getJob(job.id) ?? job;
@@ -2426,7 +2427,9 @@ export class Runner {
       if (!existsSync(skillFile(this.methodDir, e.step))) {
         throw new Error(`the method plugin has no skill for ${e.step}: ${skillFile(this.methodDir, e.step)}`);
       }
-      const investigating = job.kind === 'investigate';
+      const investigating = job.kind === 'investigate' || job.kind === 'triage';
+      // A triage is told its ticket and that it changes and sends nothing (prompts.ts); it searches the known repos as an investigation does.
+      const triage = job.kind === 'triage' && job.ticketKey ? { ticketKey: job.ticketKey } : null;
       const planning = job.kind === 'plan-phase' ? this.planningContext(job) : null;
       // No repo of its own: no repo config, commands or trunk to guard.
       const plain = investigating || planning !== null;
@@ -2466,6 +2469,7 @@ export class Runner {
           baseCommit: w.baseCommit,
           commands,
           investigate: searchRepos ? { repos: searchRepos } : null,
+          triage,
           planning,
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
           carriedOn: carriedOnLines(job.sizeOverrides),
@@ -2626,7 +2630,7 @@ export class Runner {
    * default; plus what Continue has added. A repo's budget that doesn't read throws (the step stops: fix it, then Resume).
    */
   private budgetFor(job: Job): EffectiveBudget {
-    const plain = job.kind === 'investigate' || job.kind === 'plan-phase';
+    const plain = isPlainKind(job);
     const repos = this.repos.list();
     const config = plain ? {} : this.repos.config(job.repoPath);
     const repo = budgetOf(config, repoNameOf(job.repoPath, config));
@@ -2881,9 +2885,9 @@ export class Runner {
       if (!existsSync(known.worktree)) throw new Error(`the job's worktree is gone: ${known.worktree}`);
       return known;
     }
-    if (job.kind === 'investigate' || job.kind === 'plan-phase') {
+    if (isPlainKind(job)) {
       // No repo (yet), so no worktree: a plain folder for the handover files, under the work root.
-      const folder = join(workRoot(this.opts.dataDir), job.kind === 'investigate' ? 'investigate' : 'plan', job.id);
+      const folder = join(workRoot(this.opts.dataDir), job.kind === 'investigate' ? 'investigate' : job.kind === 'triage' ? 'triage' : 'plan', job.id);
       mkdirSync(join(folder, HANDOVER_DIR), { recursive: true });
       const plain: Workspace = { jobId: job.id, worktree: folder, branch: '', baseBranch: '', baseCommit: '' };
       this.store.saveWorkspace(plain);

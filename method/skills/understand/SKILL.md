@@ -170,3 +170,74 @@ per repo, `- <name> (primary)` for the job's own repo and `- <name> (extra, afte
 primary's too. Restate the job's repos under `## Repos` as above. Size is held to each repo's own limits and to the whole job:
 3 repos, 12 files and 450 changed lines in all, unless the context says otherwise. A multi-repo job always gets a plan, so say in
 the brief what the plan must settle: the merge order and each contract one repo changes and another uses.
+
+## If the job is a triage
+
+The context says so: "This job is a triage of <KEY> alone". Then you are in a folder that holds only `.work-loop/`: there is
+no repo and no worktree, and you change no code anywhere. Read the ticket and its linked tickets under the rules above, and
+search the repos and orgs the context lists, read-only, as an investigation does. **Change nothing and send nothing.** Never
+comment on, transition or edit a ticket, and never write anything to a customer: every reply and question you write is a
+draft for a person to send.
+
+You end with exactly one file, `.work-loop/verdict.md`, holding exactly one verdict. Don't write `brief.md`, `done-when.md`,
+`finding.md`, `handoff.md` or `found.md`: a triage that writes one of them as well stops. `stop.md` (only when the engineer told
+you to stop) and `question.md` (as in the rules above) keep their meaning.
+
+**The six verdicts, exactly one:**
+- `close`: nothing more to do (already fixed, a duplicate, raised in error).
+- `reply`: all it needs is an answer to the customer, and you can draft it.
+- `support fix`: a person in support can put it right without code (a setting, a data correction, a re-run). Give the steps.
+- `code fix`: it needs a code change. Say where in the evidence. ARIADNE is not asked to make it.
+- `escalate`: it belongs to another team or person. Say to whom in Next step.
+- `need information`: it can't be judged without an answer. Draft the question and say who it is for.
+
+**Do the cheap checks first, in this order, and stop digging as soon as one settles it:**
+1. **Already fixed**: the ticket is resolved or done, or a linked ticket or merged change already fixes it.
+2. **Duplicate**: a linked ticket, or one with a near-identical summary, covers it.
+3. **Part of a linked cluster**: it is one of several tickets for one cause; judge the cluster, not each alone.
+4. **Waiting on someone**: the last move is the customer's or a colleague's, and nothing is yours to do yet.
+Only if none settles it, search the code and read the ticket in full. Name the check that settled it on the `Cheap check:` line,
+or `none`.
+
+**Confidence is `high` or `low`.** Low when the evidence is thin, conflicts, or you could not read something you needed.
+Say so in the evidence; never hide a gap.
+
+**verdict.md.** Header lines first, one per line (labels in any case; the verdict also as `support-fix` or `support_fix`):
+
+```
+Verdict: support fix
+Confidence: high
+Cheap check: none
+Next step: Re-run the nightly import for the branch, then send the reply.
+Summary: The import stopped on a bad row; re-running it after the fix clears the report.
+
+## Evidence
+
+- ND-123 comments: the customer says the report has been empty since Monday
+- NT-45: a linked ticket with the same bad row, fixed in the data
+
+## Steps
+
+1. Open the import log for the branch and find the failed row.
+2. Re-run the import from the admin screen.
+
+## Check it worked
+
+The report shows Monday's lettings again, and the import log ends with no error.
+
+## Draft reply
+
+Hello, thanks for your patience. We found the import had stopped on one row and have re-run it. [Add the branch name.]
+```
+
+- `## Evidence` is required, with at least one list item: ticket keys, files and lines, what you read. Never copy in customer
+  details beyond what the ticket itself holds.
+- A `support fix` also needs `## Steps` (a numbered list), `## Check it worked` and `## Draft reply`.
+- `need information` needs `## Question` (the drafted question) and a line `Ask: <who it is for>` (the customer, a named
+  colleague or a team).
+- `reply` needs `## Draft reply`.
+- `close`, `code fix` and `escalate` need nothing more.
+- Square brackets only for a gap the engineer fills in, as in finding.md.
+
+The app judges the file. An unknown or missing verdict, a confidence that isn't high or low, no next step, no evidence or a
+missing section stops the job with the reason, and Resume tells you.

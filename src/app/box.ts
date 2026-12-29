@@ -4,7 +4,7 @@
 import type { NewRepoSpec } from '../core/job.js';
 import { type ProjectView, phaseLine } from '../core/project.js';
 import type { StartResult, WorkLoopApi } from './api.js';
-import { INVESTIGATE } from './board.js';
+import { INVESTIGATE, TRIAGE } from './board.js';
 import type { KnownRepo } from './request.js';
 
 export const BOX_MODES = ['new-job', 'new-project', 'open-project', 'add-repo'] as const;
@@ -142,12 +142,13 @@ export function reorderNames(names: readonly string[], from: string, before: str
 /** What the Repo list sends for "New repo…". A repo's path always has a slash, so it can't be this. */
 export const NEW_REPO = 'new-repo';
 
-/** New job's Repo list: Named in the request, each repo, Not sure: investigate first (as Up next's card), then New repo…. */
+/** New job's Repo list: Named in the request, each repo, Not sure: investigate first (as Up next's card), Triage this ticket, then New repo…. */
 export function repoOptions(repos: KnownRepo[]): { value: string; label: string }[] {
   return [
     { value: '', label: 'Named in the request' },
     ...repos.map((r) => ({ value: r.path, label: r.name })),
     { value: INVESTIGATE, label: 'Not sure: investigate first' },
+    { value: TRIAGE, label: 'Triage this ticket (ND or NT key)' },
     { value: NEW_REPO, label: 'New repo…' },
   ];
 }
