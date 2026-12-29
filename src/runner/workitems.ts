@@ -1,10 +1,12 @@
 // Add a job's From Jira: the work item list and the read of each ticked one, and each project's kept search, all
-// through twg as Nick, read only. Only `twg jira workitem query` and `twg jira workitem get` are run from here: nothing
-// in this file writes to Jira, and a ticked item becomes a planned job only through Nick's Add (projects.ts).
+// through twg as Nick, read only. Only `twg jira workitem query`, `get` and `comment query` are run from here (the last
+// for a triage run's latest comment date): nothing in this file writes to Jira, and a ticked item becomes a planned job
+// only through Nick's Add (projects.ts).
 //
 // Like Up next, none of it reads while twg's account isn't confirmed on Setup (`accountHold`): it says why instead.
 
 import { type TicketHolder, newMatches } from '../core/project.js';
+import type { TriageFacts } from '../core/triagerun.js';
 import {
   WORK_ITEMS_MAX,
   type WorkItemFull,
@@ -38,6 +40,47 @@ export async function readWorkItem(exec: Exec, key: string): Promise<WorkItemFul
   const issue = out.data?.[0];
   if (!issue) throw new Error(`twg read no ${key}`);
   return workItemFullOf(issue, ACCEPTANCE_FIELD);
+}
+
+/** What a triage run reads of each key, once: never the description. */
+export const TRIAGE_FIELDS = 'summary,status,created,assignee,issuelinks';
+
+/** One `twg jira workitem get` of a triage run's key: summary, status, created, assignee and links. Read only. */
+export async function readTriageFacts(exec: Exec, key: string): Promise<TriageFacts> {
+  const out = (await twgJson(exec, ['jira', 'workitem', 'get', key, '--fields', TRIAGE_FIELDS])) as { data?: unknown[] };
+  const issue = out.data?.[0];
+  if (!issue || typeof issue !== 'object') throw new Error(`twg read no ${key}`);
+  const raw = issue as Record<string, unknown>;
+  const row = workItemRowOf(issue);
+  const at = (name: string): unknown => (name in raw ? raw[name] : (raw.fields as Record<string, unknown> | undefined)?.[name]);
+  const who = at('assignee');
+  const w = who !== null && typeof who === 'object' ? (who as Record<string, unknown>) : null;
+  const assignee = w === null ? null : [w.displayName, w.name, w.accountId].find((v): v is string => typeof v === 'string' && v !== '') ?? null;
+  const created = at('created');
+  return {
+    key,
+    summary: row.summary,
+    status: row.status,
+    created: typeof created === 'string' ? created : '',
+    assignee,
+    links: row.links.map((l) => ({ type: l.type, key: l.key })),
+  };
+}
+
+/** A linked blocker's status, and nothing else: one read. Null when it has none. */
+export async function readStatus(exec: Exec, key: string): Promise<string | null> {
+  const out = (await twgJson(exec, ['jira', 'workitem', 'get', key, '--fields', 'status'])) as { data?: unknown[] };
+  const status = workItemRowOf(out.data?.[0]).status;
+  return status === '' ? null : status;
+}
+
+/** When a ticket's latest comment was made (ISO), one read of the newest comment only; null with none. */
+export async function latestCommentAt(exec: Exec, key: string): Promise<string | null> {
+  const out = (await twgJson(exec, ['jira', 'workitem', 'comment', 'query', '--issue-id', key, '--first', '1', '--order-by=-created'])) as {
+    data?: { created?: string }[];
+  };
+  const created = out.data?.[0]?.created;
+  return typeof created === 'string' && created !== '' ? created : null;
 }
 
 /** A search's answer for the window: its rows, or why there are none (the account hold, a bad key, twg's error). */

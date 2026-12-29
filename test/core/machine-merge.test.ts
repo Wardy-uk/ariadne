@@ -251,6 +251,7 @@ describe('only Nick merges (check 9)', () => {
     TriageRepoAsked: { type: 'TriageRepoAsked', candidates: ['web'], why: 'x' },
     TriageHandedOn: { type: 'TriageHandedOn', jobId: 'nd-1-abc', repoName: 'web' },
     TriageRepoLater: { type: 'TriageRepoLater' },
+    TriageVerdictApproved: { type: 'TriageVerdictApproved', by: 'you' },
   };
 
   /** Jobs a merge could start from: ready to merge; armed and waiting on checks; and mid-step at the PR, ready otherwise. */

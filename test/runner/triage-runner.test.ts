@@ -83,6 +83,8 @@ async function until(what: string, ok: () => boolean, ms = 20_000): Promise<void
   }
 }
 
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
 interface LoggedRun {
   step: string;
   prompt: string;
@@ -141,6 +143,13 @@ describe('a triage job drafts only its verdict write (claim never proposed)', ()
       expect(jobOf().jiraWrites).toEqual([]);
       expect(t.calls).toEqual([]);
 
+      // A bulk triage drafts no Jira card at its verdict (no read, nothing waiting): Approve on a run's review list does.
+      await until('the verdict', () => jobOf().stage === 'done');
+      await sleep(300);
+      expect(jobOf().jiraWrites).toEqual([]);
+      expect(t.calls).toEqual([]);
+      expect(waitsOnYou(jobOf())).toBe(false);
+      expect(runner.dispatch('job-1', { type: 'TriageVerdictApproved', by: 'you' })).toBeNull();
       await until('the verdict drafted', () => jobOf().jiraWrites.some((w) => w.id.startsWith('verdict-')));
       const writes = jobOf().jiraWrites;
       expect(writes.map((w) => [w.id, w.kind, w.ticket, w.state, w.title])).toEqual([['verdict-1', kind, key, 'proposed', title]]);
@@ -436,11 +445,11 @@ describe('a single-ticket code fix carries on into a ticket job (24 Dec 2026)', 
     const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
     await runner.add({ id: 'job-1', request: 'Triage ND-7', kind: 'triage', ticketKey: 'ND-7', repoPath: '', baseBranch: '', bulk: true });
     await until('the triage to end', () => jobOf().stage === 'done');
-    await until('the verdict drafted', () => jobOf().jiraWrites.some((w) => w.id === 'verdict-1'));
     await sleep(400);
     expect(jobs()).toHaveLength(1);
     expect(jobOf().waiting).toBeNull();
     expect(jobOf().handedOn ?? null).toBeNull();
+    expect(jobOf().jiraWrites).toEqual([]);
     expect(jobOf().bulk).toBe(true);
   });
 

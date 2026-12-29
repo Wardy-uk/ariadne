@@ -26,6 +26,8 @@ import { readBudgetSettings, readNovaAddress, saveNovaAddress, readPauseSettings
 import { budgetDefaults } from '../core/budget.js';
 import { confirmGoal, goalsDirOf, rankGoals } from '../runner/goals.js';
 import { goalsPanelOf } from './goals.js';
+import { triageRunsPanelOf } from './triageRunView.js';
+import { TriageRuns } from '../runner/triagerun.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, copyIdOf, readDestinations, watchDestinations } from '../runner/destinations.js';
@@ -206,6 +208,8 @@ const runner: Runner = new Runner({
     if (life.isQuitting) return;
     noticeWaits(job);
     changed();
+    // A triage run's job moved: its row follows, and a finished one lets the run take its next ticket.
+    triageRuns.jobChanged(job);
     // A step started or ended, a card came or was answered, a job moved: NEURO hears of it (debounced).
     reporter.changed();
     novaReport();
@@ -254,6 +258,20 @@ const feedback: Feedback = new Feedback({
   accountHold: () => jiraHold(),
   onChange: () => changed(),
 });
+/**
+ * Triage runs: a list of ticket keys worked oldest first as triage jobs, with a review list. Reads Jira only (workitem get and
+ * comment query), never writes it, and adds no model call of its own: each job is the box's "Triage this ticket". A run
+ * survives a restart (`resume()` after the runner starts). Approving a verdict reaches its job only through this, once no run goes.
+ */
+const triageRuns: TriageRuns = new TriageRuns({
+  store,
+  add: (input) => runner.add(input),
+  dispatch: (jobId, event) => runner.dispatch(jobId, event),
+  exec,
+  accountHold: () => jiraHold(),
+  who: () => store.confirmedAccounts().find((a) => a.tool === 'twg')?.name.trim() || 'you',
+  onChange: () => changed(),
+});
 /** Each tool's confirmed account, in the store: only its id, name, login and time (Setup's Yes). Never a token. */
 const confirmedAccounts: ConfirmedAccounts = { list: () => store.confirmedAccounts(), confirm: (a) => store.confirmAccount(a) };
 /** Why Up next and the Jira writes wait on twg's account, or null. */
@@ -271,6 +289,8 @@ function setupChanged(): void {
     if (upNext.heldOnAccount()) void upNext.refresh();
     if (savedSearches.heldOnAccount()) void savedSearches.refresh();
     void feedback.retry();
+    // A triage run paused on the hold (a restart reaches its reading before Setup's first check) carries on.
+    triageRuns.resume();
   }
   lastJiraHold = hold;
   changed();
@@ -444,6 +464,7 @@ let addRepoPort: ControlExtras['addRepo'] | null = null;
 const command = control(runner, store, quit, upNext, projects, deployer({ exec, fetch, dataDir, appData: process.env.APPDATA }), setup, upgrade, {
   dataDir,
   exec,
+  triageRuns,
   addRepo: (source, kind) => (addRepoPort ? addRepoPort(source, kind) : Promise.resolve('Add a repo is not ready yet: try again in a moment')),
 });
 
@@ -878,6 +899,7 @@ function quit(): void {
       { name: 'NOVA sync', stop: () => nova.stop() },
       { name: 'the destinations watch', stop: () => unwatchDestinations() },
       { name: 'projects', stop: () => projects.stop() },
+      { name: 'triage runs', stop: () => triageRuns.halt() },
       { name: 'the repos watch', stop: () => unwatchRepos() },
       { name: 'the projects watch', stop: () => unwatchProjects() },
       { name: 'the runner', stop: () => runner.stop() },
@@ -1050,8 +1072,23 @@ function handle(): void {
       todayCostUsd: todayCost(),
       modelTags: modelTagsOf(jobs, store.latestModelRuns(), modelSettingsNow()),
       goals: goalsPanelOf(goalsNow.view, jobs, goalsNow.dir, join(dataDir, 'goals'), goalsNow.note),
+      triageRuns: triageRunsPanelOf(store.triageRuns(), (id) => store.triageItems(id), jobs, (id) => store.runsFor(id), jiraHold()),
       startQueue: projects.queueView(),
     };
+  });
+
+  // The Triage runs screen. Start reads Jira (never writes it) and adds triage jobs; Stop ends the run and leaves a running job
+  // alone; a review row's Approve, Correct and Skip never call a model (src/runner/triagerun.ts).
+  ipcMain.handle(CHANNELS.triageRunStart, (_e, keys: unknown, maxTickets: unknown, maxSpend: unknown): string | null => {
+    const said = triageRuns.start(text(keys), maxTickets, maxSpend);
+    return 'refused' in said ? said.refused : null;
+  });
+  ipcMain.handle(CHANNELS.triageRunStop, (): string | null => triageRuns.stop());
+  ipcMain.handle(CHANNELS.triageRunReview, (_e, runId: unknown, key: unknown, action: unknown, correction: unknown): string | null => {
+    if (action === 'approve') return triageRuns.approve(text(runId), text(key));
+    if (action === 'skip') return triageRuns.skip(text(runId), text(key));
+    const c = correction !== null && typeof correction === 'object' ? (correction as Record<string, unknown>) : {};
+    return action === 'correct' ? triageRuns.correct(text(runId), text(key), c.nextStep, c.verdict) : 'not a review action';
   });
 
   // The Goals screen. The only goals-folder file any of these writes is _index.md (`rankGoals`, `confirmGoal`); the folder
@@ -1629,6 +1666,8 @@ async function startUp(): Promise<void> {
   // What already waited before this start was seen then: no notifications for it again.
   for (const job of store.allJobs()) lastWaits.set(job.id, waitItems(job).map(waitKey));
   await runner.start();
+  // A triage run that was going carries on with its next key (a key with a job already is never given a second).
+  triageRuns.resume();
   // The attended clock and the heartbeat: sampled every 30 s through life, so quitting clears the timer.
   life.every(SAMPLE_MS, sampleAttended);
   void projects.tick();

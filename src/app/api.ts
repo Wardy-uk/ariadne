@@ -25,6 +25,7 @@ import type { ApprovalRecord, StepRun } from '../store/store.js';
 import type { NovaState } from '../core/novasync.js';
 import type { ModelTag } from './board.js';
 import type { GoalsPanel } from './goals.js';
+import type { TriageRunsPanel } from './triageRunView.js';
 import type { OptionsView } from './options.js';
 import type { KnownRepo, TicketAsk } from './request.js';
 
@@ -76,6 +77,8 @@ export interface AppState {
   modelTags?: Record<string, ModelTag>;
   /** The Goals screens' data (rows, routes, the goals each job serves, the folder in use). Missing in other hosts. */
   goals?: GoalsPanel;
+  /** The Triage runs screen's data: the latest runs with their review lists. Missing in other hosts. */
+  triageRuns?: TriageRunsPanel;
   /**
    * Nick's queued starts (Start on a planned job whose repo was busy), in the order they will run: the Up next area and
    * the board's To do list them. Missing in other hosts. A queued start is no job, wait or card.
@@ -437,6 +440,15 @@ export interface WorkLoopApi {
   goalsConfirm?(id: string): Promise<string | null>;
   /** The goals folder field: an absolute folder that exists, or empty for the default. Returns a one-line why not (nothing saved), or null. */
   goalsSetDir?(path: string): Promise<string | null>;
+  /** Triage runs: start one over the keys as typed, with its two limits. Returns why not (nothing started), or null. */
+  triageRunStart?(keys: string, maxTickets: string, maxSpend: string): Promise<string | null>;
+  /** Stop the run that is going ("stopped: by you"): starts no further ticket and leaves a running job alone. Returns why not, or null. */
+  triageRunStop?(): Promise<string | null>;
+  /**
+   * A review-list row: Approve, Correct (the edited next step, and optionally one of the six verdict words) or Skip. Never a
+   * model call; approving drafts the verdict's Jira card once no run is going, and writes nothing. Returns why not, or null.
+   */
+  triageRunReview?(runId: string, key: string, action: 'approve' | 'correct' | 'skip', correction?: { nextStep: string; verdict?: string }): Promise<string | null>;
   onChanged(listener: () => void): () => void;
   /** The tray or a notification asked to show a job. */
   onShowJob(listener: (jobId: string) => void): () => void;
@@ -525,4 +537,7 @@ export const CHANNELS = {
   goalsRank: 'work-loop:goals-rank',
   goalsConfirm: 'work-loop:goals-confirm',
   goalsSetDir: 'work-loop:goals-set-dir',
+  triageRunStart: 'work-loop:triage-run-start',
+  triageRunStop: 'work-loop:triage-run-stop',
+  triageRunReview: 'work-loop:triage-run-review',
 } as const;

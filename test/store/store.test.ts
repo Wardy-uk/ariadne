@@ -120,7 +120,13 @@ describe('the store', () => {
     // time_intervals and time_state (18 Dec 2026) hold the clocks' intervals (a clock, a step or stage name, a card's kind,
     // times) and the heartbeat: no tool call text and nothing a step wrote.
     // start_queue (21 Dec 2026) is Nick's queued Starts: a planned job's project and id, whether it was Start anyway, when, and its place.
-    expect(tables).toEqual(['accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'start_queue', 'step_runs', 'time_intervals', 'time_state', 'workspaces']);
+    // triage_runs and triage_run_items (29 Dec 2026) hold a triage run's limits, state and each key's outcome as JSON: no tool call text.
+    expect(tables).toEqual([
+      'accounts', 'approvals', 'dismissals', 'feedback', 'jobs', 'project_switches', 'safety_checks', 'sqlite_sequence', 'start_queue', 'step_runs',
+      'time_intervals', 'time_state', 'triage_run_items', 'triage_runs', 'workspaces',
+    ]);
+    expect(columns('triage_runs')).toEqual(['id', 'created_at', 'json']);
+    expect(columns('triage_run_items')).toEqual(['run_id', 'key', 'position', 'json']);
     expect(columns('start_queue')).toEqual(['project', 'planned_id', 'anyway', 'at', 'wont', 'position']);
     expect(columns('time_intervals')).toEqual(['id', 'job_id', 'step', 'stage', 'clock', 'start', 'end', 'kind', 'ref']);
     expect(columns('safety_checks')).toEqual([

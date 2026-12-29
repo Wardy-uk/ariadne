@@ -10,7 +10,7 @@ import type { RiskRecord } from './risk.js';
 import type { SignInHold } from './signin.js';
 import type { RepoTests } from './repotests.js';
 import type { Breach, JobLimits, JobMeasure, LimitKind, SizeMeasure } from './size.js';
-import type { TriageVerdict } from './triage.js';
+import type { TriageVerdict, Verdict as VerdictWord } from './triage.js';
 
 /** The board's columns. */
 export type Stage = 'queued' | 'understanding' | 'plan' | 'building' | 'review' | 'pr' | 'done';
@@ -409,8 +409,9 @@ export interface Job {
    */
   lean?: boolean;
   /**
-   * Set only by a bulk run's triage (nothing sets it yet): a bulk triage never carries a code fix on into a build, whatever its
-   * verdict (`triageCarriesOn`). Only where true; read `?? false`.
+   * Set only by a triage run's jobs (src/runner/triagerun.ts): a bulk triage never carries a code fix on into a build, whatever its
+   * verdict (`triageCarriesOn`), and drafts no Jira card at its verdict (the run's Approve does, `TriageVerdictApproved`). Only
+   * where true; read `?? false`.
    */
   bulk?: true;
   /**
@@ -423,6 +424,12 @@ export interface Job {
    * start. Only where true; read `?? false`.
    */
   carryLater?: true;
+  /**
+   * Nick approved a bulk run's triage verdict from the run's review list (`TriageVerdictApproved`), which is what drafts its
+   * Jira card. `original` is the verdict word and next step as the triage wrote them, only when he corrected them (the outcome
+   * then holds his). Only where set; read `?? null`.
+   */
+  triageReview?: { at: string; by: string; original: { verdict: VerdictWord; nextStep: string } | null };
   /**
    * The risk tier (src/core/risk.ts): the plan's proposal (shown only), the tier ARIADNE decided from the files the branch
    * changes after build and each fix (never from size or a model's word), and what happened after it (findings, fix

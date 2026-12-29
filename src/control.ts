@@ -23,6 +23,8 @@ import { type HandoverFile, readHandover } from './runner/handover.js';
 import { type ItemEdit, type MoveAnswer, type Projects, projectsDir } from './runner/projects.js';
 import type { Deploy } from './runner/deploy.js';
 import type { Runner } from './runner/runner.js';
+import type { TriageRuns } from './runner/triagerun.js';
+import { triageRunsPanelOf } from './app/triageRunView.js';
 import type { UpNext } from './runner/upnext.js';
 import type { Store } from './store/store.js';
 import { type UpdateView, updateLine } from './core/appupdate.js';
@@ -44,6 +46,8 @@ export interface ControlExtras {
   exec?: Exec;
   /** Add a repo, as the window's Add a repo does (by a clone URL, or a folder already cloned). Returns what to say. */
   addRepo?: (source: { url: string } | { folder: string }, kind: 'business' | 'personal') => Promise<string>;
+  /** Triage runs (the desktop app's): `ctl triage-run start|stop|list|approve|skip`. None in the dev host. */
+  triageRuns?: TriageRuns;
 }
 
 /** A control command: the line as typed, where it comes from (ctl's laptop unless said), and the tier the caller claims. */
@@ -186,6 +190,29 @@ export function control(
         case 'goals':
           // Each goal's rank, progress, next job and waiting count. It only reads: goals are made and ranked in their notes.
           return projects ? projects.goalsText() : 'goals are not set up here';
+        case 'triage-run': {
+          // `triage-run start <max-tickets> <max-spend> <KEY>...`, `stop`, `approve|skip <run> <KEY>`, and `list` (the default).
+          // Jira is only read; approving drafts the verdict's card once no run goes, and writes nothing.
+          const runs = extras.triageRuns;
+          if (!runs) return 'triage runs are in the app, not the dev host';
+          const sub = arg(0) || 'list';
+          if (sub === 'start') {
+            if (rest.length < 4) return 'usage: triage-run start <max-tickets> <max-spend> <KEY>...';
+            const said = runs.start(rest.slice(3).join(' '), arg(1), arg(2));
+            return 'refused' in said ? said.refused : `started ${said.id}: it reads each ticket, then triages them oldest first`;
+          }
+          if (sub === 'stop') return runs.stop() ?? 'stopped: a job already running is left to finish';
+          if (sub === 'approve' || sub === 'skip') {
+            if (rest.length !== 3) return `usage: triage-run ${sub} <run> <KEY>`;
+            return (sub === 'approve' ? runs.approve(arg(1), arg(2)) : runs.skip(arg(1), arg(2))) ?? `${sub === 'approve' ? 'approved' : 'skipped'} ${arg(2).toUpperCase()}`;
+          }
+          if (sub !== 'list') return 'usage: triage-run start|stop|list|approve|skip';
+          const panel = triageRunsPanelOf(store.triageRuns(), (id) => store.triageItems(id), store.allJobs(), (id) => store.runsFor(id), null);
+          if (panel.runs.length === 0) return 'no triage runs';
+          return panel.runs
+            .map((r) => [`${r.id}  ${r.line}`, ...r.rows.map((x) => `  ${x.key}  ${x.outcome}${x.decided ? `  [${x.decided}]` : ''}${x.jobId ? `  ${x.jobId}` : ''}`)].join('\n'))
+            .join('\n');
+        }
         case 'deploy': {
           // The deploy after a merge: `deploy <job> yes` (also Retry and Deploy now) or `deploy <job> not-now`. The
           // second word tells it from `deploy <repo> <sha>`: a sha is hex, and these words aren't.
