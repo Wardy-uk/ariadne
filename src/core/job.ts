@@ -409,9 +409,9 @@ export interface Job {
    */
   lean?: boolean;
   /**
-   * Set only by a triage run's jobs (src/runner/triagerun.ts): a bulk triage never carries a code fix on into a build, whatever its
-   * verdict (`triageCarriesOn`), and drafts no Jira card at its verdict (the run's Approve does, `TriageVerdictApproved`). Only
-   * where true; read `?? false`.
+   * Set only by a triage run's jobs (src/runner/triagerun.ts): a bulk triage carries a code fix on into a build only once Nick has
+   * approved its verdict (`triageCarriesOn`), and drafts no Jira card at its verdict (the run's Approve does,
+   * `TriageVerdictApproved`, which also carries a code fix on). Only where true; read `?? false`.
    */
   bulk?: true;
   /**
@@ -580,13 +580,15 @@ export function isTriaged(job: Job): boolean {
 
 /**
  * Whether a triage's code fix carries on into a ticket job: a triage that ended with a `code-fix` verdict, on one ticket, that
- * isn't a bulk run's and hasn't carried on already. The one test the machine (which emits `StartFromTriage`) and the runner
- * (which runs it, and so can't start a second job on a replay) share. Nothing else decides single-ticket: `bulk` does.
+ * hasn't carried on already. A single ticket's carries on at its verdict; a bulk run's only once Nick has approved it from the
+ * run's review list (`triageReview`), so a verdict he hasn't approved, or one he skipped, never starts a job. The verdict it
+ * tests is the approved one, so a correction away from code-fix stops it and one to code-fix starts it. The one test the machine
+ * (which emits `StartFromTriage`) and the runner (which runs it, and so can't start a second job on a replay) share.
  */
 export function triageCarriesOn(job: Job): boolean {
   return (
     job.kind === 'triage' &&
-    job.bulk !== true &&
+    (job.bulk !== true || (job.triageReview ?? null) !== null) &&
     job.ticketKey !== null &&
     job.outcome?.kind === 'verdict' &&
     job.outcome.verdict.verdict === 'code-fix' &&

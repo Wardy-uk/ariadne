@@ -375,6 +375,32 @@ describe('the review list (check 10)', () => {
     expect(w.runs.correct('run-1', 'ND-30', '  ', undefined)).toMatch(/Type the next step/);
   });
 
+  it('approving a code fix carries on only that ticket: its own which-repo card, no job yet, nothing for a corrected-away or skipped one (checks 1, 3, 4 and 6)', async () => {
+    const w = await world({ understand: [verdict()] }, tickets);
+    started(w, 'ND-12 ND-20 ND-30');
+    await ended(w);
+    await until('every job done', () => ticketJobs(w).length === 3 && ticketJobs(w).every((j) => j.stage === 'done'), w);
+    // Before any approval nothing carries on: no card, no job, nothing handed on.
+    expect(ticketJobs(w).every((j) => j.waiting === null && (j.handedOn ?? null) === null)).toBe(true);
+
+    expect(w.runs.approve('run-1', 'ND-12')).toBeNull();
+    expect(w.runs.correct('run-1', 'ND-20', 'Reply with the export steps.', 'reply')).toBeNull();
+    expect(w.runs.skip('run-1', 'ND-30')).toBeNull();
+
+    // This world has no product port, so the repo isn't certain: the approved code fix asks which repo, on its own job only.
+    await until('the which-repo card on ND-12', () => w.store.getJob('job-nd-12')?.waiting?.kind === 'triage-repo', w);
+    await new Promise((r) => setTimeout(r, 300));
+    expect(w.store.getJob('job-nd-20')?.waiting).toBeNull();
+    expect(w.store.getJob('job-nd-30')?.waiting).toBeNull();
+    expect(w.store.getJob('job-nd-30')?.triageReview).toBeUndefined();
+    // Still a triage run's jobs only: no ticket job was added for any of them, and nothing was written to Jira.
+    expect(w.store.allJobs().filter((j) => j.kind === 'ticket')).toEqual([]);
+    expect(w.store.getJob('job-nd-12')?.handedOn ?? null).toBeNull();
+    expect(w.twg.forbidden).toEqual([]);
+    // Approving the same row again is refused, so no second card or start.
+    expect(w.runs.approve('run-1', 'ND-12')).toMatch(/already been decided/);
+  });
+
   it('approving while a run is going only records it: the card is drafted when the run ends', async () => {
     const w = await world({ understand: [verdict(), verdict({ sleepMs: 1500 })] }, { 'ND-12': todo(1), 'ND-20': todo(2) });
     started(w, 'ND-12 ND-20');

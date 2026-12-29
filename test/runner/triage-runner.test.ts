@@ -136,7 +136,7 @@ describe('a triage job drafts only its verdict write (claim never proposed)', ()
     it(`${key}: nothing is read or written before the verdict, then one ${kind} card waits, written once only when approved`, async () => {
       const t = twg();
       const runner = await startRunner({ understand: [{ sleepMs: 400, write: { '.work-loop/verdict.md': GOOD } }] }, { exec: t.exec });
-      // `bulk`: this test is about the verdict's own Jira card, so the code fix must not carry on into a build or ask a repo.
+      // `bulk`: this test is about the verdict's own Jira card, so the code fix does not carry on at its verdict, only once approved.
       await runner.add({ id: 'job-1', request: `Triage ${key}`, kind: 'triage', ticketKey: key, repoPath: '', baseBranch: '', bulk: true });
       await until('understand to run', () => jobOf().step === 'understand');
       // At start: no claim card, no read, no twg call at all.
@@ -167,7 +167,12 @@ describe('a triage job drafts only its verdict write (claim never proposed)', ()
       expect(t.created()[0]?.args).toContain(key);
       if (key.startsWith('NT-')) expect(t.created()[0]?.args).toContain('--internal');
       else expect(t.created()[0]?.args).not.toContain('--internal');
+      // Approving the bulk code fix also carried it on: no product port here, so the repo isn't certain and one card asks (its
+      // own gate, apart from the write). Not now drops it, and nothing else waits.
+      expect(jobOf().waiting?.kind).toBe('triage-repo');
+      expect(runner.dispatch('job-1', { type: 'TriageRepoLater' })).toBeNull();
       expect(waitsOnYou(jobOf())).toBe(false);
+      expect((stores[stores.length - 1] as Store).allJobs().filter((j) => j.kind === 'ticket')).toEqual([]);
     });
   }
 });
@@ -451,6 +456,51 @@ describe('a single-ticket code fix carries on into a ticket job (24 Dec 2026)', 
     expect(jobOf().handedOn ?? null).toBeNull();
     expect(jobOf().jiraWrites).toEqual([]);
     expect(jobOf().bulk).toBe(true);
+  });
+
+  it('an approved bulk code fix starts one ticket job, once: a second approval, a replay and a restart add no other; corrected away it starts none', async () => {
+    writeRepos(['Prod'], []);
+    const runner = await startRunner({ understand: [verdict(GOOD), verdict(GOOD), BRIEF('no')] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await runner.add({ id: 'job-1', request: 'Triage ND-7', kind: 'triage', ticketKey: 'ND-7', repoPath: '', baseBranch: '', bulk: true });
+    await until('the triage to end', () => jobOf().stage === 'done');
+    await sleep(300);
+    // Not approved yet: nothing started.
+    expect(jobs().filter((j) => j.kind === 'ticket')).toHaveLength(0);
+
+    expect(runner.dispatch('job-1', { type: 'TriageVerdictApproved', by: 'Nick Ward' })).toBeNull();
+    await until('the ticket job', () => ticketJob() !== undefined);
+    await until('handedOn', () => jobOf().handedOn != null);
+    const ticket = ticketJob() as Job;
+    expect(ticket).toMatchObject({ kind: 'ticket', ticketKey: 'ND-7', baseBranch: 'main' });
+    expect(ticket.repoPath.replace(/\\/g, '/')).toBe(repo.replace(/\\/g, '/'));
+    expect(ticket.request).toContain('Hand it to the dev team.');
+    expect(jobOf().handedOn).toEqual({ jobId: ticket.id, repoName: 'scratch' });
+    expect(jobOf().waiting).toBeNull();
+    // The verdict's Jira card is its own, apart from the ticket job's claim cards, and is not yet written.
+    expect(jobOf().jiraWrites.map((w) => w.id)).toEqual(['verdict-1']);
+    expect(jobOf().jiraWrites[0]?.state).toBe('proposed');
+
+    // A second approval is refused, and a restart (which looks for a bulk code fix to carry on) adds nothing.
+    expect(runner.dispatch('job-1', { type: 'TriageVerdictApproved', by: 'Nick Ward' })).toMatch(/already been approved/);
+    runner.stop();
+    await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await sleep(500);
+    expect(jobs().filter((j) => j.kind === 'ticket')).toHaveLength(1);
+    expect(jobOf().handedOn?.jobId).toBe(ticket.id);
+  });
+
+  it('a bulk code fix corrected to a reply when approved starts no ticket job', async () => {
+    writeRepos(['Prod'], []);
+    const runner = await startRunner({ understand: [verdict(GOOD)] }, { exec: twg().exec, ticketProduct: async () => 'Prod' });
+    await runner.add({ id: 'job-1', request: 'Triage ND-7', kind: 'triage', ticketKey: 'ND-7', repoPath: '', baseBranch: '', bulk: true });
+    await until('the triage to end', () => jobOf().stage === 'done');
+    expect(runner.dispatch('job-1', { type: 'TriageVerdictApproved', by: 'Nick Ward', correction: { verdict: 'reply', nextStep: 'Reply instead.' } })).toBeNull();
+    await sleep(500);
+    expect(jobs().filter((j) => j.kind === 'ticket')).toHaveLength(0);
+    expect(jobOf().waiting).toBeNull();
+    expect(jobOf().handedOn ?? null).toBeNull();
+    expect(jobOf().triageReview).toMatchObject({ by: 'Nick Ward', original: { verdict: 'code-fix', nextStep: 'Hand it to the dev team.' } });
+    expect(jobOf().outcome).toMatchObject({ verdict: { verdict: 'reply', nextStep: 'Reply instead.' } });
   });
 
   it('a restart repeats nothing: a handed-on triage adds no job, and one waiting on the card raises no second', async () => {
