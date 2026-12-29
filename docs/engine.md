@@ -127,7 +127,7 @@ it is answered or times out.
 
 ### Timers and the rest
 
-`slots` (jobs at once: a number, or a function read at each scheduling pass; 5 by default; the app reads `slots` from settings.json, 1 to 12), `now` (the clock, for tests), `autoClearEveryMs` (done jobs clear after 7 days; hourly),
+`slots` (jobs at once, 3 by default: a number, or a function read at each scheduling pass; the desktop app passes the `slots` in settings.json, 1 to 12, and runs 5 when it names none), `now` (the clock, for tests), `autoClearEveryMs` (done jobs clear after 7 days; hourly),
 `prWatchEveryMs` (is each open PR merged; 3 minutes), `deployRecheckEveryMs` (is a checkout that stopped a deploy clear now; a minute), `prMergeEveryMs`, `prMergeRecheckMs`, `mergeWatchEveryMs`,
 `mergeShaRetryMs` (reading a PR's merge state), `restartPollMs` (restart-self's wait, and `restartWhenIdle`'s, which the
 desktop's Restart to install uses) and `deployTools` (a deploy's

@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { isAbsolute, join } from 'node:path';
 import { type Budget, parseBudget } from '../core/budget.js';
 import { addressOf } from '../core/novasync.js';
-import { DEFAULT_SLOTS, MAX_SLOTS } from '../core/scheduler.js';
+import { APP_SLOTS, MAX_SLOTS } from '../core/scheduler.js';
 import { PAUSE_DEFAULT_MIN, pauseCheck, pauseOf } from '../core/pause.js';
 import { type ProjectSizeLimits, parseProjectLimits } from '../core/size.js';
 
@@ -121,11 +121,11 @@ export function pauseTimeoutMs(dataDir: string): number {
 export function slotsSetting(dataDir: string): number {
   try {
     const raw = JSON.parse(readFileSync(settingsPath(dataDir), 'utf8')) as unknown;
-    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return DEFAULT_SLOTS;
+    if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) return APP_SLOTS;
     const value = (raw as Record<string, unknown>)[SLOTS_KEY];
-    return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SLOTS ? value : DEFAULT_SLOTS;
+    return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SLOTS ? value : APP_SLOTS;
   } catch {
-    return DEFAULT_SLOTS;
+    return APP_SLOTS;
   }
 }
 

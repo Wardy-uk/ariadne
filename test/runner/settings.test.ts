@@ -212,6 +212,10 @@ describe('settings.json: the slots (sessions running at once)', () => {
     expect(slotsSetting(dir)).toBe(12);
   });
 
+  it("is what the desktop app hands the runner, read fresh at each scheduling pass", () => {
+    expect(readFileSync('src/app/main.ts', 'utf8')).toContain('slots: () => slotsSetting(dataDir)');
+  });
+
   it('ignores a value that is not a whole number from 1 to 12, and uses 5', () => {
     for (const bad of [0, -2, 13, 2.5, '4', null, true, [3]]) {
       write(JSON.stringify({ slots: bad }));
