@@ -146,6 +146,11 @@ Not in the engine, and not in the package: the window and tray, the Setup screen
 `src/app/phone.ts`), `ctl` (`src/control.ts`), `ctl deploy` (`src/runner/deploy.ts`'s `deployer`), cloning and
 adding repos (`src/runner/repos.ts`).
 
+SAiM's reads are a host's too (29 Dec 2026): from the same destinations with `actions` on, `Reporter.readsNow` asks NEURO's
+`POST /api/agents/ariadne/reads/collect` every 5 s, runs each read BY TOOL NAME (`src/runner/saimreads.ts`) and posts
+`{ copyId, ok, text }` to `/reads/:id/result`. See "SAiM reads ARIADNE" in `docs/pilot.md`, section 10. A host that wants none
+leaves out the Reporter's `reads` option.
+
 ## The screens
 
 `release/ariadne-screens` exports the board's screens for NEURO's Agents page: `JobCard` (one job's card),

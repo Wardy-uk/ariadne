@@ -2,6 +2,9 @@
 // to each destination in `<data>/destinations.json`; from those with `actions`, queued phone actions are collected
 // (every few seconds while something waits on Nick, else every minute), applied, and their results posted back.
 //
+// SAiM's reads (docs/engine.md "SAiM reads ARIADNE"): from the same destinations with `actions` on, every 5 s, NEURO's
+// pending reads are collected (a tool NAME and arguments), run by the `reads` option (runner/saimreads.ts) and posted back.
+//
 // The laptop only ever calls out: nothing here listens. A destination is an adapter by `kind` (`neuro` now; NOVA is
 // meant to come as a second kind with its own adapter, reusing the reporter, its timers and its status). Nothing that
 // goes wrong here reaches the runner: every failure becomes the destination's status ("NEURO: not reached") and the
@@ -179,6 +182,9 @@ export class Unreached extends Error {}
 /** No key under the destination's Credential Manager entry (yet): read again at the next round, never cached. */
 export class NoKey extends Unreached {}
 
+/** The destination has no reads route (a NEURO too old for them): asked again only once a minute. */
+export class NoReads extends Unreached {}
+
 /** How long a Credential Manager read may take before the round gives up on it (and the next round reads again). */
 export const CREDENTIAL_TIMEOUT_MS = 20_000;
 
@@ -214,6 +220,16 @@ export interface Adapter {
   collect(): Promise<unknown[]>;
   /** Posts an action's result: `gone` when the destination won't take it now or ever (already has it, no such action). */
   result(id: number, r: ActionResult): Promise<'posted' | 'gone'>;
+  /** SAiM's reads: the pending ones, each handed over once; `catalogue` goes with it only when the destination has none. */
+  collectReads?(catalogue: unknown[] | null): Promise<{ reads: unknown[]; needCatalogue: boolean }>;
+  /** Posts a read's answer: `gone` when the destination won't take it (expired, already answered). */
+  postRead?(id: string, answer: ReadReply): Promise<'posted' | 'gone'>;
+}
+
+/** What goes back for one read: ok, and the text (already masked and cut). */
+export interface ReadReply {
+  ok: boolean;
+  text: string;
 }
 
 export type AdapterFactory = (dest: DestinationSetting, deps: AdapterDeps) => Adapter;
@@ -299,6 +315,19 @@ export const neuroAdapter: AdapterFactory = (dest, deps) => {
       if (r.status < 200 || r.status > 299) throw new Unreached(`${dest.name} said ${r.status} to collect${said(r.json)}`);
       return Array.isArray(r.json?.actions) ? r.json.actions : [];
     },
+    async collectReads(catalogue) {
+      const r = await call('/api/agents/ariadne/reads/collect', catalogue === null ? { copyId: deps.copyId } : { copyId: deps.copyId, catalogue });
+      if (r.status === 404) throw new NoReads(`${dest.name} has no reads route: it is too old for SAiM's reads`);
+      if (r.status < 200 || r.status > 299) throw new Unreached(`${dest.name} said ${r.status} to a reads collect${said(r.json)}`);
+      return { reads: Array.isArray(r.json?.reads) ? r.json.reads : [], needCatalogue: r.json?.needCatalogue === true };
+    },
+    async postRead(id, answer) {
+      const r = await call(`/api/agents/ariadne/reads/${encodeURIComponent(id)}/result`, { copyId: deps.copyId, ok: answer.ok, text: answer.text });
+      if (r.status >= 200 && r.status <= 299) return 'posted';
+      // Expired, unknown or already answered: sending it again would never land, so it is dropped (no loop).
+      if (r.status === 400 || r.status === 404 || r.status === 409) return 'gone';
+      throw new Unreached(`${dest.name} said ${r.status} to a read's result${said(r.json)}`);
+    },
     async result(id, outcome) {
       const r = await call(`/api/agents/ariadne/actions/${id}/result`, { copyId: deps.copyId, result: outcome.result, reason: outcome.reason });
       if (r.status >= 200 && r.status <= 299) return 'posted';
@@ -334,6 +363,9 @@ export interface ReporterOptions {
   collectWaitingMs?: number;
   collectIdleMs?: number;
   timeoutMs?: number;
+  /** SAiM's reads (main.ts): the read tools to offer NEURO, and one read run by name. Without it no read is ever collected. */
+  reads?: { catalogue: () => unknown[]; run: (tool: unknown, args: unknown) => Promise<ReadReply> };
+  readsEveryMs?: number;
 }
 
 export const REPORT_DEBOUNCE_MS = 1000;
@@ -341,6 +373,11 @@ export const REPORT_EVERY_MS = 60_000;
 export const COLLECT_WAITING_MS = 5000;
 export const COLLECT_IDLE_MS = 60_000;
 export const CALL_TIMEOUT_MS = 10_000;
+export const READS_EVERY_MS = 5000;
+/** How often a destination with no reads route is asked again. */
+export const READS_IDLE_MS = 60_000;
+/** How long an answer NEURO hasn't taken is kept to post again (NEURO forgets a read after a minute). */
+const READ_KEEP_MS = 2 * 60_000;
 
 interface Live {
   setting: DestinationSetting;
@@ -350,6 +387,12 @@ interface Live {
   unposted: Map<number, ActionResult>;
   /** What this destination's actions came to, by its own ids (each destination numbers its actions from 1). */
   applied: Map<number, ActionResult>;
+  /** Send the read catalogue with the next reads collect: at first, and whenever the destination says it holds none. */
+  sendCatalogue: boolean;
+  /** The reads already run (by the destination's id), so one handed over twice is never run twice. */
+  readsRun: Set<string>;
+  /** Answers not posted yet, with when they were made. */
+  readsUnposted: Map<string, { answer: ReadReply; at: number }>;
 }
 
 /** How many applied actions are remembered, so one handed over twice is never applied twice. */
@@ -362,6 +405,8 @@ export class Reporter {
   private debounce: unknown = null;
   private reportTimer: unknown = null;
   private collectTimer: unknown = null;
+  private readTimer: unknown = null;
+  private reading = false;
   private collectDueAt = 0;
   private reporting = false;
   private reportAgain = false;
@@ -419,6 +464,9 @@ export class Reporter {
           status: { ...(old?.status ?? { name: setting.name, kind: setting.kind, reached: null, why: null, lastOkAt: null }), credential: setting.credential },
           unposted: old?.unposted ?? new Map(),
           applied: old?.applied ?? new Map(),
+          sendCatalogue: old?.sendCatalogue ?? true,
+          readsRun: old?.readsRun ?? new Set(),
+          readsUnposted: old?.readsUnposted ?? new Map(),
         };
       });
     }
@@ -426,9 +474,11 @@ export class Reporter {
     if (!this.started) return;
     this.clear('reportTimer');
     this.clear('collectTimer');
+    this.clear('readTimer');
     if (this.live.length === 0) return;
     this.changed();
     this.scheduleCollect(0);
+    this.scheduleReads(0);
   }
 
   /** ARIADNE's state changed: report within the debounce, and collect soon if something now waits on Nick. Never throws. */
@@ -464,9 +514,10 @@ export class Reporter {
     this.clear('debounce');
     this.clear('reportTimer');
     this.clear('collectTimer');
+    this.clear('readTimer');
   }
 
-  private clear(which: 'debounce' | 'reportTimer' | 'collectTimer'): void {
+  private clear(which: 'debounce' | 'reportTimer' | 'collectTimer' | 'readTimer'): void {
     if (this[which] !== null) this.timers.clearTimeout(this[which]);
     this[which] = null;
   }
@@ -587,6 +638,66 @@ export class Reporter {
       this.collecting = false;
       if (!this.stopped) {
         this.scheduleCollect(this.safeWaiting() ? (this.opts.collectWaitingMs ?? COLLECT_WAITING_MS) : (this.opts.collectIdleMs ?? COLLECT_IDLE_MS));
+      }
+    }
+  }
+
+  private scheduleReads(ms: number): void {
+    this.clear('readTimer');
+    if (this.stopped || !this.opts.reads || !this.live.some((l) => l.setting.actions && l.adapter.collectReads)) return;
+    this.readTimer = this.timers.setTimeout(() => {
+      this.readTimer = null;
+      void this.readsNow();
+    }, ms);
+  }
+
+  /**
+   * One round of SAiM's reads, from each destination with actions on: its unposted answers first, then its pending reads
+   * (the catalogue sent along when it holds none), each run once and answered. A failure here is never the destination's
+   * status (the report and collect rounds say whether it is reached) and never reaches the runner: the next round tries again.
+   */
+  async readsNow(): Promise<void> {
+    const reads = this.opts.reads;
+    if (this.stopped || this.reading || !reads) return;
+    this.reading = true;
+    let next = this.opts.readsEveryMs ?? READS_EVERY_MS;
+    try {
+      for (const live of this.live.filter((l) => l.setting.actions && l.adapter.collectReads && l.adapter.postRead)) {
+        try {
+          await this.postReads(live);
+          const got = await live.adapter.collectReads!(live.sendCatalogue ? reads.catalogue() : null);
+          live.sendCatalogue = got.needCatalogue;
+          const fresh = got.reads.flatMap((r) => {
+            const { id, tool, args } = (r !== null && typeof r === 'object' ? r : {}) as { id?: unknown; tool?: unknown; args?: unknown };
+            if (typeof id !== 'string' || !/^[\w.:-]{1,80}$/.test(id) || live.readsRun.has(id)) return [];
+            live.readsRun.add(id); // before the next one of the batch: the same id twice is run once
+            return [{ id, tool, args }];
+          });
+          while (live.readsRun.size > APPLIED_KEPT) live.readsRun.delete(live.readsRun.values().next().value as string);
+          await Promise.all(
+            fresh.map(async (r) => {
+              const answer = await reads.run(r.tool, r.args).catch((err: unknown) => ({ ok: false, text: `error: ${err instanceof Error ? err.message : String(err)}`.slice(0, 300) }));
+              live.readsUnposted.set(r.id, { answer, at: this.now().getTime() });
+            }),
+          );
+          await this.postReads(live);
+        } catch (err) {
+          if (err instanceof NoReads) next = Math.max(next, READS_IDLE_MS);
+        }
+      }
+    } finally {
+      this.reading = false;
+      this.scheduleReads(next);
+    }
+  }
+
+  /** Posts each read answer not yet taken; a refused one (expired, answered) is dropped, one not reached stays for the next round. */
+  private async postReads(live: Live): Promise<void> {
+    for (const [id, held] of [...live.readsUnposted]) {
+      if (this.now().getTime() - held.at > READ_KEEP_MS) live.readsUnposted.delete(id);
+      else {
+        await live.adapter.postRead!(id, held.answer);
+        live.readsUnposted.delete(id);
       }
     }
   }

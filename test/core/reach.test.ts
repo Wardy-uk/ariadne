@@ -36,6 +36,19 @@ describe('the rule table', () => {
     for (const id of ids) if (allowed('chat', id)) expect(RULES[id].tier).toBe('read');
   });
 
+  it("SAiM's reads (saim) have exactly the read rows the MCP server has, and no other row", () => {
+    const mcpReads = ids.filter((id) => RULES[id].tier === 'read' && allowed('mcp', id));
+    expect(mcpReads.length).toBeGreaterThan(10);
+    expect(ids.filter((id) => allowed('saim', id)).sort()).toEqual(mcpReads.sort());
+    for (const id of ids.filter((i) => RULES[i].tier !== 'read')) expect(allowed('saim', id), id).toBe(false);
+    for (const id of ids.filter((i) => RULES[i].from.length === 1)) expect(allowed('saim', id), id).toBe(false);
+    expect(refusalOf('saim', ruleOfCommand('merge', ['job-1']), 'merge', 'read')).toContain("not allowed from SAiM's reads");
+    expect(refusalOf('saim', ruleOfCommand('jobs', []), 'jobs', 'read')).toBeNull();
+    expect(refusalOf('saim', null, 'nonsense', 'read')).toContain("isn't a command");
+    // The HTTP control endpoint never takes the word saim: it is in-process only (an unknown source counts as the chat).
+    expect(readFileSync('src/control.ts', 'utf8')).not.toContain("'saim'");
+  });
+
   it('every ctl verb has a row, and ctl and the MCP server both go through it (control.ts and mcp.ts read the table)', () => {
     const control = readFileSync('src/control.ts', 'utf8');
     // control.ts's `case` labels, less answersOf's wait kinds (not verbs) and the three whose row depends on the next word.
