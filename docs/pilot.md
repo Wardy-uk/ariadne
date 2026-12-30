@@ -604,6 +604,15 @@ an instruction: nothing read this way presses a card or counts as you asking for
 collect, and again whenever NEURO says it holds none (after a NEURO restart). With ARIADNE closed or the laptop asleep nothing
 is collected and SAiM says so. Tests: `test/runner/saimreads.test.ts`.
 
+**"ariadne has never reported" (diagnosed 29 Dec 2026): a NEURO-side lookup, not a fault in ARIADNE.** NEURO files each copy's
+report under the source id `ariadne:<copyId>` (`sourceFor` in NEURO's `backend/services/agents-board.js`), and `board({ source })` looks that id up by exact match, so a bare `ariadne` can never match and
+answers `ariadne has never reported`. On this side the destination has `actions: true`, the `ariadne-neuro` credential is
+present, `report` and `reads/collect` answer on NEURO (403 without a key, not 404), and a report built from this laptop's real
+jobs, projects, goals and repos passes both `checkReport` and NEURO's own `validateReport`. So nothing in `report.ts` or the
+reporter changes (the report still carries titles, states, waits and links only). To see what NEURO holds, read
+`GET /api/agents/board` as the owner and look at `sources[].id`, or ask for `source=ariadne:<copyId>`. Not proved live: the
+board itself is owner-only and ARIADNE's login is refused there, so which request produced the line was not seen.
+
 ## Updates
 
 ARIADNE looks for a newer release when it starts and every hour, with your gh sign-in, and downloads it in the
