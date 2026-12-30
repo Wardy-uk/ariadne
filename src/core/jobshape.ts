@@ -66,15 +66,34 @@ export function splitWarning(request: string): string | null {
 }
 
 const ESCAPE_HATCH = [
-  /\bstop\s+(?:at|on|after)\s+(?:a|the|any)\s+clean\s+(?:part\s+)?boundar(?:y|ies)\b/i,
-  /\bif\s+(?:it|you|the\s+(?:agent|job|work))\s+(?:can\s?not|can't|cannot|could\s+not|couldn't|does\s+not|doesn't|do\s+not|don't)\s+fit\b[^.\n]{0,40}\bstop\b/i,
+  /\bstop\s+(?:at|on|after)\s+(?:(?:a|the|any)\s+)?(?:clean\s+)?(?:part\s+)?boundar(?:y|ies)\b/i,
+  /\bif\s+(?:it|you|the\s+(?:agent|job|work))\s+(?:can\s?not|can't|cannot|could\s+not|couldn't|does\s+not|doesn't|do\s+not|don't|will\s+not|won't|would\s+not|wouldn't)\s+fit\b[^.\n]{0,40}\bstop\b/i,
 ];
 /** Where the remainder goes: a follow-up job, or the rest going to some named job or item. */
-const NAMES_REMAINDER = /\bfollow[- ]?ups?\b|\b(?:remainder|rest|remaining\s+(?:parts?|work|items?))\b[^.\n]{0,60}\b(?:goes|go|moves?|becomes?|belongs|is\s+added|are\s+added|is\s+handled|are\s+handled)\b[^.\n]{0,60}\b(?:job|item|[A-Z]{1,2}\d+)\b/i;
+const NAMES_REMAINDER = /\bfollow[- ]?ups?\b|\b(?:remainder|rest|remaining\s+(?:parts?|work|items?))\b[^.\n]{0,60}\b(?:goes|go|moves?|becomes?|belongs|is\s+added|are\s+added|is\s+handled|are\s+handled)\b[^.\n]{0,60}\b(?:job|item|[A-Z]{1,2}\d+)\b/gi;
+/** A negation: "no follow-up", "do not make a follow-up", "the rest does not go to a job". */
+const NEGATION = /\b(?:no|not|never|without|nor|nothing)\b|n't\b/i;
+
+/** Curly quotes read as straight ones, as a pasted brief has them. */
+function plain(request: string): string {
+  return request.replace(/[‘’]/g, "'");
+}
 
 /** Whether a request carries the escape-hatch wording. */
 export function hasEscapeHatch(request: string): boolean {
-  return ESCAPE_HATCH.some((re) => re.test(request));
+  const text = plain(request);
+  return ESCAPE_HATCH.some((re) => re.test(text));
+}
+
+/** Whether the request sends the remainder somewhere: a mention of a follow-up counts only when its own clause doesn't negate it. */
+function namesRemainder(request: string): boolean {
+  const text = plain(request);
+  for (const m of text.matchAll(NAMES_REMAINDER)) {
+    const before = text.slice(0, m.index);
+    const clause = before.slice(Math.max(before.lastIndexOf('.'), before.lastIndexOf(';'), before.lastIndexOf(','), before.lastIndexOf(':'), before.lastIndexOf('\n')) + 1);
+    if (!NEGATION.test(clause + m[0])) return true;
+  }
+  return false;
 }
 
 /**
@@ -82,7 +101,7 @@ export function hasEscapeHatch(request: string): boolean {
  * names no follow-up for the remainder; null when it has none of that wording or names where the remainder goes.
  */
 export function escapeHatchRefusal(request: string): string | null {
-  if (!hasEscapeHatch(request) || NAMES_REMAINDER.test(request)) return null;
+  if (!hasEscapeHatch(request) || namesRemainder(request)) return null;
   return (
     'The request lets the agent stop at a part boundary if it cannot fit, but names no follow-up job for the remainder: that leaves a silent gap. ' +
     'Name where the rest goes (a follow-up job), or split the job into one job per part, each depending on the one before. ' +
