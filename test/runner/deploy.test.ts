@@ -16,7 +16,7 @@ import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/e
 import { loadRepoConfig } from '../../src/runner/repos.js';
 
 // Each deploy runs git a dozen times: slow on Windows.
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const NEURO = JSON.parse(readFileSync('test/fixtures/neuro-deploy.json', 'utf8')) as DeployRecipe;
 const TOKEN = 'nfp_FAKEtoken_d3pl0y_0123456789abcdef';

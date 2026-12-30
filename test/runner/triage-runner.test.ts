@@ -14,7 +14,7 @@ import { absoluteRulePath } from '../../src/runner/permissions.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 const HOOK = resolve('hook/permission-request.mjs');

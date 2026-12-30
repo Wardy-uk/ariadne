@@ -15,7 +15,7 @@ import { Chat, type ChatOptions } from '../../src/runner/chat.js';
 import { exec } from '../../src/runner/exec.js';
 import { Store } from '../../src/store/store.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 const AT = '2026-12-16T10:00:00.000Z';

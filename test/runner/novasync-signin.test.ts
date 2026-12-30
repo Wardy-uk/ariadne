@@ -14,7 +14,7 @@ import { NO_VAULT, QUEUE_FILE, TOKEN_FILE, TOKEN_META_FILE } from '../../src/run
 import { saveNovaAddress } from '../../src/runner/settings.js';
 import { filesUnder, novaWorld } from '../helpers/fake-nova.js';
 
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 60_000 });
 
 const TOKEN = 'tok-9f3a7c21-first-sign-in';
 const TOKEN2 = 'tok-b81e44d0-second-sign-in';

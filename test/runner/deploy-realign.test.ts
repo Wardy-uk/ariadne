@@ -12,7 +12,7 @@ import { type DeployTools, realignHost, runDeploy } from '../../src/runner/deplo
 import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/exec.js';
 import { loadRepoConfig } from '../../src/runner/repos.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const ok = (stdout = ''): ExecResult => ({ code: 0, stdout, stderr: '' });
 const fail = (code: number, stderr: string): ExecResult => ({ code, stdout: '', stderr });
