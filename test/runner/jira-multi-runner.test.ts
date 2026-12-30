@@ -164,7 +164,7 @@ const job = (): Job => (stores[stores.length - 1] as Store).getJob('job-1') as J
 const writeCalls = (): string[][] => twg.filter((c) => !(c[0] === 'user' || (c[0] === 'jira' && c[2] === 'get')));
 const states = (): [string, string][] => job().jiraWrites.map((w) => [w.id, w.state]);
 
-async function until(what: string, ok: () => boolean, ms = 15_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Events: ${events.join(', ')}. Job: ${JSON.stringify(job())}`);

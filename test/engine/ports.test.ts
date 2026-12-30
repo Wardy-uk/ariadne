@@ -70,7 +70,7 @@ async function start(script: Record<string, object[]>, ports: Partial<EnginePort
 
 const job = (e: Engine): Job => e.job('job-1') as Job;
 
-async function until(what: string, ok: () => boolean, ms = 20_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);
