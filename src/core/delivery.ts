@@ -59,13 +59,16 @@ export function deliveryMissing(step: string): string {
 
 const NONE = /^(none|nothing|n\/a|no|-|—)\.?$/i;
 // "<item> | <status> | <detail>"; the first pipe that is followed by a status word ends the item's own text.
-const ITEM = /^\s*(?:[-*]\s+)?(?:\d+[.)]\s+)?(.+?)\s*\|\s*(met|partly met|partly|partial|not met|unmet|not built)\s*(?:\|\s*(.*?))?\s*$/i;
-const STOPPED = /^[\s*_>-]*(stopped at|not built)[\s*_]*:[\s*_]*(.*?)[\s*_]*$/i;
+// After the status: the next pipe, or a colon or a dash (a builder's "not met - why"), then the detail; or nothing.
+const ITEM = /^\s*(?:[-*]\s+)?(?:\d+[.)]\s+)?(.+?)\s*\|\s*(partially met|partly met|partially|partly|partial|not met|unmet|not built|met)\b\s*(?:(?:\||:|[-–—]\s)\s*(.*?))?\s*$/i;
+// "Stopped at: x" or "Stopped at x" (no colon); "Not built" only with its colon, as it is also plain words.
+const STOPPED = /^[\s*_>-]*(?:stopped at\b:?|not built:)[\s*_]*(.*?)[\s*_]*$/i;
+const TABLE_RULE = /^[\s|:-]*$/;
 
 function statusOf(word: string): DeliveryStatus {
   const w = word.toLowerCase();
   if (w === 'met') return 'met';
-  return w === 'partly met' || w === 'partly' || w === 'partial' ? 'partly' : 'not-met';
+  return w === 'partly met' || w === 'partially met' || w === 'partly' || w === 'partially' || w === 'partial' ? 'partly' : 'not-met';
 }
 
 /** The paths (or test files) a detail names: words with a slash or a file extension, without line numbers or trailing punctuation. */
@@ -96,15 +99,20 @@ function inDiff(named: string, changed: readonly string[]): boolean {
 export function parseDelivery(md: string, changed: readonly string[] | null): DeliveryRead {
   const items: DeliveryItem[] = [];
   const stopped: string[] = [];
+  const unreadable: string[] = [];
   for (const line of md.split(/\r?\n/)) {
     const s = STOPPED.exec(line);
     if (s) {
-      const v = (s[2] ?? '').trim();
+      const v = (s[1] ?? '').trim();
       if (v !== '' && !NONE.test(v)) stopped.push(v);
       continue;
     }
     const m = ITEM.exec(line);
-    if (!m) continue;
+    if (!m) {
+      // A line that looks like an item (it has a pipe) but names no status is never read as met: the report is held.
+      if (line.includes('|') && !TABLE_RULE.test(line)) unreadable.push(line.trim());
+      continue;
+    }
     const status = statusOf(m[2] ?? '');
     const detail = (m[3] ?? '').trim();
     const files = status === 'met' ? namedFiles(detail) : [];
@@ -115,6 +123,10 @@ export function parseDelivery(md: string, changed: readonly string[] | null): De
       else if (missing.length > 0) unverified = `it names ${missing.join(', ')}, not in the PR's diff`;
     }
     items.push({ text: (m[1] ?? '').trim(), status, detail, files, unverified });
+  }
+  if (unreadable.length > 0) {
+    const shown = unreadable.slice(0, 3).map((l) => `"${l.length > 120 ? `${l.slice(0, 120)}…` : l}"`).join(', ');
+    return { error: `delivery.md has a line with no status: ${shown}. Each item is "<n>. <item> | met | <file or test>" (or "partly met" / "not met" with why): fix it, then Resume` };
   }
   if (items.length === 0) {
     return { error: 'delivery.md has no Done-when line: write one per item as "1. <item> | met | <file or test>" (or "partly met" / "not met" with why), then Resume' };
