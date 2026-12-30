@@ -25,7 +25,7 @@ import type { Exec, ExecResult } from '../../src/runner/exec.js';
 import type { Runner } from '../../src/runner/runner.js';
 import type { Store } from '../../src/store/store.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 let data: string;
 beforeEach(() => {

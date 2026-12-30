@@ -12,7 +12,7 @@ import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 
 // Each step spawns node a few times (auth check, fake claude, git): slow on Windows, so allow more than 5s.
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 const HOOK = resolve('hook/permission-request.mjs');

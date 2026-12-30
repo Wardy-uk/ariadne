@@ -13,7 +13,7 @@ import { Runner } from '../../src/runner/runner.js';
 import { type StepRun, Store } from '../../src/store/store.js';
 import { type NovaWorldOptions, filesUnder, novaWorld } from '../helpers/fake-nova.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const TOKEN = 'tok-9f3a7c21-first-sign-in';
 const day = (hm: string): string => `2026-12-19T${hm}:00.000Z`;

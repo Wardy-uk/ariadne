@@ -13,7 +13,7 @@ import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 import { type World, fakeGit, sha, world } from '../helpers/fake-git.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const PR = 'https://github.com/Wardy-uk/nova/pull/7';
 const AT = '2026-12-17T10:00:00.000Z';

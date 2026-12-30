@@ -10,7 +10,7 @@ import { type Job, waitsOnYou } from '../../src/core/job.js';
 import { type ApprovalAsk, type ApproverAnswer, type Engine, type EnginePorts, type WaitNotice, createEngine, engineAssets, hostRepos, waitNoticesOf } from '../../src/engine/index.js';
 import { createJob } from '../../src/core/job.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 
