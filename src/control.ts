@@ -5,6 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { costCsv, costJobOf, costText, costView, jobCostText, jobCostView, parsePeriod } from './core/cost.js';
 import { frictionCsv, frictionText, frictionView } from './core/friction.js';
 import { FILE_MAX_CHARS, JOB_FILES, maskText } from './core/chat.js';
+import { decisionLine, partialHeld, partialLine, partialOf, unmetOf, unverifiedOf } from './core/delivery.js';
 import { type Job, holdsOf, restartHeld, waitsOnYou } from './core/job.js';
 import { type ClaudeStep, type JobEvent, PR_OPEN_QUESTION, describeWait } from './core/machine.js';
 import { extrasOf } from './core/multirepo.js';
@@ -20,6 +21,7 @@ import { type ExtraRoute, tallyApprovals } from './runner/approvals.js';
 import { type ConfigFile, readConfig, setFeedbackField, setRepoField } from './runner/configedit.js';
 import type { Exec } from './runner/exec.js';
 import { type HandoverFile, readHandover } from './runner/handover.js';
+import { notBuiltReport } from './runner/notbuilt.js';
 import { type ItemEdit, type MoveAnswer, type Projects, projectsDir } from './runner/projects.js';
 import type { Deploy } from './runner/deploy.js';
 import type { Runner } from './runner/runner.js';
@@ -438,6 +440,24 @@ export function control(
           // the app knows one.
           if (arg(1) !== 'handoff' && arg(1) !== 'carry-on') return 'usage: size <job> handoff|carry-on';
           return send(arg(1) === 'handoff' ? { type: 'SizeHandOff' } : { type: 'SizeCarryOn', by: who() });
+        case 'accept-partial':
+          // `accept-partial <job>`: Accept as complete on a Partial job, recorded as the engineer (by name when the app knows one).
+          if (rest.length !== 1) return 'usage: accept-partial <job>';
+          return send({ type: 'PartialAccepted', by: who() });
+        case 'follow-up': {
+          // `follow-up <job>`: Add follow-up on a Partial job: one planned item for what it left undone, depending on it. Only plans.
+          if (rest.length !== 1) return 'usage: follow-up <job>';
+          if (!projects) return 'projects are not set up here';
+          const made = projects.addFollowUp(arg(0));
+          if ('refused' in made) return made.refused;
+          const said = runner.dispatch(arg(0), { type: 'FollowUpAdded', by: who(), id: made.id });
+          return said ?? `added ${made.id} to ${made.project}: it depends on ${arg(0)}, is offered and is not started`;
+        }
+        case 'not-built': {
+          // Merged jobs from before delivery accounting whose PR description says something was left out, to read by hand.
+          if (!extras.exec) return 'not-built needs gh: it runs in the app, not here';
+          return notBuiltReport(extras.exec, store.allJobs());
+        }
         case 'resume':
           return send({ type: 'Resume' });
         case 'retry-on-opus':
@@ -585,6 +605,14 @@ function describe(job: Job): string {
   const outcome = outcomeLine(job);
   if (outcome) lines.push(`    ${outcome}`);
   for (const line of overrideLines(job)) lines.push(`    ${line}`);
+  // Partial: it delivered less than its Done-when asked for. The items not met, then the claims that didn't check out and Nick's decision.
+  const partial = partialOf(job);
+  if (partial) {
+    lines.push(`    ${partialLine(partial).toUpperCase()}${partialHeld(job) ? '  (waits on you: accept-partial or follow-up)' : ''}`);
+    for (const u of unmetOf(partial)) lines.push(`      not delivered: ${u}`);
+  }
+  for (const u of unverifiedOf(job.delivery)) lines.push(`    unverified: ${u}`);
+  if (job.delivery?.decision) lines.push(`    ${decisionLine(job.delivery.decision)}`);
   if (job.cleared) lines.push(`    cleared ${job.cleared.at}${job.cleared.auto ? ' (auto)' : ''}`);
   if (job.prUrl) lines.push(`    PR: ${job.prUrl}`);
   if (job.prMerge?.state === 'conflicts') lines.push(`    conflicts with ${job.baseBranch}: ${job.prMerge.files.join(', ') || 'files not known'}`);

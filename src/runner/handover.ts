@@ -4,6 +4,7 @@
 import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { type DataGuards, NO_GUARDS, assessDataRequest, fixOffered, parseGuards } from '../core/datacard.js';
+import { type DeliveryRead, deliveryMissing, parseDelivery } from '../core/delivery.js';
 import type { StepCheck } from '../core/machine.js';
 import type { Job, StepName, Triage } from '../core/job.js';
 import { contractCheckOf, parseBriefRepos } from '../core/multimethod.js';
@@ -31,6 +32,7 @@ export type HandoverFile =
   | 'handoff.md'
   | 'update.md'
   | 'data-request.md'
+  | 'delivery.md'
   | 'friction.md';
 
 /**
@@ -41,6 +43,16 @@ export function takeFriction(folder: string): string | null {
   const text = readHandover(folder, 'friction.md');
   removeHandover(folder, 'friction.md');
   return text === null || text.trim() === '' ? null : text.trim();
+}
+
+/**
+ * The builder's Done-when report (`delivery.md`) read against the branch's real diff (`changed`: git's file list, never the agent's
+ * word). A build that left none can't end (`{ error }`); a fix that left none keeps the earlier report (null). Reads only.
+ */
+export function readDelivery(folder: string, step: StepName, changed: readonly string[]): DeliveryRead | null {
+  const md = readHandover(folder, 'delivery.md');
+  if (md === null) return step === 'build' ? { error: deliveryMissing(step) } : null;
+  return parseDelivery(md, changed);
 }
 
 /** `<data>/data-guards.json`: no file is no guards. One that doesn't read is `{ error }`, never "no guards". */

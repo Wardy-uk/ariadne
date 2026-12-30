@@ -184,6 +184,11 @@ Job ${k.id}`} onClick={() => open(k.id)}>
           )
         )}
         {serves && <span className="card-line card-serves">{serves}</span>}
+        {k.partial && (
+          <span className="card-line error" title={k.partial.title}>
+            {k.partial.line}
+          </span>
+        )}
         {k.wait && <span className="card-line card-wait">{k.wait}</span>}
         {!k.wait && k.conflicts && k.conflicts.length > 0 && (
           <span className="card-line card-files">

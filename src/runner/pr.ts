@@ -343,6 +343,14 @@ export async function prMergeState(exec: Exec, cwd: string | undefined, url: str
   return { merged: true, sha };
 }
 
+/** A GitHub PR's description, as `gh pr view --json body` has it. Reads only. Throws with why when gh fails or the PR isn't on GitHub. */
+export async function prBodyOf(exec: Exec, cwd: string | undefined, url: string): Promise<string> {
+  if (hostOf(url) !== 'github') throw new Error(`only GitHub PRs can be read for their description, not ${url}`);
+  const out = await run(exec, 'gh', ['pr', 'view', '--json', 'body', '--', url], cwd);
+  const body = (JSON.parse(out || '{}') as { body?: unknown }).body;
+  return typeof body === 'string' ? body : '';
+}
+
 /** The merge commit of a merged PR, or why it can't be read. */
 export async function mergeShaOf(exec: Exec, cwd: string | undefined, url: string): Promise<string> {
   const state = await prMergeState(exec, cwd, url);

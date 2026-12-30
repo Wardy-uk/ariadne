@@ -16,7 +16,7 @@ export type AddJobResult = { added: string; project: string } | { refused: strin
 
 export interface WindowActionDeps {
   runner: Pick<Runner, 'dispatch' | 'answerApproval' | 'markMerged' | 'mergeNow' | 'mergeWhenReady'> & Partial<Pick<Runner, 'restartNow' | 'askQuestions' | 'mergeAll'>>;
-  projects: Pick<Projects, 'setKeepGoing' | 'start' | 'add' | 'views'>;
+  projects: Pick<Projects, 'setKeepGoing' | 'start' | 'add' | 'views'> & Partial<Pick<Projects, 'addFollowUp'>>;
   /**
    * Who Carry on anyway is recorded as: the Jira account confirmed on Setup, else "you". The window's `by` is never
    * taken: the app says who answered.
@@ -64,6 +64,15 @@ export function windowActions({ runner, projects, who }: WindowActionDeps): Wind
       if (a.type === 'MergePr') return runner.mergeNow(jobId);
       if (a.type === 'MergeWhenReady') return runner.mergeWhenReady(jobId, a.on === true);
       if (a.type === 'SizeCarryOn') return runner.dispatch(jobId, { type: 'SizeCarryOn', by: who?.() ?? 'you' });
+      // A Partial job: Accept as complete is recorded under the app's account name, never the window's. Add follow-up makes the one
+      // planned item first (refused for a job already decided, so a second press adds nothing), then records it as the decision.
+      if (a.type === 'PartialAccepted') return runner.dispatch(jobId, { type: 'PartialAccepted', by: who?.() ?? 'you' });
+      if (a.type === 'AddFollowUp') {
+        if (!projects.addFollowUp) return 'Add follow-up runs only in the app';
+        const made = projects.addFollowUp(jobId);
+        if ('refused' in made) return made.refused;
+        return runner.dispatch(jobId, { type: 'FollowUpAdded', by: who?.() ?? 'you', id: made.id });
+      }
       // A finding's question is answered only here, by Nick's click: `by` is the app's, and only the choice and his words are kept.
       if (a.type === 'FindingQuestionAnswered') {
         const choice = a.choice === 'take' ? 'take' : 'answer';

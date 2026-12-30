@@ -17,7 +17,8 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, watch, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { parseBudget } from '../core/budget.js';
-import type { Job, NewJob } from '../core/job.js';
+import { type DeliveryDecision, decisionLine, followUpOf, isDecided, isPartial, partialHeld } from '../core/delivery.js';
+import { type Job, type NewJob, prNumberOf } from '../core/job.js';
 import {
   type InFlight,
   type Moscow,
@@ -827,6 +828,8 @@ export class Projects {
   private readonly errors = new Map<string, string>();
   /** Why a queued start was dropped, by skipKey, kept (in memory only) until Nick starts or queues that job again. */
   private readonly queueNotes = new Map<string, string>();
+  /** Partial jobs whose Add follow-up is being made: a second press meanwhile adds nothing. */
+  private readonly following = new Set<string>();
   private pending: Promise<void> | null = null;
   private stopped = false;
 
@@ -1086,6 +1089,38 @@ export class Projects {
     onAdded?.(said.ids);
     this.opts.onChange?.();
     return null;
+  }
+
+  /**
+   * Add follow-up on a Partial job: ONE planned item in the same project and phase for what the job left undone. Repo and band are
+   * the job's planned item's; the request quotes the unmet Done-when items and the PR number; it depends on the Partial job; and it
+   * is only added, so it is offered and never started here (keep going's usual pass may offer it, as after any edit of the file).
+   * Refused for a job that is not Partial, already decided, or in no project. The caller records the decision on the job
+   * (`FollowUpAdded`) from the id returned, so a second press finds it decided and adds nothing.
+   */
+  addFollowUp(jobId: string): { id: string; project: string } | { refused: string } {
+    const job = this.opts.store.getJob(jobId);
+    if (!job) return { refused: `no job ${jobId}` };
+    const d = job.delivery ?? null;
+    if (d === null || !isPartial(d)) return { refused: `${jobId} is not Partial: it delivered everything its Done-when asked for` };
+    if (isDecided(d)) return { refused: `${jobId} was already decided: ${decisionLine(d.decision as DeliveryDecision)}` };
+    if (!partialHeld(job)) return { refused: `${jobId} is not at its PR or merged, so there is nothing to follow up yet` };
+    if (!job.project) return { refused: `${jobId} is in no project, so there is nowhere to add a follow-up: accept it as complete, or start the rest as a new job` };
+    if (this.following.has(jobId)) return { refused: `a follow-up for ${jobId} is already being added` };
+    const view = this.view(job.project.project);
+    const phase = view?.phases.find((p) => p.jobs.some((j) => j.id === job.project?.plannedId));
+    const planned = phase?.jobs.find((j) => j.id === job.project?.plannedId);
+    if (!view || !phase || !planned) return { refused: `${job.project.project} has no planned job ${job.project.plannedId} any more` };
+    this.following.add(jobId);
+    try {
+      const { request, doneWhen } = followUpOf({ plannedId: planned.id, jobId, prNumber: job.prUrl === null ? null : prNumberOf(job.prUrl) }, d);
+      let id: string | undefined;
+      const said = this.add(view.name, phase.name, [{ request, repo: planned.repo, doneWhen, moscow: planned.moscow, dependsOn: [planned.id] }], (ids) => (id = ids[0]));
+      if (said !== null) return { refused: said };
+      return id === undefined ? { refused: `${view.name}: the follow-up was not added` } : { id, project: view.name };
+    } finally {
+      this.following.delete(jobId);
+    }
   }
 
   /** Keeps a Jira search for the project, or with null drops it (`setSearch`). Returns why not, or null. */

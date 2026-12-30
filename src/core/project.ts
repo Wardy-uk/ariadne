@@ -7,6 +7,7 @@
 //   its newest job not in Done: running; in Done through PrMerged (`closed` null): merged; closed: ended.
 
 import type { Budget } from './budget.js';
+import { decisionLine, partialHeld, partialOf, unmetOf, unverifiedOf } from './delivery.js';
 import { type Job, type Stage, isApprovedAnswer } from './job.js';
 import { decidedOf } from './questions.js';
 import { maskSecrets } from './secrets.js';
@@ -140,9 +141,11 @@ export type { ProjectLink } from './job.js';
  * - planned: no job, and not offered (skipped, or it has a problem);
  * - offered: no job, every dependency merged, not skipped;
  * - waiting: no job, a dependency hasn't merged;
- * - running: its job is not in Done; merged: its job merged; ended: its job was cancelled or stopped.
+ * - running: its job is not in Done; merged: its job merged; ended: its job was cancelled or stopped;
+ * - partial: its job merged but delivered less than its Done-when asked for and Nick hasn't decided (src/core/delivery.ts):
+ *   not done, and what depends on it waits.
  */
-export type PlannedState = 'planned' | 'offered' | 'waiting' | 'running' | 'merged' | 'ended';
+export type PlannedState = 'planned' | 'offered' | 'waiting' | 'running' | 'merged' | 'ended' | 'partial';
 
 export interface PhaseProgress {
   name: string;
@@ -153,6 +156,8 @@ export interface PhaseProgress {
   approved?: number;
   /** Won'ts neither running nor merged: counted apart from planned, and a phase is finished without them. */
   wont: number;
+  /** Merged jobs that delivered only part of their Done-when and wait on Nick's decision: not merged-complete. Missing with none. */
+  partial?: number;
 }
 
 /** The key a project Skip is saved under in `dismissals`. Can't clash with a ticket key. */
@@ -213,7 +218,8 @@ function isMerged(project: ResolvedProject, id: string, jobs: Job[]): boolean {
   if (planned?.done !== undefined) return true;
   if (planned && isAddRepo(planned)) return planned.repoPath !== null;
   const job = jobFor(project.name, id, jobs);
-  return job !== null && jobState(job) === 'merged';
+  // A Partial job hasn't delivered what it was asked for: its dependants wait until Nick adds a follow-up or accepts the gap.
+  return job !== null && jobState(job) === 'merged' && !partialHeld(job);
 }
 
 /** The dependencies that haven't merged yet. */
@@ -225,7 +231,7 @@ export function plannedState(project: ResolvedProject, planned: ResolvedPlanned,
   // Done outside the project, or a repo already added: merged, never offered.
   if (planned.done !== undefined || (isAddRepo(planned) && planned.repoPath !== null)) return 'merged';
   const job = jobFor(project.name, planned.id, jobs);
-  if (job !== null) return jobState(job);
+  if (job !== null) return jobState(job) === 'merged' && partialHeld(job) ? 'partial' : jobState(job);
   if (planned.problem !== null) return 'planned';
   if (unmergedDeps(project, planned, jobs).length > 0) return 'waiting';
   return skipped.has(skipKey(project.name, planned.id)) ? 'planned' : 'offered';
@@ -240,9 +246,10 @@ export function progressOf(project: ResolvedProject, jobs: Job[]): PhaseProgress
     const states = phase.jobs.map((j) => ({ state: plannedState(project, j, jobs, new Set()), wont: moscowOf(j) === 'wont' }));
     const running = states.filter((s) => s.state === 'running').length;
     const merged = states.filter((s) => s.state === 'merged').length;
-    const wont = states.filter((s) => s.wont && s.state !== 'running' && s.state !== 'merged').length;
+    const partial = states.filter((s) => s.state === 'partial').length;
+    const wont = states.filter((s) => s.wont && s.state !== 'running' && s.state !== 'merged' && s.state !== 'partial').length;
     const approved = phase.jobs.filter((j) => approvedJob(project, j, jobs)).length;
-    return { name: phase.name, planned: states.length - running - merged - wont, running, merged, wont, ...(approved > 0 ? { approved } : {}) };
+    return { name: phase.name, planned: states.length - running - merged - wont - partial, running, merged, wont, ...(approved > 0 ? { approved } : {}), ...(partial > 0 ? { partial } : {}) };
   });
 }
 
@@ -603,6 +610,13 @@ export interface PlannedView {
   approved?: true;
   /** Only when its job's finding asked Nick questions: what he has decided so far, in order (the project row shows it). */
   decided?: { question: string; answer: string; taken: boolean }[];
+  /**
+   * Only when its job's Done-when report says it delivered less than it was asked for: the items not met, the claims that didn't
+   * check out, and Nick's decision (null until he adds a follow-up or accepts the gap). A fully met job's view has none of it.
+   */
+  partial?: { unmet: string[]; unverified: string[]; decision: string | null };
+  /** Only when it waits on a Partial job: those dependencies, so the row says what it is waiting for. */
+  waitsOnPartial?: string[];
   /** Its band; should when the file gives none. */
   moscow: Moscow;
   /** Whether it may be dragged or re-rated: not running, merged or done elsewhere (`unmovable`). */
@@ -668,6 +682,11 @@ export function viewOf(
         };
         const note = extras.notes?.get(key);
         const decisions = job ? decidedOf(job.questions ?? []) : [];
+        const partial = job ? partialOf(job) : null;
+        const onPartial = waitsOn.filter((dep) => {
+          const depJob = jobFor(project.name, dep, jobs);
+          return depJob !== null && partialHeld(depJob);
+        });
         return {
           id: planned.id,
           request: planned.request,
@@ -688,6 +707,8 @@ export function viewOf(
           endedReason: job?.closed?.reason ?? (job?.outcome && !isApprovedAnswer(job) ? endedLine(job, job.outcome) : null),
           ...(approvedJob(project, planned, jobs) ? { approved: true as const } : {}),
           ...(decisions.length > 0 ? { decided: decisions } : {}),
+          ...(partial !== null ? { partial: { unmet: unmetOf(partial), unverified: unverifiedOf(partial), decision: partial.decision ? decisionLine(partial.decision) : null } } : {}),
+          ...(onPartial.length > 0 ? { waitsOnPartial: onPartial } : {}),
           moscow: moscowOf(planned),
           movable: unmovable(project, planned, jobs) === null,
           ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),
@@ -713,7 +734,7 @@ function endedLine(job: Job, outcome: NonNullable<Job['outcome']>): string {
  * answer among its done jobs says "merged or approved" (an approved design item is done, though nothing merged).
  */
 export function progressLine(p: PhaseProgress): string {
-  return `${p.planned} planned · ${p.running} running · ${p.merged} ${doneWord(p.approved)}${p.wont > 0 ? ` · ${p.wont} won't` : ''}`;
+  return `${p.planned} planned · ${p.running} running · ${p.merged} ${doneWord(p.approved)}${p.wont > 0 ? ` · ${p.wont} won't` : ''}${(p.partial ?? 0) > 0 ? ` · ${p.partial} partial` : ''}`;
 }
 
 const doneWord = (approved: number | undefined): string => ((approved ?? 0) > 0 ? 'merged or approved' : 'merged');
@@ -771,7 +792,7 @@ export function currentPhase(view: PhasesOf): CurrentPhase | null {
       name: phase.name,
       merged: p.merged,
       ...(approved > 0 ? { approved } : {}),
-      total: p.planned + p.running + p.merged + p.wont,
+      total: p.planned + p.running + p.merged + p.wont + (p.partial ?? 0),
       wont: p.wont,
     };
   };
@@ -860,6 +881,7 @@ export function unmovable(project: ResolvedProject, planned: ResolvedPlanned, jo
   const state = plannedState(project, planned, jobs, new Set());
   if (state === 'running') return `${planned.id} is running`;
   if (state === 'merged') return isAddRepo(planned) ? `${planned.repo} is already added` : `${planned.id} has merged`;
+  if (state === 'partial') return `${planned.id} has merged, as Partial`;
   return null;
 }
 
@@ -1242,7 +1264,8 @@ export function describeProject(view: ProjectView): string {
         ...(j.part ? [`part ${j.part.n} of ${j.part.of}`] : []),
         ...(j.done !== null ? [`done: ${j.done}`] : []),
         ...(j.questions.length > 0 ? [`asks first: ${j.questions.length}`] : []),
-        ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}`] : []),
+        ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}${j.waitsOnPartial ? ` (${j.waitsOnPartial.join(', ')} is Partial: add its follow-up or accept it first)` : ''}`] : []),
+        ...(j.partial ? [`PARTIAL: ${j.partial.unmet.join(' | ')}`, ...(j.partial.unverified.length > 0 ? [`unverified: ${j.partial.unverified.join(' | ')}`] : []), ...(j.partial.decision ? [`decision: ${j.partial.decision}`] : [])] : []),
         ...(j.skipped ? ['skipped'] : []),
         ...(j.queued ? [j.queued.behind !== null ? `queued behind ${j.queued.behind}` : 'queued', ...(j.queued.anyway ? ['anyway'] : [])] : []),
         ...(j.queueNote ? [`taken off the queue: ${j.queueNote}`] : []),

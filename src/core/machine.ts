@@ -4,6 +4,7 @@
 
 import { type LimitKey, budgetLine, limitWords } from './budget.js';
 import { type DataRequest, checkResult, dataMessage, dataWaitLine } from './datacard.js';
+import { type DeliveryDecision, type DeliveryRead, isDecided, isPartial, partialHeld, unmetOf } from './delivery.js';
 import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { DraftWrite } from './jira.js';
 import { chainStepNow, checksPending, mergeAllBlock, mergeBlock, mergeGivesUp } from './merge.js';
@@ -226,6 +227,12 @@ export interface StepCheck {
   size?: { measure: SizeMeasure; limits: SizeLimits; /** A multi-repo job: each repo and the whole job measured (`measure` and `limits` are then the whole job's, the primary's limits). */ job?: JobMeasure } | null;
   /** A multi-repo job's build or fix: each repo and its `test` command (null: none, "not run"). Missing for a single-repo job. */
   repoTests?: RepoTests[] | null;
+  /**
+   * From build and fix: delivery.md, the builder's Done-when report, as `parseDelivery` read it against the branch's real diff
+   * (src/core/delivery.ts). Build can't end without one (`{ error }` stops it); a fix that wrote none gives null and the earlier
+   * report stands. Missing where the runner didn't look (every check made before delivery accounting).
+   */
+  delivery?: DeliveryRead | null;
   /** Understand's brief.md has a `## Repos` section that can't be used (an unknown repo name, a loop, ...): why. Present only then (D41, MR6). */
   reposError?: string | null;
   /** A multi-repo job's review or recheck: its findings.md's `## Contract check`, as the app judges it. Missing for a single-repo job. */
@@ -298,6 +305,19 @@ export type JobEvent =
   | { type: 'SizeHandOff' }
   /** The size card's Carry on anyway: recorded on the job (`by`: who, as the app knows them), those limits lifted. */
   | { type: 'SizeCarryOn'; by: string }
+  /**
+   * Accept as complete, on a Partial job (src/core/delivery.ts): Nick takes what was delivered as the whole. Recorded on the job
+   * with who and the PR, and its project dependants are released. `by` is the app's, never taken from the window.
+   */
+  | { type: 'PartialAccepted'; by: string }
+  /** Add follow-up, on a Partial job: the window sends only this press; `Projects.addFollowUp` makes the item and sends `FollowUpAdded`. */
+  | { type: 'AddFollowUp' }
+  /**
+   * The runner's, never the window's: Add follow-up made the planned item `id` for what a Partial job left undone (the item
+   * depends on the job). Recorded on the job as Nick's decision, which releases its dependants; refused when the job is not
+   * Partial or was already decided, so a second press can't make a second item.
+   */
+  | { type: 'FollowUpAdded'; by: string; id: string }
   /**
    * "I ran this" on a data card: `result` is what the engineer pasted, `by` who (as the app knows them: never taken from
    * the window). A paste with a connection string, password or token is refused and the wait stays.
@@ -585,6 +605,21 @@ function step(job: Job, event: JobEvent, at: string): Transition {
       return carryOn(job, w, event.by.trim() || 'you', at);
     }
 
+    case 'PartialAccepted':
+    case 'FollowUpAdded': {
+      const d = job.delivery ?? null;
+      if (d === null || !isPartial(d)) return reject(job, 'the job is not Partial: nothing to decide');
+      if (isDecided(d)) return reject(job, 'a decision on this Partial job was already made');
+      if (!partialHeld(job)) return reject(job, 'the job is not at its PR or merged, so there is nothing to decide yet');
+      const by = event.by.trim() || 'you';
+      const decision: DeliveryDecision =
+        event.type === 'PartialAccepted'
+          ? { kind: 'accepted', by, at, prUrl: job.prUrl }
+          : { kind: 'follow-up', by, at, prUrl: job.prUrl, followUp: event.id };
+      const said = event.type === 'PartialAccepted' ? `accepted as complete by ${by}` : `follow-up ${event.id} added by ${by}`;
+      return ok({ ...job, delivery: { ...d, decision } }, [notify(job, `${said}: ${unmetOf(d).length} unmet ${unmetOf(d).length === 1 ? 'item' : 'items'} left out`)]);
+    }
+
     case 'DataRan': {
       const w = job.waiting;
       if (w?.kind !== 'data-request') return reject(job, 'no data request is waiting');
@@ -662,6 +697,10 @@ function step(job: Job, event: JobEvent, at: string): Transition {
       if (w?.kind !== 'finding-questions') return reject(job, 'no question of a finding is waiting');
       return answered(job, w.summary, at);
     }
+
+    case 'AddFollowUp':
+      // The window's button only: the app makes the planned item first, then records it with FollowUpAdded.
+      return reject(job, 'Add follow-up goes through the app, which adds the planned item first');
 
     case 'AskQuestions':
       // The window's button only: Runner.askQuestions reads finding.md and sends QuestionsRaised. The window never supplies a question.
@@ -1810,7 +1849,9 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
 
     case 'build':
       if (check.hasChanges !== true) return stop(job, check.sizeStop === true ? SIZE_STOP_REASON : 'build ended with no change to the code');
-      job = withRepoTests(job, check.repoTests);
+      // No Done-when report, no review: a build that can't say what it delivered is held here, with that reason, never passed through.
+      if (check.delivery && 'error' in check.delivery) return stop(job, check.delivery.error);
+      job = withDelivery(withRepoTests(job, check.repoTests), check.delivery, at);
       // The tier is decided from the changed files before anything else looks at the job, so the size card and the review
       // both see it. It changes the review's model row and nothing else: no card, step or merge depends on it.
       job = withDecision(job, check.risk, 'build', at);
@@ -1818,8 +1859,10 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       return sizeCheck(job, check.size, 'build', false, at) ?? runStep({ ...job, reviewPasses: job.reviewPasses + 1 }, 'review', { mode: 'new' }, null, at);
 
     case 'fix': {
+      // A fix may update the report (an item the review found unmet is now met); one it wrote badly is held like a missing one.
+      if (check.delivery && 'error' in check.delivery) return stop(job, check.delivery.error);
       // The fix may have touched more (or fewer) files: the whole diff is read again.
-      job = withRepoTests(bumped(withDecision(job, check.risk, 'fix', at), 'fixRounds'), check.repoTests);
+      job = withDelivery(withRepoTests(bumped(withDecision(job, check.risk, 'fix', at), 'fixRounds'), check.repoTests), check.delivery, at);
       const tripped = sizeCheck(job, check.size, 'fix', false, at);
       if (tripped) return tripped;
       // A lean job has no recheck (D58): the fix's own tests are its evidence, and the PR is Nick's to read.
@@ -1917,6 +1960,15 @@ function withoutUpdateRepo(job: Job): Job {
   if (job.updateRepo === undefined) return job;
   const { updateRepo: _gone, ...rest } = job;
   return rest;
+}
+
+/**
+ * The job with the Done-when report a build or fix ended with (a new report replaces the old and clears nothing else: a decision
+ * is only ever made once the job is at its PR). A check that gave none (a fix that left the earlier report alone, or a check
+ * made before delivery accounting) leaves the job exactly as it was, so a fully met or unreported job gains no key.
+ */
+function withDelivery(job: Job, read: DeliveryRead | null | undefined, at: string): Job {
+  return read && 'ok' in read ? { ...job, delivery: { ...read.ok, at } } : job;
 }
 
 /** A multi-repo job's repos and test commands as the build or fix left them; a single-repo job has none, and is left exactly as it was. */
@@ -2144,6 +2196,8 @@ function clearRefusal(job: Job): string | null {
   if (job.stage !== 'done') return 'only a done job can be cleared';
   if (job.cleared !== null) return 'it is already cleared';
   if (job.waiting?.kind === 'triage-repo') return 'it still waits on you: choose the repo for its code fix, or Not now';
+  // A Partial job's gap is a record Nick must answer (Add follow-up or Accept as complete); clearing would hide it for good.
+  if (partialHeld(job)) return 'it still waits on you: it is Partial, so add a follow-up or accept it as complete first';
   // A merged job's Jira writes land in Done with it. Clearing would hide them for good, so they come first.
   if (job.jiraWrites.some((w) => w.state !== 'done' && w.state !== 'skipped')) return 'it still waits on you: answer its Jira writes first';
   // Likewise its deploy: the card, a run still going, or a failed run to retry.

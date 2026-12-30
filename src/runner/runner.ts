@@ -64,7 +64,7 @@ import { type JobPlaces, ownRepoCommand, placesOf } from './jobplaces.js';
 import { type ClaudeCommand, type RunResult, type RunningClaude, type UsageWindow, checkSubscription, childEnv, startClaude, stepArgs } from './claude.js';
 import { type Exec, exec as realExec } from './exec.js';
 import { projectSizeLimits, readBudgetSettings } from './settings.js';
-import { type HandoverFile, type MethodRepos, type MultiCheck, copyHandover, gatherCheck, handoverPath, readDataRequest, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
+import { type HandoverFile, type MethodRepos, type MultiCheck, copyHandover, gatherCheck, handoverPath, readDataRequest, readDelivery, readHandover, removeHandover, takeFriction, writeHandoff, writeHandover } from './handover.js';
 import { jiraMe, readFacts, writeJira } from './jira.js';
 import { type MirrorPush, followTrunk, mirrorBranch } from './mirrors.js';
 import { modelSettingsFile } from './models.js';
@@ -2725,7 +2725,9 @@ export class Runner {
       if (lowRisk !== null && 'patterns' in lowRisk && outcome.kind === 'finished' && outcome.check.hasChanges === true) {
         // A multi-repo job's files are each repo's own, as <repo>/<path>, so they meet the qualified patterns.
         const files = multi ? (await Promise.all(rows.map(async (x) => (await changedFiles(this.exec, x)).map((f) => `${folderNameOf(x)}/${f}`)))).flat() : await changedFiles(this.exec, stepDir);
-        outcome = { ...outcome, check: { ...outcome.check, risk: { files, patterns: lowRisk.patterns } } };
+        // The same files check the builder's Done-when report: a met item must name a file or test that is in this diff.
+        const delivery = readDelivery(stepDir.worktree, e.step, files);
+        outcome = { ...outcome, check: { ...outcome.check, risk: { files, patterns: lowRisk.patterns }, ...(delivery === null ? {} : { delivery }) } };
       }
       if (e.step === 'plan-phase' && outcome.kind === 'finished' && outcome.check.planExists === true) {
         outcome = { ...outcome, check: { ...outcome.check, phasePlanError: this.phasePlanError(this.mustGetJob(jobId), stepDir) } };

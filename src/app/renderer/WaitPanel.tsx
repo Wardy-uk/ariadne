@@ -428,6 +428,46 @@ export function WaitPanel({
       );
       break;
     }
+    case 'partial': {
+      body = (
+        <>
+          <p className="ask">
+            <strong className="error">{item.line}</strong>
+          </p>
+          <p>
+            {item.merged ? 'The PR is merged' : 'The PR can still merge (the work that is there is good), and then the job lands as Partial'}, but the job did not deliver
+            everything its Done-when asked for. What depends on it waits until you decide.
+          </p>
+          <ul className="breaches">
+            {item.unmet.map((u) => (
+              <li key={u}>{u}</li>
+            ))}
+          </ul>
+          {item.unverified.length > 0 && (
+            <>
+              <p>
+                <strong>Unverified:</strong> the report says these are met, but its evidence doesn't check out against the PR's diff.
+              </p>
+              <ul className="breaches">
+                {item.unverified.map((u) => (
+                  <li key={u}>{u}</li>
+                ))}
+              </ul>
+            </>
+          )}
+          <p>
+            <strong>Add follow-up:</strong> adds one planned item in this project for what is left, depending on this job. <strong>Accept as complete:</strong> takes what was delivered as
+            the whole, and records that you did.
+          </p>
+          <div className="actions">
+            {button('Add follow-up', () => answer({ type: 'AddFollowUp' }), true, !item.followUp)}
+            {button('Accept as complete', () => answer({ type: 'PartialAccepted', by: '' }))}
+          </div>
+          {!item.followUp && <p className="muted small">This job is in no project, so there is nowhere to add a follow-up.</p>}
+        </>
+      );
+      break;
+    }
     case 'chain-stopped': {
       body = (
         <>
@@ -580,7 +620,7 @@ export function FindingsList({ text }: { text: string | undefined }) {
 
 /** A panel's classes: a stop is red, a data card amber (read) or red (fix), anything else the plain amber wait. */
 function panelClass(item: StripItem): string {
-  if (item.kind === 'stopped' || item.kind === 'sign-in' || item.kind === 'chain-stopped') return 'wait stopped';
+  if (item.kind === 'stopped' || item.kind === 'sign-in' || item.kind === 'chain-stopped' || item.kind === 'partial') return 'wait stopped';
   if (item.kind === 'data-request') return `wait data-card ${dataCardOf(item).tone === 'fix' ? 'data-fix' : 'data-read'}`;
   return 'wait';
 }
