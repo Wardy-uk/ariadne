@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createElement } from 'react';
@@ -180,5 +180,85 @@ describe('ctl jobs prints the verdict line (check 8)', () => {
     store.saveJob(triaged(supportFix));
     const run = control({} as unknown as Runner, store, () => {});
     expect(await run('jobs')).toContain('Triage: support fix (low confidence): Run the steps, then send the reply.');
+  });
+});
+
+// The escalation draft on the job screen: seven fields, each a draft or a marked gap, nothing moved or written.
+const escalateMd = (extra: string): string =>
+  `Verdict: escalate\nConfidence: high\nCheap check: none\nNext step: Hand to Tier 3 (Development).\nSummary: Needs a developer.\n${EVIDENCE}\n${extra}`;
+const FIELD_SECTIONS =
+  '## TL;DR\n\nThe export drops a row.\n\n## Agent Summary\n\nStops one row short.\n\n## Escalation Reason\n\nNeeds a code change.\n\n## Troubleshooting Performed\n\n1. Re-ran it.\n\n## Issue Environment\n\nProduct X, account 42.\n\n## Expected Outcome\n\nEvery row appears.\n\n## Development Details\n\nSee src/export.ts:42.\n';
+const LABELS = ['TL;DR', 'Agent Summary', 'Escalation Reason', 'Troubleshooting Performed', 'Issue Environment', 'Expected Outcome', 'Development Details'];
+const IDS = ['customfield_13184', 'customfield_13185', 'customfield_13186', 'customfield_13212', 'customfield_13213', 'customfield_13214', 'customfield_13215'];
+
+describe('the escalation draft (checks 4 to 7)', () => {
+  it('has seven rows in the skill order, each with its label, Jira id and text, marked as a draft (check 4)', () => {
+    const e = triageViewOf(triaged(escalateMd(FIELD_SECTIONS)))?.escalation;
+    expect(e?.rows.map((r) => r.label)).toEqual(LABELS);
+    expect(e?.rows.map((r) => r.fieldId)).toEqual(IDS);
+    expect(e?.rows.map((r) => r.gap)).toEqual(Array(7).fill(false));
+    expect(e?.rows[0]).toEqual({ label: 'TL;DR', fieldId: 'customfield_13184', text: 'The export drops a row.', gap: false, note: DRAFT_NOTE });
+    expect(e?.rows.every((r) => r.note === DRAFT_NOTE)).toBe(true);
+  });
+
+  it('marks a gap with no text and gap: true, so it cannot be mistaken for a filled row (check 4)', () => {
+    const e = triageViewOf(triaged(escalateMd('## TL;DR\n\n[one sentence]\n\n## Escalation Reason\n\nNeeds a code change.\n')))?.escalation;
+    const rows = e?.rows ?? [];
+    expect(rows).toHaveLength(7);
+    expect(rows[0]).toMatchObject({ label: 'TL;DR', text: null, gap: true });
+    expect(rows[2]).toMatchObject({ label: 'Escalation Reason', text: 'Needs a code change.', gap: false });
+    expect(rows.filter((r) => r.gap)).toHaveLength(6);
+  });
+
+  it('is null for every other verdict, even with a TL;DR section in the file (check 4)', () => {
+    expect(triageViewOf(triaged(supportFix))?.escalation).toBeNull();
+    expect(triageViewOf(triaged(needInfo))?.escalation).toBeNull();
+    expect(triageViewOf(triaged(`${supportFix}\n## TL;DR\n\nSneaky.\n`))?.escalation).toBeNull();
+  });
+
+  it('reads an escalate saved before the draft existed as seven gaps', () => {
+    const job = triaged(escalateMd(FIELD_SECTIONS));
+    if (job.outcome?.kind !== 'verdict') throw new Error('expected a verdict');
+    const { escalation: _gone, ...old } = job.outcome.verdict;
+    const e = triageViewOf({ ...job, outcome: { ...job.outcome, verdict: old } })?.escalation;
+    expect(e?.rows.map((r) => r.gap)).toEqual(Array(7).fill(true));
+  });
+
+  it("lists SOP-007's four conditions and always leaves the colleague's agreement to confirm (check 5)", () => {
+    const e = triageViewOf(triaged(escalateMd(FIELD_SECTIONS)))?.escalation;
+    expect(e?.conditions.map((c) => c.text)).toEqual(['Full diagnosis', 'Reproduction steps', 'A Tier 2 colleague has agreed', 'Resolution attempted at Tier 2 and hit a limit']);
+    expect(e?.conditions.map((c) => c.state)).toEqual(['drafted', 'drafted', 'confirm', 'drafted']);
+    const claim = FIELD_SECTIONS.replace('Needs a code change.', 'Colleague agreed: yes. A Tier 2 colleague has agreed.');
+    const claimed = triageViewOf(triaged(escalateMd(`${claim}\nColleague agreed: yes\n`)))?.escalation;
+    expect(claimed?.conditions.find((c) => c.text === 'A Tier 2 colleague has agreed')?.state).toBe('confirm');
+    // No field at all: the three drafted conditions fall back to confirm too.
+    const none = triageViewOf(triaged(escalateMd('')))?.escalation;
+    expect(none?.conditions.map((c) => c.state)).toEqual(['confirm', 'confirm', 'confirm', 'confirm']);
+  });
+
+  it('draws one Copy button per field, a disabled one on a gap, the tier line, and no control that moves or writes (check 6)', () => {
+    const html = renderToStaticMarkup(createElement(TriagePanel, { job: triaged(escalateMd('## TL;DR\n\nThe export drops a row.\n')) }));
+    expect(html).toContain('Escalation draft');
+    expect(html).toContain('ARIADNE only drafts: moving the ticket or changing its tier is yours, after a Tier 2 colleague has agreed.');
+    expect(html).toContain('confirm with a colleague first');
+    for (const id of IDS) expect(html).toContain(id);
+    const block = html.slice(html.indexOf('aria-label="Escalation draft"'));
+    const buttons = block.match(/<button[^>]*>/g) ?? [];
+    expect(buttons).toHaveLength(7);
+    for (const label of LABELS) expect(block).toContain(`Copy ${label}`);
+    expect(buttons.filter((b) => b.includes('disabled'))).toHaveLength(6);
+    expect(block).toContain('Gap: fill this in');
+    expect(block).not.toMatch(/Escalate now|Transition|Set tier|Change tier|Write to Jira|Move the ticket/i);
+  });
+
+  it('draws no escalation block for other verdicts (check 6)', () => {
+    const html = renderToStaticMarkup(createElement(TriagePanel, { job: triaged(supportFix) }));
+    expect(html).not.toContain('Escalation draft');
+    expect(html).not.toContain('customfield_');
+  });
+
+  it('never transitions, sets a tier or writes a field: the panel has no such call (check 7)', () => {
+    const panel = readFileSync(new URL('../../src/app/renderer/TriagePanel.tsx', import.meta.url), 'utf8');
+    expect(panel).not.toMatch(/twg|transition|writeJira|dispatch|customfield_|fetch\(|\.answer\(|window\.workLoop/i);
   });
 });

@@ -324,6 +324,18 @@ A triage that writes no verdict, an unknown one (`maybe`), a confidence that isn
 missing section for its verdict, or more than one result file stops with the reason; Resume tells the step. Acting on a verdict
 is yours, or a job you start afterwards, except one: a code fix.
 
+**An escalate verdict drafts the Tier 3 screen.** The escalation SOP (in the t2-daily-workflow skill) says an escalation needs the whole
+screen filled in, so the Verdict section of an escalate gets an **Escalation draft** block: the four escalation conditions (full
+diagnosis, reproduction steps, a Tier 2 colleague has agreed, resolution attempted at Tier 2) and the seven fields, TL;DR, Agent
+Summary, Escalation Reason, Troubleshooting Performed, Issue Environment, Expected Outcome and Development Details, each with its
+Jira field id in small grey type and its own Copy button. A field the step couldn't fill (or left as `[...]`) reads "Gap: fill
+this in" and its Copy is off; a colleague's agreement is always "confirm with a colleague first", whatever the step wrote. ARIADNE
+only drafts: it never moves the ticket, changes its tier or writes these fields to Jira (the verdict's own Jira card is the
+same comment or note as before and does not hold them). You paste each field into Jira yourself, after a colleague has agreed.
+**Check the ids once:** the seven `customfield_` ids come from the t2-daily-workflow skill and have not been checked against live
+Jira. Read the ticket's Tier 3 screen fields with a twg field read, and if one differs change it in `ESCALATION_FIELDS`
+(`src/core/triage.ts`); the id is only a label on the panel, so a wrong one misleads but breaks nothing.
+
 **A code fix carries on into a build.** When a triage you started for one ticket (the box's Triage this ticket) ends with a code
 fix verdict, ARIADNE starts the ticket job itself, with every usual gate: its size limits, the plan gate when the change is
 visible, the independent review and the PR and merge cards. The ticket job claims the ticket as any ticket job does (the assign

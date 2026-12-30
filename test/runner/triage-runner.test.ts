@@ -221,6 +221,8 @@ describe('a triage job (checks 2, 5, 6 and 7)', () => {
     for (const v of ['close', 'reply', 'support fix', 'code fix', 'escalate', 'need information']) expect(run.prompt).toContain(v);
     expect(run.prompt).toMatch(/cheap checks first[\s\S]*already fixed, duplicate, linked cluster, waiting on someone/);
     expect(run.prompt).toContain('verdict.md');
+    expect(run.prompt).toContain('For escalate, draft every Tier 3 field as the skill says');
+    expect(run.prompt).toContain('never say a colleague has agreed');
     // It searches the known repos read-only, as an investigation does.
     expect(run.prompt).toContain(`scratch (${repo})`);
   });

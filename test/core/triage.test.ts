@@ -1,5 +1,6 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import { CHEAP_CHECKS, DRAFT_NOTE, VERDICTS, type TriageVerdict, parseVerdict, verdictLabel, verdictLead, verdictComment, verdictLine } from '../../src/core/triage.js';
+import { CHEAP_CHECKS, DRAFT_NOTE, ESCALATION_FIELDS, VERDICTS, type EscalationDraft, type TriageVerdict, emptyEscalation, escalationGaps, parseVerdict, verdictLabel, verdictLead, verdictComment, verdictLine } from '../../src/core/triage.js';
 
 const head = (verdict: string, extra = ''): string =>
   `Verdict: ${verdict}\nConfidence: high\nCheap check: none\nNext step: Ask the dev team to fix the export.\nSummary: The export drops the last row.\n${extra}`;
@@ -231,5 +232,119 @@ describe('verdictComment: the text of the verdict card in Jira', () => {
     expect(text).toContain('Next step: do (y)');
     expect(text).toContain('- key (hidden) seen');
     expect(text).not.toMatch(/[[\]]/);
+  });
+});
+
+// The escalation draft: the seven Tier 3 fields of an escalate verdict (SOP-007 in the t2-daily-workflow skill).
+describe('parseVerdict: the escalation draft of an escalate verdict', () => {
+  // The t2-daily-workflow skill's table, written out here because the skill lives outside this repo.
+  const T2_TABLE: [string, string][] = [
+    ['TL;DR', 'customfield_13184'],
+    ['Agent Summary', 'customfield_13185'],
+    ['Escalation Reason', 'customfield_13186'],
+    ['Troubleshooting Performed', 'customfield_13212'],
+    ['Issue Environment', 'customfield_13213'],
+    ['Expected Outcome', 'customfield_13214'],
+    ['Development Details', 'customfield_13215'],
+  ];
+  const full = (heading = (h: string) => h): string =>
+    `${head('escalate')}${evidence}\n` +
+    [
+      ['TL;DR', 'The export drops a row, so month end is wrong.'],
+      ['Agent Summary', 'The nightly export stops one row short.'],
+      ['Escalation Reason', 'Needs a code change in the exporter.'],
+      ['Troubleshooting Performed', '1. Re-ran the export: same result.\n2. Checked the data: row present.'],
+      ['Issue Environment', 'Product X, account 42, web.'],
+      ['Expected Outcome', 'Every row appears in the export.'],
+      ['Development Details', 'See src/export.ts:42. Reproduce with 3 rows.'],
+    ]
+      .map(([h, t]) => `## ${heading(h as string)}\n\n${t}\n`)
+      .join('\n');
+
+  it('pins the seven field ids and their order to the t2 skill (check 8)', () => {
+    expect(ESCALATION_FIELDS.map((f) => [f.label, f.fieldId])).toEqual(T2_TABLE);
+  });
+
+  it('keeps all seven texts, trimmed and in the skill order (check 1)', () => {
+    const e = ok(full()).escalation;
+    expect(e).toEqual({
+      tldr: 'The export drops a row, so month end is wrong.',
+      agentSummary: 'The nightly export stops one row short.',
+      escalationReason: 'Needs a code change in the exporter.',
+      troubleshooting: '1. Re-ran the export: same result.\n2. Checked the data: row present.',
+      environment: 'Product X, account 42, web.',
+      expectedOutcome: 'Every row appears in the export.',
+      developmentDetails: 'See src/export.ts:42. Reproduce with 3 rows.',
+    });
+    expect(escalationGaps(e as EscalationDraft)).toEqual([]);
+  });
+
+  it('matches headings without regard to case and with a trailing colon', () => {
+    expect(ok(full((h) => `${h.toLowerCase()}:`)).escalation?.tldr).toBe('The export drops a row, so month end is wrong.');
+    expect(ok(full((h) => h.toUpperCase())).escalation?.developmentDetails).toBe('See src/export.ts:42. Reproduce with 3 rows.');
+  });
+
+  it('hides a secret in a field', () => {
+    const md = full().replace('Product X, account 42, web.', 'Product X, token ghp_abcdefghijklmnopqrstuvwxyz0123456789ab.');
+    const text = ok(md).escalation?.environment ?? '';
+    expect(text).toContain('[hidden]');
+    expect(text).not.toContain('ghp_');
+  });
+
+  it('cuts a very long field', () => {
+    const md = full().replace('Every row appears in the export.', 'x'.repeat(9000));
+    expect((ok(md).escalation?.expectedOutcome ?? '').length).toBeLessThanOrEqual(4000);
+  });
+
+  it('records a missing, a blank and an all-gap section as gaps, and the rest keep their text (check 2)', () => {
+    const md = `${head('escalate')}${evidence}\n## TL;DR\n\n[one sentence]\n\n## Agent Summary\n\n   \n\n## Escalation Reason\n\nNeeds a code change.\n\n## Issue Environment\n\n[account id]\n`;
+    const r = parseVerdict(md);
+    expect('ok' in r).toBe(true);
+    const e = ok(md).escalation as EscalationDraft;
+    expect(e).toEqual({
+      tldr: null,
+      agentSummary: null,
+      escalationReason: 'Needs a code change.',
+      troubleshooting: null,
+      environment: null,
+      expectedOutcome: null,
+      developmentDetails: null,
+    });
+    expect(escalationGaps(e)).toEqual(['TL;DR', 'Agent Summary', 'Troubleshooting Performed', 'Issue Environment', 'Expected Outcome', 'Development Details']);
+  });
+
+  it('is still ok with no field section at all: seven gaps', () => {
+    const e = ok(`${head('escalate')}${evidence}`).escalation as EscalationDraft;
+    expect(Object.values(e)).toEqual([null, null, null, null, null, null, null]);
+    expect(emptyEscalation()).toEqual(e);
+  });
+
+  it('keeps a [...] inside a longer text as written', () => {
+    const md = full().replace('Product X, account 42, web.', 'Product X, account [account id], web.');
+    expect(ok(md).escalation?.environment).toBe('Product X, account [account id], web.');
+  });
+
+  it.each(['close', 'reply', 'support fix', 'code fix', 'need information'])('gives %s no escalation, whatever sections it carries (check 3)', (verdict) => {
+    const extra = '\n## Steps\n\n1. One.\n\n## Check it worked\n\nIt works.\n\n## Draft reply\n\nHello.\n\n## Question\n\nWhich branch?\n\nAsk: the customer\n';
+    const base = `${head(verdict)}${evidence}${extra}`;
+    const withFields = `${base}\n## TL;DR\n\nAn escalation-looking section.\n\n## Agent Summary\n\nMore.\n`;
+    const without = parseVerdict(base);
+    const withSections = parseVerdict(withFields);
+    expect('ok' in withSections && 'escalation' in withSections.ok).toBe(false);
+    expect(withSections).toStrictEqual(without);
+  });
+
+  it('leaves verdictComment byte-identical: the fields are not part of the Jira card (check 7)', () => {
+    const v = ok(full());
+    const { escalation: _drop, ...without } = v;
+    expect(verdictComment(v)).toBe(verdictComment(without as TriageVerdict));
+    expect(verdictComment(v)).not.toContain('month end');
+  });
+
+  it('never writes anything: no write call, transition or field write in the module (check 7)', () => {
+    const source = readFileSync(new URL('../../src/core/triage.ts', import.meta.url), 'utf8');
+    expect(source).not.toMatch(/twg|transition\(|dispatch|writeJira|fetch\(/i);
+    // The ids are written once each, in ESCALATION_FIELDS (the doc comment names the prefix, not an id).
+    expect(source.match(/customfield_\d+/g)).toHaveLength(ESCALATION_FIELDS.length);
   });
 });
