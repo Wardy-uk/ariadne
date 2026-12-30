@@ -32,6 +32,7 @@ import { TriageRuns } from '../runner/triagerun.js';
 import { credentialReader } from '../runner/credentials.js';
 import { deployLogOf, deployer, logsDir } from '../runner/deploy.js';
 import { Reporter, copyIdOf, readDestinations, watchDestinations } from '../runner/destinations.js';
+import { readCatalogue, runReadTool } from '../runner/saimreads.js';
 import { NovaSync, agentViewFor } from '../runner/novasync.js';
 import { exec } from '../runner/exec.js';
 import { Feedback, screenshotsDir } from '../runner/feedback.js';
@@ -417,6 +418,8 @@ const reporter = new Reporter({
     }),
   fetch,
   readCredential: credentialReader(exec),
+  // SAiM's reads: a read tool taken by name, its line run as the `saim` place at tier read (core/reach.ts), answered masked and cut.
+  reads: { catalogue: readCatalogue, run: (tool, args) => runReadTool(tool, args, (line) => command(line, undefined, 'saim', 'read')) },
   onStatus: () => changed(),
 });
 /**

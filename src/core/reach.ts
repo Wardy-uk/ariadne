@@ -1,16 +1,18 @@
 // Who may do what from where: the ONE rule table. ctl and the MCP server (through the control endpoint, control.ts),
-// the phone's actions (app/phone.ts) and the in-app chat all read it, so there is no second set of rules. Pure.
+// the phone's actions (app/phone.ts), the in-app chat and SAiM's reads all read it, so there is no second set of rules. Pure.
 //
 // Places: `laptop` is Nick typing `npm run ctl` on his own machine; `mcp` is his interactive Claude Code session through
 // the ARIADNE MCP server (src/mcp.ts); `chat` is the in-app chat (D39), which only ever reads; `phone` is an action
-// queued in NEURO (N2). A job's own session is no place at all: the control endpoint refuses every call from one
+// queued in NEURO (N2); `saim` is a read SAiM asked of NEURO and ARIADNE collected (runner/saimreads.ts): a tool NAME and
+// arguments from NEURO, never a command line, run in-process as tier `read`. It has exactly the read rows `mcp` has and
+// no other row (`test/core/reach.test.ts` holds that). A job's own session is no place at all: the control endpoint refuses every call from one
 // (`JOB_SESSION_VAR`, whatever the row says).
 //
 // Tiers: `read` changes nothing and presses no card; `plan` changes the backlog or the settings files, never a job;
 // `act` presses a card or starts work. The MCP server's tools are named by tier (read_…, plan_…, act_…) and each call
 // says its tier, which must match the row the command's verb maps to, so a read tool can never press anything.
 
-export const PLACES = ['laptop', 'mcp', 'chat', 'phone'] as const;
+export const PLACES = ['laptop', 'mcp', 'chat', 'phone', 'saim'] as const;
 export type Place = (typeof PLACES)[number];
 export const TIERS = ['read', 'plan', 'act'] as const;
 export type Tier = (typeof TIERS)[number];
@@ -24,7 +26,8 @@ export interface Rule {
 
 const L = ['laptop'] as const;
 const LM = ['laptop', 'mcp'] as const;
-const LMC = ['laptop', 'mcp', 'chat'] as const;
+// The rows SAiM may read: every read row `mcp` has (the chat's too), and nothing that plans or presses.
+const LMCS = ['laptop', 'mcp', 'chat', 'saim'] as const;
 const LMP = ['laptop', 'mcp', 'phone'] as const;
 
 /**
@@ -34,20 +37,20 @@ const LMP = ['laptop', 'mcp', 'phone'] as const;
  */
 export const RULES = {
   // read
-  'read-jobs': { tier: 'read', what: 'list the jobs', from: LMC },
-  'read-job': { tier: 'read', what: "one job's steps, waits and activity", from: LMC },
-  'read-runs': { tier: 'read', what: "a job's Claude runs", from: LMC },
-  'read-waits': { tier: 'read', what: 'the cards waiting on you, with their allowed answers', from: LMC },
-  'read-projects': { tier: 'read', what: 'the projects and their planned items', from: LMC },
-  'read-queue': { tier: 'read', what: 'the queued starts', from: LMC },
-  'read-goals': { tier: 'read', what: 'the goals', from: LMC },
-  'read-file': { tier: 'read', what: "a job's handover file (brief, plan, findings, hand-off…)", from: LMC },
-  'read-config': { tier: 'read', what: 'repos.json or feedback.json, key-like fields left out', from: LMC },
-  'read-approvals': { tier: 'read', what: "a job's permission prompts and their answers", from: LMC },
-  'read-jira': { tier: 'read', what: "a job's Jira writes", from: LMC },
-  'read-cost': { tier: 'read', what: 'what the runs cost (API-equivalent)', from: LMC },
-  'read-friction': { tier: 'read', what: 'whether each guardrail pays its way', from: LMC },
-  'read-triage-run': { tier: 'read', what: "the triage runs and their review lists", from: LMC },
+  'read-jobs': { tier: 'read', what: 'list the jobs', from: LMCS },
+  'read-job': { tier: 'read', what: "one job's steps, waits and activity", from: LMCS },
+  'read-runs': { tier: 'read', what: "a job's Claude runs", from: LMCS },
+  'read-waits': { tier: 'read', what: 'the cards waiting on you, with their allowed answers', from: LMCS },
+  'read-projects': { tier: 'read', what: 'the projects and their planned items', from: LMCS },
+  'read-queue': { tier: 'read', what: 'the queued starts', from: LMCS },
+  'read-goals': { tier: 'read', what: 'the goals', from: LMCS },
+  'read-file': { tier: 'read', what: "a job's handover file (brief, plan, findings, hand-off…)", from: LMCS },
+  'read-config': { tier: 'read', what: 'repos.json or feedback.json, key-like fields left out', from: LMCS },
+  'read-approvals': { tier: 'read', what: "a job's permission prompts and their answers", from: LMCS },
+  'read-jira': { tier: 'read', what: "a job's Jira writes", from: LMCS },
+  'read-cost': { tier: 'read', what: 'what the runs cost (API-equivalent)', from: LMCS },
+  'read-friction': { tier: 'read', what: 'whether each guardrail pays its way', from: LMCS },
+  'read-triage-run': { tier: 'read', what: "the triage runs and their review lists", from: LMCS },
   'read-upnext': { tier: 'read', what: "Up next's suggestion", from: L },
   'read-setup': { tier: 'read', what: "the Setup screen's checks", from: L },
   'read-upgrade': { tier: 'read', what: "ARIADNE's own update state", from: L },
@@ -185,7 +188,7 @@ export function refusalOf(place: Place, id: RuleId | null, verb: string, tier?: 
 }
 
 function placeWords(place: Place): string {
-  return place === 'mcp' ? 'the MCP server' : place === 'laptop' ? 'ctl' : `the ${place}`;
+  return place === 'mcp' ? 'the MCP server' : place === 'laptop' ? 'ctl' : place === 'saim' ? "SAiM's reads" : `the ${place}`;
 }
 
 /** The phone's verbs (N2's collect: target, then verb) and the row each is. */
