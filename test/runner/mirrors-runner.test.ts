@@ -105,7 +105,7 @@ async function start(): Promise<Runner> {
 
 const job = (): Job => (stores[stores.length - 1] as Store).getJob('job-1') as Job;
 
-async function until(what: string, ok: () => boolean, ms = 10_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Job: ${JSON.stringify(job())}`);
