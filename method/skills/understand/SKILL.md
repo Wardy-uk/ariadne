@@ -236,8 +236,27 @@ Hello, thanks for your patience. We found the import had stopped on one row and 
 - `need information` needs `## Question` (the drafted question) and a line `Ask: <who it is for>` (the customer, a named
   colleague or a team).
 - `reply` needs `## Draft reply`.
-- `close`, `code fix` and `escalate` need nothing more.
+- `close` and `code fix` need nothing more.
+- `escalate` needs the seven Tier 3 sections below.
 - Square brackets only for a gap the engineer fills in, as in finding.md.
+
+**If the verdict is `escalate`.** Escalating to Tier 3 is SOP-007 in the t2-daily-workflow skill, and you draft the whole
+screen. Write one `##` section for each of the seven fields, with exactly these headings (case and a trailing colon don't
+matter), in this order:
+
+- `## TL;DR`: one sentence, what is broken and the impact.
+- `## Agent Summary`: in your own words, not a copy of what the customer wrote.
+- `## Escalation Reason`: why it goes to Tier 3 and what Tier 2 could not do.
+- `## Troubleshooting Performed`: in order, what was tried, what worked and what did not.
+- `## Issue Environment`: the product, the customer, the account id and the platform.
+- `## Expected Outcome`: what resolved looks like.
+- `## Development Details`: what a developer needs to start: the evidence, steps to reproduce, files or logs.
+
+Put `[...]` (for example `[account id]`) where only a person can fill something in; a section that is missing, blank or only
+a gap shows to the engineer as a gap, and the rest still shows. **Never claim a colleague has agreed**: SOP-007 needs a Tier 2
+colleague to agree before the escalation, that is a conversation between people, and the app always shows it as still to
+confirm. Never move the ticket, change its tier or write any of these fields to Jira: they are a draft for a person to copy.
+Keep `Next step` naming who it goes to.
 
 The app judges the file. An unknown or missing verdict, a confidence that isn't high or low, no next step, no evidence or a
 missing section stops the job with the reason, and Resume tells you.

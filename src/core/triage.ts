@@ -15,7 +15,8 @@
 //   support fix: `## Steps` (a list), `## Check it worked`, `## Draft reply`
 //   need information: `## Question` and an `Ask: <who it is for>` line
 //   reply: `## Draft reply`
-//   close, code fix, escalate: nothing more.
+//   escalate: one `## <Field>` section for each of the seven Tier 3 fields (`ESCALATION_FIELDS`), each a draft or a `[...]` gap
+//   close, code fix: nothing more.
 
 import { maskSecrets } from './secrets.js';
 
@@ -49,6 +50,35 @@ export const CHEAP_CHECK_LABEL: Record<CheapCheck, string> = {
 /** What the card says of any draft: ARIADNE sends nothing. */
 export const DRAFT_NOTE = 'Draft for a person to send: ARIADNE sends nothing';
 
+/**
+ * The seven fields of Jira's Tier 3 escalation screen, in the order the t2-daily-workflow skill lists them. The ONE place the
+ * ids are written. They come from that skill, not from a live Jira read: check them once against Jira's field list, and change
+ * the id here if one differs. Nothing in ARIADNE writes them: they are drafted for a person to copy.
+ */
+export const ESCALATION_FIELDS = [
+  { key: 'tldr', label: 'TL;DR', fieldId: 'customfield_13184', heading: 'tl;dr' },
+  { key: 'agentSummary', label: 'Agent Summary', fieldId: 'customfield_13185', heading: 'agent summary' },
+  { key: 'escalationReason', label: 'Escalation Reason', fieldId: 'customfield_13186', heading: 'escalation reason' },
+  { key: 'troubleshooting', label: 'Troubleshooting Performed', fieldId: 'customfield_13212', heading: 'troubleshooting performed' },
+  { key: 'environment', label: 'Issue Environment', fieldId: 'customfield_13213', heading: 'issue environment' },
+  { key: 'expectedOutcome', label: 'Expected Outcome', fieldId: 'customfield_13214', heading: 'expected outcome' },
+  { key: 'developmentDetails', label: 'Development Details', fieldId: 'customfield_13215', heading: 'development details' },
+] as const;
+export type EscalationKey = (typeof ESCALATION_FIELDS)[number]['key'];
+
+/** An escalation's seven drafts: the text, or null for a field the step left as a gap. */
+export type EscalationDraft = Record<EscalationKey, string | null>;
+
+/** A draft with every field a gap: what an escalate verdict saved before the draft existed reads as. */
+export function emptyEscalation(): EscalationDraft {
+  return Object.fromEntries(ESCALATION_FIELDS.map((f) => [f.key, null])) as EscalationDraft;
+}
+
+/** The labels of the fields still to fill in, in the screen's order. */
+export function escalationGaps(e: EscalationDraft): string[] {
+  return ESCALATION_FIELDS.filter((f) => e[f.key] === null).map((f) => f.label);
+}
+
 /** One triage's result, as the job keeps it. */
 export interface TriageVerdict {
   verdict: Verdict;
@@ -68,6 +98,8 @@ export interface TriageVerdict {
   /** Need information: the drafted question and who it is for, never sent. */
   question?: string;
   askWho?: string;
+  /** Escalate: the Tier 3 screen's seven drafts, never written to Jira. Only on an escalate verdict. */
+  escalation?: EscalationDraft;
 }
 
 export type VerdictRead = { ok: TriageVerdict } | { error: string };
@@ -254,6 +286,14 @@ export function parseVerdict(md: string): VerdictRead {
     const reply = body(sectionOf(sections, 'draft reply')?.lines ?? []);
     if (reply === '') return fail('a reply needs a ## Draft reply section');
     result.draftReply = reply;
+  } else if (verdict === 'escalate') {
+    // A missing, blank or all-gap section is a gap, never an error: an incomplete draft still shows, with the gap marked.
+    const draft = {} as EscalationDraft;
+    for (const f of ESCALATION_FIELDS) {
+      const text = body(sectionOf(sections, f.heading)?.lines ?? []);
+      draft[f.key] = text === '' || /^\[[^\]]*\]$/.test(text) ? null : text;
+    }
+    result.escalation = draft;
   }
   return { ok: result };
 }

@@ -49,7 +49,18 @@ import { repoTestsCardLines } from '../core/repotests.js';
 import { WHOLE_JOB, breachLine, measureLine, sizeWhyLine } from '../core/size.js';
 import { isOnPremTfs, isTfsCreatePrLink } from '../core/tfs.js';
 import { itemTitle } from '../core/title.js';
-import { CHEAP_CHECK_LABEL, DRAFT_NOTE, type Confidence, VERDICT_LABEL, type Verdict, verdictLine } from '../core/triage.js';
+import {
+  CHEAP_CHECK_LABEL,
+  DRAFT_NOTE,
+  ESCALATION_FIELDS,
+  type EscalationDraft,
+  type EscalationKey,
+  type Confidence,
+  emptyEscalation,
+  VERDICT_LABEL,
+  type Verdict,
+  verdictLine,
+} from '../core/triage.js';
 
 export { conflictOf };
 import type { StepRun } from '../store/store.js';
@@ -1039,6 +1050,34 @@ export interface TriageDraft {
   note: string;
 }
 
+/** One of the Tier 3 screen's seven fields as drafted: its text, or a gap for a person to fill. */
+export interface EscalationRow {
+  label: string;
+  /** The Jira field it belongs to, shown so a person pastes it in the right place. */
+  fieldId: string;
+  /** The drafted text; null for a gap. */
+  text: string | null;
+  gap: boolean;
+  note: string;
+}
+
+/** One of SOP-007's four conditions: `drafted` when the draft covers it, `confirm` when only a person can say it is met. */
+export interface EscalationCondition {
+  text: string;
+  state: 'drafted' | 'confirm';
+}
+
+/** The escalation draft of an escalate verdict. ARIADNE only drafts: it never moves the ticket, changes its tier or writes a field. */
+export interface EscalationView {
+  rows: EscalationRow[];
+  conditions: EscalationCondition[];
+  line: string;
+}
+
+export const ESCALATION_LINE =
+  'ARIADNE only drafts: moving the ticket or changing its tier is yours, after a Tier 2 colleague has agreed.';
+export const COLLEAGUE_CONDITION = 'A Tier 2 colleague has agreed';
+
 /** The job screen's verdict panel, as rows: pure, so the window only draws it. */
 export interface TriageView {
   verdict: Verdict;
@@ -1055,6 +1094,28 @@ export interface TriageView {
   drafts: TriageDraft[];
   /** "Carried on as job-… in <repo>" once a code fix started its ticket job; else null. */
   carriedOn: string | null;
+  /** An escalate verdict's Tier 3 draft; null for every other verdict. */
+  escalation: EscalationView | null;
+}
+
+/** SOP-007's four conditions. Only the colleague's agreement is never drafted: no step can know it, so it is always for a person to confirm. */
+function escalationOf(v: EscalationDraft): EscalationView {
+  const rows: EscalationRow[] = ESCALATION_FIELDS.map((f) => {
+    const text = v[f.key];
+    return { label: f.label, fieldId: f.fieldId, text, gap: text === null, note: DRAFT_NOTE };
+  });
+  const filled = (key: EscalationKey): boolean => v[key] !== null;
+  const state = (ok: boolean): 'drafted' | 'confirm' => (ok ? 'drafted' : 'confirm');
+  return {
+    rows,
+    conditions: [
+      { text: 'Full diagnosis', state: state(filled('agentSummary') && filled('developmentDetails')) },
+      { text: 'Reproduction steps', state: state(filled('developmentDetails')) },
+      { text: COLLEAGUE_CONDITION, state: 'confirm' },
+      { text: 'Resolution attempted at Tier 2 and hit a limit', state: state(filled('troubleshooting')) },
+    ],
+    line: ESCALATION_LINE,
+  };
 }
 
 /** A triage's verdict as the panel draws it; null for any job that did not end with one. */
@@ -1076,5 +1137,6 @@ export function triageViewOf(job: Job): TriageView | null {
     check: v.check ?? null,
     drafts,
     carriedOn: job.handedOn ? `Carried on as ${job.handedOn.jobId} in ${job.handedOn.repoName}` : null,
+    escalation: v.verdict === 'escalate' ? escalationOf(v.escalation ?? emptyEscalation()) : null,
   };
 }

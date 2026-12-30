@@ -257,6 +257,7 @@ function triageLines(ticketKey: string): string[] {
     `The verdicts, exactly one: ${VERDICTS.map((v) => VERDICT_LABEL[v]).join(', ')}. Each has a confidence, high or low, the evidence it rests on and the next step a person takes.`,
     `Do the cheap checks first, in this order, and stop digging once one settles it: ${CHEAP_CHECKS.filter((c) => c !== 'none').map((c) => CHEAP_CHECK_LABEL[c]).join(', ')} (already resolved or fixed; a duplicate by its links or a similar summary; part of a linked cluster; waiting on the customer or a colleague).`,
     `Write verdict.md in the format the skill gives, with a "Cheap check:" line saying which settled it (or none). ${DRAFT_NOTE}.`,
+    "For escalate, draft every Tier 3 field as the skill says, put [...] where only a person can fill it, and never say a colleague has agreed: that and the tier change are a person's.",
   ];
 }
 

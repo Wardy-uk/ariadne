@@ -4,6 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { ESCALATION_FIELDS } from '../../src/core/triage.js';
 import { METHOD_DIR, METHOD_PLUGIN, skillFile } from '../../src/runner/prompts.js';
 
 const STEPS = ['understand', 'plan', 'build', 'fix', 'review', 'recheck', 'plan-phase', 'update'] as const;
@@ -279,6 +280,20 @@ describe('a ticket triage in understand', () => {
 
   it('is in the README table', () => {
     expect(readFileSync(join(METHOD_DIR, 'README.md'), 'utf8')).toMatch(/\| `verdict\.md` \| understand/);
+  });
+
+  it('names all seven escalation headings, in the skill and the README, and never claims a colleague agreed', () => {
+    const readme = readFileSync(join(METHOD_DIR, 'README.md'), 'utf8');
+    for (const field of ESCALATION_FIELDS) {
+      const heading = `## ${field.label}`;
+      expect(section, `the skill names ${heading}`).toContain(`\`${heading}\``);
+      expect(readme, `the README names ${heading}`).toContain(`\`${heading}\``);
+      // The headings the skill gives are the ones the parser reads.
+      expect(field.label.toLowerCase()).toBe(field.heading);
+    }
+    expect(section).toMatch(/Never claim a colleague has agreed/);
+    expect(section).toMatch(/never move the ticket, change its tier or write any of these fields to Jira/i);
+    expect(readme).toMatch(/never claims a Tier 2 colleague agreed/);
   });
 });
 
