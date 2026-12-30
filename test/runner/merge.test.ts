@@ -12,7 +12,7 @@ import type { Exec } from '../../src/runner/exec.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const PR = 'https://github.com/Wardy-uk/neuro/pull/7';
 const SHA = '0123456789abcdef0123456789abcdef01234567';
@@ -132,7 +132,7 @@ async function start(extra: Partial<RunnerOptions> = {}): Promise<Runner> {
 
 const job = (): Job => (stores[stores.length - 1] as Store).getJob('job-1') as Job;
 
-async function until(what: string, ok: () => boolean, ms = 10_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Job: ${JSON.stringify(job())}`);

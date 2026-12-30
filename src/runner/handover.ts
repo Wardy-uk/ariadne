@@ -12,7 +12,7 @@ import { parseQuestions } from '../core/questions.js';
 import { parseVerdict } from '../core/triage.js';
 import { parseProposedRisk } from '../core/risk.js';
 import type { RepoTests } from '../core/repotests.js';
-import { type JobLimits, type JobMeasure, type RepoMeasure, type SizeLimits, jobMeasureOf, jobTotalMeasure, measureList, measureListByRepo, parseFileList } from '../core/size.js';
+import { type JobLimits, type JobMeasure, type RepoMeasure, type SizeLimits, jobMeasureOf, jobTotalMeasure, measureList, measureListByRepo, parseFileList, stoppedForSize } from '../core/size.js';
 import { oneLine, shortTitle } from '../core/title.js';
 import type { Workspace } from '../store/store.js';
 import type { Exec } from './exec.js';
@@ -253,10 +253,12 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
       return { planExists: readHandover(w.worktree, 'plan.md') !== null };
     case 'build':
     case 'fix': {
-      if (multi !== null && multi.repos.length > 0) return gatherBuildCheck(exec, limits, multi);
+      if (multi !== null && multi.repos.length > 0) return gatherBuildCheck(exec, step, w, limits, multi);
       const changed = await hasChanges(exec, w);
       // The real diff against the base, whatever the agent said it did: the tripwire's measure.
-      return { hasChanges: changed, size: limits !== null && changed ? { measure: await measureWork(exec, w, limits), limits } : null };
+      // A build that wrote nothing: if its summary.md says it stopped for size, the stop says so (src/core/size.ts `stoppedForSize`).
+      const sizeStop = step === 'build' && !changed && stoppedForSize(readHandover(w.worktree, 'summary.md'));
+      return { hasChanges: changed, ...(sizeStop ? { sizeStop: true } : {}), size: limits !== null && changed ? { measure: await measureWork(exec, w, limits), limits } : null };
     }
     case 'review':
     case 'recheck': {
@@ -283,10 +285,13 @@ export async function gatherCheck(exec: Exec, step: StepName, w: Workspace, limi
  * A multi-repo job's build or fix: each repo's real diff in its own worktree against its own base commit and limits, the job's
  * changes being any repo's, and each repo's test command. The primary's limits stand for `size.limits`.
  */
-async function gatherBuildCheck(exec: Exec, limits: SizeLimits | null, multi: MultiCheck): Promise<StepCheck> {
+async function gatherBuildCheck(exec: Exec, step: StepName, w: Workspace, limits: SizeLimits | null, multi: MultiCheck): Promise<StepCheck> {
   const changed = (await Promise.all(multi.repos.map((r) => hasChanges(exec, r.w)))).some((c) => c);
   const repoTests: RepoTests[] = multi.repos.map((r) => ({ repo: r.name, command: r.testCommand }));
-  if (limits === null || !changed) return { hasChanges: changed, size: null, repoTests };
+  if (limits === null || !changed) {
+    const sizeStop = step === 'build' && !changed && stoppedForSize(readHandover(w.worktree, 'summary.md'));
+    return { hasChanges: changed, ...(sizeStop ? { sizeStop: true } : {}), size: null, repoTests };
+  }
   const parts: RepoMeasure[] = [];
   for (const r of multi.repos) parts.push({ repo: r.name, limits: r.limits, measure: await measureWork(exec, r.w, r.limits) });
   const job: JobMeasure = jobMeasureOf(parts, multi.job);

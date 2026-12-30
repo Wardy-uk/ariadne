@@ -65,7 +65,7 @@ import { type TriageVerdict, type Verdict, verdictLead } from './triage.js';
 import { type RiskProposal, bumped, withDecision, withProposal } from './risk.js';
 import { type SignInHold, type SignInTool, signInLine } from './signin.js';
 import type { RepoTests } from './repotests.js';
-import { type Breach, type JobMeasure, type LimitKind, type SizeLimits, type SizeMeasure, breachesOf, ceilingOf, jobBreachesOf, jobLiftedAfterFix, jobTotalMeasure, sizeWhyLine } from './size.js';
+import { type Breach, type JobMeasure, type LimitKind, type SizeLimits, type SizeMeasure, SIZE_STOP_REASON, breachesOf, ceilingOf, jobBreachesOf, jobLiftedAfterFix, jobTotalMeasure, sizeWhyLine } from './size.js';
 
 /** The steps the app carries out itself, with no Claude session. */
 type AppStep = 'open-pr' | 'check-pr' | 'leave-update';
@@ -249,6 +249,8 @@ export interface StepCheck {
   phasePlanError?: string | null;
   /** Whether the worktree differs from the job's base. */
   hasChanges?: boolean;
+  /** From a build that ended with no change: its summary.md says it stopped for the size limits (`stoppedForSize`). Present only then. */
+  sizeStop?: boolean;
   findingsExists?: boolean;
   /** Parsed from findings.md. */
   openFindings?: number | null;
@@ -1846,7 +1848,7 @@ function stepEnded(job: Job, step: StepName, outcome: StepOutcome, at: string): 
       return wait(job, { kind: 'approve-phase', state: 'asking', error: null });
 
     case 'build':
-      if (check.hasChanges !== true) return stop(job, 'build ended with no change to the code');
+      if (check.hasChanges !== true) return stop(job, check.sizeStop === true ? SIZE_STOP_REASON : 'build ended with no change to the code');
       // No Done-when report, no review: a build that can't say what it delivered is held here, with that reason, never passed through.
       if (check.delivery && 'error' in check.delivery) return stop(job, check.delivery.error);
       job = withDelivery(withRepoTests(job, check.repoTests), check.delivery, at);

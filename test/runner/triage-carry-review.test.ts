@@ -10,7 +10,7 @@ import { type Exec, exec as realExec } from '../../src/runner/exec.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 const HOOK = resolve('hook/permission-request.mjs');
@@ -69,7 +69,7 @@ async function startRunner(script: Record<string, object[]>, extra: Partial<Runn
 
 const store = (): Store => stores[stores.length - 1] as Store;
 const jobOf = (): Job => store().getJob('job-1') as Job;
-async function until(what: string, ok: () => boolean, ms = 20_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Job: ${JSON.stringify(jobOf())}`);

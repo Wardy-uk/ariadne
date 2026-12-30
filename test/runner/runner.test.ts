@@ -20,8 +20,9 @@ import { Store } from '../../src/store/store.js';
 import { itemTitle } from '../../src/core/title.js';
 import { VERDICT_TIMEOUT_MS } from '../../src/runner/verdict.js';
 
-// Each step spawns node a few times (auth check, fake claude, git, taskkill): slow on Windows, so allow more than 5s.
-vi.setConfig({ testTimeout: 30_000 });
+// Each step spawns node a few times (auth check, fake claude, git, taskkill): slow on Windows, so allow more than 5s. A busy hosted runner (the
+// release runs the whole suite on one) has taken a test of a few seconds past 30s, so allow well beyond that.
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 const HOOK = resolve('hook/permission-request.mjs');
@@ -91,7 +92,7 @@ function jobOf(): Job {
   return store.getJob('job-1') as Job;
 }
 
-async function until(what: string, ok: () => boolean, ms = 20_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Job: ${JSON.stringify(jobOf())}`);

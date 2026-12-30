@@ -12,7 +12,7 @@ import type { Exec } from '../../src/runner/exec.js';
 import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const AT = '2026-12-24T09:00:00.000Z';
 const NAMES = ['alpha', 'beta', 'gamma'] as const;
@@ -179,7 +179,7 @@ const job = (): Job => (stores[stores.length - 1] as Store).getJob('job-1') as J
 const slotOf = (n: RepoName) => (n === 'alpha' ? job() : job().extras?.find((x) => x.name === n)?.pr);
 const mergeCalls = (): string[][] => calls.filter((c) => c[0] === 'gh' && c[2] === 'merge');
 
-async function until(what: string, ok: () => boolean, ms = 15_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Events: ${events.join(', ')}. Job: ${JSON.stringify(job())}`);

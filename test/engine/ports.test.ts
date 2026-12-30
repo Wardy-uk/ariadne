@@ -10,7 +10,7 @@ import { type Job, waitsOnYou } from '../../src/core/job.js';
 import { type ApprovalAsk, type ApproverAnswer, type Engine, type EnginePorts, type WaitNotice, createEngine, engineAssets, hostRepos, waitNoticesOf } from '../../src/engine/index.js';
 import { createJob } from '../../src/core/job.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const FAKE = resolve('test/runner/fake-claude.mjs');
 
@@ -70,7 +70,7 @@ async function start(script: Record<string, object[]>, ports: Partial<EnginePort
 
 const job = (e: Engine): Job => e.job('job-1') as Job;
 
-async function until(what: string, ok: () => boolean, ms = 20_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}`);

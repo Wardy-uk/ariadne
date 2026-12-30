@@ -9,7 +9,7 @@ import { QUEUE_FILE } from '../../src/runner/novasync.js';
 import type { StepRun } from '../../src/store/store.js';
 import { type NovaWorldOptions, filesUnder, novaWorld } from '../helpers/fake-nova.js';
 
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 60_000 });
 
 const TOKEN = 'tok-9f3a7c21-first-sign-in';
 const T = '2026-12-19T10:00:00.000Z';

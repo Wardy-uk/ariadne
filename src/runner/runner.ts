@@ -2627,6 +2627,7 @@ export class Runner {
           planning,
           hasPlan: e.step === 'fix' && readHandover(dir, 'plan.md') !== null,
           carriedOn: carriedOnLines(job.sizeOverrides),
+          ...(job.sizeBypass === true ? { sizeBypass: true } : {}),
           limits: limits !== null && !('error' in limits) ? limits : null,
           ...(multiPrompt !== null ? { multi: multiPrompt } : {}),
           // Bring up to date on one repo of a job across repos: told whose PR, and where its worktree is (the step works in the job folder).

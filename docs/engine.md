@@ -139,6 +139,14 @@ desktop's Restart to install uses) and `deployTools` (a deploy's
 (`assets` overrides them only in tests). Every step loads the method plugin, every step's settings run the hook, and a
 worktree is only ever removed through safe-remove. The desktop app and the dev host name their checkout's copies.
 
+A job's size limits reach its steps through the same prompt path, with no port of their own (`src/runner/prompts.ts`). A job of a
+bypass project (`Job.sizeBypass`, copied from the project's `bypassHandoff` by the host's launch) has build and fix told from
+their first run that the files and lines limits do not apply to its work, any other limit (migration and schema paths, one
+repo) still holding and the whole change to be built, never split; a job without it is told nothing new. The size measure and the
+carry-on record after the build are unchanged. A build that ends with no change to the code and whose `summary.md` says it
+stopped for the size limits is stopped with that reason (`SIZE_STOP_REASON`, read by `gatherCheck` as `StepCheck.sizeStop`)
+instead of "no change to the code".
+
 ## What stays in the hosts
 
 Not in the engine, and not in the package: the window and tray, the Setup screen (`src/runner/setup.ts`), Up next

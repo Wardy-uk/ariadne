@@ -13,7 +13,7 @@ import { Runner, type RunnerOptions } from '../../src/runner/runner.js';
 import { Store } from '../../src/store/store.js';
 import { type World, fakeGit, sha, world } from '../helpers/fake-git.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 const PR = 'https://github.com/Wardy-uk/nova/pull/7';
 const AT = '2026-12-17T10:00:00.000Z';
@@ -105,7 +105,7 @@ async function start(): Promise<Runner> {
 
 const job = (): Job => (stores[stores.length - 1] as Store).getJob('job-1') as Job;
 
-async function until(what: string, ok: () => boolean, ms = 10_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 60_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Job: ${JSON.stringify(job())}`);

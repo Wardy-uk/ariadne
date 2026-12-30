@@ -11,7 +11,7 @@ import { createLocalRepo, newRepoSpec, newRepoTarget, publishRepo } from '../../
 import { workRoot } from '../../src/runner/repos.js';
 
 // Real git, a few times per test: slow on Windows.
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 /** The commit's author in tests, so they don't lean on the machine's git identity. */
 const IDENTITY = { GIT_AUTHOR_NAME: 'Test', GIT_AUTHOR_EMAIL: 'test@example.invalid', GIT_COMMITTER_NAME: 'Test', GIT_COMMITTER_EMAIL: 'test@example.invalid' };

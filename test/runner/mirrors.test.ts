@@ -11,7 +11,7 @@ import { type Exec, type ExecResult, exec as realExec } from '../../src/runner/e
 import { branchPushArgs, followTrunk, mirrorBranch, trunkPushArgs, whyOf } from '../../src/runner/mirrors.js';
 import { type RepoConfig, isCheckFailed, mirrorsOf, registerRepo, repoMirrorRows, setMirrors } from '../../src/runner/repos.js';
 
-vi.setConfig({ testTimeout: 30_000 });
+vi.setConfig({ testTimeout: 90_000 });
 
 let dir: string;
 beforeEach(() => {

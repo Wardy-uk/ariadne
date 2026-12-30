@@ -164,7 +164,7 @@ async function startRunner(exec: Exec): Promise<Runner> {
 const jobOf = (): Job => (stores[stores.length - 1] as Store).getJob('job-1') as Job;
 const workspaceOf = () => (stores[stores.length - 1] as Store).getWorkspace('job-1');
 
-async function until(what: string, ok: () => boolean, ms = 40_000): Promise<void> {
+async function until(what: string, ok: () => boolean, ms = 50_000): Promise<void> {
   const end = Date.now() + ms;
   while (!ok()) {
     if (Date.now() > end) throw new Error(`timed out waiting for: ${what}. Job: ${JSON.stringify(jobOf())}`);

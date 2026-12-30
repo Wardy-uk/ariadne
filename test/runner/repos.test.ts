@@ -36,7 +36,7 @@ import {
 } from '../../src/runner/repos.js';
 
 // fs.watch on Windows can be slow to report.
-vi.setConfig({ testTimeout: 20_000 });
+vi.setConfig({ testTimeout: 60_000 });
 
 let dir: string;
 /** Watches a test started, closed after it even if it fails, so none keeps the run alive. */

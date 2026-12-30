@@ -480,3 +480,16 @@ export function jobLiftedAfterFix(past: readonly Breach[], j: JobMeasure): Breac
     return seen.length === 0 || now === null || now <= ceilingOf(Math.max(...seen));
   });
 }
+
+/** The stop reason for a build that wrote no code because its summary.md says it stopped for the size limits. */
+export const SIZE_STOP_REASON = 'build stopped before writing code: the size limits (see summary.md)';
+
+/**
+ * Whether a build's summary.md says it stopped for the size limits (the build skill: "if the work is going past a limit, stop
+ * adding, say so in summary.md"). Read only when a build ended with no change, to word the stop honestly; it decides nothing
+ * else. A summary that doesn't mention a size limit gives false, and the stop keeps its plain reason.
+ */
+export function stoppedForSize(summary: string | null | undefined): boolean {
+  if (!summary) return false;
+  return /(size|files?|lines?)[ -]+limits?|limits?[^.\n]{0,40}(not|n't)[^.\n]{0,20}(lifted|carried on)|(past|over|beyond|exceed\w*)[^.\n]{0,20}limits?|too (big|large)/i.test(summary);
+}
