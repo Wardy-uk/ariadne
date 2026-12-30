@@ -1051,7 +1051,10 @@ function step(job: Job, event: JobEvent, at: string): Transition {
         outcome: { ...job.outcome, verdict },
         triageReview: { at, by: event.by, original: c ? { verdict: was.verdict, nextStep: was.nextStep } : null },
       };
-      return withJira(ok(approved, []), 'verdict');
+      // The approved verdict (corrected or not) decides the carry-on: one corrected to code-fix starts a ticket job, one
+      // corrected away from it does not. The Jira card is drafted first, as `triaged()` does; each stays its own approval.
+      const drafted = withJira(ok(approved, []), 'verdict');
+      return triageCarriesOn(drafted.job) ? { ...drafted, effects: [...drafted.effects, { type: 'StartFromTriage' }] } : drafted;
     }
 
     case 'Resume':

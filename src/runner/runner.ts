@@ -604,11 +604,12 @@ export class Runner {
     // A triage's code fix whose carry-on the app stopped in the middle of (the product read, or the add) has no job and no card:
     // it gets the which-repo card, never a job of its own accord (the add may have been saved before TriageHandedOn). Not now
     // (`carryLater`) is respected, and only a triage that ended in the last day is looked at, so an older one Nick dealt with
-    // by hand isn't raised again.
+    // by hand isn't raised again. The day runs from when the carry-on began: for a bulk triage that is Nick's Approve
+    // (`triageReview.at`), not the verdict's arrival, which the review list may leave a day or more before it.
     const recent = Date.parse(this.now()) - 24 * 60 * 60 * 1000;
     for (const job of this.store.allJobs()) {
       if (!triageCarriesOn(job) || job.waiting !== null || job.carryLater === true || job.cleared !== null) continue;
-      if (Date.parse(job.stageSince) < recent) continue;
+      if (Date.parse(job.triageReview?.at ?? job.stageSince) < recent) continue;
       let names: string[] = [];
       try {
         names = this.repos.list().map((r) => r.name);

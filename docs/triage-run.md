@@ -61,8 +61,8 @@ The Triage screen's start form has three ways to find the keys: **Paste keys** (
 
 **While a run is going nothing is written to Jira and no repo is changed.** The run's own twg commands are
 `jira workitem get` and `jira workitem comment query`, and nothing else (a test reads the source for it). A bulk triage
-drafts no Jira card when its verdict arrives, and never carries a code fix on into a build (`triageCarriesOn` refuses a
-bulk job).
+drafts no Jira card when its verdict arrives, and carries a code fix on into a build only once Nick approves it
+(`triageCarriesOn` refuses a bulk job until `triageReview` is set), and not while a run is going.
 
 ## The review list
 
@@ -76,6 +76,13 @@ One row per ticket: the verdict, its confidence and the next human step, with Op
 None of these calls a model. Approving and correcting record the decision at once, but the Jira card (the ordinary
 `verdict` comment, still approved separately in the job) is **drafted only when no run is going**: a decision made
 mid-run is drafted when the run ends. Nothing is written to Jira by approving: the card waits for its own approval.
+
+**A code fix, once approved, carries on.** Approving a verdict that is `code-fix` (as corrected: corrected to a code fix
+carries on, corrected away from it does not) starts that one ticket as an ordinary ticket job, once, the way a single
+ticket's triage does: the repo is certain when exactly one repo serves the ticket's product, otherwise the triage raises
+its which-repo card. The ticket job claims through its own approval cards and meets the usual size, plan, review and PR
+gates. Every other verdict, an unapproved one and a Skipped one start nothing. Each ticket is separate: approving one
+affects only that ticket's job, and each Jira write keeps its own card.
 
 `TriageVerdictApproved` is the machine's event for it. It is the Runner's alone and deliberately **not in `ANSWERS`**, so
 the window cannot send it and bypass the "no draft while a run is going" rule.
