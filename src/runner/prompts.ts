@@ -47,6 +47,8 @@ export interface PromptContext {
   hasPlan?: boolean;
   /** One line per size limit the engineer carried on past (`carriedOnLines`); told to build, fix, recheck and review only. */
   carriedOn?: string[];
+  /** The job is of a project that carries on past size limits (`Job.sizeBypass`): build and fix are told the files and lines limits do not apply from the start. Only where true. */
+  sizeBypass?: boolean;
   /** The job's size limits (project, repo, default); understand is told them, as it decides a hand-off itself. */
   limits?: SizeLimits | null;
   /** Set for a job across repos (D41, MR6): its folders, bases and commands per repo. A single-repo job has none, and reads as it always did. */
@@ -113,6 +115,15 @@ function limitNamesOf(breaches: readonly Breach[]): string {
 
 /** The steps that are told a job carried on: the ones that make or check the change. */
 const CARRIED_ON_STEPS: readonly ClaudeStep[] = ['build', 'fix', 'recheck', 'review'];
+
+/**
+ * What build and fix are told from the start when the job's project carries on past size limits (`Job.sizeBypass`): the
+ * files and lines limits do not apply to this job's work, any other limit still holds. The measure and the carry-on record
+ * after the build are unchanged (the app's `sizeCheck`), so this only says in advance what the app will do anyway.
+ */
+export const BYPASS_LINE =
+  "This job belongs to a project where the engineer carries on past size limits, so the files limit and the lines limit do not apply to this job's work; " +
+  'any other size limit still holds (the migration and schema paths, one repo). Do not stop for size.';
 
 /** What each of those steps is told on top of the carry-on lines. */
 function carriedOnGuidance(step: ClaudeStep): string[] {
@@ -301,7 +312,10 @@ export function stepPrompt(step: ClaudeStep, c: PromptContext, message: string |
         `GitHub, to search read-only with \`gh search\` (no card): the ${GITHUB_ORGS.join(' and ')} orgs.`,
       ]
     : [`The base commit: ${c.baseCommit}`, commandsLine(c.commands), ...(step === 'fix' ? fixLines(c) : [])];
-  const carried = CARRIED_ON_STEPS.includes(step) && c.carriedOn && c.carriedOn.length > 0 ? [...c.carriedOn, ...carriedOnGuidance(step)] : [];
+  const carriedLines = CARRIED_ON_STEPS.includes(step) && c.carriedOn && c.carriedOn.length > 0 ? c.carriedOn : [];
+  // A bypass project's build and fix are told the lift before any carry-on is recorded; with one recorded, its lines follow.
+  const bypass = c.sizeBypass === true && (step === 'build' || step === 'fix');
+  const carried = bypass ? [BYPASS_LINE, ...carriedLines, ...carriedOnGuidance(step)] : carriedLines.length > 0 ? [...carriedLines, ...carriedOnGuidance(step)] : [];
   const sizeLimits = step === 'understand' && c.limits ? [limitsLine(c.limits)] : [];
   const triage = step === 'understand' && c.triage ? triageLines(c.triage.ticketKey) : [];
   const context = [`The request: ${c.request}`, ...(c.ticketKey ? [`The ticket: ${c.ticketKey}`] : []), ...repoLines, ...triage, ...sizeLimits, ...carried];
