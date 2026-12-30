@@ -70,6 +70,7 @@ import {
   viewOf,
 } from '../core/project.js';
 import { type GoalsView, goalsLines, goalsOf } from '../core/goals.js';
+import { escapeHatchRefusal, splitWarning } from '../core/jobshape.js';
 import { plannedIsLean } from '../core/lean.js';
 import { plannedTitle, ticketTitle } from '../core/title.js';
 import { skipUntil } from '../core/upnext.js';
@@ -490,7 +491,15 @@ export interface ItemEdit {
  * itself), a loop, or one placed after it in the working order (Won'ts aside). Only that item's three fields change;
  * every other job and field stays as written. Returns why not, or null once saved (`writeWhole` keeps a backup).
  */
-export function editPlanned(dataDir: string, project: string, plannedId: string, edit: ItemEdit, jobs: Job[], repos: KnownRepoName[]): string | null {
+export function editPlanned(
+  dataDir: string,
+  project: string,
+  plannedId: string,
+  edit: ItemEdit,
+  jobs: Job[],
+  repos: KnownRepoName[],
+  confirmed = false,
+): string | null {
   const dir = projectsDir(dataDir);
   const found = existsSync(dir) ? findProjectFile(dir, project) : null;
   if (!found) return `no project called ${project}`;
@@ -505,6 +514,8 @@ export function editPlanned(dataDir: string, project: string, plannedId: string,
   if (edit.request !== undefined) {
     if (typeof edit.request !== 'string' || !edit.request.trim()) return `${plannedId}: write its request`;
     changes.request = edit.request.trim();
+    const shape = requestShapeWhy(edit.request, confirmed);
+    if (shape !== null) return `${plannedId}: ${shape}`;
   }
   if (edit.doneWhen !== undefined) {
     if (typeof edit.doneWhen !== 'string' || !edit.doneWhen.trim()) return `${plannedId}: write what done looks like`;
@@ -543,6 +554,15 @@ export function editPlanned(dataDir: string, project: string, plannedId: string,
   return null;
 }
 
+/**
+ * What the shape of a request says against adding or saving it: the escape-hatch wording with no follow-up (a refusal, always),
+ * else a request naming several parts or asking for more than the size rule allows (a warning with the offer to split it,
+ * which `confirmed` lets through). Null when it is fine. Only a request being added or edited is looked at, never a job.
+ */
+function requestShapeWhy(request: string, confirmed: boolean): string | null {
+  return escapeHatchRefusal(request) ?? (confirmed ? null : splitWarning(request));
+}
+
 /** The first dependency through which `id` reaches itself again, or null. */
 function loopThrough(project: ResolvedProject, id: string): string | null {
   const start = findPlanned(project, id);
@@ -571,7 +591,14 @@ function loopThrough(project: ResolvedProject, id: string): string | null {
  * field of the file stays as written; a draft's `ticket` is written only where it has one. Returns the new ids, or why
  * not. Never starts a job.
  */
-export function addPlanned(dataDir: string, project: string, phase: string, drafts: PlannedDraft[], repos: KnownRepoName[]): { ids: string[] } | string {
+export function addPlanned(
+  dataDir: string,
+  project: string,
+  phase: string,
+  drafts: PlannedDraft[],
+  repos: KnownRepoName[],
+  confirmed = false,
+): { ids: string[] } | string {
   if (drafts.length === 0) return 'Nothing to add: tick a work item, or fill in the job.';
   const dir = projectsDir(dataDir);
   const found = existsSync(dir) ? findProjectFile(dir, project) : null;
@@ -632,6 +659,8 @@ export function addPlanned(dataDir: string, project: string, phase: string, draf
       return ticket ? `${ticket} has no acceptance criteria: write what done looks like` : 'The job: write what done looks like';
     }
     if (!isMoscow(draft.moscow)) return `${label}: its rating is Must, Should, Could or Won't`;
+    const shape = requestShapeWhy(draft.request, confirmed);
+    if (shape !== null) return `${label}: ${shape}`;
     const deps = Array.isArray(draft.dependsOn) ? draft.dependsOn : [];
     const id = nextPlannedId(parsed, phaseName, taken);
     taken.push(id);
@@ -1062,7 +1091,7 @@ export class Projects {
     if (edit.moscow !== undefined && !isMoscow(edit.moscow)) return 'its rating is must, should, could or wont';
     let said: string | null;
     try {
-      said = editPlanned(this.opts.dataDir, project.name, plannedId, edit, this.opts.store.allJobs(), this.repos());
+      said = editPlanned(this.opts.dataDir, project.name, plannedId, edit, this.opts.store.allJobs(), this.repos(), confirmed);
     } catch (err) {
       return message(err);
     }
@@ -1076,12 +1105,12 @@ export class Projects {
    * not, or null once saved. It never starts a job itself: keep going's usual pass after a change may offer or start
    * it, as after any edit of the file. `onAdded` is given the new planned ids once saved (the phone's add-job wants its id).
    */
-  add(name: string, phase: string, drafts: PlannedDraft[], onAdded?: (ids: string[]) => void): string | null {
+  add(name: string, phase: string, drafts: PlannedDraft[], onAdded?: (ids: string[]) => void, confirmed = false): string | null {
     const project = this.find(name);
     if (!project) return `no project called ${name}`;
     let said: { ids: string[] } | string;
     try {
-      said = addPlanned(this.opts.dataDir, project.name, phase, drafts, this.repos());
+      said = addPlanned(this.opts.dataDir, project.name, phase, drafts, this.repos(), confirmed);
     } catch (err) {
       return message(err);
     }
@@ -1115,7 +1144,7 @@ export class Projects {
     try {
       const { request, doneWhen } = followUpOf({ plannedId: planned.id, jobId, prNumber: job.prUrl === null ? null : prNumberOf(job.prUrl) }, d);
       let id: string | undefined;
-      const said = this.add(view.name, phase.name, [{ request, repo: planned.repo, doneWhen, moscow: planned.moscow, dependsOn: [planned.id] }], (ids) => (id = ids[0]));
+      const said = this.add(view.name, phase.name, [{ request, repo: planned.repo, doneWhen, moscow: planned.moscow, dependsOn: [planned.id] }], (ids) => (id = ids[0]), true);
       if (said !== null) return { refused: said };
       return id === undefined ? { refused: `${view.name}: the follow-up was not added` } : { id, project: view.name };
     } finally {

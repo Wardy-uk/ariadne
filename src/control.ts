@@ -14,6 +14,7 @@ import { FROM_HEADER, JOB_SESSION_HEADER, JOB_SESSION_REFUSED, type Place, TIERS
 import { signInLine } from './core/signin.js';
 import { itemTitle } from './core/title.js';
 import { parseDrafts } from './core/workitem.js';
+import { oversizeLine } from './core/jobshape.js';
 import { type WaitItem, deployStatus, mergeViewOf, outcomeLine, overrideLines, stepsOf, waitItems, waitLabel } from './app/board.js';
 import { setupLine } from './app/setup.js';
 import type { Setup } from './runner/setup.js';
@@ -284,7 +285,7 @@ export function control(
           if (!extras.dataDir) return 'config is not set up here';
           return readConfig(extras.dataDir, arg(0) as ConfigFile);
         case 'item-add': {
-          // `item-add {"project","request","repo","doneWhen","moscow"?,"dependsOn"?,"ticket"?,"phase"?}`: Add a job's own
+          // `item-add {"project","request","repo","doneWhen","moscow"?,"dependsOn"?,"ticket"?,"phase"?,"confirmed"?}`: Add a job's own
           // code (`Projects.add`) and checks, into the named phase or the project's current one. Plans; never starts.
           if (!projects) return 'projects are not set up here';
           const a = json();
@@ -293,10 +294,10 @@ export function control(
           if (!view) return `no project called ${text(a.project)}`;
           const phase = text(a.phase) || currentPhase(view)?.name;
           if (!phase) return `${view.name} has no phase yet: name one with "phase"`;
-          const drafts = parseDrafts([{ moscow: 'should', dependsOn: [], ...a, project: undefined, phase: undefined }]);
+          const drafts = parseDrafts([{ moscow: 'should', dependsOn: [], ...a, project: undefined, phase: undefined, confirmed: undefined }]);
           if (drafts === null) return 'item-add needs "request", "repo" and "doneWhen" as text, "moscow" (must, should, could or wont) and "dependsOn" as a list of ids';
           let added = '';
-          const said = projects.add(view.name, phase, drafts, (ids) => (added = ids.join(', ')));
+          const said = projects.add(view.name, phase, drafts, (ids) => (added = ids.join(', ')), a.confirmed === true);
           return said ?? `added ${added} to ${view.name} (${phase}): it is offered, not started`;
         }
         case 'item-edit': {
@@ -605,6 +606,8 @@ function describe(job: Job): string {
   const outcome = outcomeLine(job);
   if (outcome) lines.push(`    ${outcome}`);
   for (const line of overrideLines(job)) lines.push(`    ${line}`);
+  const oversize = oversizeLine(job);
+  if (oversize !== null) lines.push(`    ${oversize}`);
   // Partial: it delivered less than its Done-when asked for. The items not met, then the claims that didn't check out and Nick's decision.
   const partial = partialOf(job);
   if (partial) {

@@ -8,6 +8,7 @@ import { answeredLine, askMeThese, decidedOf } from '../../core/questions.js';
 import { displaySummary, itemTitle } from '../../core/title.js';
 import { claudeLine } from '../about.js';
 import { servesLine } from '../goals.js';
+import { oversizeLine } from '../../core/jobshape.js';
 import type { JobDetails } from '../api.js';
 import type { StepRun } from '../../store/store.js';
 import { type StepState, deployStatus, formatDuration, hardViewOf, heldRestartOf, leanViewOf, openingPr, outcomeLine, overrideLines, repoName, riskViewOf, stepRunLine, stepsOf, waitItems } from '../board.js';
@@ -79,6 +80,7 @@ export function JobScreen({
   const result = details?.handover.find((h) => h.file === (job.outcome?.kind === 'handoff' ? 'handoff.md' : 'finding.md'));
   const outcome = outcomeLine(job);
   const overrides = overrideLines(job);
+  const oversize = oversizeLine(job);
 
   return (
     <main className="page">
@@ -129,6 +131,7 @@ export function JobScreen({
           {line}
         </p>
       ))}
+      {oversize && <p className="notice job-oversize">{oversize}</p>}
       {job.cleared && (
         <p className="notice">
           Cleared from the board{job.cleared.auto ? ' automatically, after 7 days in Done,' : ''} on {new Date(job.cleared.at).toLocaleString()}.{' '}
