@@ -103,7 +103,7 @@ export function windowActions({ runner, projects, who }: WindowActionDeps): Wind
       const phase = currentPhase(view);
       if (!phase) return { refused: `${view.name} has no phase yet: plan its first phase on the laptop`, project: view.name };
       let id: string | undefined;
-      const said = projects.add(view.name, phase.name, [draft], (ids) => (id = ids[0]));
+      const said = projects.add(view.name, phase.name, [draft], (ids) => (id = ids[0]), true);
       if (said !== null) return { refused: said, project: view.name };
       return id === undefined ? { refused: `${view.name}: the job was not added`, project: view.name } : { added: id, project: view.name };
     },

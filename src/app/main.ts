@@ -1309,7 +1309,7 @@ function handle(): void {
   // Add a job (by hand, or ticked work items): saved to the file through the phase checks, never a start.
   ipcMain.handle(CHANNELS.projectAdd, (_e, name: unknown, phase: unknown, drafts: unknown): string | null => {
     const checked = parseDrafts(drafts);
-    return checked === null ? "That job wasn't understood." : projects.add(text(name), text(phase), checked);
+    return checked === null ? "That job wasn't understood." : projects.add(text(name), text(phase), checked, undefined, true);
   });
   // From Jira: twg reads only (query and get), none while twg's account isn't confirmed.
   ipcMain.handle(CHANNELS.workItemsFind, (_e, query: unknown): Promise<FindOutcome> | FindOutcome => {

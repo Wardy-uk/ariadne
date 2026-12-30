@@ -641,6 +641,7 @@ function PlannedActions({
       )}
       {(job.state === 'running' || job.state === 'merged' || job.state === 'partial') && jobLink}
       {job.state === 'partial' && <span className="error small">Partial: add a follow-up or accept it as complete</span>}
+      {job.oversize && <span className="muted small planned-oversize">{job.oversize}</span>}
       {/* An answer Nick approved by answering every question: done as a merge is, and what he decided is kept in the row. */}
       {job.approved && <span className="badge approved">approved</span>}
       {job.decided && (

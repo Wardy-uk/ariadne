@@ -9,6 +9,7 @@
 import type { Budget } from './budget.js';
 import { decisionLine, partialHeld, partialOf, unmetOf, unverifiedOf } from './delivery.js';
 import { type Job, type Stage, isApprovedAnswer } from './job.js';
+import { STOP_FOR_SIZE_LINE, hasEscapeHatch, oversizeLine } from './jobshape.js';
 import { decidedOf } from './questions.js';
 import { maskSecrets } from './secrets.js';
 import type { Dismissal } from './upnext.js';
@@ -319,7 +320,10 @@ export function startRefusal(project: ResolvedProject, plannedId: string, jobs: 
 
 /** A job's request: the planned request, a blank line, then its done-when. The card shows up to the blank line. */
 export function plannedRequest(planned: Pick<PlannedJob, 'request' | 'doneWhen'>): string {
-  return `${planned.request.trim()}\n\nDone when: ${planned.doneWhen.trim()}`;
+  const request = planned.request.trim();
+  // A request that allows stopping for size is told what to end with, so the remainder is never a silent gap.
+  const stop = hasEscapeHatch(request) ? `\n\n${STOP_FOR_SIZE_LINE}` : '';
+  return `${request}${stop}\n\nDone when: ${planned.doneWhen.trim()}`;
 }
 
 /** The one card a planned job's questions make when it is started: all of them, numbered. Null with none. */
@@ -617,6 +621,8 @@ export interface PlannedView {
   partial?: { unmet: string[]; unverified: string[]; decision: string | null };
   /** Only when it waits on a Partial job: those dependencies, so the row says what it is waiting for. */
   waitsOnPartial?: string[];
+  /** Only when its job went to review over the size rule: one line saying so (carried on past the limit). */
+  oversize?: string;
   /** Its band; should when the file gives none. */
   moscow: Moscow;
   /** Whether it may be dragged or re-rated: not running, merged or done elsewhere (`unmovable`). */
@@ -709,6 +715,7 @@ export function viewOf(
           ...(decisions.length > 0 ? { decided: decisions } : {}),
           ...(partial !== null ? { partial: { unmet: unmetOf(partial), unverified: unverifiedOf(partial), decision: partial.decision ? decisionLine(partial.decision) : null } } : {}),
           ...(onPartial.length > 0 ? { waitsOnPartial: onPartial } : {}),
+          ...(job && oversizeLine(job) !== null ? { oversize: oversizeLine(job) as string } : {}),
           moscow: moscowOf(planned),
           movable: unmovable(project, planned, jobs) === null,
           ...(planned.ticket !== undefined ? { ticket: planned.ticket } : {}),
@@ -1266,6 +1273,7 @@ export function describeProject(view: ProjectView): string {
         ...(j.questions.length > 0 ? [`asks first: ${j.questions.length}`] : []),
         ...(j.state === 'waiting' ? [`waits on ${j.waitsOn.join(', ')}${j.waitsOnPartial ? ` (${j.waitsOnPartial.join(', ')} is Partial: add its follow-up or accept it first)` : ''}`] : []),
         ...(j.partial ? [`PARTIAL: ${j.partial.unmet.join(' | ')}`, ...(j.partial.unverified.length > 0 ? [`unverified: ${j.partial.unverified.join(' | ')}`] : []), ...(j.partial.decision ? [`decision: ${j.partial.decision}`] : [])] : []),
+        ...(j.oversize ? [j.oversize] : []),
         ...(j.skipped ? ['skipped'] : []),
         ...(j.queued ? [j.queued.behind !== null ? `queued behind ${j.queued.behind}` : 'queued', ...(j.queued.anyway ? ['anyway'] : [])] : []),
         ...(j.queueNote ? [`taken off the queue: ${j.queueNote}`] : []),
