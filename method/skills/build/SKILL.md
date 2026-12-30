@@ -72,3 +72,23 @@ own command as `cd <that repo's folder> && <command>`, and git as `git -C <that 
   review.
 - The size limits are each repo's own and the whole job's (3 repos, 12 files and 450 changed lines in all), unless the context says
   the engineer carried on past them. `.work-loop/summary.md` is one file for the whole job, in the job folder.
+
+## The Done-when report
+
+Before you end your turn, write `.work-loop/delivery.md`: the report the app reads to know whether the job delivered everything
+`done-when.md` asks for. One line per Done-when item, in this form:
+
+```
+1. <the Done-when item> | met | <the file or test that shows it, as its path in the diff>
+2. <the Done-when item> | partly met | <what is there, and what is not>
+3. <the Done-when item> | not met | <why>
+Stopped at: <where you stopped and why, or none>
+```
+
+- `met` needs the path of the file or test that shows it, and the path must be one this change adds or edits: the app checks each
+  one against git's own list of changed files, and shows a claim whose file is not in the diff as unverified.
+- If you stop at a part boundary, leave a piece out, or something is "not built", say so here: the item is `partly met` or `not met`
+  and `Stopped at:` says where. Never only in `summary.md`.
+- A job whose report has an item short of `met`, or a `Stopped at:` that isn't `none`, is shown as Partial: its PR may still merge,
+  but what depends on it waits until the engineer adds a follow-up or accepts the gap. Don't mark an item `met` to avoid that.
+- A build that ends without `delivery.md` is held, with that reason, and never goes to review.

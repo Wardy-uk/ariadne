@@ -157,6 +157,10 @@ export const ANSWERS = [
   // The size card: Hand off (the default) ends the job as handed off; Carry on anyway is recorded on the job, with who.
   'SizeHandOff',
   'SizeCarryOn',
+  // A Partial job (delivered less than its Done-when asked for): Accept as complete is recorded with who (the app says), and
+  // Add follow-up is a press (Projects.addFollowUp makes the item). FollowUpAdded, which records it, is the runner's alone.
+  'PartialAccepted',
+  'AddFollowUp',
   // A data card's "I ran this": the pasted result goes to the step, the app says who ran it.
   'DataRan',
   // The budget card: Continue raises the limit that paused the job by the stated amount and starts the held run; Stop

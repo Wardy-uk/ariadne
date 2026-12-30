@@ -24,6 +24,8 @@ export interface ProjectLine {
    */
   next: { id: string; title: string; addRepo: boolean } | null;
   keepGoing: boolean;
+  /** How many of its jobs merged but delivered only part of their Done-when and wait on Nick's decision. Present only when above 0. */
+  partial?: number;
   /**
    * Its kept search's new matches (in no project yet): "3 new feedback items", and their keys for the From Jira tab it
    * opens. Null with none, or no kept search. Nothing is added until Nick ticks one there.
@@ -62,6 +64,7 @@ export function projectLineOf(view: ProjectView, jobs: Job[], found?: NewItems):
   const planned = view.phases.flatMap((p) => p.jobs);
   // The next job is keep going's next: in working order (phase, band, list position), never a Won't.
   const next = inWorkingOrder(view.phases).find((j) => j.state === 'offered' && j.moscow !== 'wont') ?? null;
+  const partial = planned.filter((j) => j.state === 'partial').length;
   return {
     name: view.name,
     phase: phase ? `${phase.name} · ${mergedOf(phase)}` : NO_PHASE_YET,
@@ -69,6 +72,7 @@ export function projectLineOf(view: ProjectView, jobs: Job[], found?: NewItems):
     waiting: jobs.filter((j) => isProjectJob(view.name, j) && waitsOnYou(j)).length,
     next: next && { id: next.id, title: plannedTitle(next), addRepo: next.kind === 'add-repo' },
     keepGoing: view.keepGoing,
+    ...(partial > 0 ? { partial } : {}),
     newItems: newItemsOf(found),
   };
 }

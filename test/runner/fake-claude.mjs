@@ -6,6 +6,7 @@
 //   FAKE_SCRIPT     JSON: { "<step>": [ action, ... ] }. The n-th run of a step takes the n-th action (the last repeats).
 //                   An action: { permission?: {tool, input} or a list of them, tools?: [{name, input}], sleepMs?,
 //                   write?: {path: text}, git?: [[arg, ...], ...] (run in order after the writes, each must succeed),
+//                   noDelivery?: true (a build that writes no delivery.md; by default it writes a fully met one),
 //                   ask?: text, fail?: text, reply?: text ({prompt} is the message), cost?: number, rateLimit?: info or a
 //                   list of them }. `tools` are sent as tool_use
 //                   events before the sleep; the chat (no /work-loop: prompt, `--tools` given) is step `chat`; a follow-up on a
@@ -157,6 +158,12 @@ if (action.sleepMs) await sleep(action.sleepMs);
 for (const [path, text] of Object.entries(action.write ?? {})) {
   mkdirSync(dirname(path), { recursive: true });
   writeFileSync(path, text);
+}
+// The build skill ends with the Done-when report (`.work-loop/delivery.md`): the stand-in writes a fully met one unless the script
+// writes its own, or says `noDelivery` (a build that ends without it is held).
+if (step === 'build' && !action.noDelivery && !existsSync('.work-loop/delivery.md') && !Object.keys(action.write ?? {}).some((p) => p.endsWith('delivery.md'))) {
+  mkdirSync('.work-loop', { recursive: true });
+  writeFileSync('.work-loop/delivery.md', '1. The change is made | met | the build\'s own change\nStopped at: none\n');
 }
 for (const args of action.git ?? []) {
   const r = spawnSync('git', args, { encoding: 'utf8' });

@@ -75,3 +75,9 @@ command>`; the rule to run every command from one root without `cd` gives way to
 - Run the commands of each repo you changed, and commit in each (`git -C <folder> commit`), or leave it uncommitted for the app to
   commit before the recheck. A repo with no test command is "not run" for that repo, never for the job.
 - `Builder:` notes go under the finding in `findings.md`, as before.
+
+## The Done-when report
+
+If fixing a finding changes what the job delivers (an item the review found unmet is now met, or a fix leaves something out), update
+`.work-loop/delivery.md` in the form the build wrote it: one line per Done-when item as `<n>. <item> | met | <file or test in the diff>`
+(or `partly met` or `not met`, with why), then `Stopped at: <where, or none>`. Leave it as it is when the fix changes nothing of that.

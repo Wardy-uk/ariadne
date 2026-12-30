@@ -55,6 +55,7 @@ export const RULES = {
   'read-setup': { tier: 'read', what: "the Setup screen's checks", from: L },
   'read-upgrade': { tier: 'read', what: "ARIADNE's own update state", from: L },
   'read-pr-state': { tier: 'read', what: "read a PR's merge state from its host now", from: L },
+  'read-not-built': { tier: 'read', what: 'list merged jobs whose PR description says something was not built (reads each PR from GitHub)', from: L },
   // plan: the backlog and the settings files, never a job
   'add-item': { tier: 'plan', what: "add a planned item to a project (Add a job's checks)", from: LMP },
   'edit-item': { tier: 'plan', what: "edit an item's request, done when, MoSCoW or dependencies", from: LM },
@@ -82,6 +83,7 @@ export const RULES = {
   // the laptop's own: ctl as before, never the phone, the chat or the MCP server
   'new-job': { tier: 'act', what: 'start a new job from text', from: L },
   'job-other': { tier: 'act', what: "a job's other buttons (tell, resume, base, Jira writes, PR found, update, merge when checks pass, It is merged, new repo, Retry on Opus, Hard)", from: L },
+  'partial-decision': { tier: 'act', what: "a Partial job's Add follow-up or Accept as complete", from: L },
   cancel: { tier: 'act', what: 'cancel a job', from: L },
   clear: { tier: 'act', what: 'clear a done job off the board', from: L },
   'triage-run': { tier: 'act', what: "start or stop a triage run, or approve or skip a row of its review list", from: L },
@@ -131,6 +133,9 @@ export const CTL_VERBS: Readonly<Record<string, RuleId>> = {
   friction: 'read-friction',
   setup: 'read-setup',
   'pr-state': 'read-pr-state',
+  'not-built': 'read-not-built',
+  'accept-partial': 'partial-decision',
+  'follow-up': 'partial-decision',
   'triage-run': 'triage-run',
   'item-add': 'add-item',
   'item-edit': 'edit-item',

@@ -171,6 +171,7 @@ function ProjectLineRow({
         <span className="muted">{line.phase}</span>
         {running && <span>{running}</span>}
         {waiting && <span className="hot">{waiting}</span>}
+        {line.partial !== undefined && <span className="error">{line.partial} partial</span>}
       </button>
       {fresh && (
         // Opens the project's Add a job on From Jira, these listed and none ticked: nothing is added until Nick ticks.
@@ -565,7 +566,7 @@ function PlannedActions({
   const start = (anyway: boolean): Promise<void> => act(() => window.workLoop.projectStart(project, job.id, anyway));
   const jobLink = job.jobId && (
     <button type="button" className="link" onClick={() => open(job.jobId ?? '')}>
-      {job.state === 'merged' ? 'merged' : job.state === 'ended' ? 'ended' : (STAGE_LABEL.get(job.jobStage ?? 'queued') ?? 'running')}
+      {job.state === 'partial' ? 'Partial' : job.state === 'merged' ? 'merged' : job.state === 'ended' ? 'ended' : (STAGE_LABEL.get(job.jobStage ?? 'queued') ?? 'running')}
     </button>
   );
   if (job.problem) return <span className="error small">{job.problem}</span>;
@@ -621,7 +622,10 @@ function PlannedActions({
       )}
       {job.state === 'waiting' && (
         <>
-          <span className="muted small">waits on {job.waitsOn.join(', ')}</span>
+          <span className="muted small">
+            waits on {job.waitsOn.join(', ')}
+            {job.waitsOnPartial ? ` (${job.waitsOnPartial.join(', ')} is Partial: add its follow-up or accept it first)` : ''}
+          </span>
           <button type="button" disabled={busy} onClick={() => void start(true)}>
             Start anyway
           </button>
@@ -635,7 +639,8 @@ function PlannedActions({
           </button>
         </>
       )}
-      {(job.state === 'running' || job.state === 'merged') && jobLink}
+      {(job.state === 'running' || job.state === 'merged' || job.state === 'partial') && jobLink}
+      {job.state === 'partial' && <span className="error small">Partial: add a follow-up or accept it as complete</span>}
       {/* An answer Nick approved by answering every question: done as a merge is, and what he decided is kept in the row. */}
       {job.approved && <span className="badge approved">approved</span>}
       {job.decided && (

@@ -2,6 +2,7 @@
 // Everything here is plain data, so a job round-trips through JSON (and SQLite) unchanged.
 
 import type { LimitKey, Limits } from './budget.js';
+import { type Delivery, partialHeld } from './delivery.js';
 import type { LiveDiagnosis, RealignRecord } from './deploy.js';
 import type { ModelStep } from './models.js';
 import type { ExtraRepo, MergeChain } from './multirepo.js';
@@ -468,6 +469,13 @@ export interface Job {
    * repo only: the size card and the PR body say so). Missing for a single-repo job. Read `?? []`.
    */
   repoTests?: RepoTests[];
+  /**
+   * The builder's Done-when report as the app read it (src/core/delivery.ts): each item met, partly met or not met, any "stopped at"
+   * statement, and Nick's decision once he has made one. A report with an item short of met makes the job Partial: it waits on Nick
+   * (`waitsOnYou`) and holds its project dependants until he adds a follow-up or accepts the gap. Only where a build ended with a
+   * report; a job saved before it, or a fully met one, behaves as it always did. Read `?? null`.
+   */
+  delivery?: Delivery | null;
   /** Each data card answered ("I ran this"): a fix card is offered only once a read is here. The result is never kept. Read `?? []`. */
   dataRuns?: DataRun[];
   /**
@@ -897,7 +905,9 @@ export function waitsOnYou(job: Job): boolean {
     (write !== null && (write.state === 'proposed' || write.state === 'failed')) ||
     deployWaits(job) ||
     chainStopped(job) ||
-    mirrorIssuesOf(job).length > 0
+    mirrorIssuesOf(job).length > 0 ||
+    // A job that delivered less than its Done-when asked for: Nick adds a follow-up or accepts the gap (src/core/delivery.ts).
+    partialHeld(job)
   );
 }
 

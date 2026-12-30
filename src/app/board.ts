@@ -1,6 +1,7 @@
 // What the board and the job screen show, worked out from the jobs. Pure, so the window's React code only draws
 // it. "Waits on you" comes only from waitsOnYou(job); this file says what each wait asks.
 
+import { partialHeld, partialLine, partialOf, unmetOf, unverifiedOf } from '../core/delivery.js';
 import {
   type ApprovePhaseWait,
   type BudgetWait,
@@ -116,10 +117,29 @@ export type WaitItem =
   /** A mirror remote didn't get the job's branch or the merged trunk, or its trunk has diverged: Retry (not for a diverged one) and Dismiss. */
   | { kind: 'mirror'; issue: MirrorIssue }
   /**
+   * The job delivered less than its Done-when asked for (src/core/delivery.ts): a red card with the items not met, the claims that
+   * didn't check out, and the two answers. `merged` is false while the PR is open (merging it is still Nick's, and lands the job
+   * as Partial); `followUp` is false for a job that belongs to no project (there is nowhere to add the item).
+   */
+  | PartialItem
+  /**
    * A tool's sign-in lapsed (or it isn't installed): "twg is signed out: sign in again", with Sign in. It stands in place
    * of the stop (claude, gh) or the failed Jira write (twg) it explains, which `on` holds for the panel's other answers.
    */
   | { kind: 'sign-in'; hold: SignInHold; on: { kind: 'stopped'; reason: string } | { kind: 'jira-write'; write: JiraWrite } };
+
+/** The Partial card: what was left out, what couldn't be checked, and what Nick can do about it. */
+export interface PartialItem {
+  kind: 'partial';
+  /** "Partial: 2 of 5 Done-when items are not met". */
+  line: string;
+  /** Each item not met (and any "stopped at" statement), one line each. */
+  unmet: string[];
+  /** Each met item whose named file or test is not in the PR's diff (or that names none): shown, never trusted. */
+  unverified: string[];
+  merged: boolean;
+  followUp: boolean;
+}
 
 /** The card of a finding that asks Nick its questions, one at a time. */
 export interface FindingQuestionsItem {
@@ -177,6 +197,10 @@ export function waitItems(job: Job): WaitItem[] {
     }
   }
   for (const issue of mirrorIssuesOf(job)) items.push({ kind: 'mirror', issue });
+  const partial = partialHeld(job) ? partialOf(job) : null;
+  if (partial !== null) {
+    items.push({ kind: 'partial', line: partialLine(partial), unmet: unmetOf(partial), unverified: unverifiedOf(partial), merged: job.stage === 'done', followUp: job.project !== null && job.project !== undefined });
+  }
   return items;
 }
 
@@ -333,6 +357,8 @@ export function waitLabel(item: StripItem): string {
       return `Waiting on you: merge chain stopped at ${item.repo}`;
     case 'mirror':
       return mirrorLine(item.issue);
+    case 'partial':
+      return `Waiting on you: ${item.line}`;
     case 'sign-in':
       return signInLine(item.hold);
   }
@@ -484,6 +510,8 @@ export interface CardView {
   model: ModelTag | null;
   /** The risk tier ARIADNE decided from the changed files (`riskBadge`), with why in `title`; null before the first build. */
   risk?: { tier: RiskTier; text: string; title: string } | null;
+  /** Only on a Partial job awaiting Nick's decision: the red line ("Partial: 2 of 5 Done-when items are not met"), the items in `title`. */
+  partial?: { line: string; title: string };
 }
 
 export interface BoardView {
@@ -561,6 +589,7 @@ function cardOf(job: Job, now: number, model: ModelTag | null): CardView {
     merge: mergeViewOf(job) !== null,
     model,
     ...(riskBadge(job) !== null ? { risk: riskBadge(job) } : {}),
+    ...(partialHeld(job) && partialOf(job) !== null ? { partial: { line: partialLine(partialOf(job)!), title: unmetOf(partialOf(job)!).join('\n') } } : {}),
   };
 }
 
